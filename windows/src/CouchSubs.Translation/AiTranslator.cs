@@ -600,6 +600,7 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
         // beklemede yerel çeviri yoksa (inmemiş, açılamadı) satır düşmesin: hizmet yine denenir. 429 beklemesi kalır.
         if (sources.Count > 0 && DateTimeOffset.UtcNow < _pausedUntil)
         {
+            NoteFallback(_pauseRateLimited ? "429 beklemesi sürüyor" : "hata beklemesi sürüyor");
             if (_pauseRateLimited) return Remember(await FallbackAsync(text, cancellationToken).ConfigureAwait(false), text, game);
             if (await TryFallbackAsync(text, cancellationToken).ConfigureAwait(false) is { } offline) return Remember(offline, text, game);
         }
@@ -608,6 +609,7 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
         LastLineWasRateLimited = sources.Count > 0 && _budget is { } budget && !budget.TryTake();
         if (LastLineWasRateLimited)
         {
+            NoteFallback($"dakikalık hak bitti (sınır {_budget!.PerMinute}/dk)");
             if (await TryFallbackAsync(text, cancellationToken).ConfigureAwait(false) is { } offline) return Remember(offline, text, game);
             LastLineWasRateLimited = false;
         }
@@ -628,6 +630,7 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
             LastLineWasRateLimited = true;
             _pausedUntil = DateTimeOffset.UtcNow + pause;
             _pauseRateLimited = true;
+            NoteFallback($"429 dakikalık sınır (hizmetin sınırı {limited.Limit.RequestsPerMinute?.ToString() ?? "?"}/dk), {pause.TotalSeconds:0} sn yerel", force: true);
             return Remember(await FallbackAsync(text, cancellationToken).ConfigureAwait(false), text, game);
         }
         catch (Exception error) when (error is HttpRequestException or TaskCanceledException or AiException
@@ -636,6 +639,7 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
             Report(StateOf(error));
             _pausedUntil = DateTimeOffset.UtcNow + ErrorPause;
             _pauseRateLimited = false;
+            NoteFallback($"hata ({error.GetType().Name}: {SubtitleLog.Excerpt(error.Message, 80)}), {ErrorPause.TotalSeconds:0} sn yerel", force: true);
             return Remember(await FallbackAsync(text, cancellationToken).ConfigureAwait(false), text, game);
         }
         var local = false;
@@ -647,6 +651,7 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
             if ((empty || IsEcho(piece, translated[i])) && await TryFallbackAsync(piece, cancellationToken).ConfigureAwait(false) is { } retried
                 && !string.IsNullOrWhiteSpace(retried) && !IsEcho(piece, retried))
             {
+                NoteFallback(empty ? "model boş yanıt verdi" : "model çevirmeden geri verdi", force: true);
                 // Yerel çeviri bu motorun önbelleğine yazılmaz.
                 translations[missing[i]] = retried;
                 local = true;
@@ -676,6 +681,20 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
     /// cümleyi sık sık olduğu gibi döndürüyor ("You think I'm on the run?"); hat bunu Türkçe sanıp hiç göstermiyor,
     /// önbellek de öyle saklıyordu (#245).
     /// </summary>
+    private long _lastFallbackNote;
+
+    /// <summary>
+    /// Fork: satır neden yerel (yedek) çeviriyle çevrildi; altyazi.log'a yazılır. Gemini seçiliyken satırların çoğu
+    /// opus-mt'ye düşüyordu ve günlükte nedeni yoktu. Hak bitimi 10 sn'de bir yazılır, öteki nedenler her seferinde.
+    /// </summary>
+    private void NoteFallback(string reason, bool force = false)
+    {
+        var now = Environment.TickCount64;
+        if (!force && now - Interlocked.Read(ref _lastFallbackNote) < 10_000) return;
+        Interlocked.Exchange(ref _lastFallbackNote, now);
+        SubtitleLog.Write($"yapay zekâ yerine yerel çeviri: {reason}");
+    }
+
     internal static bool IsEcho(string source, string translation) =>
         TextMatch.IsSimilar(TextMatch.Normalize(source), TextMatch.Normalize(translation), 0.90);
 

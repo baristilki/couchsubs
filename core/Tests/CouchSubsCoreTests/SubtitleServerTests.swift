@@ -29,7 +29,7 @@ final class SubtitleServerTests: XCTestCase {
         let (bytes, response) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events")!)
         let http = try XCTUnwrap(response as? HTTPURLResponse)
         XCTAssertEqual(http.statusCode, 200)
-        XCTAssertEqual(http.value(forHTTPHeaderField: "Access-Control-Allow-Origin"), "*")
+        XCTAssertNil(http.value(forHTTPHeaderField: "Access-Control-Allow-Origin"))
         XCTAssertTrue(http.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("text/event-stream") == true)
 
         try await waitUntil { server.connectedClients == 1 }
@@ -43,6 +43,22 @@ final class SubtitleServerTests: XCTestCase {
         XCTAssertTrue(lines.contains { $0.hasPrefix("data:") && $0.contains("\"text\":\"Merhaba\"") && $0.contains("\"duration\":4000")
             && $0.contains("\"box\":{\"bottom\":0.875,\"left\":0.25,\"right\":0.75,\"top\":0.8}") && !$0.contains("replace") })
         XCTAssertTrue(lines.contains { $0.hasPrefix("data:") && $0.contains("\"text\":\"Merhaba dostum\"") && $0.contains("\"replace\":true") })
+    }
+
+    /// Telefon, sunucu düştüyse (iOS arka planda dinleyiciyi kapatır) bunu `isListening` ile anlar ve aynı nesneyi
+    /// yeniden başlatır; yeniden başlatılan sunucu yine bağlantı kabul eder.
+    func testIsListeningFollowsStartStopAndRestart() async throws {
+        let server = SubtitleServer(port: 0)
+        XCTAssertFalse(server.isListening)
+        _ = try await server.start()
+        XCTAssertTrue(server.isListening)
+        server.stop()
+        XCTAssertFalse(server.isListening)
+        let port = try await server.start()
+        defer { server.stop() }
+        XCTAssertTrue(server.isListening)
+        let (_, response) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/hello")!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
     }
 
     /// TV yarı açık bağlantıyı adlı "ping" olayının gelmemesinden anlar; yorum satırını EventSource görmez.
@@ -97,6 +113,34 @@ final class SubtitleServerTests: XCTestCase {
         XCTAssertTrue(lines.contains(#"data: {"box":{"bottom":0.12,"left":0.7,"right":0.95,"top":0.05},"id":"q","line":0.03,"text":"Demirciyi bul"}"#), "\(lines)")
         XCTAssertTrue(lines.contains(#"data: {"id":"q","text":""}"#), "\(lines)")
         XCTAssertEqual(received.all, [.region(id: "q", text: "Demirciyi bul", box: box), .region(id: "q", text: "", box: nil), .regionClear])
+    }
+
+    func testOnlyPhoneBlocksCarryNativeSurfaceOnTVAndDesktop() async throws {
+        let server = SubtitleServer(port: 0)
+        let port = try await server.start()
+        defer { server.stop() }
+        let received = LockedEvents()
+        server.onEvent = { received.append($0) }
+        let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events")!)
+        try await waitUntil { server.connectedClients == 1 }
+        let box = TextBox(left: 0.4, top: 0.45, right: 0.55, bottom: 0.50)
+        var item = ScreenTranslation.Item(source: "Reply", translation: "Yanıtla", box: box, lineHeight: 0.05)
+        item.style = PhoneTextStyle(background: "#123456", foreground: "#ABCDEF")
+        for id in ["q", "game-phone"] {
+            server.sendRegion(id: id, text: item.translation, box: box, lineHeight: item.lineHeight, icons: nil, blocks: [item])
+        }
+        server.sendRegion(id: "game-phone", text: "", box: nil)
+        server.clearRegions()
+
+        let lines = try await readLines(bytes, until: "event: region-clear")
+        let phone = try XCTUnwrap(lines.first { $0.contains(#""id":"game-phone""#) && $0.contains(#""blocks""#) })
+        XCTAssertTrue(phone.contains(##""surface":{"background":"#123456","foreground":"#ABCDEF"}"##))
+        let manual = try XCTUnwrap(lines.first { $0.contains(#""id":"q""#) })
+        XCTAssertFalse(manual.contains(#""surface""#))
+        XCTAssertEqual(received.all, [.region(id: "q", text: item.translation, box: box), .gamePhone([item]), .gamePhone([]), .regionClear])
+
+        item.style = PhoneTextStyle(background: "transparent", foreground: "#ABCDEF")
+        XCTAssertNil(SubtitleServer.json(item, phone: true)["surface"])
     }
 
     func testSpeechIsAnnouncedAndServed() async throws {
@@ -277,8 +321,9 @@ final class SubtitleServerTests: XCTestCase {
         defer { server.stop() }
         let (data, response) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/hello")!)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-        XCTAssertEqual((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Access-Control-Allow-Origin"), "*")
-        XCTAssertEqual(String(decoding: data, as: UTF8.self), #"{"app":"couchsubs","id":"3f2a-b9","tvs":0}"#)
+        XCTAssertNil((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Access-Control-Allow-Origin"))
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), #"{"app":"couchsubs","auth":1,"id":"3f2a-b9","tvs":0}"#)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(server.accessKey))
     }
 
     /// Kurulum kimliği kalıcıdır: aynı ağdaki iki CouchSubs'ı TV bununla ayırır (GitHub #425).
@@ -286,7 +331,7 @@ final class SubtitleServerTests: XCTestCase {
         let first = SubtitleServer.installationId
         XCTAssertFalse(first.isEmpty)
         XCTAssertEqual(SubtitleServer.installationId, first)
-        XCTAssertEqual(SubtitleServer.helloBody(id: "a\"b", tvs: 2), #"{"app":"couchsubs","id":"ab","tvs":2}"#)
+        XCTAssertEqual(SubtitleServer.helloBody(id: "a\"b", tvs: 2), #"{"app":"couchsubs","auth":1,"id":"ab","tvs":2}"#)
     }
 
     func testUnknownPathIs404() async throws {

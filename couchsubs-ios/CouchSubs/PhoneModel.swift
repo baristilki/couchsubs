@@ -70,6 +70,10 @@ final class PhoneModel: ObservableObject {
     @Published private(set) var demoMode = false
     @Published private(set) var sessionState: SessionState = .disconnected(.stopped)
     @Published private(set) var tvClients = 0
+    /// Çeviri bir süredir sürüyor ama TV uygulaması bağlanmadı: TV kartının altında ne yapılacağı söylenir.
+    @Published private(set) var tvWaitingLong = false
+    private var tvWaitTask: Task<Void, Never>?
+    static let tvWaitLimit: Duration = .seconds(30)
     @Published private(set) var lastSource = ""
     @Published private(set) var lastTranslation = ""
     /// Bu ve önceki oturumlarda çevrilen son 200 altyazı (history.json; "Geçmiş" ekranı).
@@ -87,6 +91,10 @@ final class PhoneModel: ObservableObject {
     @Published private(set) var lastFromPack = false
     /// Bu oturumda çevrilen satırlar (en yenisi başta), nereden geldikleriyle.
     @Published private(set) var recentLines: [RecentLine] = []
+    /// Görüntü bir dakikadır geliyor ama bu çeviride tek altyazı satırı gösterilmedi: "oyunun kendi altyazısını açın"
+    /// ipucu (CouchSubsCore SubtitleOffTip; GitHub #503, #566, #572).
+    @Published private(set) var showsSubtitleOffTip = false
+    private var subtitleOffTip = SubtitleOffTip()
     /// Bu oturumdaki satır sayısı ve paketten gelenler ("Hazır çeviriden 47 / 50").
     @Published private(set) var sessionLines = 0
     @Published private(set) var sessionPackLines = 0
@@ -151,13 +159,20 @@ final class PhoneModel: ObservableObject {
     var onGameStarted: () -> Void = {}
     /// Çeviri başlarken bildirim izni istenir (tercih açıksa; iOS yalnız ilk seferde sorar). Testlerde boş.
     var requestNotificationPermission: () -> Void = {}
+    /// Uzun oturum tanısı (SessionHealth): satır çökme raporunun izine de yazılır (Crashlytics). Testlerde boş.
+    var onDiagnostic: (String) -> Void = { _ in }
     private var startedAt: Date?
+    /// On dakikada bir sağlık satırı yazan iş; çeviri sürerken var.
+    private var healthTask: Task<Void, Never>?
+    /// Bu oturumda iOS'un gönderdiği bellek uyarıları.
+    private var memoryWarnings = 0
 
     private let services: PhoneServices
     private let store: AppStore
     private let defaults: UserDefaults
     private var server = SubtitleServer(port: AppIdentity.serverPort)
     private var serverStarted = false
+    private var serverRestarting = false
     @Published private(set) var serverPort: UInt16 = AppIdentity.serverPort
     private var session: StreamControlling?
     private var keeper: KeeperControlling?
@@ -238,10 +253,16 @@ final class PhoneModel: ObservableObject {
             engine.storeKey.flatMap { store.load(String.self, for: $0) }?.isEmpty == false
         })
         installedTVApp = defaults.data(forKey: StoreKey.tvAppInstalled).flatMap { try? JSONDecoder().decode(InstalledTVApp.self, from: $0) }
+        let storedKey = store.load(String.self, for: StoreKey.subtitleAccessKey)
+        let accessKey = storedKey?.isEmpty == false ? storedKey! : SubtitleAccess.createKey()
+        store.save(accessKey, for: StoreKey.subtitleAccessKey)
+        server.rotateKey(accessKey)
+        subtitleAccessKey = accessKey
         attachServer()
         reloadPackList()
         let pool = self.pool
         gameChoice.onChange = { [weak self] game in
+            self?.regionWatcher?.reset()
             Task { await pool.setGame(game) }
             // Bu oyunun (havuzdan otomatik) paketi sunucuda yeni çıkmış olabilir.
             if game != nil { self?.onGameStarted() }
@@ -275,6 +296,17 @@ final class PhoneModel: ObservableObject {
         xboxSignedIn = false
     }
 
+    /// PSN'den çıkış: ikinci hesabın kimliği ve PS5 eşleşmesi (PS5 o hesaba bağlıdır) bu telefondan silinir. Eskiden
+    /// yanlış hesapla girenin kurulumu baştan almaktan başka yolu yoktu (TestFlight). TV ve çeviri ayarları kalır.
+    func signOutPSN() {
+        stop()
+        [StoreKey.accountId, StoreKey.console, StoreKey.loginPasscode].forEach(store.remove)
+        accountId = nil
+        console = nil
+        hasLoginPasscode = false
+        RemotePlayLog.write("PSN hesabından çıkıldı; PS5 eşleşmesi silindi")
+    }
+
     var isXbox: Bool { platform == .xbox }
 
     /// Ayarlardaki paket listesi; paketler güncellenince yeniden okunur.
@@ -286,17 +318,59 @@ final class PhoneModel: ObservableObject {
         }
     }
 
+    @Published private(set) var subtitleAccessKey = ""
+    @Published private(set) var legacyTVWarning = false
+    @Published var tvPairingRequest: SubtitlePairing.Ticket?
+    func resolveTVPairing(_ ticket: SubtitlePairing.Ticket, accept: Bool) {
+        server.pairing.resolve(ticket.id, accept: accept)
+        tvPairingRequest = nil
+    }
+    var subtitleViewerAddress: String { "http://\(NetworkAddress.near(nil) ?? "127.0.0.1"):\(serverPort)/obs?k=\(subtitleAccessKey)" }
+    func openTVPairing() async {
+        do { try await startServer(); server.pairing.open() }
+        catch { SubtitleLog.write("TV eşleştirme sunucusu açılamadı.") }
+    }
+
+    func rotateSubtitleKey() {
+        let key = SubtitleAccess.createKey()
+        store.save(key, for: StoreKey.subtitleAccessKey)
+        keeper?.stop()
+        keeper = nil
+        server.rotateKey(key)
+        tvPairingRequest = nil
+        subtitleAccessKey = key
+        startKeeper()
+    }
+
     private func attachServer() {
+        server.onPairingRequest = { [weak self] ticket in
+            Task { @MainActor [weak self] in
+                guard let self, self.server.pairing.poll(ticket.id) == "pending" else { return }
+                self.tvPairingRequest = ticket
+            }
+        }
+        server.onLegacyClient = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.legacyTVWarning = true
+                SubtitleLog.write("TV bağlantısı geçiş izniyle anahtarsız açıldı; TV uygulamasını güncelleyin.")
+            }
+        }
+
         server.onClientsChanged = { [weak self] count in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     let connected = self.tvClients == 0 && count > 0
                     self.tvClients = count
+                    if count > 0 { self.tvWaitingLong = false }
                     // TV uygulaması her bağlandığında sürümüne bakılır (eskiyse ana ekranda güncelleme önerilir).
                     if connected { Task { await self.checkTVApp() } }
                 }
             }
+        }
+        server.onListenerFailed = { [weak self] reason in
+            Task { @MainActor [weak self] in self?.serverDropped(reason) }
         }
         server.sendsToTV = settings.output.showsOnTV
         server.onEvent = { [weak self] event in
@@ -375,7 +449,7 @@ final class PhoneModel: ObservableObject {
     func pair(_ tv: LGTV) async throws {
         try await startServer()
         let savedKey = store.load(String.self, for: StoreKey.tvKey)
-        let pairing = try await services.pairTV(tv, key: savedKey, server: serverAddress(for: tv))
+        let pairing = try await services.pairTV(tv, key: savedKey, server: serverAddress(for: tv), accessKey: server.accessKey)
         self.tv = tv
         store.save(tv, for: StoreKey.tv)
         // Samsung jetonla gelen bağlantıda jetonu yeniden göndermeyebilir; boş jeton saklı olanı silmez (#40).
@@ -443,7 +517,8 @@ final class PhoneModel: ObservableObject {
         isStarting = true
         defer { isStarting = false }
         await refreshTranslatorStatus()
-        try? await startServer()
+        // Eskiden hata try? ile yutuluyordu: sunucu açılamazsa çeviri "sürüyor" görünüp TV hiç bağlanamıyordu.
+        await ensureServer()
         server.sendStyle(settings.style)
         makePipeline()
         let session: StreamControlling
@@ -481,15 +556,20 @@ final class PhoneModel: ObservableObject {
                 return self.settings.askGame && self.settings.sharePool
             }
         }
+        server.pairing.setSession(true)
         isRunning = true
         startedAt = Date()
         runningSince = startedAt
         recentLines = []
+        subtitleOffTip.reset()
+        updateSubtitleOffTip()
         lastMetrics = nil
         sessionLines = 0
         sessionPackLines = 0
         packInUse = nil
         keepScreenAwake(true)
+        startHealth()
+        watchTVConnection()
         if notifiesDisconnect { requestNotificationPermission() }
         onAnalytics(.sessionStart(output: settings.output.rawValue))
     }
@@ -501,6 +581,12 @@ final class PhoneModel: ObservableObject {
             defaults.set(seconds, forKey: "lastSessionSeconds")
             self.startedAt = nil
         }
+        healthTask?.cancel()
+        healthTask = nil
+        tvWaitTask?.cancel()
+        tvWaitTask = nil
+        tvWaitingLong = false
+        SessionHealth.saveMark(nil, defaults)
         runningSince = nil
         packInUse = nil
         gameChoice.stop()
@@ -516,9 +602,13 @@ final class PhoneModel: ObservableObject {
         regionWatcher = nil
         // Yeni "Başlat" eski oturumdan kalan (belki takılmış) okumayı beklemeden temiz başlar.
         frameGate.reset()
+        server.pairing.setSession(false)
+        tvPairingRequest = nil
         isRunning = false
         onlineIssue = nil
         sessionState = .disconnected(.stopped)
+        subtitleOffTip.reset()
+        updateSubtitleOffTip()
         phoneHide()
         keepScreenAwake(false)
     }
@@ -528,7 +618,10 @@ final class PhoneModel: ObservableObject {
     /// oturumu kapatılıp açılmaz: eskiden her dönüşte kapatılıyor, PS5'te ikinci hesap girip çıkıyordu.
     func becameActive(afterBackground: Bool = true) {
         if afterBackground { onResumedFromBackground() }
+        // iOS askıdayken altyazı sunucusunun dinleyicisini kapatabiliyor; dönüşte açık değilse yeniden açılır.
+        if afterBackground, isRunning || serverStarted, !server.isListening { Task { await ensureServer() } }
         guard isRunning else { return }
+        if afterBackground { markBackground(false) }
         if afterBackground || !Self.isLive(sessionState) { session?.reconnectNow() }
         keeper?.reconnect()
     }
@@ -537,8 +630,62 @@ final class PhoneModel: ObservableObject {
     /// kullanıcı uyarılır: iPhone'da altyazı yalnız CouchSubs ekranı açıkken sürer (iOS arka planda yerel ağ bağlantısını ve
     /// görüntü okumayı durdurur). Deneme modunda PS5 yok, uyarı da yok.
     func enteredBackground() {
+        if isRunning { markBackground(true) }
         guard isRunning, !demoMode, notifiesDisconnect else { return }
         onPausedInBackground()
+    }
+
+    // MARK: - Uzun oturum tanısı
+
+    /// Telefon uygulaması uzun oyunda (40-45 dk) kendiliğinden kapanıyordu, iz kalmıyordu: belleği yetmeyen uygulamayı
+    /// iOS çökme raporu bırakmadan kapatır. Çeviri sürerken on dakikada bir bellek, ısı ve süre remoteplay.log'a ve
+    /// Crashlytics izine yazılır; oturum durdurulmadan biterse bir sonraki açılışta raporlanır (Android ile aynı).
+    private func startHealth() {
+        guard let startedAt else { return }
+        memoryWarnings = 0
+        SessionHealth.saveMark(SessionHealth.Mark(startedAt: startedAt), defaults)
+        healthTask?.cancel()
+        healthTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(SessionHealth.interval * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self?.writeHealth()
+            }
+        }
+    }
+
+    private func writeHealth(note: String? = nil) {
+        guard let startedAt else { return }
+        let line = SessionHealth.line(minutes: Int(Date().timeIntervalSince(startedAt) / 60), memoryMB: SessionHealth.footprintMB(),
+                                      availableMB: SessionHealth.availableMB(), memoryWarnings: memoryWarnings,
+                                      thermal: ProcessInfo.processInfo.thermalState.rawValue)
+        let text = note.map { "\($0); \(line)" } ?? line
+        RemotePlayLog.write("Sağlık: \(text)")
+        onDiagnostic(text)
+        var mark = SessionHealth.loadMark(defaults) ?? SessionHealth.Mark(startedAt: startedAt)
+        mark.lastLine = text
+        SessionHealth.saveMark(mark, defaults)
+    }
+
+    private func markBackground(_ background: Bool) {
+        guard var mark = SessionHealth.loadMark(defaults) else { return }
+        mark.background = background
+        SessionHealth.saveMark(mark, defaults)
+    }
+
+    /// iOS bellek uyarısı gönderdi (UIApplication.didReceiveMemoryWarningNotification): çeviri sürüyorsa hemen yazılır.
+    func receivedMemoryWarning() {
+        guard isRunning else { return }
+        memoryWarnings += 1
+        writeHealth(note: "iOS bellek uyarısı")
+    }
+
+    /// Açılışta: önceki oturum durdurulmadan bittiyse rapor satırı (bir kez; iz silinir).
+    func takeUnexpectedEnd() -> String? {
+        let message = SessionHealth.unexpectedEnd(SessionHealth.loadMark(defaults))
+        SessionHealth.saveMark(nil, defaults)
+        if let message { RemotePlayLog.write(message) }
+        return message
     }
 
     /// Bağlı ya da bağlanıyor; yeniden bağlanmaya gerek yok.
@@ -550,7 +697,7 @@ final class PhoneModel: ObservableObject {
     private func startKeeper() {
         guard keeper == nil, settings.output.showsOnTV, hasTV, let tv else { return }
         let server = self.server
-        let keeper = services.makeKeeper(tv: tv, key: store.load(String.self, for: StoreKey.tvKey), params: ["server": serverAddress(for: tv)],
+        let keeper = services.makeKeeper(tv: tv, key: store.load(String.self, for: StoreKey.tvKey), params: ["server": serverAddress(for: tv), "key": server.accessKey],
                                          appConnected: { server.connectedClients > 0 }, onMoved: { [weak self] moved in
             Task { @MainActor in self?.tvMoved(to: moved) }
         }, onKey: { [weak self] key in
@@ -608,7 +755,13 @@ final class PhoneModel: ObservableObject {
 
     private func sessionStateChanged(_ state: SessionState) {
         let wasStreaming = sessionState == .streaming
+        // PS5'in kendi tarafındaki çökme altyazı günlüğüne de yazılır: kullanıcının günlüğünde nedeni görünsün (GitHub #519).
+        if state == .disconnected(.consoleRemotePlayCrashed), state != sessionState {
+            SubtitleLog.write("PS5: Uzaktan Oynatma PS5'te çöktü (Remote Play on Console has crashed); PS5 tamamen kapatılıp açılmalı")
+        }
         sessionState = state
+        subtitleOffTip.connectionChanged(streaming: state == .streaming)
+        updateSubtitleOffTip()
         // Akış sürerken kendiliğinden koptu (kullanıcı durdurmadı): tercih açıksa bildirim (uygulama etkin değilse).
         if wasStreaming, isRunning, case .disconnected(let reason) = state, reason != .stopped, notifiesDisconnect {
             onConnectionLost()
@@ -663,14 +816,23 @@ final class PhoneModel: ObservableObject {
         let watcher = RegionWatcher(reader: VisionReader(language: settings.sourceLanguage), translator: makeTranslator(), server: server)
         watcher.packLookup = packLookup
         watcher.skipsTurkish = settings.targetLanguage == "tr"
+        watcher.translatesUiCommands = settings.sourceLanguage == "en" && settings.targetLanguage == "tr"
         watcher.onLog = { SubtitleLog.write($0) }
         return watcher
     }
 
+    /// Kare geldi, satır gösterildi ya da bağlantı değişti: ipucu yeniden değerlendirilir (deneme modunda görünmez).
+    private func updateSubtitleOffTip() {
+        let visible = isRunning && !demoMode && subtitleOffTip.visible(now: Date(), streaming: sessionState == .streaming)
+        if visible != showsSubtitleOffTip { showsSubtitleOffTip = visible }
+    }
+
     private func handle(_ frame: CGImage, capturedAt: Int) async {
         framePreview.image = frame
+        subtitleOffTip.frameArrived(at: Date(), streaming: sessionState == .streaming)
+        updateSubtitleOffTip()
         guard let current = pipeline else { return }
-        // Ek alanlar ayrı ve seyrek okunur (saniyede bir); altyazı okumasını beklemez, onu bekletmez.
+        // Ek alanlar altyazıyla aynı OCR kuyruğunu kullanır; saniyede bir tur yeterlidir.
         let areas = settings.activeExtraAreas
         if regionWatcher == nil, !areas.isEmpty { regionWatcher = makeRegionWatcher(packLookup: current.packLookup) }
         regionWatcher?.offer(frame, areas: areas)
@@ -721,6 +883,8 @@ final class PhoneModel: ObservableObject {
         }
         recentLines.insert(RecentLine(id: sessionLines, source: source, translation: translation, fromPack: fromPack), at: 0)
         if recentLines.count > 30 { recentLines.removeLast() }
+        subtitleOffTip.lineShown()
+        updateSubtitleOffTip()
     }
 
     /// Okuma hattı oyun paketlerine bakıyor mu: ayar açık ve İngilizce→Türkçe (paketler herkese ücretsiz).
@@ -889,7 +1053,7 @@ final class PhoneModel: ObservableObject {
         case .clear:
             stack.clear(now: now)
         // "Ekranı çevir" sonuçları yazının yerinde gösterilir (`screenItems`); satır yığınına girmez.
-        case .screen, .screenClear:
+        case .screen, .screenClear, .gamePhone:
             return
         // Ek alanın çevirisi telefon ekranında da kendi yerinde küçük kutuda görünür (boş metin kutuyu kaldırır).
         case .region(let id, let text, let box):
@@ -951,8 +1115,8 @@ final class PhoneModel: ObservableObject {
         let server = self.server
         screenTask = Task { [weak self] in
             do {
-                let reading = try await Task.detached(priority: .userInitiated) { try reader.readLines(frame, deep: false) }.value
-                let items = try await ScreenTranslation.translate(reading, using: translator) { shown in
+                let reading = try await ReadQueue.shared.run { try reader.readLines(frame, deep: false) }
+                let items = try await ScreenTranslation.translate(reading, using: translator, frame: frame) { shown in
                     guard !Task.isCancelled else { return }
                     let milliseconds = ScreenTranslation.displayMilliseconds(shown)
                     server.sendScreen(shown, durationMs: milliseconds)
@@ -1019,6 +1183,9 @@ final class PhoneModel: ObservableObject {
     func sendTestSubtitle() {
         Task {
             try? await startServer()
+            // Çeviri sürmüyorken TV'nin eşleştirme isteği (TV 0.9.34+) reddediliyordu; TV'de yalnız "Eşleştirme
+            // tamamlanmadı" çıkıyordu. Deneme, Profil'deki "TV eşleştir" gibi iki dakikalık onay penceresi açar.
+            if !isRunning { server.pairing.open() }
             server.sendStyle(settings.style)
             server.sendSubtitle(String(localized: "This is a test subtitle. Can you see it on top of the game?"), durationMs: 8000)
         }
@@ -1035,7 +1202,7 @@ final class PhoneModel: ObservableObject {
             switch reason {
             case .consoleAsleep: return String(localized: "Turn on your PS5")
             case .inUse: return String(localized: "Remote Play is in use on another device")
-            case .refused: return String(localized: "The PS5 refused the connection. Set up the PS5 again.")
+            case .refused: return String(localized: "The PS5 did not accept the connection yet. It may still be starting up, or its network address may have changed. Reconnecting and searching for the PS5… If this keeps happening, make sure the PS5 is on and on the same network.")
             case .loginPasscode:
                 return String(localized: "The PS5 asks for this account's login passcode. Enter it in Settings, or turn off this account's login passcode on the PS5.")
             case .loginPasscodeIncorrect:
@@ -1055,6 +1222,8 @@ final class PhoneModel: ObservableObject {
             case .rejected(let code?):
                 return String(format: String(localized: "The PS5 rejected the connection (code %@). Another Remote Play app (PS Remote Play) may be open, or the PS5 may be in another session. Close PS Remote Play, restart the PS5, then try again."), String(format: "0x%08x", code))
             case .rejected(nil): return String(localized: "The PS5 didn't start the session. Another Remote Play app (PS Remote Play) may be open, or the PS5 may be in another session. Close PS Remote Play, restart the PS5, then try again.")
+            // Eskiden İngilizce "Remote Play on Console has crashed" ile sonsuza kadar "Yeniden bağlanılıyor…" (GitHub #519).
+            case .consoleRemotePlayCrashed: return String(localized: "Remote Play on the PS5 has crashed. Turn the PS5 off completely (not rest mode) and back on, then connect again.")
             case .other(let detail) where isXbox: return detail
             case .other, .stopped: return String(localized: "Reconnecting…")
             }
@@ -1120,12 +1289,77 @@ final class PhoneModel: ObservableObject {
 
     // MARK: - Sunucu
 
+    /// Sunucu açık değilse açar (ilk kez ya da iOS dinleyiciyi kapattıktan sonra); port değiştiyse TV'yi açık tutan
+    /// görev yeni adresle yeniden kurulur. Hata günlüklere yazılır.
+    private func ensureServer() async {
+        if serverStarted, server.isListening { return }
+        // Düşme bildirimi ve öne gelme aynı anda yeniden açmaya kalkmasın.
+        guard !serverRestarting else { return }
+        serverRestarting = true
+        defer { serverRestarting = false }
+        let previousPort = serverPort
+        if serverStarted {
+            serverStarted = false
+            server.stop()
+        }
+        do {
+            try await startServer()
+        } catch {
+            RemotePlayLog.write("Altyazı sunucusu açılamadı: \(error)")
+            SubtitleLog.write("Altyazı sunucusu açılamadı; TV bağlanamaz: \(error)")
+            return
+        }
+        guard isRunning else { return }
+        // stop() eşleştirme oturumunu da kapatır; çeviri sürüyorsa yeniden açılır.
+        server.pairing.setSession(true)
+        if serverPort != previousPort, keeper != nil {
+            keeper?.stop()
+            keeper = nil
+            startKeeper()
+        }
+    }
+
+    private func serverDropped(_ reason: String) {
+        RemotePlayLog.write("Altyazı sunucusu kapandı (\(reason)); yeniden açılıyor")
+        SubtitleLog.write("Altyazı sunucusu kapandı (\(reason)); yeniden açılıyor")
+        Task { await ensureServer() }
+    }
+
+    /// Çeviri başladıktan bir süre sonra TV uygulaması hâlâ bağlanmadıysa tanı satırı yazılır ve TV kartı ne yapılacağını
+    /// söyler. TestFlight'ta "Hazır" görünen telefonda TV kartı "TV uygulaması bekleniyor"da kalıyordu, iz yoktu.
+    private func watchTVConnection() {
+        tvWaitTask?.cancel()
+        tvWaitingLong = false
+        guard settings.output.showsOnTV, !demoMode else { return }
+        tvWaitTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.tvWaitLimit)
+            guard !Task.isCancelled, let self, self.isRunning, self.tvClients == 0 else { return }
+            self.tvWaitingLong = true
+            let line = self.tvConnectionDiagnostic()
+            RemotePlayLog.write(line)
+            SubtitleLog.write(line)
+            InstallLog.shared.write(line)
+        }
+    }
+
+    /// TV bağlanmadığında neye bakılacağı: sunucu dinliyor mu, hangi adresi veriyor, TV kayıtlı mı, TV'yi açık tutan
+    /// görev var mı, TV uygulaması eski mi (anahtarsız istemci).
+    func tvConnectionDiagnostic() -> String {
+        // Günlük satırı (ekran metni değil): 1 = evet, 0 = hayır.
+        func flag(_ value: Bool) -> String { value ? "1" : "0" }
+        let tvText = tv.map { "\($0.brand.rawValue) \($0.host)" } ?? "-"
+        let address = tv.map { serverAddress(for: $0) } ?? "http://\(NetworkAddress.near(nil) ?? "?"):\(serverPort)"
+        return "TV bağlanmadı (\(Int(Self.tvWaitLimit.components.seconds)) sn): sunucu dinliyor=\(flag(server.isListening)) "
+            + "adres=\(address) TV=\(tvText) eşli=\(flag(hasTV)) TV görevi=\(flag(keeper != nil)) "
+            + "eski TV uygulaması=\(flag(server.hasLegacyClient)) çıkış=\(settings.output.rawValue)"
+    }
+
     private func startServer() async throws {
         guard !serverStarted else { return }
         do {
             serverPort = try await server.start()
         } catch {
-            server = SubtitleServer(port: 0)
+            server = SubtitleServer(port: 0, key: server.accessKey)
             attachServer()
             serverPort = try await server.start()
         }

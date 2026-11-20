@@ -166,6 +166,13 @@ fun SettingsScreen(onBack: () -> Unit, onPacks: () -> Unit, onTarget: () -> Unit
     }
     ScreenScaffold(top = { TopBar(stringResource(R.string.settings), onBack = onBack) }) {
         Tile(Modifier.fillMaxWidth()) {
+            androidx.compose.material3.TextButton(onClick = {
+                com.couchsubs.mobile.service.TranslationService.viewerAddress()?.let { address ->
+                    context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(android.content.ClipData.newPlainText("CouchSubs", address))
+                }
+            }) { Text(stringResource(R.string.tv_copy_address)) }
+            androidx.compose.material3.TextButton(onClick = { com.couchsubs.mobile.service.TranslationService.renewAccessKey() }) { Text(stringResource(R.string.tv_key_renew)) }
+            if (com.couchsubs.mobile.service.LiveState.status.collectAsState().value.legacyTv) Text(stringResource(R.string.tv_legacy_warning))
             TileLabel(stringResource(R.string.settings_engine))
             Segmented(listOf(stringResource(R.string.engine_free_short), "DeepL", "Gemini", stringResource(R.string.engine_other)), segment) { index ->
                 choose(when (index) {
@@ -296,6 +303,9 @@ fun SettingsScreen(onBack: () -> Unit, onPacks: () -> Unit, onTarget: () -> Unit
             Text(stringResource(R.string.settings_display_mode_note), style = Tokens.Type.caption, color = Tokens.Color.secondary)
         }
         RowList(listOf({ RowItem(stringResource(R.string.settings_screen_on)) { Switch(screenOn, { screenOn = it; settings.keepScreenOn = it }) } }))
+        // Telefon kilitlenince ne olduğu açıkça yazar; pil kısıtlaması açıksa ayara giden düğme de çıkar.
+        Text(stringResource(R.string.settings_screen_on_note), style = Tokens.Type.caption, color = Tokens.Color.secondary)
+        BackgroundLimitNote()
         // Altyazı alanı ve ek alanlar (iPhone ile aynı sırada: görünümden sonra).
         AreaProfileTile()
         AreaTile()

@@ -159,6 +159,7 @@ public class QualityFallbackTests
     [InlineData(DisconnectKind.InUse, false)]
     [InlineData(DisconnectKind.Rejected, false)]
     [InlineData(DisconnectKind.RegistrationInvalid, false)]
+    [InlineData(DisconnectKind.ConsoleRemotePlayCrashed, false)]
     [InlineData(DisconnectKind.Stopped, false)]
     public void OnlyNetworkLikeDropsCount(DisconnectKind kind, bool counts) => Assert.Equal(counts, QualityFallback.CountsAsDrop(kind));
 }
@@ -274,9 +275,24 @@ public class DisconnectReasonTests
         Assert.Equal(new DisconnectReason(DisconnectKind.InUse), DisconnectReasons.FromNative(NativeMethods.QuitInUse, null));
         Assert.Equal(new DisconnectReason(DisconnectKind.Stopped), DisconnectReasons.FromNative(NativeMethods.QuitStopped, null));
         Assert.Equal(new DisconnectReason(DisconnectKind.Refused), DisconnectReasons.FromNative(NativeMethods.QuitRefused, "ignored"));
+        // TCP reddi eşleme sorunu değildir; yalnız PSN eşlemesinin reddi yeniden eşleme ister.
+        Assert.Equal(new DisconnectReason(DisconnectKind.RegistrationInvalid), DisconnectReasons.FromNative(NativeMethods.QuitPsnRegistFailed, "ignored"));
         Assert.Equal(new DisconnectReason(DisconnectKind.Network), DisconnectReasons.FromNative(NativeMethods.QuitNetwork, null));
         Assert.Equal(new DisconnectReason(DisconnectKind.Other, "Version Mismatch"),
                      DisconnectReasons.FromNative(NativeMethods.QuitOther, "Version Mismatch"));
+    }
+
+    /// <summary>GitHub #519: PS5'teki Uzaktan Oynatma çöktüyse İngilizce libchiaki metni değil, ayrı bir neden.</summary>
+    [Fact]
+    public void ConsoleRemotePlayCrashIsItsOwnKind()
+    {
+        Assert.Equal(new DisconnectReason(DisconnectKind.ConsoleRemotePlayCrashed),
+                     DisconnectReasons.FromNative(NativeMethods.QuitRpCrashed, "Remote Play on Console has crashed"));
+        Assert.Equal(new DisconnectReason(DisconnectKind.ConsoleRemotePlayCrashed),
+                     DisconnectReasons.FromNative(NativeMethods.QuitRpCrashed, null, new DisconnectReason(DisconnectKind.Rejected, "0x80108b10")));
+        // Ağ bulunamadı sayılmaz: PS5 aramaya yanıt vermese de neden çökmedir.
+        Assert.Equal(DisconnectKind.ConsoleRemotePlayCrashed,
+                     StreamSession.Classify(new DisconnectReason(DisconnectKind.ConsoleRemotePlayCrashed), searchAnswered: false, "192.168.1.70").Kind);
     }
 
     /// "Unknown Session Request Error"ın asıl nedeni libchiaki'nin günlük satırındadır (satırlar session.c'deki gibi).
@@ -378,7 +394,14 @@ public class RegistrationReasonTests
     /// PS5 kod bildirmediyse libchiaki'nin hata satırlarından nerede kalındığı anlaşılır (satırlar regist.c'den).
     [Theory]
     [InlineData(RegistrationFailure.NoAnswer, "Regist failed to send search: Unknown error", "Regist search failed")]
-    [InlineData(RegistrationFailure.NoAnswer, "Regist connect failed: 10060", "Regist eventually failed to connect for request")]
+    // PS5 aramaya yanıt verdi, bağlantı açılamadı (yamasız ve yamalı libchiaki satırları): "yanıt vermedi" değil.
+    [InlineData(RegistrationFailure.ConnectFailed, "Regist connect failed: 10060", "Regist eventually failed to connect for request")]
+    [InlineData(RegistrationFailure.ConnectFailed, "Regist connect failed: Network error (WSA error 10051), attempt 3 of 3", "Regist eventually failed to connect for request")]
+    [InlineData(RegistrationFailure.NoFreePort, "Regist connect failed: Network error (WSA error 10055), attempt 3 of 3", "Regist eventually failed to connect for request")]
+    [InlineData(RegistrationFailure.NoFreePort, "Regist connect failed: Network error (WSA error 10049), attempt 3 of 3", "Regist eventually failed to connect for request")]
+    // GitHub #590: PS5 yeni aramayı reddetti (eşleştirme ekranı kapalı); Windows'ta ICMP WSAECONNRESET olarak gelir.
+    [InlineData(RegistrationFailure.PairingClosed, "Regist failed to receive search response: WSA error 10054", "Regist search failed")]
+    [InlineData(RegistrationFailure.PairingClosed, "Regist failed to receive search response: Connection refused", "Regist search failed")]
     [InlineData(RegistrationFailure.NoAnswer, "Regist eventually failed to connect for search", "Regist search failed")]
     [InlineData(RegistrationFailure.BadAddress, "Regist failed to getaddrinfo on 192.168.1.", "Regist eventually failed")]
     [InlineData(RegistrationFailure.NoReply, "Regist failed to receive response HTTP header", "Regist eventually failed")]
@@ -386,6 +409,18 @@ public class RegistrationReasonTests
     [InlineData(RegistrationFailure.Failed, "Regist response is missing RegistKey (or it was invalid)", "Regist eventually failed")]
     public void ChiakiErrorLinesAreClassified(RegistrationFailure expected, string first, string second) =>
         Assert.Equal(expected, Registration.FailureFrom(null, [first, second]));
+
+    /// Yalnız yanıtsız arama yeniden denenir; PS5 yanıt verdikten ya da reddettikten sonra yeni arama hep reddediliyordu (GitHub #590).
+    [Fact]
+    public void OnlyAnUnansweredSearchIsRetried()
+    {
+        Assert.True(Registration.ShouldRetry(RegistrationFailure.NoAnswer, 1));
+        Assert.True(Registration.ShouldRetry(RegistrationFailure.NoAnswer, 2));
+        Assert.False(Registration.ShouldRetry(RegistrationFailure.NoAnswer, 3));
+        foreach (var failure in new[] { RegistrationFailure.PairingClosed, RegistrationFailure.ConnectFailed, RegistrationFailure.NoFreePort,
+                                         RegistrationFailure.WrongCode, RegistrationFailure.NoReply })
+            Assert.False(Registration.ShouldRetry(failure, 1));
+    }
 
     [Theory]
     [InlineData("12345678", 12345678u)]
@@ -458,5 +493,34 @@ public class NativeHelperTests
         var bytes = "PS5-123\0garbage"u8.ToArray();
         fixed (byte* pointer = bytes)
             Assert.Equal("PS5-123", NativeMethods.FixedString(pointer, bytes.Length));
+    }
+}
+
+public class CrashRetryLimitTests
+{
+    /// <summary>GitHub #519: PS5 çöktü dedikçe sonsuza kadar "Yeniden bağlanılıyor…" yerine iki denemeden sonra durulur.</summary>
+    [Fact]
+    public void StopsAfterTwoRetries()
+    {
+        var limit = new CrashRetryLimit();
+        Assert.Equal(2, CrashRetryLimit.MaxRetries);
+        Assert.True(limit.Crashed());
+        Assert.True(limit.Crashed());
+        Assert.False(limit.Crashed());
+        Assert.False(limit.Crashed());
+        Assert.Equal(4, limit.Crashes);
+    }
+
+    /// <summary>Çeviri yeniden başlatılınca, ağ değişince ya da bağlanınca sayaç baştan.</summary>
+    [Fact]
+    public void ResetAllowsRetriesAgain()
+    {
+        var limit = new CrashRetryLimit();
+        limit.Crashed();
+        limit.Crashed();
+        limit.Crashed();
+        limit.Reset();
+        Assert.Equal(0, limit.Crashes);
+        Assert.True(limit.Crashed());
     }
 }

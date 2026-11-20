@@ -6,14 +6,26 @@ CouchSubs'ın yeni deneme sürümü. Türkçe dil desteği olmayan PS5 oyunları
 
 **Bu sürümde yeni**
 
-- **PS5 kapatılınca yeniden açılmıyor, "bağlı" görünmüyor (Windows, Mac, iPhone, Android, #509):** PS5'i kapattığınızda (dinlenme modu) uygulama yeniden bağlanmaya çalışırken konsolu uyandırıp yeniden açıyordu; TV kapalı olduğu için konsol kapalı sanılırken uygulama "bağlı" görünüyordu. Kapatılan PS5 artık yeniden bağlanma sırasında uyandırılmıyor, uygulama da konsolu bağlı göstermiyor.
-- **GTA 6'da "yalnız altyazıyı çevir" Mac'te (#496):** GTA 6'ya özel "yalnız altyazıyı çevir" seçeneği Mac'te düzgün çalışmıyordu; düzeldi. Katkı: Berkovant.
-- **Eski LG TV'ler bulunuyor, TV adresi elle eklenebiliyor (Windows, Mac, iPhone, Android, #498, #513):** webOS 3.x çalıştıran eski LG TV'ler aramada çıkmıyordu; artık bulunuyor. Windows ve Mac'te TV adımında TV'nin IP adresini elle de yazabiliyorsunuz.
-- **2016 Samsung TV'lerde kurulum (TV uygulaması, #497, #510):** Tizen 2.4 çalıştıran 2016 Samsung TV'lerde TV uygulaması kurulumu "install failed 118" hatasıyla duruyordu; düzeldi.
-- **Android TV katmanında örtü İngilizce satırı kaplıyor (TV uygulaması 0.9.31, #473, #512):** Katman modunda HDMI'yı TV'nin kendi ekranı biraz büyüterek gösteriyor; "İngilizce altyazının üstünü örtsün" zemini satırdan dar kalıyor, İngilizce yazı yanlardan görünüyordu. Zemin artık satırı tamamen kaplıyor.
-- **Android TV kurulumunda kablosuz hata ayıklama (iPhone, Android, #478, #508):** Yeni Android TV ve Google TV'lerde 5555 portu kapalı olduğunda kurulum ekranı artık kendiliğinden "Kablosuz hata ayıklama" sekmesine geçiyor; TV yanıt vermezse "Kablosuz hata ayıklamayla dene" düğmesi çıkıyor.
-- **Telefonlarda yeni görünüm (iPhone, Android, #514):** İçerik ekranın en üstüne ve en altına kadar kayıyor, başlık ve düğmeler içeriğin üstünde duruyor. Enmera geliştirici imzası, Geçmiş'te satırlar için "Kopyala".
-- **Android telefon:** [Google Play](https://play.google.com/store/apps/details?id=com.couchsubs.mobile) üzerinden güncelleniyor (0.1.0-beta.61).
+- **GTA 6'da oyun telefonu çevirisi (deneysel, Windows ve Mac, #565, #600):** Oyundaki telefon açılınca mesajlar ve yanıt seçenekleri kendiliğinden çevriliyor; Türkçesi, telefon ekranından alınan renklerle özgün yazının üstünde görünüyor. Katkı: lones8888.
+- **GTA 6 için 39 bin satırlık topluluk çevirisi (#614):** Elle düzeltilmiş çeviriler pakete ekleniyor; Windows'ta GTA ekran yazıları kısmi eşleşmeyle ve kısa satırlarda benzerlikle de bulunuyor. Katkı: lones8888.
+- **Altyazı okunmuyorsa (#613):** Oyun penceresinden görüntü gelmezse CouchSubs yedek yakalamaya geçiyor; oyunun kendi altyazısı kapalıysa "oyunun altyazısını açın" ipucu çıkıyor.
+- **Paketleri şimdi güncelle (Android, #622):** Güncellerken sayfa bekleme perdesiyle örtülüyor, bitince kaç paketin kaç satırla güncellendiği ya da "Paketler zaten güncel" yazıyor. Liste her seferinde sunucudan taze geliyor.
+- **Android TV'de uygulamanın kapanması (TV uygulaması 0.9.41, #616):** Bazı TV'lerde (ör. Philips, Android 8) altyazı sayfasının web görünümü kapanınca uygulama artık kapanmıyor, sayfa kendiliğinden yeniden açılıyor.
+- **Linux sunucusu (#617):** Docker imajı derleniyor ve Android TV uygulamasını içeriyor; panelde Android TV seçilebiliyor, TV adresi elle yazılabiliyor, altyazı portu değiştirilebiliyor. Windows'ta 8787 portu doluysa Android TV yine bağlanıyor.
+
+**beta.60'ta gelenler:** PS5'e bağlanma ve eşleştirmenin daha güvenilir olması, "PS5 bağlanmayı reddetti"nin kendiliğinden yeniden bağlanması, LG TV'de ekran koruyucu (TV uygulaması 0.9.40), Android telefonda kilit ekranı ve PSN girişi düzeltmeleri, ek alanlarda kontrolcü simgeleri (katkı: erayslyrt00), paket sunucusuna yedek adres, Mac güncelleme imzasının yenilenmesi.
+
+**beta.59'da gelenler:** 4K Samsung TV'de PS5 görüntüsünün ekranı kaplaması (TV uygulaması 0.9.39), telefonda paket güncelleme hatasının görünmesi, ek alan çevirilerinin daha doğru olması (katkı: erayslyrt00), Windows güncelleme kartında sürüm notları (katkı: erayslyrt00), pencere yakalama tanısı, ortak havuzun daha az veri göndermesi.
+
+**beta.58'de gelenler:** Windows'ta TV aranırken uygulamanın kapanmasının düzelmesi, Ekranı çevir'in ekrandaki bütün yazıları çevirmesi, TV eşleştirme kodunun her durumda görünmesi (TV uygulaması 0.9.37), ek alan çevirilerinin ekrana sığması (0.9.38, katkı: erayslyrt00), GTA 6 "Altyazı zeminini izle" (katkı: erayslyrt00), telefonda altyazı ekranının kararmaması ve "Ekranı döndür" (Play, 0.1.0-beta.65).
+
+**beta.57'de gelenler:** Android TV'de "Eşleştirme tamamlanmadı" ekranında kalmanın düzelmesi (TV uygulaması 0.9.36), PS5 "Remote Play on Console has crashed" döngüsünün durması, kol kendiliğinden kapanınca ana hesap ipucu, Samsung ultra geniş monitörde HDMI penceresi (0.9.35), telefonlarda "Ağda TV bulunamadı" yönergesi, uzun oyunda telefon kapanması için tanı (Play, 0.1.0-beta.64).
+
+**beta.56'da gelenler:** TV eşleştirme kodu ve anahtarlı TV/OBS bağlantısı (TV uygulaması 0.9.34, katkı: erayslyrt00), Android TV'de Ana ekrana geçince katmanın kapanmaması (0.9.33, katkı: erenbati), Android 5.1'li eski Android TV'lerde elle kurulum (katkı: goktugorgn), Xbox (Beta) görüntüsü başlamayınca anahtar kare isteği ve tanı, GTA 6 altyazı zemini ayarının Mac'te çalışması (Play, 0.1.0-beta.63).
+
+**beta.55'te gelenler:** yazı okuma takılınca altyazının durmaması (Mac, iPhone), Samsung ultra geniş monitörde PS5 görüntüsünün ortada küçük kalmaması (TV uygulaması 0.9.32), oyun modu ya da HDR kayboluyorsa Katman ipucu, Android TV'de başka profilde kalan uygulamanın yeniden kurulması (katkı: bcansiz74), Samsung "26101 Connection refused" hatasında doğru yönerge (Play, 0.1.0-beta.62).
+
+**beta.54'te gelenler:** kapatılan PS5'in yeniden bağlanırken uyandırılmaması ve "bağlı" görünmemesi, GTA 6'da "yalnız altyazıyı çevir"in Mac'te düzelmesi (katkı: Berkovant), eski LG TV'lerin (webOS 3.x) bulunması ve TV adresinin elle yazılabilmesi, 2016 Samsung TV'lerde kurulum, Android TV katmanında örtünün İngilizce satırı tam kaplaması (TV uygulaması 0.9.31), Android TV kurulumunda kablosuz hata ayıklama, telefonlarda yeni görünüm (Play, 0.1.0-beta.61).
 
 **beta.53'te gelenler:** TV uygulamasının telefonu bulması (eski LG webOS, bazı Samsung'lar; TV uygulaması 0.9.30), Samsung ultra geniş monitörlerde tam ekran, Android TV'de yeşil/siyah ekranın giderilmesi (0.9.29), ek alanda ayrı yazıların kendi yerinde çevrilmesi ve GTA 6 etkileşim menüsü (katkı: erayslyrt00), Gemini ücretli anahtar seçeneği (katkı: erenbati), Samsung soundbar'ın TV sanılmaması (katkı: ismkdc), OBS katmanında dengeli satırlar, ana ekranda "Görüntü kaynağı", iPhone'dan LG kurulumu, iPhone arka plan uyarısı, telefonlarda tanıtım penceresi (Play, 0.1.0-beta.60).
 

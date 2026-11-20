@@ -22,8 +22,43 @@ public static class ScreenTranslation
     public sealed record Item(string Source, string Translation, TextBox Box, double LineHeight,
                               IReadOnlyList<IconPlacement>? Icons = null)
     {
+        public PhoneTextStyle? Style { get; init; }
         /// <summary>Birden çok parça var: TV satır satır, sola yaslı gösterir.</summary>
         public bool Paragraphs => Translation.Contains('\n');
+    }
+
+    /// <summary>
+    /// Fork: GTA 6 etkileşim menüsünün satırları ("HAIR", "GREET", "STYLIST"): alt alta en az iki kısa büyük harfli
+    /// etiketten oluşan grup. Ek alanda tek başına etiketler çevrilmez, menü satırları çevrilir (#460).
+    /// Satırlar süzülmüş ve yukarıdan aşağıya sıralıdır; kutusuz satırlar sayılmaz.
+    /// </summary>
+    public static IReadOnlySet<string> MenuLines(IReadOnlyList<TextLine> lines) =>
+        LineGroups([.. lines.Where(line => line.Box is not null)])
+            .Where(group => group.Count > 1 && group.All(line => IsMenuLabel(line.Text)))
+            .SelectMany(group => group.Select(line => MenuKey(line.Text))).ToHashSet();
+
+    /// <summary><see cref="MenuLines"/> karşılaştırması: simge işaretleri ve boşluklar sayılmaz.</summary>
+    public static string MenuKey(string text) =>
+        string.Join(' ', text.Replace(ButtonIcons.Marker.ToString(), " ").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    /// <summary>Satırların yerine göre ilk gruplaması; menü satırları henüz bölünmemiştir.</summary>
+    private static List<List<TextLine>> LineGroups(IReadOnlyList<TextLine> lines)
+    {
+        var groups = new List<List<TextLine>>();
+        foreach (var line in lines)
+        {
+            var index = groups.FindLastIndex(group => Belongs(line.Box!.Value, group[^1].Box!.Value));
+            // İki bağımsız sütuna değen geniş başlık/alt satır, sütunlardan birinin parçası değildir.
+            if (index >= 0 && (BridgesColumns(groups[index][^1].Box!.Value, line.Box!.Value, lines)
+                || BridgesColumns(line.Box!.Value, groups[index][^1].Box!.Value, lines))) index = -1;
+            // Küçük harfle başlayan satır, üstündeki bitmemiş cümlenin devamıdır: satır aralığı biraz geniş ya da yanında
+            // başka bir yazı olsa da o gruba katılır. Ayrı grup olunca yarım cümle tek başına çevriliyor (yapay zekâ
+            // boş/aynı döndürüyor) ya da grup sınırına takılıp hiç çevrilmiyordu; bilgi kutusunun son satırı İngilizce kalıyordu.
+            if (index < 0) index = groups.FindLastIndex(group => Continues(line, group[^1]));
+            if (index >= 0) groups[index].Add(line);
+            else groups.Add([line]);
+        }
+        return groups;
     }
 
     /// <summary>
@@ -42,7 +77,8 @@ public static class ScreenTranslation
         Action<IReadOnlyList<Item>>? progress = null, CancellationToken cancellationToken = default)
     {
         // Küçük karede (720p) köşe yazıları birkaç piksel boyundadır; büyütmek yazı tanımanın onları da bulmasını sağlar.
-        var reading = await Task.Run(() => reader.ReadLines(frame.Height < 900 ? frame.Scaled(2) : frame, false), cancellationToken)
+        // ReadScreen: altyazıya göre seçilmiş hazırlık değil, karenin bütün yazıları (bkz. ITextReader.ReadScreen).
+        var reading = await Task.Run(() => reader.ReadScreen(frame.Height < 900 ? frame.Scaled(2) : frame), cancellationToken)
             .ConfigureAwait(false);
         return await TranslateAsync(reading, translator, progress, cancellationToken, frame).ConfigureAwait(false);
     }
@@ -57,7 +93,7 @@ public static class ScreenTranslation
         Action<IReadOnlyList<Item>>? progress = null, CancellationToken cancellationToken = default, Frame? frame = null)
     {
         var items = new List<Item>();
-        var groups = Groups(reading);
+        var groups = ReadGroups(reading, false, frame);
         if (frame is not null)
             groups = [.. groups.Select(group => group.Icons is null ? group
                 : group with { Icons = [.. group.Icons.Select(icons => ButtonIcons.WithImages(icons, frame))] })];
@@ -117,42 +153,6 @@ public static class ScreenTranslation
                         placements.Count > 0 ? placements : null);
     }
 
-    /// <summary>Satırların yerine göre ilk gruplaması (<see cref="Groups"/>); menü satırları henüz bölünmemiştir.</summary>
-    private static List<List<TextLine>> LineGroups(Reading reading)
-    {
-        var lines = reading.WithButtonIcons().WithoutButtonPrompts().WithoutOcrNoise().Lines
-            .Where(line => line.Box is not null && IsWords(line.Text))
-            .OrderBy(line => line.Box!.Value.Top)
-            .ToList();
-        var groups = new List<List<TextLine>>();
-        foreach (var line in lines)
-        {
-            var index = groups.FindLastIndex(group => Belongs(line.Box!.Value, group[^1].Box!.Value));
-            // İki bağımsız sütuna değen geniş başlık/alt satır, sütunlardan birinin parçası değildir.
-            if (index >= 0 && (BridgesColumns(groups[index][^1].Box!.Value, line.Box!.Value, lines)
-                || BridgesColumns(line.Box!.Value, groups[index][^1].Box!.Value, lines))) index = -1;
-            // Küçük harfle başlayan satır, üstündeki bitmemiş cümlenin devamıdır: satır aralığı biraz geniş ya da yanında
-            // başka bir yazı olsa da o gruba katılır. Ayrı grup olunca yarım cümle tek başına çevriliyor (yapay zekâ
-            // boş/aynı döndürüyor) ya da grup sınırına takılıp hiç çevrilmiyordu; bilgi kutusunun son satırı İngilizce kalıyordu.
-            if (index < 0) index = groups.FindLastIndex(group => Continues(line, group[^1]));
-            if (index >= 0) groups[index].Add(line);
-            else groups.Add([line]);
-        }
-        return groups;
-    }
-
-    /// <summary>
-    /// Fork: GTA 6 etkileşim menüsünün satırları ("HAIR", "GREET", "STYLIST"): alt alta en az iki kısa büyük harfli
-    /// etiketten oluşan grup. Ek alanda tek başına etiketler çevrilmez, menü satırları çevrilir (#460).
-    /// </summary>
-    public static IReadOnlySet<string> MenuLines(Reading reading) =>
-        LineGroups(reading).Where(group => group.Count > 1 && group.All(line => IsMenuLabel(line.Text)))
-            .SelectMany(group => group.Select(line => MenuKey(line.Text))).ToHashSet();
-
-    /// <summary><see cref="MenuLines"/> karşılaştırması: simge işaretleri ve boşluklar sayılmaz.</summary>
-    public static string MenuKey(string text) =>
-        string.Join(' ', text.Replace(ButtonIcons.Marker.ToString(), " ").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-
     /// <summary>
     /// Satırları gruplara toplar. Kumanda ipuçları ve yazı tanıma çöpleri atılır; harfi olmayan ya da tek harfli
     /// satırlar ("23m", "9", "+") göstergedir, çevrilmez. Bir satır, üstündeki satırın hemen altındaysa, yatayda onunla
@@ -161,9 +161,30 @@ public static class ScreenTranslation
     /// <paramref name="menuRows"/> açıksa yalnız kısa büyük harfli etiketlerden oluşan grup (oyun menüsü) satır satır
     /// ayrı gruplara bölünür (<see cref="IsMenuLabel"/>).
     /// </summary>
-    public static IReadOnlyList<Group> Groups(Reading reading, bool menuRows = false)
+    public static IReadOnlyList<Group> Groups(Reading reading, bool menuRows = false) =>
+        ReadGroups(reading, menuRows, null);
+
+    internal static IReadOnlyList<Group> Groups(Reading reading, bool menuRows, bool keepIdentifiers) =>
+        ReadGroups(reading, menuRows, null, keepIdentifiers);
+
+    private static IReadOnlyList<Group> ReadGroups(Reading reading, bool menuRows, Frame? frame, bool keepIdentifiers = false)
     {
-        var groups = LineGroups(reading);
+        var marked = reading.WithButtonIcons();
+        // Tam ekranda yalnız aksi halde atılacak kumanda ipuçlarında kareye bak.
+        if (frame is not null)
+            marked = new Reading(marked.Lines.Select(line => line.Icons is not { Count: > 0 } && ButtonPrompts.IsPrompt(line.Text)
+                ? ButtonIcons.MarkFree(line, frame) : line));
+        var lines = marked.WithoutButtonPrompts().WithoutOcrNoise(keepIdentifiers).Lines
+            .Where(line => line.Box is not null && IsWords(line.Text))
+            .OrderBy(line => line.Box!.Value.Top)
+            .ToList();
+        return GroupsFromLines(lines, menuRows);
+    }
+
+    // Satırlar süzülmüş, kutulu ve yukarıdan aşağıya sıralıdır.
+    internal static IReadOnlyList<Group> GroupsFromLines(IReadOnlyList<TextLine> lines, bool menuRows)
+    {
+        var groups = LineGroups(lines);
         // GTA 6'nın etkileşim menüsü ("HAIR △" / "GREET ✕" / "STYLIST L2"): her satırın sağında kendi tuş simgesi var.
         // Satırlar tek kutuda çevrilince kutu satır aralığını tutmuyor, çeviriler simgelerinin yanından kayıyordu ("SAÇ"
         // HAIR ile GREET arasına düşüyor, HAIR açıkta kalıyordu). Her satır ayrı grup olunca çevirisi kendi satırının
@@ -290,6 +311,21 @@ public static class ScreenTranslation
         text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Any(word => word.Count(char.IsLetter) >= 2);
 
     private static int WordCount(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+
+    /// <summary>
+    /// Karenin iki okunuşunu birleştirir: <paramref name="raw"/> (olduğu gibi okunan kare) bütünüyle alınır,
+    /// <paramref name="extra"/>'dan (ör. yalnız beyaz yazı bırakılarak okunan kare; açık sahnedeki beyaz altyazıyı ancak o
+    /// bulur) yalnız ham okumadaki hiçbir satırla üst üste binmeyen satırlar eklenir. Aynı yazı iki kez çevrilmez.
+    /// </summary>
+    public static Reading Combined(Reading raw, Reading extra)
+    {
+        var boxes = raw.Lines.Where(line => line.Box is not null).Select(line => line.Box!.Value).ToList();
+        var added = extra.Lines.Where(line => line.Box is { } box && !boxes.Any(other => Overlaps(box, other)));
+        return new Reading(raw.Lines.Concat(added).OrderBy(line => line.Box?.Top ?? 0));
+    }
+
+    private static bool Overlaps(TextBox a, TextBox b) =>
+        Math.Min(a.Right, b.Right) > Math.Max(a.Left, b.Left) && Math.Min(a.Bottom, b.Bottom) > Math.Max(a.Top, b.Top);
 
     /// <summary>Çevirilerin TV'de kalma süresi (ms): yazı çoksa daha uzun; tuşa yeniden basınca hemen kalkar.</summary>
     public static int DisplayMilliseconds(IReadOnlyList<Item> items) =>

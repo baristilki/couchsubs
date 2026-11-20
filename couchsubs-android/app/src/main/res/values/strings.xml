@@ -25,12 +25,13 @@
     <string name="phase_rejected_code">PS5 bağlantıyı reddetti (kod %1$s). Başka bir Uzaktan Oynatma (PS Remote Play) açık olabilir ya da PS5 başka bir oturumda olabilir. PS Remote Play\'i kapat, PS5\'i yeniden başlatıp tekrar dene.</string>
     <string name="phase_rejected">PS5 oturumu başlatmadı. Başka bir Uzaktan Oynatma (PS Remote Play) açık olabilir ya da PS5 başka bir oturumda olabilir. PS Remote Play\'i kapat, PS5\'i yeniden başlatıp tekrar dene.</string>
     <string name="phase_registration_invalid">PS5 bu eşlemeyi kabul etmedi. Ayarlar\'dan PS5\'i ikinci hesapla yeniden eşle.</string>
+    <string name="phase_console_rp_crashed">PS5\'teki Uzaktan Oynatma çöktü. PS5\'i tamamen kapatıp (bekleme modu değil) aç, sonra yeniden bağlan.</string>
     <string name="phase_no_picture">PS5 görüntüsü alınamıyor; PS Remote Play kapalı mı, PS5 uykuda mı? Kontrol edip çeviriyi yeniden başlat.</string>
     <string name="phase_not_found">PS5 ağda bulunamadı. Telefon ve PS5 aynı ağda mı?</string>
     <string name="phase_asleep">PS5 dinlenme modundan uyanmadı.</string>
     <string name="phase_passcode">PS5 bu hesap için giriş şifresi istiyor. Ayarlar\'dan şifreyi gir ya da PS5\'te bu hesabın giriş şifresini kapat.</string>
     <string name="phase_passcode_incorrect">PS5, Ayarlar\'daki giriş şifresini kabul etmedi. Şifreyi düzelt ya da PS5\'te bu hesabın giriş şifresini kapat.</string>
-    <string name="phase_refused">PS5 bağlantıyı reddetti. Eşlemeyi yenile.</string>
+    <string name="phase_refused">PS5 bağlantıyı henüz kabul etmedi. PS5 yeni açılıyor olabilir ya da ağdaki adresi değişmiş olabilir. Yeniden bağlanılıyor ve PS5 ağda aranıyor; sürerse PS5\'in açık ve telefonla aynı Wi-Fi\'da olduğundan emin ol.</string>
 
     <string name="error_not_paired">Önce PSN girişi ve PS5 eşlemesi gerekiyor.</string>
     <string name="error_native">Bu cihazda Remote Play kütüphanesi yüklenemedi.</string>
@@ -42,6 +43,7 @@
     <string name="error_model_unavailable">Çeviri modeli hizmeti şu anda kullanılamıyor. Google Play Hizmetleri güncellemelerini kontrol edip yeniden dene.</string>
     <string name="error_model_timeout">Çeviri modeli indirmesi zaman aşımına uğradı. Bağlantını kontrol edip yeniden dene.</string>
     <string name="screen_translate">Ekranı çevir</string>
+    <string name="screen_rotate">Ekranı döndür</string>
     <string name="screen_working">Ekran çevriliyor…</string>
     <string name="screen_remove">Çevirileri kaldır</string>
     <string name="screen_translating">Ekran çevriliyor…</string>
@@ -68,6 +70,13 @@
     <string name="psn_page_failed">Sony\'nin giriş sayfası açılamadı</string>
     <string name="psn_page_failed_hint">Yeniden deneyebilir ya da girişi telefonun tarayıcısında yapıp adresi buraya yapıştırabilirsin.</string>
     <string name="psn_retry">Yeniden dene</string>
+    <string name="psn_completing">Giriş tamamlanıyor…</string>
+    <string name="psn_error_timeout">Sony\'den zamanında yanıt gelmedi. Bağlantını kontrol edip yeniden dene.</string>
+    <string name="psn_error_no_code">Sony giriş kodunu göndermedi.</string>
+    <string name="psn_error_refused">Sony girişi kabul etmedi.</string>
+    <string name="psn_error_rate_limited">Sony çok sayıda deneme yüzünden girişi geçici olarak durdurdu. Birkaç dakika bekleyip yeniden dene.</string>
+    <string name="psn_error_http">Sony\'nin sunucusu şu an yanıt vermiyor (HTTP %1$s).</string>
+    <string name="psn_error_bad_response">Sony\'den beklenmeyen bir yanıt geldi.</string>
     <string name="psn_browser">Tarayıcıda aç</string>
     <string name="psn_browser_reopen">Tarayıcıyı yeniden aç</string>
     <string name="psn_browser_title">Tarayıcıda giriş</string>
@@ -96,6 +105,7 @@
     <string name="target_tv_body">CouchSubs TV uygulaması açılınca bu telefonu kendisi bulur. TV uygulamasını Ayarlar\'dan bu telefonla kurabilirsin; bilgisayar gerekmez.</string>
     <string name="target_phone">Bu telefonda</string>
     <string name="target_tvs_none">Ağda TV görülmedi (TV kapalı olabilir; sorun değil).</string>
+    <string name="target_tvs_none_help">Ağda TV görülmedi. TV açık ve aynı Wi-Fi\'da mı? TV\'de CouchSubs uygulaması yoksa aşağıdaki “TV uygulamasını bu telefondan kur”a dokun. Monitör ya da akıllı olmayan TV kullanıyorsan “Bu telefonda”yı seç.</string>
 
     <string name="main_phone_view">Altyazı ekranı</string>
     <string name="main_target">Altyazı</string>
@@ -115,6 +125,31 @@
     <string name="packs_title">Oyun paketleri</string>
     <string name="packs_none_yet">Paket bulunamadı. İnternete bağlıyken Paketleri güncelle\'ye bas.</string>
     <string name="packs_refresh">Paketleri güncelle</string>
+    <string name="packs_updating">Paketler güncelleniyor…</string>
+    <string name="packs_offline">Paket sunucusuna ulaşılamadı. Bu telefondaki paketler kullanılıyor; internete bağlıyken Paketleri güncelle\'ye bas.</string>
+    <string name="packs_failed">Bazı oyun paketleri güncellenemedi. Bu telefondaki paketler kullanılıyor; biraz sonra yeniden dene.</string>
+    <!-- "Paketleri güncelle" sonrası uyarı (iPhone'daki PacksScreen.UpdateAlert ile aynı) -->
+    <string name="packs_updating_short">Güncelleniyor…</string>
+    <string name="packs_result_current_title">Paketler güncel</string>
+    <string name="packs_result_current">Paketler zaten güncel.</string>
+    <string name="packs_result_updated_title">Paketler güncellendi</string>
+    <string name="packs_result_failed_title">Paketler güncellenemedi</string>
+    <string name="packs_result_still_used">Bu telefondaki paketler kullanılmaya devam ediyor.</string>
+    <string name="packs_result_updated_one">1 paket güncellendi: %1$s.</string>
+    <string name="packs_result_updated_many">%1$d paket güncellendi: %2$s.</string>
+    <string name="packs_result_added_one">1 paket eklendi: %1$s.</string>
+    <string name="packs_result_added_many">%1$d paket eklendi: %2$s.</string>
+    <string name="packs_result_item_lines">%1$s (%2$s satır)</string>
+    <string name="packs_result_item_more">%1$s (+%2$s satır)</string>
+    <string name="packs_result_item_fewer">%1$s (%2$s satır azaldı)</string>
+    <string name="packs_result_item_revised">%1$s (çeviriler düzeltildi)</string>
+    <string name="packs_result_total">Toplam %1$s yeni satır.</string>
+    <string name="packs_error_offline">İnternet bağlantısı yok ya da paket sunucusuna ulaşılamadı.</string>
+    <string name="packs_error_rate">Çok sık denendi. Birkaç dakika bekleyip yeniden dene.</string>
+    <string name="packs_error_server">Paket sunucusu yanıt vermedi (HTTP %1$d).</string>
+    <string name="packs_error_partial">Bazı paketler indirilemedi ya da doğrulanamadı; eksik inmiş olabilir.</string>
+    <string name="packs_error_unknown">Paketler güncellenirken beklenmeyen bir hata oldu.</string>
+    <string name="packs_retry">Yeniden dene</string>
 
     <string name="packs_loading">Paketler yükleniyor…</string>
     <string name="packs_imported_title">İçe aktarılan paketler</string>
@@ -155,8 +190,12 @@
     <string name="settings_display_mode">Görüntü modu (Android TV)</string>
     <string name="settings_display_mode_in_app">Uygulama içinde</string>
     <string name="settings_display_mode_overlay">Katman</string>
-    <string name="settings_display_mode_note">PS5 görüntüsü CouchSubs TV uygulamasının içinde siyah kalıyorsa Katman\'ı seçin: TV, PS5\'i kendi HDMI girişinde gösterir, altyazı görüntünün üstünde çıkar. Görüntü gelmezse TV uygulaması önce HDMI girişlerini gösterir, Katman varsa ona geçer. Google Play\'den kurulan TV uygulamasında Katman yok: orada bu seçim uygulanmaz, TV bunu ekranda söyler.</string>
+    <string name="settings_display_mode_note">PS5 görüntüsü CouchSubs TV uygulamasının içinde siyah kalıyorsa Katman\'ı seçin: TV, PS5\'i kendi HDMI girişinde gösterir, altyazı görüntünün üstünde çıkar. Görüntü gelmezse TV uygulaması önce HDMI girişlerini gösterir, Katman varsa ona geçer. TV uygulaması açıkken TV\'nin görüntü modu değişiyor, oyun modu ya da HDR kayboluyorsa da Katman\'ı seçin: uygulamanın içinde TV, PS5 görüntüsünü HDMI girişi olarak değil uygulama olarak işler. Google Play\'den kurulan TV uygulamasında Katman yok: orada bu seçim uygulanmaz, TV bunu ekranda söyler.</string>
     <string name="settings_screen_on">Ekranı açık tut</string>
+    <string name="settings_screen_on_note">Telefon kilitlense ya da ekran kapansa da TV\'deki çeviri sürer. Ancak ekran kapalıyken Wi-Fi güç tasarrufuna geçer; bazı telefonlarda bağlantı yavaşlayabilir ya da kopabilir. En sağlam yol, ekranı açık bırakıp parlaklığı kısmak.</string>
+    <string name="background_limit_title">Telefon kilitlenince çeviri durabilir</string>
+    <string name="background_limit_body">Bu telefonda CouchSubs için pil kısıtlaması açık. Ekran kapanınca telefonun pil tasarrufu bağlantıyı yavaşlatabilir, kesebilir ya da çeviriyi durdurabilir. Açılan ayarda Pil bölümünden CouchSubs\'ı Kısıtlamasız yap. Vivo, Xiaomi ve Oppo\'da ayrıca arka planda çalışmaya ve otomatik başlatmaya izin ver.</string>
+    <string name="background_limit_button">Pil ayarını aç</string>
     <string name="close">Kapat</string>
     <!-- Kendi ürünlerimizin tanıtım popup'ı (promo.json) -->
     <string name="promo_label">Sponsorlu</string>
@@ -193,7 +232,8 @@
     <string name="psn_password_safe_note">Giriş Sony\'nin sayfasında yapılır</string>
     <string name="psn_why">Neden ikinci hesap?</string>
     <string name="psn_why_body">Remote Play aynı hesapla bağlanınca oynadığın oturumu ve kolunu devralır. İkinci hesap yalnız görüntüyü alır; sen kendi hesabınla, kendi kolunla oynamaya devam edersin. Hesap ücretsizdir, PS Plus gerekmez.</string>
-    <string name="psn_main_account">Oynarken kolu açınca PS5\'te ANA hesabınızı seçin. CouchSubs\'ın giriş yaptığı ikinci hesapla oynamayın, yoksa kol oyunda çalışmaz.</string>
+    <string name="subtitle_off_tip">Oyunun kendi altyazısını açın: CouchSubs sesi değil, ekrandaki İngilizce altyazıyı okur.</string>
+    <string name="psn_main_account">Oynarken kolu açınca PS5\'te ANA hesabınızı seçin. CouchSubs\'ın giriş yaptığı ikinci hesapla oynamayın, yoksa kol kendiliğinden kapanır ya da oyunda çalışmaz.</string>
     <string name="pair_found">%1$s bulundu</string>
     <string name="pair_same_wifi">%1$s · aynı Wi-Fi</string>
     <string name="pair_code_note">Kodun süresi 5 dakika. Hata olursa sebebi burada yazar.</string>
@@ -206,6 +246,9 @@
     <string name="regist_bad_address">Bu adres çözülemedi. PS5\'in IP adresini kontrol et.</string>
     <string name="regist_no_answer">PS5 yanıt vermedi. Telefon ve PS5 aynı Wi-Fi\'da mı?</string>
     <string name="regist_no_reply">PS5 kodu aldı ama yanıt vermedi. Yeniden dene.</string>
+    <string name="regist_pairing_closed">PS5 ağda ama kod beklemiyor. PS5\'te Ayarlar › Sistem › Uzaktan Oynatma › Cihazı Eşle\'yi aç ve ekrandaki yeni kodu yaz. PS5 dinlenme modundaysa önce aç.</string>
+    <string name="regist_connect_failed">PS5 yanıt verdi ama eşleştirme bağlantısı açılamadı. Telefonda VPN ya da ağı engelleyen bir uygulama varsa kapat, sonra PS5\'te Cihazı Eşle\'yi yeniden açıp yeni kodu yaz.</string>
+    <string name="regist_no_free_port">Telefonda boş ağ bağlantı noktası (port) kalmadı, bu yüzden PS5\'e bağlanamıyor. Telefonu yeniden başlat, sonra PS5\'te Cihazı Eşle\'yi yeniden açıp yeni kodu yaz.</string>
     <string name="regist_failed">Eşleme olmadı.</string>
     <string name="target_body">Sonra ana ekrandan değiştirebilirsin.</string>
     <string name="target_searching">Ağda TV aranıyor…</string>
@@ -351,7 +394,7 @@
     <string name="tvinstall_step1">1. TV\'de Uygulamalar ekranını aç.</string>
     <string name="tvinstall_step2">2. Kumandada 1 2 3 4 5 tuşlarına bas (ya da ekran klavyesiyle 12345 yaz). Geliştirici modu penceresi açılır. Bazı yeni modellerde bu, Uygulamalar › Uygulama Ayarları ekranında çalışır.</string>
     <string name="tvinstall_step3">3. Developer mode\'u On yap, Host PC IP olarak bu telefonun adresini yaz ve OK\'e bas:</string>
-    <string name="tvinstall_step4">4. TV\'yi yeniden başlat: kumandanın güç tuşunu TV kapanana kadar yaklaşık 2 saniye basılı tut, sonra yeniden aç. Kısa basınca TV yalnız bekleme moduna geçer.</string>
+    <string name="tvinstall_step4">4. TV\'yi yeniden başlat: kumandanın güç tuşunu TV kapanıp Samsung logosuyla yeniden açılana kadar (yaklaşık 5 saniye) bırakmadan basılı tut; TV kapanınca bırakırsan yalnız bekleme moduna geçer. Logo görünmezse TV\'nin fişini 30 saniye çek.</string>
     <string name="tvinstall_phone_ip_unknown">Telefonun adresi bulunamadı; Wi-Fi\'a bağlı mı?</string>
     <string name="tvinstall_signin_note">İlk kurulumda bir kez ücretsiz Samsung hesabıyla giriş istenir: Samsung uygulamayı yalnız senin TV\'ne özel sertifikayla kabul eder. Telefonun adresi değişirse Host PC IP adımı yinelenir.</string>
     <string name="tvinstall_button">Kur ve aç</string>
@@ -373,8 +416,17 @@
     <string name="tvinstall_share_log">Kurulum günlüğünü paylaş</string>
     <string name="tvinstall_signin_title">Samsung girişi</string>
     <string name="tvinstall_signin_browser">Tarayıcıda aç</string>
+    <string name="tvinstall_signin_loading">Samsung\'un giriş sayfası açılıyor…</string>
+    <string name="tvinstall_signin_loading_hint">Sayfa gelmezse yukarıdaki Tarayıcıda aç ile girişi telefonun tarayıcısında yapabilirsin.</string>
+    <string name="tvinstall_signin_failed">Samsung\'un giriş sayfası açılamadı</string>
+    <string name="tvinstall_signin_failed_hint">Yeniden deneyebilir ya da girişi telefonun tarayıcısında yapabilirsin. Giriş bitince CouchSubs\'a dön; kurulum kendiliğinden sürer.</string>
+    <string name="webview_out_of_memory">Telefonun belleği uygulama içi tarayıcıya yetmedi. Arka plandaki uygulamaları kapatıp yeniden dene ya da girişi tarayıcıda yap.</string>
     <string name="tvinstall_maintenance">TV\'de “Sunucu bakım altında” yazıyorsa TV, Samsung\'un sunucularına ulaşamıyor: TV\'nin internet bağlantısını, tarih ve saatini kontrol et, TV\'yi yeniden başlatıp tekrar dene.</string>
-    <string name="tvinstall_err_unreachable">TV bu telefonu kabul etmedi. TV\'deki geliştirici modu penceresinde Host PC IP\'nin bu telefonun adresi (%1$s) olduğunu kontrol et ve TV\'yi yeniden başlat (güç tuşunu yaklaşık 2 saniye basılı tut).</string>
+    <string name="tvinstall_err_unreachable">TV bu telefonu kabul etmedi. TV\'deki geliştirici modu penceresinde Host PC IP\'nin bu telefonun adresi (%1$s) olduğunu kontrol et ve TV\'yi tam yeniden başlat: güç tuşunu Samsung logosu görünene kadar (yaklaşık 5 saniye) basılı tut ya da TV\'nin fişini 30 saniye çek.</string>
+    <string name="tvinstall_err_other_network">TV (%1$s) ile bu telefon (%2$s) farklı ağlarda, bu yüzden TV telefonu kabul etmiyor. İkisini aynı Wi-Fi\'ya bağla (misafir ağı ya da ikinci modem değil), TV\'de Host PC IP\'ye telefonun yeni adresini yaz, sonra TV\'yi tam yeniden başlat (güç tuşunu Samsung logosu görünene kadar, yaklaşık 5 saniye basılı tut).</string>
+    <string name="tvinstall_err_not_restarted">TV\'deki ayar doğru (Geliştirici modu açık, Host PC IP %1$s), ama TV o zamandan beri tam yeniden başlamadığı için telefonu henüz kabul etmiyor. Kumandanın güç tuşunu TV kapanıp Samsung logosuyla yeniden açılana kadar (yaklaşık 5 saniye) basılı tut ya da TV\'nin fişini 30 saniye çek, sonra tekrar dene.</string>
+    <string name="tvinstall_err_other_ip">TV\'deki Host PC IP %1$s, bu telefonun adresi %2$s. TV\'deki geliştirici modu penceresinde Host PC IP\'yi %2$s yap, sonra TV\'yi tam yeniden başlat (güç tuşunu Samsung logosu görünene kadar, yaklaşık 5 saniye basılı tut).</string>
+    <string name="tvinstall_err_dev_off">TV\'de geliştirici modu kapalı. Yukarıdaki adımlarla aç, Host PC IP olarak bu telefonun adresini (%1$s) yaz, sonra TV\'yi tam yeniden başlat (güç tuşunu Samsung logosu görünene kadar, yaklaşık 5 saniye basılı tut).</string>
     <string name="tvinstall_err_too_old">Bu Samsung TV, CouchSubs TV uygulaması için çok eski (2016 ve sonraki modeller destekleniyor).</string>
     <string name="tvinstall_err_login">Samsung girişi tamamlanmadı. Tekrar dene ve açılan sayfada girişi bitir.</string>
     <string name="tvinstall_err_certificate">Samsung imza sertifikasını vermedi. Birkaç dakika sonra tekrar dene.</string>
@@ -497,7 +549,9 @@
     <string name="xbox_error_timeout">Xbox yanıt vermedi. Yeniden deneniyor…</string>
     <string name="xbox_error_network">Xbox bağlantısı koptu. Yeniden bağlanılıyor…</string>
     <string name="xbox_error_service">Xbox hizmeti beklenmedik yanıt verdi. Yeniden deneniyor…</string>
-    <string name="xbox_connection_lost">Xbox bağlantısı kesildi: %1$s. Yeniden bağlanmak için Xbox\'ı yeniden başlatın.</string>
+    <string name="xbox_connection_lost">Xbox yayını durdu (%1$s). Çeviriyi yeniden başlatın; sürekli duruyorsa Xbox\'ı yeniden başlatın.</string>
+    <string name="xbox_stopped_busy">Xbox şu an başka bir cihaza yayın yapıyor (Xbox uygulaması, telefon ya da bilgisayar). O oturumu kapatıp çeviriyi yeniden başlatın.</string>
+    <string name="xbox_stopped_console">Xbox\'a ulaşılamadı. Xbox\'ın açık olduğundan ve Ayarlar › Cihazlar ve bağlantılar › Uzak özellikler\'de uzaktan oynatmanın açık olduğundan emin olup çeviriyi yeniden başlatın.</string>
     <string name="beta">Beta</string>
     <string name="platform_title">Konsolunuz</string>
     <string name="platform_body">Altyazısını çevireceğiniz konsolu seçin. Sonra Ayarlar\'dan değiştirebilirsiniz.</string>
@@ -539,4 +593,12 @@
     <string name="demo_mode_exit_short">Çık</string>
     <string name="demo_mode_body">Deneme modu, uygulamanın tamamını içindeki örnek görüntülerle gösterir. Konsol, hesap ya da TV gerekmez.</string>
     <string name="demo_mode_frame_note">Örnek oyun görüntüsü: uygulama içindeki İngilizce altyazıyı okur, çevirir; çeviri aşağıda ve telefon ekranında görünür.</string>
+    <string name="tv_pair_title">Bu TV eşleşsin mi?</string>
+    <string name="tv_pair_code">TV kodu: %1$s. Yalnız bu kod TV ekranınızda görünüyorsa onaylayın.</string>
+    <string name="tv_pair_approve">Onayla</string>
+    <string name="tv_pair_reject">Reddet</string>
+    <string name="tv_key_renew">Erişim anahtarını yenile</string>
+    <string name="tv_legacy_warning">TV uygulaması eski. Güncelleyin.</string>
+    <string name="tv_copy_address">Altyazı adresini kopyala</string>
+    <string name="tv_pair_expired">Eşleştirme isteğinin süresi doldu. TV’den yeniden deneyin.</string>
 </resources>

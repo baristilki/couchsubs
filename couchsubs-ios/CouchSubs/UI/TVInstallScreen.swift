@@ -186,7 +186,8 @@ struct TVAddressField: View {
     let label: String
     @Binding var text: String
     var placeholder: String? = TVText.addressExample
-    var keyboard: UIKeyboardType = .decimalPad
+    // .decimalPad Türkçe telefonda nokta yerine virgül gösteriyor; adreste nokta yazılamıyordu (TestFlight).
+    var keyboard: UIKeyboardType = .numbersAndPunctuation
 
     var body: some View {
         let phone = phoneAddress(near: nil)
@@ -264,7 +265,7 @@ struct SamsungInstallSection: View {
             ProgressView().tint(Mobile.Palette.accent)
         }
         if manual {
-            TVAddressField(label: TVText.address, text: $host, keyboard: .decimalPad)
+            TVAddressField(label: TVText.address, text: $host)
         } else if !phase.isWorking {
             Button(TVText.notFound) { manual = true }.buttonStyle(.mobileGhost)
         }
@@ -312,7 +313,9 @@ struct SamsungInstallSection: View {
     }
 
     private func install() {
-        let target = host.trimmingCharacters(in: .whitespaces)
+        // Virgüllü yazım ("192,168,1,5"), "http://…" ya da port temizlenir (LG ve Mac'teki gibi).
+        let typed = host.trimmingCharacters(in: .whitespaces)
+        let target = ManualAddress.normalize(typed) ?? typed.replacingOccurrences(of: ",", with: ".")
         guard !target.isEmpty else { return }
         phase = .working(.connecting)
         working = true
@@ -335,16 +338,35 @@ struct SamsungInstallSection: View {
                 phase = .done(version: result.version, installed: result.installed)
                 await model.tvAppInstalled(brand: .samsung, host: target, port: nil, version: result.version)
             } catch let failure as SamsungInstallFailure {
-                phase = .failed(text: failureText(failure, phone: phoneAddress(near: target)))
+                let phone = phoneAddress(near: target)
+                // TV'ye 26101 kapalıysa 8001'den geliştirici modu yeniden sorulur: neden ayar mı, yeniden başlatma mı (#524).
+                let refusal: SamsungRefusal
+                if failure.error == .unreachable, let info = await SamsungTvInfo.fetch(host: target) {
+                    refusal = SamsungDeveloperInfo.refusal(developerMode: info.developerMode, developerIp: info.developerIp, device: phone, tv: target)
+                    InstallLog.shared.write("TV 8001: developerMode=\(info.developerMode.map { $0 ? "1" : "0" } ?? "?"), developerIP=\(info.developerIp ?? "?"), telefon=\(phone ?? "?") → \(refusal)")
+                } else if failure.error == .unreachable {
+                    // TV 8001'de yanıt vermese de farklı ağ adreslerden görülür.
+                    refusal = SamsungDeveloperInfo.refusal(developerMode: nil, developerIp: nil, device: phone, tv: target)
+                } else {
+                    refusal = .unknown
+                }
+                phase = .failed(text: failureText(failure, phone: phone, refusal: refusal))
             } catch {
                 phase = .failed(text: TVText.errFailed + "\n\n" + TVText.details("\(error)"))
             }
         }
     }
 
-    private func failureText(_ failure: SamsungInstallFailure, phone: String?) -> String {
+    private func failureText(_ failure: SamsungInstallFailure, phone: String?, refusal: SamsungRefusal = .unknown) -> String {
         var text: String = switch failure.error {
-        case .unreachable: TVText.errUnreachable(phone ?? "?")
+        case .unreachable:
+            switch refusal {
+            case .differentNetworks(let tv, let device): TVText.errOtherNetwork(tv, device)
+            case .notRestarted: TVText.errNotRestarted(phone ?? "?")
+            case .otherHostIp(let ip): TVText.errOtherIp(ip, phone ?? "?")
+            case .developerModeOff: TVText.errDevOff(phone ?? "?")
+            case .unknown: TVText.errUnreachable(phone ?? "?")
+            }
         case .tooOld: TVText.errTooOld
         case .loginFailed: TVText.errLogin
         case .certificateFailed: TVText.errCertificate

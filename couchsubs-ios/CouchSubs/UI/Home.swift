@@ -54,22 +54,42 @@ struct HomeHeader: View {
 // MARK: - 8 Ana ekran
 
 /// Apple çevirisinin dil paketi henüz indirilmedi: "İndir" sistemin indirme penceresini açar.
+/// `.translationTask` yalnız yapılandırma değişince çalışır: eskiden ikinci basış aynı yapılandırmayı verdiği için hiçbir
+/// şey olmuyor, hata da `try?` ile yutuluyordu (TestFlight). Her basışta yapılandırma geçersiz kılınıp görev yeniden
+/// başlatılır, hata karonun altında söylenir.
 @available(iOS 26, *)
 private struct LanguagePackTile: View {
     @EnvironmentObject private var model: PhoneModel
     @State private var download: TranslationSession.Configuration?
+    @State private var working = false
+    @State private var error: String?
 
     var body: some View {
         Tile {
             Text("The English–Turkish language pack is not downloaded yet.").font(Mobile.TypeScale.headline)
             Button("Download") {
-                download = TranslationSession.Configuration(source: Locale.Language(identifier: model.settings.sourceLanguage),
-                                                            target: Locale.Language(identifier: model.settings.targetLanguage))
+                error = nil
+                working = true
+                let source = Locale.Language(identifier: model.settings.sourceLanguage)
+                let target = Locale.Language(identifier: model.settings.targetLanguage)
+                if download?.source == source, download?.target == target {
+                    download?.invalidate()
+                } else {
+                    download = TranslationSession.Configuration(source: source, target: target)
+                }
             }
             .buttonStyle(.mobileSecondary)
+            .disabled(working)
+            if let error { MobileNote(text: error) }
         }
         .translationTask(download) { session in
-            try? await session.prepareTranslation()
+            do {
+                try await session.prepareTranslation()
+            } catch {
+                self.error = String(format: String(localized: "The language pack could not be downloaded (%@). Try again, or download it in Settings › Apps › Translate."),
+                                    error.localizedDescription)
+            }
+            working = false
             await model.refreshTranslatorStatus()
         }
     }
@@ -217,9 +237,15 @@ struct RunningScreen: View {
                 if model.sessionState != .streaming {
                     MobileNote(text: model.ps5StatusText, tone: Mobile.Palette.secondary)
                 }
-                // İlk altyazı gelene kadar: kolu açınca PS5'te ana hesap seçilmeli (GitHub #231).
-                if model.recentLines.isEmpty && !model.isXbox {
-                    MobileNote(text: String(localized: "When you turn on the controller to play, choose your MAIN account on the PS5. Don't play with the second account CouchSubs signs in with, or the controller won't work in the game."),
+                // İlk altyazı gelene kadar ve bağlantı koptuğunda: kolu açınca PS5'te ana hesap seçilmeli (GitHub #231).
+                if MainAccountTip.isVisible(ps5: !model.isXbox, demo: model.demoMode, hasSubtitle: !model.recentLines.isEmpty,
+                                            streaming: model.sessionState == .streaming) {
+                    MobileNote(text: String(localized: "When you turn on the controller to play, choose your MAIN account on the PS5. Don't play with the second account CouchSubs signs in with, or the controller will turn off by itself or won't work in the game."),
+                               tone: Mobile.Palette.secondary)
+                }
+                // Görüntü bir dakikadır geliyor ama hiç altyazı satırı okunmadı (GitHub #503, #566, #572; SubtitleOffTip).
+                if model.showsSubtitleOffTip {
+                    MobileNote(text: String(localized: "Turn on the game's own subtitles: CouchSubs reads the English subtitles on screen, not the audio."),
                                tone: Mobile.Palette.secondary)
                 }
                 GameSection(choice: model.gameChoice, areas: model.gameAreas)
@@ -286,6 +312,10 @@ struct RunningScreen: View {
                         .font(Mobile.TypeScale.title).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            // TV uygulaması 30 saniyede bağlanmadıysa ne yapılacağı (tanı satırı günlüklere yazılır).
+            if model.settings.output.showsOnTV, model.tvWaitingLong, model.tvClients == 0 {
+                MobileNote(text: String(localized: "The TV app has not connected. Open CouchSubs on the TV and keep the phone and the TV on the same Wi-Fi. If it still waits, check that CouchSubs is allowed in Settings › Privacy & Security › Local Network on this iPhone, then stop and start translating again."))
+            }
             Text("Keep CouchSubs open on the screen while you play. iOS stops the connection when the app goes to the background; the screen stays on while translating.")
                 .font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
         } bottom: {
@@ -339,7 +369,8 @@ struct RunningScreen: View {
 struct SubtitleScreen: View {
     @EnvironmentObject private var model: PhoneModel
     @Environment(\.dismiss) private var dismiss
-    @State private var savedBrightness: CGFloat?
+    /// Ekran yatay mı; "Ekranı döndür" düğmesi dikeye ve geri çevirir.
+    @State private var landscape = true
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -404,6 +435,11 @@ struct SubtitleScreen: View {
         }
         .overlay(alignment: .topTrailing) {
             HStack(spacing: Mobile.Space.inline) {
+                // Telefon kendiliğinden dönmezse (yön kilidi, iOS isteği geri çevirdi) elle döndürülür (#559).
+                IconButton(symbol: "rotate.right", label: "Rotate screen") {
+                    landscape.toggle()
+                    Orientation.request(Orientation.subtitleMask(landscape: landscape))
+                }
                 if model.sessionState == .streaming {
                     IconButton(symbol: model.screenState == .idle ? "text.viewfinder" : "xmark.circle",
                                label: model.screenState == .idle ? "Translate screen" : "Remove screen translations") {
@@ -417,12 +453,11 @@ struct SubtitleScreen: View {
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .onAppear {
+            landscape = true
             Orientation.request(.landscape)
-            dim(true)
         }
         .onDisappear {
-            Orientation.request(.portrait)
-            dim(false)
+            Orientation.release()
         }
     }
 
@@ -445,24 +480,51 @@ struct SubtitleScreen: View {
         }
     }
 
-    /// Altyazı ekranı açıkken parlaklık kısılır (pil ve göz); kapanınca eski değer döner.
-    private func dim(_ on: Bool) {
-        guard let screen = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.screen }).first else { return }
-        if on {
-            savedBrightness = screen.brightness
-            screen.brightness = min(screen.brightness, 0.4)
-        } else if let savedBrightness {
-            screen.brightness = savedBrightness
-        }
-    }
+    // Parlaklık kısılmaz: altyazı ekranı açıkken parlaklık 0,4'e indiriliyordu, kullanıcı ekranı karanlık buluyordu (#559).
+    // Ekran çeviri sürerken zaten kararmaz (PhoneModel.keepScreenAwake).
 }
 
-/// Altyazı ekranı açılınca telefon yataya döner.
+/// Altyazı ekranı açılınca telefon yataya döner. Uygulamanın izin verdiği yönler (`allowed`, AppDelegate okur) önce
+/// isteğe daraltılır, sonra iOS'tan dönüş istenir: yalnız `requestGeometryUpdate` çağrısı ekran sunulurken bazı
+/// telefonlarda geri çevriliyor, ekran dik kalıyordu (#559).
+@MainActor
 enum Orientation {
-    @MainActor
+    /// Uygulamanın genelde izin verdiği yönler (Info.plist ile aynı: dik ve iki yatay).
+    static let standard: UIInterfaceOrientationMask = .allButUpsideDown
+    /// AppDelegate `supportedInterfaceOrientationsFor` ile bunu döner.
+    static var allowed: UIInterfaceOrientationMask = standard
+
+    /// "Ekranı döndür" düğmesinin istediği yön.
+    nonisolated static func subtitleMask(landscape: Bool) -> UIInterfaceOrientationMask { landscape ? .landscape : .portrait }
+
     static func request(_ mask: UIInterfaceOrientationMask) {
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        allowed = mask
+        apply(mask)
+        // Ekran sunulma animasyonu sürerken gelen istek yok sayılabiliyor: kısa süre sonra bir kez daha istenir.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            if allowed == mask { apply(mask) }
+        }
+    }
+
+    /// Altyazı ekranı kapandı: uygulama yine her yöne döner, telefon dike geçer.
+    static func release() {
+        allowed = standard
+        apply(.portrait)
+    }
+
+    private static func apply(_ mask: UIInterfaceOrientationMask) {
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows {
+                var controller = window.rootViewController
+                while let current = controller {
+                    current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    controller = current.presentedViewController
+                }
+            }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+                RemotePlayLog.write("Ekran yönü değişmedi: \(error.localizedDescription)")
+            }
+        }
     }
 }
 

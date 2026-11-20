@@ -16,6 +16,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         }
         return true
     }
+
+    /// Altyazı ekranı açıkken yalnız yatay (ya da "Ekranı döndür" ile dik); başka yerde her yön (bkz. Orientation).
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        MainActor.assumeIsolated { Orientation.allowed }
+    }
 }
 
 /// CouchSubs tamamen ücretsizdir ve hesap istemez: ücretsiz çeviri, DeepL, kendi yapay zekâ anahtarı ve oyun paketleri
@@ -49,12 +54,18 @@ struct CouchSubsApp: App {
             model.onConnectionLost = { ConnectionAlert.post() }
             model.onPausedInBackground = { ConnectionAlert.schedulePausedInBackground() }
             model.onResumedFromBackground = { ConnectionAlert.clearPausedInBackground() }
+            // Uzun oturum tanısı: önceki oturum durdurulmadan bittiyse (bellek, çökme) raporlanır.
+            CrashNotes.enabled = firebase
+            model.onDiagnostic = { CrashNotes.log($0) }
+            if let ended = model.takeUnexpectedEnd() { CrashNotes.record(ended) }
         }
         // Çevrilen son satırlar ("Geçmiş"); testlerde dosyaya dokunulmaz.
         if !testing { model.loadHistory() }
 
         let analytics = AppAnalytics(firebase: firebase, meta: !testing && AppConfig.facebookAppID != nil)
-        let store = testing ? nil : AppConfig.packsBaseURL.map { PackStore(baseURL: $0, directory: PackStore.defaultDirectory) }
+        let store = testing ? nil : AppConfig.packsBaseURL.map {
+            PackStore(baseURL: $0, fallbackURLs: AppConfig.packsFallbackURL.map { [$0] } ?? [], directory: PackStore.defaultDirectory)
+        }
         let app = AppModel(analytics: analytics, packStore: store, library: library)
         model.onAnalytics = { [analytics] event in analytics.log(event) }
         app.onPacksChanged = { [weak model] in model?.packsChanged() }
@@ -99,6 +110,10 @@ struct CouchSubsApp: App {
                     ApplicationDelegate.shared.application(UIApplication.shared, open: url, sourceApplication: nil, annotation: nil)
                 }
                 .task { await app.start() }
+                // Uzun oturum tanısı: iOS'un bellek uyarısı günlüğe yazılır (kapanmadan önceki son iz).
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    model.receivedMemoryWarning()
+                }
                 // Soğuk açılışta promo.json'a arka planda bakılır (ön plana dönüşler aşağıda).
                 .task { await promo.refresh(setupDone: promoSetupDone) }
         }
@@ -184,6 +199,12 @@ struct RootView: View {
             }
         }
         .onChange(of: model.demoMode) { _ in path = [] }
+        .alert(item: $model.tvPairingRequest) { ticket in
+            Alert(title: Text("Pair this TV?"),
+                  message: Text(String(format: String(localized: "TV code: %@. Approve only if this code is shown on your TV."), ticket.code)),
+                  primaryButton: .default(Text("Approve")) { model.resolveTVPairing(ticket, accept: true) },
+                  secondaryButton: .cancel(Text("Reject")) { model.resolveTVPairing(ticket, accept: false) })
+        }
         .preferredColorScheme(.dark)
         .tint(Mobile.Palette.accent)
         // Yazılar Dinamik Yazı'yla büyür; en büyük erişilebilirlik boylarında karolar taşmasın diye üst sınır.

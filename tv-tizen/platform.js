@@ -4,7 +4,7 @@
 (function () {
   'use strict';
 
-  var KEYS = ['0', '1', '2', '3', '4', 'ColorF0Red', 'ColorF1Green', 'ColorF3Blue'];
+  var KEYS = ['0', '1', '2', '3', '4', 'ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue'];
   // Çözünürlük değişikliği dinleyicisi (bir kez kurulur) ve güncel değeri alan işlev.
   var resolutionListener = null;
   var resolutionCallback = null;
@@ -35,6 +35,282 @@
       var meta = document.querySelector('meta[name="viewport"]');
       if (meta) meta.setAttribute('content', content);
     } catch (e) {}
+  }
+
+  // --- Geniş ekranda HDMI penceresi (#304) ---
+  // Samsung TVWindow belgesi: show() dikdörtgeni görüntü alanının sınırları içinde olmalıdır, dışına taşan dikdörtgen
+  // NotSupportedError ile reddedilir; başarı geri çağrısı da yalnız istenen dikdörtgeni aynen geri verir (gerçek ölçüyü
+  // söylemez). 0.9.32'deki düzeltme pencereyi sayfanın kökenine göre fiziksel ölçüde istiyordu (3440x1440'ta
+  // ['10px','-180px','2560px','1440px']): x ve y sayfa koordinatında, genişlik ve yükseklik fiziksel pikselde. Bu
+  // dikdörtgen görüntü alanının dışına taştığı için Samsung reddediyor, yedekler de ('0px','0px','2560px','1440px' yine
+  // taşıyor) sonunda eski '100%' penceresine düşüyordu: kullanıcının "değişen bir şey yok" demesinin nedeni.
+  // Artık dikdörtgen tek koordinat sisteminde, Samsung'un '100%' penceresi için bildirdiği alanın (getRect, 'px') ya da o
+  // yoksa sayfanın içinde istenir; hiçbir zaman eksi köken ya da alandan büyük ölçü istenmez.
+  // PS5 16:9 verir: varsayılan 'fit' alan yüksekliğinde 16:9 (yanlarda siyah), 'fill' alanın tamamı ('100%').
+  // Her denemenin sonucu ve bildirilen ölçüler bilgi panelindeki "Pencere" satırına yazılır (pictureDiagnostics).
+  var PICTURE_KEY = 'couchsubs.picture';
+  var shownPort = null;
+  var pictureLog = '';
+  var pictureListener = null;
+  // Kabul edilen 16:9 kutu (Samsung koordinatında [x, y, w, h]); yoksa null ('100%' penceresi).
+  var acceptedRect = null;
+  // PS5 menüden oyuna geçince HDMI sinyali değişir (çözünürlük, kare hızı, HDR) ve Samsung pencereyi kendiliğinden
+  // '100%'e döndürür; görüntü yeniden dört yandan çubuklu kalıyordu (#304). Sinyal değişince kutu kısa gecikmeyle yeniden
+  // istenir; ayrıca açık kutu birkaç saniyede bir getRect ile sınanır, başka ölçüye dönmüşse yeniden istenir.
+  var REWINDOW_DELAYS = [700, 2500];
+  var WATCH_INTERVAL = 5000;
+  var rewindowTimers = [];
+  var watchTimer = null;
+  // getRect kabul edilen kutuyu geri vermiyorsa (TV gerçek ölçüyü söylemiyor) sınama yapılmaz: yoksa pencere boşuna
+  // birkaç saniyede bir yeniden çizilirdi.
+  var rectTrusted = true;
+  // Son çözünürlük bildirimi; aynısı yeniden gelirse pencere yenilenmez.
+  var lastResolution = null;
+  // Ekranın fiziksel ölçüsündeki istek bir kez reddedildiyse bu TV sayfa koordinatı kullanıyor; yeniden denenmez.
+  var physicalRejected = false;
+
+  function pictureMode() {
+    try { return window.localStorage.getItem(PICTURE_KEY) === 'fill' ? 'fill' : 'fit'; } catch (e) { return 'fit'; }
+  }
+
+  function parseRect(rect) {
+    if (!rect || rect.length !== 4) return null;
+    var out = [];
+    for (var i = 0; i < 4; i++) {
+      var text = String(rect[i]);
+      if (text.indexOf('%') >= 0) return null;
+      var value = parseFloat(text);
+      if (isNaN(value)) return null;
+      out.push(value);
+    }
+    return out[0] >= 0 && out[1] >= 0 && out[2] > 0 && out[3] > 0 ? out : null;
+  }
+
+  // area: '100%' penceresinin kapladığı alan [x, y, w, h] (Samsung'un koordinatında). Dönen dikdörtgen hep bu alanın
+  // içindedir. 16:9 (ve dar) alanda, 'fill' seçiminde ya da 16:9 kutu alanla aynıysa null: '100%' penceresi kalır.
+  function pictureRect(area, mode) {
+    if (!area || !(area[2] > 0) || !(area[3] > 0)) return null;
+    if (area[2] / area[3] < WIDE_RATIO || mode === 'fill') return null;
+    var height = Math.floor(area[3]);
+    var width = Math.min(Math.floor(area[2]), Math.round(height * 16 / 9));
+    if (area[2] - width < 2) return null;
+    var x = Math.max(0, Math.round(area[0] + (area[2] - width) / 2));
+    var y = Math.max(0, Math.round(area[1]));
+    return [x + 'px', y + 'px', width + 'px', height + 'px'];
+  }
+
+  function rectText(rect) {
+    if (!rect) return '-';
+    var out = [];
+    for (var i = 0; i < rect.length; i++) out.push(String(rect[i]).replace('px', ''));
+    return out.join(',');
+  }
+
+  function errorText(e) {
+    return e ? String(e.name || e.code || e.message || e).slice(0, 40) : 'error';
+  }
+
+  function notePicture(text) {
+    pictureLog = text;
+    if (pictureListener) {
+      try { pictureListener(text); } catch (e) {}
+    }
+  }
+
+  // TV'nin bildirdiği ölçüler: hangi koordinat sisteminin geçerli olduğunu bir sonraki fotoğraftan okumak için.
+  function reportedSizes() {
+    var parts = [];
+    try {
+      if (window.screen) parts.push('scr ' + window.screen.width + 'x' + window.screen.height);
+    } catch (e) {}
+    try { if (window.devicePixelRatio) parts.push('dpr ' + window.devicePixelRatio); } catch (e) {}
+    try { parts.push('page ' + window.innerWidth + 'x' + window.innerHeight); } catch (e) {}
+    try {
+      if (window.visualViewport && window.visualViewport.scale) parts.push('vv ' + window.visualViewport.scale);
+    } catch (e) {}
+    return parts.join(' ');
+  }
+
+  // Samsung'un o an gösterdiği pencerenin piksel ölçüsü (getRect). API yoksa ya da hata verirse callback(null).
+  function readRect(callback) {
+    var called = false;
+    var once = function (value) { if (!called) { called = true; callback(value); } };
+    try {
+      if (!tizen.tvwindow.getRect) return once(null);
+      var result = tizen.tvwindow.getRect(function (rect) { once(rect); }, function () { once(null); }, 'px', 'MAIN');
+      // Eski sürümler sonucu doğrudan döndürür.
+      if (result && result.length === 4) once(result);
+    } catch (e) {
+      once(null);
+    }
+  }
+
+  function later(callback, ms) {
+    try { return setTimeout(callback, ms); } catch (e) { return null; }
+  }
+
+  function cancel(timer) {
+    try { if (timer !== null) clearTimeout(timer); } catch (e) {}
+  }
+
+  function isWide() {
+    return viewportFor(window.innerWidth, window.innerHeight) !== null;
+  }
+
+  function sameRect(a, b) {
+    if (!a || !b) return false;
+    for (var i = 0; i < 4; i++) if (Math.abs(a[i] - b[i]) > 2) return false;
+    return true;
+  }
+
+  // '100%'ten başka bir pencere gerekiyor mu: geniş ekran ya da ekranın fiziksel ölçüsünde kabul edilmiş pencere (4K).
+  function customWindow() {
+    return isWide() || acceptedRect !== null;
+  }
+
+  // HDMI açıkken pencere yeniden istenir (sinyal değişti ya da Samsung ölçüyü bozdu).
+  function rewindow(why) {
+    if (shownPort === null || !customWindow()) return;
+    try {
+      showWindow(function () {}, function () {}, why);
+    } catch (e) {}
+  }
+
+  function scheduleRewindow(why) {
+    if (shownPort === null || !customWindow()) return;
+    for (var i = 0; i < rewindowTimers.length; i++) cancel(rewindowTimers[i]);
+    rewindowTimers = [];
+    for (var j = 0; j < REWINDOW_DELAYS.length; j++) {
+      rewindowTimers.push(later(function () { rewindow(why); }, REWINDOW_DELAYS[j]));
+    }
+  }
+
+  // Kabul edilen 16:9 kutu hâlâ duruyor mu? Samsung '100%'e döndürdüyse yeniden istenir.
+  function checkWindow() {
+    if (shownPort === null || !acceptedRect || !rectTrusted) return;
+    readRect(function (now) {
+      var rect = parseRect(now);
+      if (rect && acceptedRect && !sameRect(rect, acceptedRect)) rewindow('reset ' + rectText(now));
+    });
+  }
+
+  function watchWindow() {
+    if (watchTimer !== null) return;
+    try {
+      watchTimer = setInterval(checkWindow, WATCH_INTERVAL);
+    } catch (e) {
+      watchTimer = false;
+    }
+  }
+
+  // Sinyal değişince (PS5 menü → oyun) gelen çözünürlük bildirimi: app.js'nin gösterdiği değer ve pencerenin yenilenmesi.
+  function onResolution(info) {
+    if (resolutionCallback) {
+      try { resolutionCallback(info || null); } catch (e) {}
+    }
+    var key = resolutionKey(info);
+    if (key === lastResolution) return;
+    lastResolution = key;
+    scheduleRewindow('signal ' + key);
+  }
+
+  function resolutionKey(info) {
+    return info ? [info.width, info.height, info.frequency, info.type].join('/') : '-';
+  }
+
+  function listenResolution() {
+    if (resolutionListener !== null) return;
+    try {
+      resolutionListener = tizen.tvwindow.addVideoResolutionChangeListener(onResolution, 'MAIN');
+    } catch (e) {
+      resolutionListener = false;
+    }
+  }
+
+  // Ekranın fiziksel ölçüsü '100%' penceresinin alanından belirgin büyükse (4K Samsung: scr 3840x2160, sayfa ve alan
+  // 1920x1080, visualViewport 2) o ölçü; değilse null. Böyle TV'lerde '100%' penceresi sayfanın CSS ölçüsüne göre
+  // çiziliyor, TV ise koordinatı fiziksel pikselde okuyor: PS5 görüntüsü sol üst çeyrekte küçük kalıyordu.
+  function screenArea(area) {
+    try {
+      var width = window.screen && window.screen.width;
+      var height = window.screen && window.screen.height;
+      if (!(width > 0) || !(height > 0)) return null;
+      return width > area[2] * 1.05 && height > area[3] * 1.05 ? [0, 0, width, height] : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function wholeRect(area) {
+    return [Math.round(area[0]) + 'px', Math.round(area[1]) + 'px', Math.floor(area[2]) + 'px', Math.floor(area[3]) + 'px'];
+  }
+
+  // Pencereyi '100%' açar; geniş alanda seçime göre 16:9 kutuya küçültür. Ekran '100%' alanından büyükse önce ekranın
+  // fiziksel ölçüsünde istenir (Samsung sınır dışını reddeder; reddederse alan ölçüsüne düşülür). Hepsi reddedilirse
+  // '100%' kalır.
+  // why: yeniden istemenin nedeni (tanı satırının başına yazılır; ilk açılışta yok).
+  function showWindow(done, failed, why) {
+    var mode = pictureMode();
+    var prefix = why ? why + ' → ' : '';
+    tizen.tvwindow.show(function () {
+      readRect(function (full) {
+        var area = parseRect(full) || [0, 0, window.innerWidth, window.innerHeight];
+        var line = prefix + reportedSizes() + ' · 100% ok · area ' + (parseRect(full) ? '' : 'page ') + rectText(area) + ' · ' + mode;
+        var targets = [];
+        var physical = physicalRejected ? null : screenArea(area);
+        if (physical) targets.push(pictureRect(physical, mode) || wholeRect(physical));
+        var boxed = pictureRect(area, mode);
+        if (boxed) targets.push(boxed);
+        if (!targets.length) {
+          acceptedRect = null;
+          notePicture(line);
+          return done();
+        }
+        var tried = [];
+        var finish = function (target, result) {
+          acceptedRect = result === 'ok' ? parseRect(target) : null;
+          readRect(function (now) {
+            var reported = parseRect(now);
+            if (result === 'ok' && reported) rectTrusted = sameRect(reported, parseRect(target));
+            notePicture(line + ' ' + tried.join(' ') + (now ? ' · now ' + rectText(now) : ''));
+            done();
+          });
+        };
+        var attempt = function (index, lastError) {
+          if (index >= targets.length) {
+            // Yalnız fiziksel ölçü reddedildiyse pencere zaten '100%'.
+            if (physical && targets.length === 1) return finish(null, 'fail ' + errorText(lastError));
+            // Reddedilen kutudan sonra pencere '100%' kalsın (Samsung son başarılı ölçüyü korur; yine de yeniden iste).
+            var fail = 'fail ' + errorText(lastError);
+            try {
+              tizen.tvwindow.show(function () { finish(null, fail); }, function () { finish(null, fail); },
+                FULL_SCREEN, 'MAIN', 'BEHIND');
+            } catch (e2) {
+              finish(null, fail);
+            }
+            return;
+          }
+          var target = targets[index];
+          var rejected = function (e) {
+            if (physical && index === 0) physicalRejected = true;
+            tried.push(rectText(target) + ' fail ' + errorText(e));
+            attempt(index + 1, e);
+          };
+          try {
+            tizen.tvwindow.show(function () {
+              tried.push(rectText(target) + ' ok');
+              finish(target, 'ok');
+            }, rejected, target, 'MAIN', 'BEHIND');
+          } catch (e) {
+            rejected(e);
+          }
+        };
+        attempt(0, null);
+      });
+    }, function (e) {
+      notePicture(prefix + reportedSizes() + ' · 100% fail ' + errorText(e));
+      failed(e);
+    }, FULL_SCREEN, 'MAIN', 'BEHIND');
   }
 
   // Samsung ağ API'sindeki IPv4 adresi (izin: network.public); API yoksa ya da adres boşsa null.
@@ -90,6 +366,32 @@
     // Birim testi için (scripts/tv-tizen.test.js).
     viewportFor: viewportFor,
     samsungIp: samsungIp,
+    pictureRect: pictureRect,
+
+    // HDMI penceresi denemelerinin sonucu ve TV'nin bildirdiği ölçüler (#304); app.js bilgi panelinde gösterir.
+    pictureDiagnostics: function (callback) {
+      pictureListener = callback;
+      if (pictureLog) callback(pictureLog);
+    },
+
+    // Geniş ekranda (21:9, 32:9) HDMI görüntüsü: 'fit' 16:9 tam yükseklik, 'fill' ekranı doldurur (gerer). Sarı tuş
+    // değiştirir (app.js); 16:9 TV'de yoktur.
+    pictureModes: function () {
+      return viewportFor(window.innerWidth, window.innerHeight) ? pictureMode() : null;
+    },
+    togglePicture: function (onStatus) {
+      var next = pictureMode() === 'fill' ? 'fit' : 'fill';
+      try { window.localStorage.setItem(PICTURE_KEY, next); } catch (e) {}
+      if (shownPort !== null) {
+        var failed = function () { if (onStatus) onStatus('inputError'); };
+        try {
+          showWindow(function () { if (onStatus) onStatus('playing'); }, failed);
+        } catch (e) {
+          failed();
+        }
+      }
+      return next;
+    },
 
     // Anynet+ (HDMI-CEC) ya da Otomatik Kaynak Değiştirme TV'yi kendiliğinden HDMI'ya geçirirse uygulama ipucu
     // gösterir (app.js). Menü adları Samsung'unkiler; başka TV'lerde gösterilmez.
@@ -131,8 +433,10 @@
         var failed = function () { onStatus('inputError'); };
         try {
           tizen.tvwindow.setSource(source, function () {
-            tizen.tvwindow.show(function () { onStatus('playing'); }, failed,
-              FULL_SCREEN, 'MAIN', 'BEHIND');
+            shownPort = port;
+            showWindow(function () { onStatus('playing'); }, failed);
+            listenResolution();
+            watchWindow();
           }, failed);
         } catch (e) {
           failed();
@@ -180,22 +484,18 @@
     videoResolution: function (callback) {
       resolutionCallback = callback;
       var report = function (info) {
+        // İlk değer pencereyi yenilemez; yalnız sonraki değişiklik yeniler.
+        if (lastResolution === null && info) lastResolution = resolutionKey(info);
         if (resolutionCallback) resolutionCallback(info || null);
       };
       var fail = function () { report(null); };
+      listenResolution();
       try {
         var result = tizen.tvwindow.getVideoResolution(report, fail, 'MAIN');
         // Eski sürümler sonucu doğrudan döndürür.
         if (result && result.width) report(result);
       } catch (e) {
         fail();
-      }
-      if (resolutionListener === null) {
-        try {
-          resolutionListener = tizen.tvwindow.addVideoResolutionChangeListener(report, 'MAIN');
-        } catch (e) {
-          resolutionListener = false;
-        }
       }
     },
 

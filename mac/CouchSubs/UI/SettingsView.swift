@@ -288,6 +288,9 @@ private struct AreaCards: View {
             }
         }
         ExtraAreasCard()
+        Card {
+            SwitchRow(title: "Automatically translate the GTA 6 phone (experimental)", isOn: $model.settings.autoReadGamePhone)
+        }
         Card(title: "Translate the screen (⌥⌘T)") {
             HintText(text: "Press ⌥⌘T while playing: every text on the screen is translated once and shown on the TV in its own place. Press again to remove the translations.")
         }
@@ -433,7 +436,7 @@ private struct OBSCard: View {
     @State private var obsCopied = false
 
     /// OBS'de "Tarayıcı kaynağı" adresi; OBS çoğunlukla CouchSubs ile aynı bilgisayarda çalışır.
-    private var obsAddress: String { "http://localhost:\(model.serverPort)/obs" }
+    private var obsAddress: String { "http://localhost:\(model.serverPort)/obs?k=\(model.subtitleAccessKey)" }
 
     var body: some View {
         Card {
@@ -458,13 +461,16 @@ private struct OBSCard: View {
                 HintText(text: "Your streaming app does not accept localhost (TikTok LIVE Studio, for example)? Use this address with the computer's network address:")
                 AddressRow(address: networkAddress)
             }
+            Button("Pair TV") { Task { await model.openTVPairing() } }.buttonStyle(.secondary)
+            Button("Renew access key") { model.rotateSubtitleKey() }.buttonStyle(.secondary)
+            if model.legacyTVWarning { HintText(text: "The TV app is old. Update it.") }
         }
         StreamWindowCard()
     }
 
     /// Aynı adres bu Mac'in ağ adresiyle; localhost'u kabul etmeyen yayın programları için.
     private var networkAddress: String? {
-        AppModel.localAddress(near: nil).map { "http://\($0):\(model.serverPort)/obs" }
+        AppModel.localAddress(near: nil).map { "http://\($0):\(model.serverPort)/obs?k=\(model.subtitleAccessKey)" }
     }
 }
 
@@ -903,7 +909,7 @@ private struct AndroidDisplayModePicker: View {
             Text("Inside the app").tag(TVDisplayMode.inApp)
             Text("Overlay (for a black screen)").tag(TVDisplayMode.overlay)
         }
-        HintText(text: "If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If the picture never arrives, the TV app switches to Overlay by itself.")
+        HintText(text: "If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If the picture never arrives, the TV app switches to Overlay by itself. Overlay also helps if the TV changes its picture mode or drops Game mode or HDR while the TV app is open: inside the app the TV handles the PS5 picture as an app, not as its HDMI input.")
     }
 }
 
@@ -952,7 +958,7 @@ struct TranslationCard: View {
             SwitchRow(title: "Check unchanged subtitle areas more often", isOn: $model.settings.fastSubtitleDetection)
             HintText(text: "When the subtitle area looks unchanged, read it again after 2 frames instead of 20. Uses more CPU.")
             SwitchRow(title: "Watch subtitle background (GTA 6 experimental)", isOn: $model.settings.watchSubtitleBackground)
-            HintText(text: "Only translate lines on GTA 6’s dark blue subtitle background. Other text in the subtitle area is ignored.")
+            HintText(text: "In GTA 6, set the subtitle background to Solid. Only text on the dark blue subtitle panel will be translated.")
         }
     }
 

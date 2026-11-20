@@ -8,6 +8,7 @@ namespace CouchSubs.Shell;
 
 public static class StoreKeys
 {
+    public const string SubtitleAccessKey = "subtitleAccessKey";
     public const string ConsoleKind = "consoleKind";
     public const string ConsoleKindLocked = "consoleKindLocked";
     public const string XboxToken = "xboxToken";
@@ -375,6 +376,8 @@ public sealed record UserSettings
     /// çevirinin içinde korunur. İngilizce bilmeyen oyuncular için. Varsayılan kapalı: yalnız mesaj ve cümleler çevrilir.
     /// </summary>
     public bool TranslateButtonPrompts { get; init; }
+    /// <summary>GTA 6'da ekrandaki telefon açılınca yazılarını otomatik çevirir (deneysel).</summary>
+    public bool AutoReadGamePhone { get; init; }
     /// <summary>Altyazı okuyucusu. Gelişmiş seçili ama modeli inmemişse Windows'unki kullanılır.</summary>
     public OcrEngine OcrEngine { get; init; } = OcrEngine.Windows;
     public DubbingSettings Dubbing { get; init; } = new();
@@ -694,7 +697,7 @@ public interface IAppServices
     Task<RegisteredConsole> RegisterAsync(string host, byte[] accountId, uint pin);
     Task<IReadOnlyList<LgTv>> DiscoverTvsAsync();
     /// <summary>TV ile eşleşir ve TV uygulamasını sunucu adresiyle başlatmayı dener.</summary>
-    Task<TvPairing> PairTvAsync(LgTv tv, string? key, string server);
+    Task<TvPairing> PairTvAsync(LgTv tv, string? key, string server, string accessKey);
     /// <param name="loginPasscode">PS5 bu hesap için giriş şifresi isterse gönderilecek 4 hane (Ayarlar'da kayıtlıysa).</param>
     IStreamSession MakeStream(RegisteredConsole console, byte[] accountId, string? loginPasscode);
     /// <summary>Yayın penceresi oyun görüntüsü gösterirken oyun sesini bu bilgisayarda çalan çıkış; yoksa null.</summary>
@@ -743,6 +746,18 @@ public interface IAppServices
     /// açılır ("TV uygulamasını yeniden kur").
     /// </summary>
     Task<string> InstallAndroidAppAsync(string host, BundledTvApp app, bool openIfInstalled, Action<TvInstallEvent> onEvent);
+    /// <summary>
+    /// <see cref="InstallAndroidAppAsync(string, BundledTvApp, bool, Action{TvInstallEvent})"/>; uygulama açılırken
+    /// <paramref name="launchParams"/> (JSON, ör. altyazı sunucusunun adresi) TV uygulamasına verilir. Altyazı sunucusu 8787
+    /// dışındaki bir portta olsa da TV uygulaması onu bulur (#617). Desteklemeyen derlemede parametresiz açılır.
+    /// </summary>
+    Task<string> InstallAndroidAppAsync(string host, BundledTvApp app, bool openIfInstalled, string? launchParams,
+                                        Action<TvInstallEvent> onEvent) => InstallAndroidAppAsync(host, app, openIfInstalled, onEvent);
+    /// <summary>
+    /// Altyazı sunucusunun dinleyeceği port; null ise 8787 (doluysa boş bir port). Linux sunucusunda
+    /// COUCHSUBS_SERVER_PORT ile seçilir (#617).
+    /// </summary>
+    int? PreferredServerPort => null;
     /// <summary>Oyun dili için yazı tanıyıcı; bilgisayarda hiç OCR dili yoksa null.</summary>
     ITextReader? MakeReader(string language);
     /// <summary>
@@ -794,6 +809,8 @@ public interface IAppServices
     GamePackLibrary? GamePacks => null;
     /// <summary>Satırın paketteki Türkçesi: konuşmacı etiketi, satır ve cümle parçalarıyla (CouchSubs.Translation.PackLookup).</summary>
     PackMatch? FindInPacks(string text) => null;
+    /// <summary>Çok satırlı okumanın yalnız bir satırı pakette yoksa satır satır sonuç (CouchSubs.Translation.PackLookup.MatchPartial).</summary>
+    PackPartial? FindPartialInPacks(string text) => null;
     /// <summary>Ortak havuz; testlerde null (hiçbir şey gönderilmez).</summary>
     LinePool? Pool => null;
     /// <summary>PS5'te o an çalışan oyun (yalnız bağlı PS5'e keşif sorusu); bilinmiyorsa ve testlerde null.</summary>
@@ -849,6 +866,8 @@ public enum AppError
     /// <summary>PS5 seçilmedi ve IP adresi yazılmadı.</summary>
     MissingConsole,
     WrongCode, ConsoleNoReply, BadAddress,
+    /// <summary>PS5 ağda ama eşleştirme ekranı kapalı; PS5 bulundu ama bağlantı açılamadı; boş port kalmadı (GitHub #590).</summary>
+    ConsolePairingClosed, ConsoleConnectFailed, NoFreePort,
     /// <summary>PSN girişinin ayrı ayrı anlatılan sonuçları (eskiden hepsi InvalidLogin'di).</summary>
     LoginRefused, LoginRateLimited, LoginServer, LoginNetwork, LoginBadResponse, LoginWindowClosed, LoginPageFailed,
 }
@@ -872,6 +891,9 @@ public sealed class AppException(AppError error, string message) : Exception(mes
         AppError.WrongCode => "The code is wrong or has expired. Open Pair Device again on the PS5 and enter the new code.",
         AppError.ConsoleNoReply => "The PS5 received the request but did not answer in time. Open Pair Device again on the PS5 and enter the new code.",
         AppError.BadAddress => "No PS5 found at this address. Check the PS5's IP address under Settings › Network › Connection Status.",
+        AppError.ConsolePairingClosed => "The PS5 is on the network but is not waiting for a code. On the PS5 open Settings › System › Remote Play › Pair Device and enter the new code it shows. If the PS5 is in rest mode, turn it on first.",
+        AppError.ConsoleConnectFailed => "The PS5 answered, but the pairing connection to it could not be opened. Turn off any VPN or firewall app that blocks the home network, then open Pair Device again on the PS5 and enter the new code.",
+        AppError.NoFreePort => "This computer has no free network ports left, so it cannot connect to the PS5. Restart the computer, then open Pair Device again on the PS5 and enter the new code.",
         AppError.LoginRefused => "Sony did not complete the sign-in. Wait a minute, then press Sign in again and sign in with the second account.",
         AppError.LoginRateLimited => "Sony received too many sign-in attempts. Wait about 15 minutes, then sign in again.",
         AppError.LoginServer => "Sony's sign-in server returned an error. Wait a few minutes, then sign in again.",

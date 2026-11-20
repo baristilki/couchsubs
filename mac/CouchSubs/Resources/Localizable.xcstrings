@@ -1,6 +1,214 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Turn on the game's own subtitles: CouchSubs reads the English subtitles on screen, not the audio.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on the game's own subtitles: CouchSubs reads the English subtitles on screen, not the audio."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oyunun kendi altyazısını açın: CouchSubs sesi değil, ekrandaki İngilizce altyazıyı okur."
+          }
+        }
+      }
+    },
+    "“Watch subtitle background” is on: only text on GTA 6’s dark subtitle panel is read. Set the game’s subtitle background to Solid or turn this setting off.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“Watch subtitle background” is on: only text on GTA 6’s dark subtitle panel is read. Set the game’s subtitle background to Solid or turn this setting off."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“Altyazı zeminini izle” açık: yalnız GTA 6’nın koyu altyazı zeminindeki yazı okunur. Oyunda altyazı zeminini Solid (opak) yapın ya da bu ayarı kapatın."
+          }
+        }
+      }
+    },
+    "The TV app has not connected. Open CouchSubs on the TV and keep the phone and the TV on the same Wi-Fi. If it still waits, check that CouchSubs is allowed in Settings › Privacy & Security › Local Network on this iPhone, then stop and start translating again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The TV app has not connected. Open CouchSubs on the TV and keep the phone and the TV on the same Wi-Fi. If it still waits, check that CouchSubs is allowed in Settings › Privacy & Security › Local Network on this iPhone, then stop and start translating again."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TV uygulaması bağlanmadı. TV'de CouchSubs'ı açın; telefon ve TV aynı Wi-Fi'da olsun. Yine bekliyorsa bu iPhone'da Ayarlar › Gizlilik ve Güvenlik › Yerel Ağ'da CouchSubs'a izin verildiğini kontrol edin, sonra çeviriyi durdurup yeniden başlatın."
+          }
+        }
+      }
+    },
+    "Sign out of PSN and reset the account": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign out of PSN and reset the account"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PSN'den çıkış yap ve hesabı sıfırla"
+          }
+        }
+      }
+    },
+    "Sign out of PSN?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign out of PSN?"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PSN'den çıkış yapılsın mı?"
+          }
+        }
+      }
+    },
+    "Sign out": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign out"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çıkış yap"
+          }
+        }
+      }
+    },
+    "The second PSN account and the PS5 pairing are removed from this phone. To translate again, sign in with Sony and pair the PS5 again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The second PSN account and the PS5 pairing are removed from this phone. To translate again, sign in with Sony and pair the PS5 again."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İkinci PSN hesabı ve PS5 eşleşmesi bu telefondan silinir. Yeniden çeviri yapmak için Sony ile giriş yapıp PS5'i yeniden eşleyin."
+          }
+        }
+      }
+    },
+    "Sony's sign-in page could not be opened (%@). Check the phone's internet connection and try again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sony's sign-in page could not be opened (%@). Check the phone's internet connection and try again."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sony'nin giriş sayfası açılamadı (%@). Telefonun internet bağlantısını kontrol edip yeniden deneyin."
+          }
+        }
+      }
+    },
+    "Reload": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reload"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yeniden yükle"
+          }
+        }
+      }
+    },
+    "The language pack could not be downloaded (%@). Try again, or download it in Settings › Apps › Translate.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The language pack could not be downloaded (%@). Try again, or download it in Settings › Apps › Translate."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dil paketi indirilemedi (%@). Yeniden deneyin ya da Ayarlar › Uygulamalar › Çeviri'den indirin."
+          }
+        }
+      }
+    },
+    "Samsung TVs and smart monitors (2016 and later; 2016–2018 models are experimental).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Samsung TVs and smart monitors (2016 and later; 2016–2018 models are experimental)."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Samsung TV'ler ve akıllı monitörler (2016 ve sonrası; 2016–2018 modelleri deneysel)."
+          }
+        }
+      }
+    },
+    "This Samsung TV is too old for the CouchSubs TV app (2016 models and later are supported).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Samsung TV is too old for the CouchSubs TV app (2016 models and later are supported)."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu Samsung TV, CouchSubs TV uygulaması için çok eski (2016 ve sonraki modeller destekleniyor)."
+          }
+        }
+      }
+    },
+    "CouchSubs opens its waiting screen on the TV. Even if it mentions a computer, that is not an error: the TV is waiting for the phone. Now tap Start translating on the home screen; the TV finds this phone by itself.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CouchSubs opens its waiting screen on the TV. Even if it mentions a computer, that is not an error: the TV is waiting for the phone. Now tap Start translating on the home screen; the TV finds this phone by itself."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TV'de CouchSubs'ın bekleme ekranı açılır. Bilgisayardan söz etse bile bu bir hata değil: TV telefonu bekliyor. Şimdi ana ekranda Çeviriyi başlat'a dokunun; TV bu telefonu kendisi bulur."
+          }
+        }
+      }
+    },
     "I use a paid Gemini API key": {
       "localizations": {
         "en": {
@@ -38,7 +246,7 @@
     "Install on the TV at %@": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Install on the TV at %@"}},"tr":{"stringUnit":{"state":"translated","value":"%@ adresindeki TV'ye kur"}}}},
     "If the TV does not accept this address, try one of this computer's other addresses: %@": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"If the TV does not accept this address, try one of this computer's other addresses: %@"}},"tr":{"stringUnit":{"state":"translated","value":"TV bu adresi kabul etmezse bu bilgisayarın diğer adreslerinden birini deneyin: %@"}}}},
     "Reinstall the TV app": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Reinstall the TV app"}},"tr":{"stringUnit":{"state":"translated","value":"TV uygulamasını yeniden kur"}}}},
-    "The TV's Host PC IP is %1$@, but this computer's address is %2$@. In the TV's Developer Mode window, set Host PC IP to %2$@ and restart the TV fully (hold the power button for about 2 seconds).": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"The TV's Host PC IP is %1$@, but this computer's address is %2$@. In the TV's Developer Mode window, set Host PC IP to %2$@ and restart the TV fully (hold the power button for about 2 seconds)."}},"tr":{"stringUnit":{"state":"translated","value":"TV'deki Host PC IP %1$@, bu bilgisayarın adresi %2$@. TV'de Geliştirici modu penceresinde Host PC IP'yi %2$@ yapıp TV'yi tam yeniden başlatın (güç tuşunu 2 sn basılı tutun)."}}}},
+    "The TV's Host PC IP is %1$@, but this computer's address is %2$@. In the TV's Developer Mode window, set Host PC IP to %2$@ and restart the TV fully (hold the power button until the Samsung logo appears, about 5 seconds).": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"The TV's Host PC IP is %1$@, but this computer's address is %2$@. In the TV's Developer Mode window, set Host PC IP to %2$@ and restart the TV fully (hold the power button until the Samsung logo appears, about 5 seconds)."}},"tr":{"stringUnit":{"state":"translated","value":"TV'deki Host PC IP %1$@, bu bilgisayarın adresi %2$@. TV'de Geliştirici modu penceresinde Host PC IP'yi %2$@ yapıp TV'yi tam yeniden başlatın (güç tuşunu Samsung logosu görünene kadar, yaklaşık 5 saniye basılı tutun)."}}}},
     "TV's IP address (on the TV under Settings › Network)": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"TV's IP address (on the TV under Settings › Network)"}},"tr":{"stringUnit":{"state":"translated","value":"TV'nin IP adresi (TV'de Ayarlar › Ağ'da yazar)"}}}},
     "e.g. 192.168.1.100": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"e.g. 192.168.1.100"}},"tr":{"stringUnit":{"state":"translated","value":"örn. 192.168.1.100"}}}},
     "Not this phone's address. This phone's address: %@": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Not this phone's address. This phone's address: %@"}},"tr":{"stringUnit":{"state":"translated","value":"Bu telefonun adresi değil. Bu telefonun adresi: %@"}}}},
@@ -65,6 +273,7 @@
     "Saved areas for %@ are available. Use them?": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Saved areas for %@ are available. Use them?"}},"tr":{"stringUnit":{"state":"translated","value":"%@ için kayıtlı alanlar var. Kullanılsın mı?"}}}},
     "Using the saved areas for %@.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Using the saved areas for %@."}},"tr":{"stringUnit":{"state":"translated","value":"%@ için kayıtlı alanlar kullanılıyor."}}}},
     "Areas for this game": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Areas for this game"}},"tr":{"stringUnit":{"state":"translated","value":"Bu oyunun alanları"}}}},
+    "Automatically translate the GTA 6 phone (experimental)": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Automatically translate the GTA 6 phone (experimental)"}},"tr":{"stringUnit":{"state":"translated","value":"GTA 6'daki telefonu otomatik çevir (deneysel)"}}}},
     "Delete profile": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Delete profile"}},"tr":{"stringUnit":{"state":"translated","value":"Profili sil"}}}},
     "These areas are saved for %@.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"These areas are saved for %@."}},"tr":{"stringUnit":{"state":"translated","value":"Bu alanlar %@ için kayıtlı."}}}},
     "These are your general areas.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"These are your general areas."}},"tr":{"stringUnit":{"state":"translated","value":"Bunlar genel alanlarınız."}}}},
@@ -118,7 +327,7 @@
     "Ctrl+Alt is AltGr on many keyboards and would block characters like # and {. Use Ctrl+Shift instead.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Ctrl+Alt is AltGr on many keyboards and would block characters like # and {. Use Ctrl+Shift instead."}},"tr":{"stringUnit":{"state":"translated","value":"Ctrl+Alt birçok klavyede AltGr'dir; # ve { gibi karakterleri engeller. Bunun yerine Ctrl+Shift kullanın."}}}},
     "Windows already uses this shortcut.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Windows already uses this shortcut."}},"tr":{"stringUnit":{"state":"translated","value":"Bu kısayolu Windows kullanıyor."}}}},
     "This key can't be a shortcut.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"This key can't be a shortcut."}},"tr":{"stringUnit":{"state":"translated","value":"Bu tuş kısayol olamaz."}}}},
-    "When you turn on the controller to play, choose your MAIN account on the PS5. Don't play with the second account CouchSubs signs in with, or the controller won't work in the game.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "When you turn on the controller to play, choose your MAIN account on the PS5. Don't play with the second account CouchSubs signs in with, or the controller won't work in the game."}}, "tr": {"stringUnit": {"state": "translated", "value": "Oynarken kolu açınca PS5'te ANA hesabınızı seçin. CouchSubs'ın giriş yaptığı ikinci hesapla oynamayın, yoksa kol oyunda çalışmaz."}}}},
+    "When you turn on the controller to play, choose your MAIN account on the PS5. Don't play with the second account CouchSubs signs in with, or the controller will turn off by itself or won't work in the game.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "When you turn on the controller to play, choose your MAIN account on the PS5. Don't play with the second account CouchSubs signs in with, or the controller will turn off by itself or won't work in the game."}}, "tr": {"stringUnit": {"state": "translated", "value": "Oynarken kolu açınca PS5'te ANA hesabınızı seçin. CouchSubs'ın giriş yaptığı ikinci hesapla oynamayın, yoksa kol kendiliğinden kapanır ya da oyunda çalışmaz."}}}},
     "Drag on the picture to draw the area where the game shows its subtitles. Drag an edge or corner to resize it; it stays centered. Drag the inside to move it.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Drag on the picture to draw the area where the game shows its subtitles. Drag an edge or corner to resize it; it stays centered. Drag the inside to move it."}},"tr":{"stringUnit":{"state":"translated","value":"Oyunun altyazıyı gösterdiği alanı, görüntünün üzerinde fareyi sürükleyerek çizin. Kenarından ya da köşesinden tutup boyutunu değiştirin; alan ortalı kalır. İçinden tutup yerini değiştirebilirsiniz."}}}},
     "Drag the frame to move it, or drag an edge or corner to resize it; the subtitle area stays centered.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Drag the frame to move it, or drag an edge or corner to resize it; the subtitle area stays centered."}},"tr":{"stringUnit":{"state":"translated","value":"Çerçeveyi sürükleyerek taşıyın, kenarından ya da köşesinden sürükleyerek boyutlandırın; altyazı alanı ortalı kalır."}}}},
     "Keep centered": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Keep centered"}},"tr":{"stringUnit":{"state":"translated","value":"Ortada tut"}}}},
@@ -143,6 +352,96 @@
     "Height on screen": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Height on screen"}}, "tr": {"stringUnit": {"state": "translated", "value": "Ekrandaki yükseklik"}}}},
     "A sample subtitle appears on the TV when you let go of the slider. In fixed position you can also move subtitles with the ▲ and ▼ buttons on the TV remote.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "A sample subtitle appears on the TV when you let go of the slider. In fixed position you can also move subtitles with the ▲ and ▼ buttons on the TV remote."}}, "tr": {"stringUnit": {"state": "translated", "value": "Kaydırıcıyı bırakınca TV'de örnek altyazı çıkar. Sabit yerdeyken altyazıyı TV kumandasının ▲ ve ▼ tuşlarıyla da taşıyabilirsiniz."}}}},
     "Cover: the translation hides the English subtitle in the game. Choose Above or Below to see the English subtitle too, with the translation right above or below it.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Cover: the translation hides the English subtitle in the game. Choose Above or Below to see the English subtitle too, with the translation right above or below it."}}, "tr": {"stringUnit": {"state": "translated", "value": "Örtsün: çeviri oyundaki İngilizce altyazının üstünü kapatır. Üstünde ya da Altında seçerseniz İngilizce altyazı da görünür, çeviri onun hemen üstüne ya da altına gelir."}}}},
+    "Pair TV" : {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TV eşleştir"
+          }
+        }
+      }
+    },
+    "Pair this TV?" : {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu TV eşleşsin mi?"
+          }
+        }
+      }
+    },
+    "TV code: %@. Approve only if this code is shown on your TV." : {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TV kodu: %@. Yalnız bu kod TV ekranınızda görünüyorsa onaylayın."
+          }
+        }
+      }
+    },
+    "Approve" : {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Onayla"
+          }
+        }
+      }
+    },
+    "Reject" : {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reddet"
+          }
+        }
+      }
+    },
+    "The pairing request expired. Try again on the TV." : {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eşleştirme isteğinin süresi doldu. TV’den yeniden deneyin."
+          }
+        }
+      }
+    },
+    "Renew access key" : {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erişim anahtarını yenile"
+          }
+        }
+      }
+    },
+    "The TV app is old. Update it." : {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TV uygulaması eski. Güncelleyin."
+          }
+        }
+      }
+    },
+    "Copy or share subtitle address" : {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Altyazı adresini kopyala veya paylaş"
+          }
+        }
+      }
+    },
     "CouchSubs translates on this computer, without the internet. The English–Turkish model (about 475 MB) is downloaded once and kept on this computer.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "CouchSubs translates on this computer, without the internet. The English–Turkish model (about 475 MB) is downloaded once and kept on this computer."}}, "tr": {"stringUnit": {"state": "translated", "value": "CouchSubs çeviriyi bu bilgisayarda, internetsiz yapar. İngilizce–Türkçe model (yaklaşık 475 MB) bir kez indirilir ve bu bilgisayarda kalır."}}}},
     "CPU (default)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "CPU (default)"}}, "tr": {"stringUnit": {"state": "translated", "value": "CPU (varsayılan)"}}}},
     "GPU (Beta) · NVIDIA CUDA": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "GPU (Beta) · NVIDIA CUDA"}}, "tr": {"stringUnit": {"state": "translated", "value": "GPU (Beta) · NVIDIA CUDA"}}}},
@@ -150,6 +449,8 @@
     "CPU translation threads": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "CPU translation threads"}}, "tr": {"stringUnit": {"state": "translated", "value": "CPU çeviri iş parçacıkları"}}}},
     "This uses most of your CPU threads and may slow down the game.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "This uses most of your CPU threads and may slow down the game."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu seçim CPU iş parçacıklarının çoğunu kullanır ve oyunu yavaşlatabilir."}}}},
     "Check unchanged subtitle areas more often": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Check unchanged subtitle areas more often"}}, "tr": {"stringUnit": {"state": "translated", "value": "Değişmeyen altyazı alanını daha sık oku"}}}},
+    "Watch subtitle background (GTA 6 experimental)": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Watch subtitle background (GTA 6 experimental)"}},"tr":{"stringUnit":{"state":"translated","value":"Altyazı zeminini izle (GTA 6, deneysel)"}}}},
+    "In GTA 6, set the subtitle background to Solid. Only text on the dark blue subtitle panel will be translated.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"In GTA 6, set the subtitle background to Solid. Only text on the dark blue subtitle panel will be translated."}},"tr":{"stringUnit":{"state":"translated","value":"GTA 6’nın altyazı ayarlarında arka planı Solid (opak) olarak seçin. Yalnızca koyu lacivert altyazı zeminindeki yazılar çevrilir."}}}},
     "When the subtitle area looks unchanged, read it again after 2 frames instead of 20. Uses more CPU.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "When the subtitle area looks unchanged, read it again after 2 frames instead of 20. Uses more CPU."}}, "tr": {"stringUnit": {"state": "translated", "value": "Altyazı alanı değişmemiş görünüyorsa 20 yerine 2 kare sonra yeniden oku. Daha fazla CPU kullanır."}}}},
     "Watch subtitle background (GTA 6 experimental)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Watch subtitle background (GTA 6 experimental)"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yalnız altyazı kutusunu çevir (GTA 6, deneysel)"}}}},
     "Only translate lines on GTA 6’s dark blue subtitle background. Other text in the subtitle area is ignored.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Only translate lines on GTA 6’s dark blue subtitle background. Other text in the subtitle area is ignored."}}, "tr": {"stringUnit": {"state": "translated", "value": "Yalnız GTA 6'nın koyu lacivert altyazı zeminindeki satırlar çevrilir; altyazı alanındaki diğer yazılar (tabela, menü, HUD) atlanır. Oyunda altyazı arka planı düz (solid) olmalı."}}}},
@@ -865,18 +1166,18 @@
         }
       }
     },
-    "4. Restart the TV: hold the power button on the remote for about 2 seconds until the TV turns off, then turn it on again. This screen continues by itself.": {
+    "4. Restart the TV: hold the power button on the remote and keep holding until the TV turns off and comes back on with the Samsung logo (about 5 seconds); letting go when it turns off only puts it on standby. If no logo appears, unplug the TV for 30 seconds. This screen continues by itself.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "4. Restart the TV: hold the power button on the remote for about 2 seconds until the TV turns off, then turn it on again. This screen continues by itself."
+            "value": "4. Restart the TV: hold the power button on the remote and keep holding until the TV turns off and comes back on with the Samsung logo (about 5 seconds); letting go when it turns off only puts it on standby. If no logo appears, unplug the TV for 30 seconds. This screen continues by itself."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "4. TV'yi yeniden başlatın: kumandanın güç tuşunu TV kapanana kadar yaklaşık 2 saniye basılı tutun, sonra yeniden açın. Bu ekran kendiliğinden devam eder."
+            "value": "4. TV'yi yeniden başlatın: kumandanın güç tuşunu TV kapanıp Samsung logosuyla yeniden açılana kadar (yaklaşık 5 saniye) bırakmadan basılı tutun; TV kapanınca bırakırsanız yalnız bekleme moduna geçer. Logo görünmezse TV'nin fişini 30 saniye çekin. Bu ekran kendiliğinden devam eder."
           }
         }
       }
@@ -1185,18 +1486,18 @@
         }
       }
     },
-    "To restart a Samsung TV fully, hold the power button on the remote for about 2 seconds until it turns off; a short press only puts it on standby.": {
+    "To restart a Samsung TV fully, hold the power button on the remote until the TV turns off and comes back on with the Samsung logo (about 5 seconds), or unplug it for 30 seconds. Letting go when it turns off only puts it on standby.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "To restart a Samsung TV fully, hold the power button on the remote for about 2 seconds until it turns off; a short press only puts it on standby."
+            "value": "To restart a Samsung TV fully, hold the power button on the remote until the TV turns off and comes back on with the Samsung logo (about 5 seconds), or unplug it for 30 seconds. Letting go when it turns off only puts it on standby."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Samsung TV'yi tam yeniden başlatmak için kumandanın güç tuşunu TV kapanana kadar yaklaşık 2 saniye basılı tutun; kısa basınca TV yalnız bekleme moduna geçer."
+            "value": "Samsung TV'yi tam yeniden başlatmak için kumandanın güç tuşunu TV kapanıp Samsung logosuyla yeniden açılana kadar (yaklaşık 5 saniye) basılı tutun ya da TV'nin fişini 30 saniye çekin. TV kapanınca bırakırsanız yalnız bekleme moduna geçer."
           }
         }
       }
@@ -4145,6 +4446,22 @@
         }
       }
     },
+    "Remote Play on the PS5 has crashed. Turn the PS5 off completely (not rest mode) and back on, then connect again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Play on the PS5 has crashed. Turn the PS5 off completely (not rest mode) and back on, then connect again."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PS5'teki Uzaktan Oynatma çöktü. PS5'i tamamen kapatıp (bekleme modu değil) açın, sonra yeniden bağlanın."
+          }
+        }
+      }
+    },
     "The PS5 didn't accept this pairing. Pair the PS5 again with the second account in Settings.": {
       "localizations": {
         "en": {
@@ -4781,6 +5098,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "PS5'inizi açın"
+          }
+        }
+      }
+    },
+    "Installed version: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed version: %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kurulu sürüm: %@"
+          }
+        }
+      }
+    },
+    "Loading release notes…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading release notes…"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sürüm notları yükleniyor…"
+          }
+        }
+      }
+    },
+    "Release notes": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Release notes"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neler değişti?"
+          }
+        }
+      }
+    },
+    "Release notes are unavailable.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Release notes are unavailable."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sürüm notlarına ulaşılamadı."
           }
         }
       }
@@ -5453,6 +5834,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Çevirileri kaldır"
+          }
+        }
+      }
+    },
+    "Rotate screen": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rotate screen"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekranı döndür"
           }
         }
       }
@@ -6353,6 +6750,7 @@
         }
       }
     },
+    "Text reading got stuck. Quit CouchSubs (⌘Q), open it again and start the translation.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Text reading got stuck. Quit CouchSubs (⌘Q), open it again and start the translation."}},"tr":{"stringUnit":{"state":"translated","value":"Yazı okuma takıldı. CouchSubs'tan çıkıp (⌘Q) yeniden açın ve çeviriyi başlatın."}}}},
     "Restart the Mac and start the translation again.": {
       "localizations": {
         "en": {
@@ -8114,7 +8512,7 @@
       }
     },
     "Picture mode (Android TV)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Picture mode (Android TV)"}}, "tr": {"stringUnit": {"state": "translated", "value": "Görüntü modu (Android TV)"}}}},
-    "If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If no picture arrives, the TV app first lists its HDMI inputs and switches to Overlay where it can. The TV app from Google Play has no Overlay mode: there this choice is not applied and the TV says so on screen.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If no picture arrives, the TV app first lists its HDMI inputs and switches to Overlay where it can. The TV app from Google Play has no Overlay mode: there this choice is not applied and the TV says so on screen."}}, "tr": {"stringUnit": {"state": "translated", "value": "PS5 görüntüsü CouchSubs TV uygulamasının içinde siyah kalıyorsa Katman'ı seçin: TV, PS5'i kendi HDMI girişinde gösterir, altyazı görüntünün üstünde çıkar. Görüntü gelmezse TV uygulaması önce HDMI girişlerini gösterir, Katman varsa ona geçer. Google Play'den kurulan TV uygulamasında Katman yok: orada bu seçim uygulanmaz, TV bunu ekranda söyler."}}}},
+    "If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If no picture arrives, the TV app first lists its HDMI inputs and switches to Overlay where it can. Overlay also helps if the TV changes its picture mode or drops Game mode or HDR while the TV app is open: inside the app the TV handles the PS5 picture as an app, not as its HDMI input. The TV app from Google Play has no Overlay mode: there this choice is not applied and the TV says so on screen.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If no picture arrives, the TV app first lists its HDMI inputs and switches to Overlay where it can. Overlay also helps if the TV changes its picture mode or drops Game mode or HDR while the TV app is open: inside the app the TV handles the PS5 picture as an app, not as its HDMI input. The TV app from Google Play has no Overlay mode: there this choice is not applied and the TV says so on screen."}}, "tr": {"stringUnit": {"state": "translated", "value": "PS5 görüntüsü CouchSubs TV uygulamasının içinde siyah kalıyorsa Katman'ı seçin: TV, PS5'i kendi HDMI girişinde gösterir, altyazı görüntünün üstünde çıkar. Görüntü gelmezse TV uygulaması önce HDMI girişlerini gösterir, Katman varsa ona geçer. TV uygulaması açıkken TV'nin görüntü modu değişiyor, oyun modu ya da HDR kayboluyorsa da Katman'ı seçin: uygulamanın içinde TV, PS5 görüntüsünü HDMI girişi olarak değil uygulama olarak işler. Google Play'den kurulan TV uygulamasında Katman yok: orada bu seçim uygulanmaz, TV bunu ekranda söyler."}}}},
     "The PS5 rejected the connection (code %@). Another Remote Play app (PS Remote Play) may be open, or the PS5 may be in another session. Close PS Remote Play, restart the PS5, then try again.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The PS5 rejected the connection (code %@). Another Remote Play app (PS Remote Play) may be open, or the PS5 may be in another session. Close PS Remote Play, restart the PS5, then try again."}}, "tr": {"stringUnit": {"state": "translated", "value": "PS5 bağlantıyı reddetti (kod %@). Başka bir Uzaktan Oynatma (PS Remote Play) açık olabilir ya da PS5 başka bir oturumda olabilir. PS Remote Play'i kapatın, PS5'i yeniden başlatıp tekrar deneyin."}}}},
     "The PS5 didn't start the session. Another Remote Play app (PS Remote Play) may be open, or the PS5 may be in another session. Close PS Remote Play, restart the PS5, then try again.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The PS5 didn't start the session. Another Remote Play app (PS Remote Play) may be open, or the PS5 may be in another session. Close PS Remote Play, restart the PS5, then try again."}}, "tr": {"stringUnit": {"state": "translated", "value": "PS5 oturumu başlatmadı. Başka bir Uzaktan Oynatma (PS Remote Play) açık olabilir ya da PS5 başka bir oturumda olabilir. PS Remote Play'i kapatın, PS5'i yeniden başlatıp tekrar deneyin."}}}},
     "Overlay": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Overlay"}}, "tr": {"stringUnit": {"state": "translated", "value": "Katman"}}}},
@@ -8166,18 +8564,18 @@
         }
       }
     },
-    "If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If the picture never arrives, the TV app switches to Overlay by itself.": {
+    "If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If the picture never arrives, the TV app switches to Overlay by itself. Overlay also helps if the TV changes its picture mode or drops Game mode or HDR while the TV app is open: inside the app the TV handles the PS5 picture as an app, not as its HDMI input.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If the picture never arrives, the TV app switches to Overlay by itself."
+            "value": "If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If the picture never arrives, the TV app switches to Overlay by itself. Overlay also helps if the TV changes its picture mode or drops Game mode or HDR while the TV app is open: inside the app the TV handles the PS5 picture as an app, not as its HDMI input."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "PS5 görüntüsü CouchSubs TV uygulamasının içinde siyah kalıyorsa Katman'ı seçin: TV, PS5'i kendi HDMI girişinde gösterir, altyazı görüntünün üstünde çıkar. Görüntü hiç gelmezse TV uygulaması kendiliğinden Katman'a geçer."
+            "value": "PS5 görüntüsü CouchSubs TV uygulamasının içinde siyah kalıyorsa Katman'ı seçin: TV, PS5'i kendi HDMI girişinde gösterir, altyazı görüntünün üstünde çıkar. Görüntü hiç gelmezse TV uygulaması kendiliğinden Katman'a geçer. TV uygulaması açıkken TV'nin görüntü modu değişiyor, oyun modu ya da HDR kayboluyorsa da Katman'ı seçin: uygulamanın içinde TV, PS5 görüntüsünü HDMI girişi olarak değil uygulama olarak işler."
           }
         }
       }
@@ -10022,18 +10420,18 @@
         }
       }
     },
-    "No TV found on the network.": {
+    "No TV found on the network. If the CouchSubs app is not on the TV, install it from this phone below. Using a monitor or a non-smart TV? Choose On this phone.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No TV found on the network."
+            "value": "No TV found on the network. If the CouchSubs app is not on the TV, install it from this phone below. Using a monitor or a non-smart TV? Choose On this phone."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ağda TV bulunamadı."
+            "value": "Ağda TV bulunamadı. TV'de CouchSubs uygulaması yoksa aşağıdan bu telefonla kurun. Monitör ya da akıllı olmayan TV kullanıyorsanız ‘Bu telefonda’yı seçin."
           }
         }
       }
@@ -12680,22 +13078,6 @@
         }
       }
     },
-    "Samsung TVs and smart monitors (2017 and later).": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Samsung TVs and smart monitors (2017 and later)."
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Samsung TV'ler ve akıllı monitörler (2017 ve sonrası)."
-          }
-        }
-      }
-    },
     "Samsung TVs on the network": {
       "localizations": {
         "en": {
@@ -12808,6 +13190,10 @@
         }
       }
     },
+    "The TV's settings are right (Developer mode on, Host PC IP %@), but the TV has not fully restarted since then, so it does not accept the phone yet. Hold the power button on the remote until the TV turns off and comes back on with the Samsung logo (about 5 seconds), or unplug the TV for 30 seconds, then try again.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"The TV's settings are right (Developer mode on, Host PC IP %@), but the TV has not fully restarted since then, so it does not accept the phone yet. Hold the power button on the remote until the TV turns off and comes back on with the Samsung logo (about 5 seconds), or unplug the TV for 30 seconds, then try again."}},"tr":{"stringUnit":{"state":"translated","value":"TV'deki ayar doğru (Geliştirici modu açık, Host PC IP %@), ama TV o zamandan beri tam yeniden başlamadığı için telefonu henüz kabul etmiyor. Kumandanın güç tuşunu TV kapanıp Samsung logosuyla yeniden açılana kadar (yaklaşık 5 saniye) basılı tutun ya da TV'nin fişini 30 saniye çekin, sonra tekrar deneyin."}}}},
+    "The TV's Host PC IP is %1$@, but this phone's address is %2$@. In the TV's Developer mode window, set Host PC IP to %2$@, then restart the TV fully (hold the power button until the Samsung logo appears, about 5 seconds).": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"The TV's Host PC IP is %1$@, but this phone's address is %2$@. In the TV's Developer mode window, set Host PC IP to %2$@, then restart the TV fully (hold the power button until the Samsung logo appears, about 5 seconds)."}},"tr":{"stringUnit":{"state":"translated","value":"TV'deki Host PC IP %1$@, bu telefonun adresi %2$@. TV'deki geliştirici modu penceresinde Host PC IP'yi %2$@ yapın, sonra TV'yi tam yeniden başlatın (güç tuşunu Samsung logosu görünene kadar, yaklaşık 5 saniye basılı tutun)."}}}},
+    "Developer mode is off on the TV. Turn it on with the steps above, type this phone's address (%@) as Host PC IP, then restart the TV fully (hold the power button until the Samsung logo appears, about 5 seconds).": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Developer mode is off on the TV. Turn it on with the steps above, type this phone's address (%@) as Host PC IP, then restart the TV fully (hold the power button until the Samsung logo appears, about 5 seconds)."}},"tr":{"stringUnit":{"state":"translated","value":"TV'de geliştirici modu kapalı. Yukarıdaki adımlarla açın, Host PC IP olarak bu telefonun adresini (%@) yazın, sonra TV'yi tam yeniden başlatın (güç tuşunu Samsung logosu görünene kadar, yaklaşık 5 saniye basılı tutun)."}}}},
+    "The TV (%1$@) and this phone (%2$@) are on different networks, so the TV refuses the phone. Connect both to the same Wi-Fi (not a guest network or a second router), type the phone's new address as Host PC IP on the TV, then restart the TV fully (hold the power button until the Samsung logo appears, about 5 seconds).": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"The TV (%1$@) and this phone (%2$@) are on different networks, so the TV refuses the phone. Connect both to the same Wi-Fi (not a guest network or a second router), type the phone's new address as Host PC IP on the TV, then restart the TV fully (hold the power button until the Samsung logo appears, about 5 seconds)."}},"tr":{"stringUnit":{"state":"translated","value":"TV (%1$@) ile bu telefon (%2$@) farklı ağlarda, bu yüzden TV telefonu kabul etmiyor. İkisini aynı Wi-Fi'ya bağlayın (misafir ağı ya da ikinci modem değil), TV'de Host PC IP'ye telefonun yeni adresini yazın, sonra TV'yi tam yeniden başlatın (güç tuşunu Samsung logosu görünene kadar, yaklaşık 5 saniye basılı tutun)."}}}},
     "Host PC IP belongs to another device: %@": {
       "localizations": {
         "en": {
@@ -12872,18 +13258,18 @@
         }
       }
     },
-    "4. Restart the TV: hold the power button on the remote for about 2 seconds until the TV turns off, then turn it on again. A short press only puts it on standby.": {
+    "4. Restart the TV: hold the power button on the remote and keep holding until the TV turns off and comes back on with the Samsung logo (about 5 seconds); letting go when it turns off only puts it on standby. If no logo appears, unplug the TV for 30 seconds.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "4. Restart the TV: hold the power button on the remote for about 2 seconds until the TV turns off, then turn it on again. A short press only puts it on standby."
+            "value": "4. Restart the TV: hold the power button on the remote and keep holding until the TV turns off and comes back on with the Samsung logo (about 5 seconds); letting go when it turns off only puts it on standby. If no logo appears, unplug the TV for 30 seconds."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "4. TV'yi yeniden başlatın: kumandanın güç tuşunu TV kapanana kadar yaklaşık 2 saniye basılı tutun, sonra yeniden açın. Kısa basınca TV yalnız bekleme moduna geçer."
+            "value": "4. TV'yi yeniden başlatın: kumandanın güç tuşunu TV kapanıp Samsung logosuyla yeniden açılana kadar (yaklaşık 5 saniye) bırakmadan basılı tutun; TV kapanınca bırakırsanız yalnız bekleme moduna geçer. Logo görünmezse TV'nin fişini 30 saniye çekin."
           }
         }
       }
@@ -13160,18 +13546,18 @@
         }
       }
     },
-    "The TV did not accept this phone. In the TV's Developer mode window, check that Host PC IP is this phone's address (%@), then restart the TV (hold the power button for about 2 seconds).": {
+    "The TV did not accept this phone. In the TV's Developer mode window, check that Host PC IP is this phone's address (%@), then restart the TV fully: hold the power button until the Samsung logo appears (about 5 seconds), or unplug the TV for 30 seconds.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The TV did not accept this phone. In the TV's Developer mode window, check that Host PC IP is this phone's address (%@), then restart the TV (hold the power button for about 2 seconds)."
+            "value": "The TV did not accept this phone. In the TV's Developer mode window, check that Host PC IP is this phone's address (%@), then restart the TV fully: hold the power button until the Samsung logo appears (about 5 seconds), or unplug the TV for 30 seconds."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "TV bu telefonu kabul etmedi. TV'deki geliştirici modu penceresinde Host PC IP'nin bu telefonun adresi (%@) olduğunu kontrol edin ve TV'yi yeniden başlatın (güç tuşunu yaklaşık 2 saniye basılı tutun)."
+            "value": "TV bu telefonu kabul etmedi. TV'deki geliştirici modu penceresinde Host PC IP'nin bu telefonun adresi (%@) olduğunu kontrol edin ve TV'yi tam yeniden başlatın: güç tuşunu Samsung logosu görünene kadar (yaklaşık 5 saniye) basılı tutun ya da TV'nin fişini 30 saniye çekin."
           }
         }
       }
@@ -15306,7 +15692,37 @@
     "Sponsored": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Sponsored"}}, "tr": {"stringUnit": {"state": "translated", "value": "Sponsorlu"}}}},
     "Open link": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Open link"}}, "tr": {"stringUnit": {"state": "translated", "value": "Bağlantıyı aç"}}}},
     "TV not in the list? Enter its IP address (on the TV under Settings › Network).": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "TV not in the list? Enter its IP address (on the TV under Settings › Network)."}}, "tr": {"stringUnit": {"state": "translated", "value": "TV listede yok mu? IP adresini yazın (TV'de Ayarlar › Ağ altında)."}}}},
-    "Add": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Add"}}, "tr": {"stringUnit": {"state": "translated", "value": "Ekle"}}}}
+    "The PS5 did not accept the connection yet. It may still be starting up, or its network address may have changed. Reconnecting and searching for the PS5… If this keeps happening, make sure the PS5 is on and on the same network.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The PS5 did not accept the connection yet. It may still be starting up, or its network address may have changed. Reconnecting and searching for the PS5… If this keeps happening, make sure the PS5 is on and on the same network."}}, "tr": {"stringUnit": {"state": "translated", "value": "PS5 bağlantıyı henüz kabul etmedi. PS5 yeni açılıyor olabilir ya da ağdaki adresi değişmiş olabilir. Yeniden bağlanılıyor ve PS5 ağda aranıyor… Sürerse PS5'in açık ve aynı ağda olduğundan emin olun."}}}},
+    "Add": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Add"}}, "tr": {"stringUnit": {"state": "translated", "value": "Ekle"}}}},
+    "The PS5 is on the network but is not waiting for a code. On the PS5 open Settings › System › Remote Play › Pair Device and enter the new code it shows. If the PS5 is in rest mode, turn it on first.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The PS5 is on the network but is not waiting for a code. On the PS5 open Settings › System › Remote Play › Pair Device and enter the new code it shows. If the PS5 is in rest mode, turn it on first."}}, "tr": {"stringUnit": {"state": "translated", "value": "PS5 ağda ama kod beklemiyor. PS5'te Ayarlar › Sistem › Uzaktan Oynatma › Cihazı Eşleştir'i açın ve ekranda çıkan yeni kodu girin. PS5 dinlenme modundaysa önce açın."}}}},
+    "The PS5 answered, but the pairing connection to it could not be opened. Turn off any VPN or firewall app that blocks the home network, then open Pair Device again on the PS5 and enter the new code.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The PS5 answered, but the pairing connection to it could not be opened. Turn off any VPN or firewall app that blocks the home network, then open Pair Device again on the PS5 and enter the new code."}}, "tr": {"stringUnit": {"state": "translated", "value": "PS5 yanıt verdi ama eşleştirme bağlantısı açılamadı. Ev ağını engelleyen VPN ya da güvenlik duvarı uygulaması varsa kapatın, sonra PS5'te Cihazı Eşleştir'i yeniden açıp yeni kodu girin."}}}},
+    "This computer has no free network ports left, so it cannot connect to the PS5. Restart the computer, then open Pair Device again on the PS5 and enter the new code.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "This computer has no free network ports left, so it cannot connect to the PS5. Restart the computer, then open Pair Device again on the PS5 and enter the new code."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu bilgisayarda boş ağ bağlantı noktası (port) kalmadı, bu yüzden PS5'e bağlanamıyor. Bilgisayarı yeniden başlatın, sonra PS5'te Cihazı Eşleştir'i yeniden açıp yeni kodu girin."}}}},
+    "This phone has no free network ports left, so it cannot connect to the PS5. Restart the phone, then open Pair Device again on the PS5 and enter the new code.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "This phone has no free network ports left, so it cannot connect to the PS5. Restart the phone, then open Pair Device again on the PS5 and enter the new code."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu telefonda boş ağ bağlantı noktası (port) kalmadı, bu yüzden PS5'e bağlanamıyor. Telefonu yeniden başlatın, sonra PS5'te Cihazı Eşleştir'i yeniden açıp yeni kodu girin."}}}},
+    "Your Xbox is streaming to another device (the Xbox app, a phone or a PC). Close that session, then start translation again.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Your Xbox is streaming to another device (the Xbox app, a phone or a PC). Close that session, then start translation again."}}, "tr": {"stringUnit": {"state": "translated", "value": "Xbox şu an başka bir cihaza yayın yapıyor (Xbox uygulaması, telefon ya da bilgisayar). O oturumu kapatıp çeviriyi yeniden başlatın."}}}},
+    "Can't reach your Xbox. Make sure it's on and remote play is enabled in Settings › Devices & connections › Remote features, then start translation again.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Can't reach your Xbox. Make sure it's on and remote play is enabled in Settings › Devices & connections › Remote features, then start translation again."}}, "tr": {"stringUnit": {"state": "translated", "value": "Xbox'a ulaşılamadı. Xbox'ın açık olduğundan ve Ayarlar › Cihazlar ve bağlantılar › Uzak özellikler'de uzaktan oynatmanın açık olduğundan emin olup çeviriyi yeniden başlatın."}}}},
+    "The Xbox stream stopped (%@). Start translation again; if it keeps stopping, restart the Xbox.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The Xbox stream stopped (%@). Start translation again; if it keeps stopping, restart the Xbox."}}, "tr": {"stringUnit": {"state": "translated", "value": "Xbox yayını durdu (%@). Çeviriyi yeniden başlatın; sürekli duruyorsa Xbox'ı yeniden başlatın."}}}},
+    "The Xbox stopped answering keep-alive requests.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The Xbox stopped answering keep-alive requests."}}, "tr": {"stringUnit": {"state": "translated", "value": "Xbox canlı tutma isteklerine yanıt vermedi."}}}},
+    "OK": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "OK"}}, "tr": {"stringUnit": {"state": "translated", "value": "Tamam"}}}},
+    "Updating…": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Updating…"}}, "tr": {"stringUnit": {"state": "translated", "value": "Güncelleniyor…"}}}},
+    "Packs are up to date": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Packs are up to date"}}, "tr": {"stringUnit": {"state": "translated", "value": "Paketler güncel"}}}},
+    "The packs are already up to date.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The packs are already up to date."}}, "tr": {"stringUnit": {"state": "translated", "value": "Paketler zaten güncel."}}}},
+    "Packs updated": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Packs updated"}}, "tr": {"stringUnit": {"state": "translated", "value": "Paketler güncellendi"}}}},
+    "The packs could not be updated": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The packs could not be updated"}}, "tr": {"stringUnit": {"state": "translated", "value": "Paketler güncellenemedi"}}}},
+    "The packs on this phone are still used.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The packs on this phone are still used."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu telefondaki paketler kullanılmaya devam ediyor."}}}},
+    "1 pack updated: %@.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "1 pack updated: %@."}}, "tr": {"stringUnit": {"state": "translated", "value": "1 paket güncellendi: %@."}}}},
+    "%lld packs updated: %@.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "%lld packs updated: %@."}}, "tr": {"stringUnit": {"state": "translated", "value": "%lld paket güncellendi: %@."}}}},
+    "1 pack added: %@.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "1 pack added: %@."}}, "tr": {"stringUnit": {"state": "translated", "value": "1 paket eklendi: %@."}}}},
+    "%lld packs added: %@.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "%lld packs added: %@."}}, "tr": {"stringUnit": {"state": "translated", "value": "%lld paket eklendi: %@."}}}},
+    "%1$@ (%2$@ lines)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "%1$@ (%2$@ lines)"}}, "tr": {"stringUnit": {"state": "translated", "value": "%1$@ (%2$@ satır)"}}}},
+    "%1$@ (+%2$@ lines)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "%1$@ (+%2$@ lines)"}}, "tr": {"stringUnit": {"state": "translated", "value": "%1$@ (+%2$@ satır)"}}}},
+    "%1$@ (%2$@ fewer lines)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "%1$@ (%2$@ fewer lines)"}}, "tr": {"stringUnit": {"state": "translated", "value": "%1$@ (%2$@ satır azaldı)"}}}},
+    "%@ (translations revised)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "%@ (translations revised)"}}, "tr": {"stringUnit": {"state": "translated", "value": "%@ (çeviriler düzeltildi)"}}}},
+    "%@ new lines in total.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "%@ new lines in total."}}, "tr": {"stringUnit": {"state": "translated", "value": "Toplam %@ yeni satır."}}}},
+    "No internet connection, or the pack server could not be reached.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "No internet connection, or the pack server could not be reached."}}, "tr": {"stringUnit": {"state": "translated", "value": "İnternet bağlantısı yok ya da paket sunucusuna ulaşılamadı."}}}},
+    "Too many attempts. Wait a few minutes and try again.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Too many attempts. Wait a few minutes and try again."}}, "tr": {"stringUnit": {"state": "translated", "value": "Çok sık denendi. Birkaç dakika bekleyip yeniden deneyin."}}}},
+    "The pack server did not respond (HTTP %lld).": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The pack server did not respond (HTTP %lld)."}}, "tr": {"stringUnit": {"state": "translated", "value": "Paket sunucusu yanıt vermedi (HTTP %lld)."}}}},
+    "A downloaded pack could not be verified; it may have arrived incomplete.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "A downloaded pack could not be verified; it may have arrived incomplete."}}, "tr": {"stringUnit": {"state": "translated", "value": "İndirilen bir paket doğrulanamadı; eksik inmiş olabilir."}}}},
+    "The response from the pack server could not be read.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The response from the pack server could not be read."}}, "tr": {"stringUnit": {"state": "translated", "value": "Paket sunucusundan gelen yanıt okunamadı."}}}}
   },
   "version": "1.0"
 }

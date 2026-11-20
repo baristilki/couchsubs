@@ -430,7 +430,7 @@ footer a{color:var(--cream)}
                 <ol>
                   <li>TV'de <strong>Uygulamalar</strong> ekranında kumandayla 1 2 3 4 5'e bas, <strong>Developer mode</strong>'u aç.</li>
                   <li><strong>Host PC IP</strong>'ye CouchSubs'ın gösterdiği adresi yaz.</li>
-                  <li>TV'yi güç tuşuna 2 saniye basılı tutarak yeniden başlat.</li>
+                  <li>TV'yi yeniden başlat: güç tuşunu TV Samsung logosuyla yeniden açılana kadar (yaklaşık 5 saniye) basılı tut ya da fişini 30 saniye çek.</li>
                   <li>CouchSubs'ta <strong>Bağlan</strong>'a bas; açılan sayfada bir kez Samsung hesabınla gir.</li>
                 </ol>
               </div>
@@ -623,11 +623,11 @@ footer a{color:var(--cream)}
           </details>
           <details>
             <summary>Telefonda ya da iPhone'da çalışır mı?</summary>
-            <p>Evet. Android uygulaması Google Play'de: Play Store'da "CouchSubs" diye aratın ya da İndir bölümündeki düğmeye basın. iPhone uygulaması herkese açık TestFlight'ta: App Store'dan TestFlight'ı indirin, <a href="https://testflight.apple.com/join/Um3jb5Fx" rel="noopener">bu bağlantıyı</a> iPhone'da açın, <strong>Kabul Et</strong> ve <strong>Yükle</strong>'ye basın. Kod gerekmez: TestFlight'ı kurduktan sonra "Kodu Kullan"a basmayın; bağlantıyı iPhone'da Safari'de açın. Sonra CouchSubs'ı açıp PS5'i eşleyin. App Store sürümü Apple'ın incelemesinde. İki telefonda da bilgisayar gerekmez; telefon PS5'e kendisi bağlanır, Samsung, LG ve Android TV'ye TV uygulamasını da kendisi kurar.</p>
+            <p>Evet. Android uygulaması Google Play'de: Play Store'da "CouchSubs" diye aratın ya da İndir bölümündeki düğmeye basın. iPhone uygulaması herkese açık TestFlight'ta: App Store'dan TestFlight'ı indirin, <a href="https://testflight.apple.com/join/Um3jb5Fx" rel="noopener">bu bağlantıyı</a> iPhone'da açın, <strong>Kabul Et</strong> ve <strong>Yükle</strong>'ye basın. Kod gerekmez: TestFlight'ı kurduktan sonra "Kodu Kullan"a basmayın; bağlantıyı iPhone'da Safari'de açın. Sonra CouchSubs'ı açıp PS5'i eşleyin. Altyazı ekranında yatayla dik arasında geçmek için <strong>Ekranı döndür</strong> düğmesi var. App Store sürümü Apple'ın incelemesinde. İki telefonda da bilgisayar gerekmez; telefon PS5'e kendisi bağlanır, Samsung, LG ve Android TV'ye TV uygulamasını da kendisi kurar.</p>
           </details>
           <details>
             <summary>Xbox'ta çalışır mı?</summary>
-            <p>Evet, Beta olarak: Windows uygulaması ve Android telefon Xbox'a da bağlanır. Bir sorun görürsen GitHub'da bildir.</p>
+            <p>Evet, Beta olarak: Windows uygulaması ve Android telefon Xbox'a da bağlanır. Bağlandıktan sonra görüntü gelmezse CouchSubs Xbox'tan görüntüyü yeniden ister; yine gelmezse nedeni altyazı günlüğüne (<code>altyazi.log</code>) yazılır. Sorun sürerse bu dosyayla GitHub'da bildir.</p>
           </details>
         </div>
         <div class="faq">
@@ -638,7 +638,7 @@ footer a{color:var(--cream)}
           </details>
           <details>
             <summary>Hangi TV'ler destekleniyor?</summary>
-            <p>webOS 4 ve üstü LG'ler (bir kullanıcı 2015 model webOS 2.2'de de çalıştırdı), 2019 ve sonrası Samsung'lar (2016–2018 modelleri deneysel) ve Vestel, Arçelik, Beko, Grundig, Philips gibi Android TV, Google TV'ler. Odyssey G8/G9 gibi Samsung ultra geniş monitörlerde görüntü ekranı doldurur. Eski LG'ler (webOS 3.x) aramada bulunur; TV listede çıkmazsa Windows ve Mac'te IP adresini elle yazabilirsin. 2016 Samsung'larda (Tizen 2.4) "install failed 118" kurulum hatası beta.54'te düzeldi. TV yoksa altyazı bilgisayar ekranında da gösterilir.</p>
+            <p>webOS 4 ve üstü LG'ler (bir kullanıcı 2015 model webOS 2.2'de de çalıştırdı), 2019 ve sonrası Samsung'lar (2016–2018 modelleri deneysel) ve Vestel, Arçelik, Beko, Grundig, Philips gibi Android TV, Google TV'ler (elle kurulan APK Android 5.1'de de çalışır). Odyssey G8/G9 gibi Samsung ultra geniş monitörlerde görüntü ekranı doldurur. Eski LG'ler (webOS 3.x) aramada bulunur; TV listede çıkmazsa Windows ve Mac'te IP adresini elle yazabilirsin. 2016 Samsung'larda (Tizen 2.4) "install failed 118" kurulum hatası beta.54'te düzeldi. TV yoksa altyazı bilgisayar ekranında da gösterilir.</p>
           </details>
           <details>
             <summary>Windows "bilgisayarınızı korudu" diyor.</summary>
@@ -647,6 +647,22 @@ footer a{color:var(--cream)}
           <details>
             <summary>TV'de altyazı çıkmıyor.</summary>
             <p>Oyunda altyazının açık olduğuna, TV'de CouchSubs uygulamasının açık olduğuna ve TV'nin bilgisayarla aynı ağda olduğuna bak. Altyazı okunmuyorsa Ayarlar › Altyazı alanı'ndan alanı ayarla. Olmazsa uygulamadaki altyazı günlüğüyle GitHub'da sorun bildir.</p>
+          </details>
+          <details>
+            <summary>TV'de 6 haneli bir kod çıktı.</summary>
+            <p>Bu TV eşleştirmesi: TV yeni bir bilgisayar ya da telefon bulunca iki ekranda aynı 6 haneli kod çıkar. Kodlar aynıysa bilgisayarda ya da telefonda <strong>Onayla</strong>'ya bas; kumandayla kod yazılmaz. Tanımadığın isteği reddet. İstek iki dakika geçerlidir; çeviri çalışmıyorsa Ayarlar'daki <strong>TV eşleştir</strong> ile eşleştirme penceresini açabilirsin. Android TV'de kod katman modunda ya da bilgi paneli açıkken görünmüyorsa bilgisayardaki CouchSubs'ı beta.58'e güncelle (TV uygulaması 0.9.37'ye kendiliğinden güncellenir); kod artık ekranın alt ortasında onaylanana kadar durur.</p>
+          </details>
+          <details>
+            <summary>Windows'ta TV aranırken CouchSubs kapanıyor.</summary>
+            <p>beta.58'de düzeldi: CouchSubs'ı güncelle (uygulama içinden ya da İndir bölümünden). Bazı ağlarda cihazların verdiği "bağlantı zorla kapatıldı" yanıtı TV aramasında uygulamayı kapatıyordu; artık atlanıyor ve arama sürüyor.</p>
+          </details>
+          <details>
+            <summary>Android TV'de "Eşleştirme tamamlanmadı" yazıyor, "TV'de test et" yazısı gelmiyor.</summary>
+            <p>beta.57'de düzeldi: bilgisayardaki CouchSubs'ı güncelle (TV uygulaması 0.9.36'ya kendiliğinden güncellenir). Artık "TV'de test et" eşleştirme onayını kendisi açar; TV'de 6 haneli kod çıkınca bilgisayarda ya da telefonda "Bu TV eşleştirilsin mi?" sorusunu onayla. Eski sürümdeysen <strong>Çeviriyi başlat</strong>'a bas ya da Ayarlar'daki <strong>TV eşleştir</strong>'i aç, sonra TV'de Tamam'a bas. "Yeniden kur" ya da Geri tuşu bunu çözmez. LG ve Samsung etkilenmez.</p>
+          </details>
+          <details>
+            <summary>OBS'de altyazı gelmiyor.</summary>
+            <p>Altyazı adresi artık bir erişim anahtarı içeriyor. OBS'deki tarayıcı kaynağına Ayarlar › OBS katmanı'ndaki <strong>yeni adresi</strong> (sonunda <code>?k=…</code> olan) kopyalayıp yapıştır. Bu adresi yayında ya da ekran görüntüsünde paylaşma.</p>
           </details>
           <details>
             <summary>Evde iki PS5 ya da iki TV var.</summary>

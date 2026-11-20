@@ -15,6 +15,7 @@ struct ProfileScreen: View {
     @AppStorage("notifyPackUpdates") private var notifyPackUpdates = true
     @AppStorage(PhoneModel.notifyDisconnectKey) private var notifyDisconnect = true
     @AppStorage(UsageData.key) private var usageData = true
+    @State private var confirmPSNSignOut = false
 
     var body: some View {
         MobileScreen {
@@ -56,6 +57,12 @@ struct ProfileScreen: View {
                 if model.isXbox && model.xboxSignedIn {
                     RowDivider()
                     Button { model.signOutXbox() } label: { ListRow(symbol: "person.crop.circle.badge.xmark", title: "Sign out of Microsoft") }
+                }
+                if !model.isXbox && (model.accountId != nil || model.console != nil) {
+                    RowDivider()
+                    Button { confirmPSNSignOut = true } label: {
+                        ListRow(symbol: "person.crop.circle.badge.xmark", title: "Sign out of PSN and reset the account")
+                    }
                 }
                 RowDivider()
                 NavigationLink(value: Route.target) { ListRow(symbol: "tv", title: "Subtitle target", detail: targetName) }
@@ -105,6 +112,11 @@ struct ProfileScreen: View {
         // Bağlantı bildirimi açılınca izin hemen istenir (yoksa ilk çeviride).
         .onChange(of: notifyDisconnect) { value in if value { model.requestNotificationPermission() } }
         .onAppear { app.analytics.screen("profile") }
+        .confirmationDialog("Sign out of PSN?", isPresented: $confirmPSNSignOut, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) { model.signOutPSN() }
+        } message: {
+            Text("The second PSN account and the PS5 pairing are removed from this phone. To translate again, sign in with Sony and pair the PS5 again.")
+        }
     }
 
     private var devicesText: String {
@@ -147,6 +159,10 @@ struct SettingsScreen: View {
             BackHeader(title: "Settings")
         } content: {
             Tile {
+                Button("Pair TV") { Task { await model.openTVPairing() } }
+                ShareLink("Copy or share subtitle address", item: model.subtitleViewerAddress)
+                Button("Renew access key") { model.rotateSubtitleKey() }
+                if model.legacyTVWarning { Text("The TV app is old. Update it.") }
                 Text("Translation engine").font(Mobile.TypeScale.headline)
                 SegmentedTabs(options: Self.choices,
                               selection: Binding(get: { choice }, set: { setChoice($0) }))
@@ -279,7 +295,7 @@ struct SettingsScreen: View {
                     Text("Picture mode (Android TV)").font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
                     SegmentedTabs(options: [TVDisplayMode.inApp: "Inside the app", .overlay: "Overlay"],
                                   selection: $model.settings.style.displayMode)
-                    Text("If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If no picture arrives, the TV app first lists its HDMI inputs and switches to Overlay where it can. The TV app from Google Play has no Overlay mode: there this choice is not applied and the TV says so on screen.")
+                    Text("If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If no picture arrives, the TV app first lists its HDMI inputs and switches to Overlay where it can. Overlay also helps if the TV changes its picture mode or drops Game mode or HDR while the TV app is open: inside the app the TV handles the PS5 picture as an app, not as its HDMI input. The TV app from Google Play has no Overlay mode: there this choice is not applied and the TV says so on screen.")
                         .font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
                 }
             }

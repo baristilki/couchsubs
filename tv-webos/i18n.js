@@ -5,6 +5,11 @@
 
   var TEXTS = {
     tr: {
+      pairCode: 'TV kodu:',
+      pairRetry: 'Eşleştirme tamamlanmadı. Yeniden denemek için Tamam tuşuna basın.',
+      // Sunucu eşleştirmeye kapalı (409): çeviri sürmüyor ve onay penceresi açılmamış. TV birkaç saniyede bir yeniden dener.
+      pairClosed: 'Eşleştirme için telefonda/bilgisayarda Çeviriyi başlat\'a ya da Ayarlar\'daki TV eşleştir\'e basın; kod burada çıkar.',
+      pairServer: 'Bu kodu telefon/bilgisayarda karşılaştırıp onaylayın.',
       // Telefondan kuranların çoğunun bilgisayarı yoktur: önce telefon söylenir (#113).
       waiting: 'Telefonda (ya da bilgisayarda) CouchSubs\'ı açıp Çeviriyi başlat\'a basın.',
       waitingHint: 'Bilgisayar gerekmez. Altyazı hedefi TV olsun, telefon ve TV aynı Wi-Fi\'da olsun: CouchSubs bu TV\'yi bulup altyazıları buraya gönderir.',
@@ -12,6 +17,7 @@
       hdmi: 'HDMI',
       lastSubtitle: 'Son altyazı',
       resolution: 'Görüntü',
+      pictureWindow: 'Pencere',
       diagnostics: 'Tanı',
       server: 'Uygulama',
       connection: 'Bağlantı',
@@ -29,6 +35,9 @@
       none: '—',
       keys: 'Tamam: bu panel · ◀▶: HDMI girişi (panel açıkken) · 1–4: HDMI girişi · 0: konsolu otomatik bul · ▲▼: altyazıyı yukarı/aşağı taşı · Kırmızı: test altyazısı · Mavi: demo · Yeşil: bu panel',
       localTest: 'Test: bu yazı oyunun üstünde görünüyor mu?',
+      keyPicture: 'Sarı: görüntüyü ekrana sığdır / ekranı doldur',
+      pictureFit: 'Görüntü: tam yükseklik, 16:9 (Sarı: ekranı doldur)',
+      pictureFill: 'Görüntü: ekranı doldurur, gerilir (Sarı: 16:9)',
       positionPreview: 'Altyazı burada görünecek',
       waitingAddress: 'Bu TV\'nin adresi: %1',
       waitingSearching: 'Ağda CouchSubs aranıyor…',
@@ -51,12 +60,17 @@
       pickInput: 'TV\'ye birden çok HDMI cihazı bağlı; HDMI %1 açıldı. Arkada oyun yerine bilgisayarın ya da başka bir cihazın görüntüsü varsa konsolun (PS5, Xbox) girişini aşağıdan seçin (◀▶ ve Tamam, ya da 1–4 sayı tuşları). Seçiminiz hatırlanır.'
     },
     en: {
+      pairCode: 'TV code:',
+      pairRetry: 'Pairing did not finish. Press OK to try again.',
+      pairClosed: 'To pair, press Start translation or Pair TV in Settings on your phone/computer; the code appears here.',
+      pairServer: 'Compare this code and approve on your phone/computer.',
       waiting: 'Open CouchSubs on your phone (or computer) and start translating.',
       waitingHint: 'No computer needed. Set the subtitle target to TV and keep the phone and TV on the same Wi-Fi: CouchSubs finds this TV and sends subtitles here.',
       panelTitle: 'CouchSubs',
       hdmi: 'HDMI',
       lastSubtitle: 'Last subtitle',
       resolution: 'Picture',
+      pictureWindow: 'Window',
       diagnostics: 'Diagnostics',
       server: 'App',
       connection: 'Connection',
@@ -74,6 +88,9 @@
       none: '—',
       keys: 'OK: this panel · ◀▶: HDMI input (panel open) · 1–4: HDMI input · 0: find console automatically · ▲▼: move subtitles up/down · Red: test subtitle · Blue: demo · Green: this panel',
       localTest: 'Test: is this text shown on top of the game?',
+      keyPicture: 'Yellow: fit picture / fill screen',
+      pictureFit: 'Picture: full height, 16:9 (Yellow: fill screen)',
+      pictureFill: 'Picture: fills the screen, stretched (Yellow: 16:9)',
       positionPreview: 'Subtitles will appear here',
       waitingAddress: 'This TV\'s address: %1',
       waitingSearching: 'Looking for CouchSubs on the network…',

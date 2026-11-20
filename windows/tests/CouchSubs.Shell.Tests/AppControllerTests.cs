@@ -161,6 +161,7 @@ internal sealed class FakeServices : IAppServices
     public IDubbingModel? Dubbing { get; set; }
     public IDubbingModel? FastDubbing { get; set; }
     public GamePackLibrary? GamePacks { get; set; }
+    public PackMatch? FindInPacks(string text) => GamePacks?.Find(text) is { } found ? new PackMatch(found, []) : null;
     public FakeTranslation Translation { get; } = new();
     public IFirewall? Firewall { get; set; }
     ITranslationModel IAppServices.Translation => Translation;
@@ -235,7 +236,7 @@ internal sealed class FakeServices : IAppServices
         TvCalls++;
         return Task.FromResult<IReadOnlyList<LgTv>>(Tvs);
     }
-    public Task<TvPairing> PairTvAsync(LgTv tv, string? key, string server)
+    public Task<TvPairing> PairTvAsync(LgTv tv, string? key, string server, string accessKey)
     {
         LaunchedServer = server;
         PairCount++;
@@ -360,6 +361,15 @@ internal sealed class FakeServices : IAppServices
     public Task<IReadOnlyList<string>> ScanAndroidTvsAsync() => Task.FromResult<IReadOnlyList<string>>([.. AndroidHosts]);
     /// <summary>Her Android kurulumunda "güncelse de aç" istendi mi.</summary>
     public List<bool> AndroidOpenRequests { get; } = [];
+    /// <summary>Android uygulamasına açılırken verilen parametreler (#617).</summary>
+    public List<string?> AndroidLaunchParams { get; } = [];
+    public int? PreferredServerPort { get; set; }
+    public Task<string> InstallAndroidAppAsync(string host, BundledTvApp app, bool openIfInstalled, string? launchParams,
+                                               Action<TvInstallEvent> onEvent)
+    {
+        AndroidLaunchParams.Add(launchParams);
+        return InstallAndroidAppAsync(host, app, openIfInstalled, onEvent);
+    }
     public Task<string> InstallAndroidAppAsync(string host, BundledTvApp app, bool openIfInstalled, Action<TvInstallEvent> onEvent)
     {
         AndroidOpenRequests.Add(openIfInstalled);
@@ -418,6 +428,29 @@ public class AppControllerTests
 
     [Fact]
     public void FreshInstallStartsAtWelcome() => Assert.Equal(OnboardingStep.Welcome, Make().Step);
+
+    /// <summary>Kol ikinci hesaba atanınca PS5 her yeniden bağlanışta kolu kapatıyor (Play yorumu 20 Kas): "ana hesabı seçin"
+    /// ipucu bağlantı koptuğunda da görünmeli (Mac/iPhone MainAccountTipTests, Android MainAccountTipTest ile aynı).</summary>
+    [Theory]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, false, true, true)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, true, false, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(false, true, false, false)]
+    public void MainAccountTipShowsBeforeFirstSubtitleAndWhenConnectionDrops(bool ps5, bool hasSubtitle, bool streaming, bool expected) =>
+        Assert.Equal(expected, AppController.MainAccountTipVisible(ps5, hasSubtitle, streaming));
+
+    /// <summary>"Oyunun kendi altyazısını açın": görüntü bir dakikadır geliyor ama tek satır yok (Mac/iPhone
+    /// SubtitleOffTipTests, Android SubtitleOffTipTest ile aynı; GitHub #503, #566, #572).</summary>
+    [Theory]
+    [InlineData(true, false, 60.0, true)]
+    [InlineData(true, false, 59.9, false)]
+    [InlineData(true, true, 600.0, false)]
+    [InlineData(false, false, 600.0, false)]
+    [InlineData(true, false, null, false)]
+    public void SubtitleOffTipShowsAfterAMinuteOfPictureWithoutAnyLine(bool streaming, bool sawLine, double? seconds, bool expected) =>
+        Assert.Equal(expected, SubtitleOffTip.IsVisible(streaming, sawLine, seconds is { } value ? TimeSpan.FromSeconds(value) : null));
 
     [Fact]
     public async Task ReloadGamePacksRefreshesInstalledPacksAfterWritingAUserPack()
@@ -705,6 +738,9 @@ public class AppControllerTests
     [InlineData(RegistrationFailure.NoReply, AppError.ConsoleNoReply)]
     [InlineData(RegistrationFailure.Canceled, AppError.ConsoleNoReply)]
     [InlineData(RegistrationFailure.BadAddress, AppError.BadAddress)]
+    [InlineData(RegistrationFailure.PairingClosed, AppError.ConsolePairingClosed)]
+    [InlineData(RegistrationFailure.ConnectFailed, AppError.ConsoleConnectFailed)]
+    [InlineData(RegistrationFailure.NoFreePort, AppError.NoFreePort)]
     public async Task RegistrationFailureMapsToItsOwnMessage(RegistrationFailure failure, AppError expected)
     {
         var services = new FakeServices { RegisterError = new RegistrationException(failure) };
@@ -1409,6 +1445,28 @@ public class AppControllerRunTests
         controller.Dispose();
     }
 
+    /// X @Eaglaris (20 Kas): çeviri sürmeden "TV'de test et"e basılınca Android TV 0.9.34'ün eşleştirme isteği 409 ile
+    /// reddediliyordu; TV "Eşleştirme tamamlanmadı" yazıyor, deneme altyazısı hiç çıkmıyordu. Deneme onay penceresini açar.
+    [Fact]
+    public async Task TestOnTvOpensThePairingWindowForAnAndroidTv()
+    {
+        var services = new FakeServices();
+        var store = new MemoryStore();
+        store.Save(StoreKeys.Tv, new LgTv("Android TV", "127.0.0.1", TvBrand.AndroidTv));
+        var controller = AppControllerTests.Make(services, store);
+        controller.TestPairWait = TimeSpan.FromMilliseconds(300);
+        SubtitlePairing.Ticket? asked = null;
+        controller.TvPairingRequested += ticket => asked = ticket;
+        await controller.SendTestSubtitleAsync();
+        Assert.False(controller.OpeningTvAppForTest);
+        using var http = new HttpClient();
+        using var response = await http.PostAsync($"http://127.0.0.1:{controller.ServerPort}/pair", null);
+        Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
+        Assert.NotNull(asked);
+        Assert.True(controller.ResolveTvPairing(asked!.Id, true));
+        controller.Dispose();
+    }
+
     /// #40: bekçinin bağlantısında TV yeni jeton verirse saklanır; sonraki açılışta TV yeniden izin sormaz.
     [Fact]
     public async Task KeeperSavesNewTvToken()
@@ -1446,6 +1504,37 @@ public class AppControllerRunTests
         var moved = controller.Console!.WithHost("192.168.1.77");
         services.Streams[0].EmitMoved(moved);
         Assert.Equal("192.168.1.77", controller.Console!.Host);
+        controller.Dispose();
+    }
+
+    /// <summary>Görüntü bir dakikadır geliyor ama tek satır yok: "oyunun kendi altyazısını açın" ipucu (#503, #566, #572).</summary>
+    [Fact]
+    public async Task SubtitleOffTipAppearsAfterAMinuteOfFramesAndResetsWhenConnectionDrops()
+    {
+        var (controller, services, _) = Ready();
+        var now = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+        controller.Clock = () => now;
+        await controller.StartAsync();
+        var stream = services.Streams[0];
+        stream.Emit(SessionState.Streaming);
+        var frame = new Frame(new byte[4 * 4 * 4], 4, 4, 16);
+        stream.Emit(frame);
+        now += TimeSpan.FromSeconds(59);
+        stream.Emit(frame);
+        Assert.False(controller.ShowsSubtitleOffTip);
+        now += TimeSpan.FromSeconds(2);
+        stream.Emit(frame);
+        Assert.True(controller.ShowsSubtitleOffTip);
+        // Bağlantı kopunca ipucu kalkar, görüntü süresi baştan sayılır.
+        stream.Emit(SessionState.Disconnected(DisconnectKind.Network));
+        Assert.False(controller.ShowsSubtitleOffTip);
+        stream.Emit(SessionState.Streaming);
+        stream.Emit(frame);
+        now += TimeSpan.FromSeconds(30);
+        stream.Emit(frame);
+        Assert.False(controller.ShowsSubtitleOffTip);
+        controller.Stop();
+        Assert.False(controller.ShowsSubtitleOffTip);
         controller.Dispose();
     }
 
@@ -1552,14 +1641,33 @@ public class AppControllerRunTests
     }
 
     [Fact]
+    public async Task PendingTvPairingIsVisibleUntilAnswered()
+    {
+        // Linux paneli onay penceresi açamaz; bekleyen isteği bu soruyla gösterir.
+        var controller = AppControllerTests.Make();
+        SubtitlePairing.Ticket? asked = null;
+        controller.TvPairingRequested += ticket => asked = ticket;
+        await controller.OpenTvPairingAsync();
+        using var http = new HttpClient();
+        using var created = await http.PostAsync($"http://127.0.0.1:{controller.ServerPort}/pair", null);
+        Assert.Equal(200, (int)created.StatusCode);
+        Assert.NotNull(asked);
+        Assert.True(controller.IsTvPairingPending(asked!.Id));
+        Assert.False(controller.IsTvPairingPending("not-the-request-secret"));
+        Assert.True(controller.ResolveTvPairing(asked.Id, true));
+        Assert.False(controller.IsTvPairingPending(asked.Id));
+        controller.Dispose();
+    }
+
+    [Fact]
     public void SettingsArePersistedOutsideTheSecureStore()
     {
         var store = new MemoryStore();
         var settings = new MemorySettings();
         var controller = AppControllerTests.Make(store: store, settings: settings);
         controller.Settings = controller.Settings with { Style = new SubtitleStyle(58, 7) };
-        // Güvenli depoda yalnız kurulumun bitip bitmediği durur.
-        Assert.Equal([StoreKeys.SetupComplete], store.Values.Keys);
+        // Görünüm ayarları ayrı; kurulum durumu ve TV erişim anahtarı güvenli depodadır.
+        Assert.Equal(new[] { StoreKeys.SetupComplete, StoreKeys.SubtitleAccessKey }.Order(), store.Values.Keys.Order());
         Assert.Equal(58, AppControllerTests.Make(store: store, settings: settings).Settings.Style.FontSize);
     }
 
@@ -1854,7 +1962,7 @@ public class AppControllerRunTests
         var text = Localizer.ForLanguage("en");
         Assert.Equal("Turn on your PS5", AppController.StatusText(SessionState.Disconnected(DisconnectKind.ConsoleAsleep), true, text));
         Assert.Equal("Remote Play is in use on another device", AppController.StatusText(SessionState.Disconnected(DisconnectKind.InUse), true, text));
-        Assert.Equal("The PS5 refused the connection. Set up the PS5 again.", AppController.StatusText(SessionState.Disconnected(DisconnectKind.Refused), true, text));
+        Assert.Equal("The PS5 did not accept the connection yet. It may still be starting up, or its network address may have changed. Reconnecting and searching for the PS5… If this keeps happening, make sure the PS5 is on and on the same network.", AppController.StatusText(SessionState.Disconnected(DisconnectKind.Refused), true, text));
         Assert.Equal("Lost the connection to the PS5. Reconnecting… If this keeps happening, connect the PS5 to the router with a cable.",
             AppController.StatusText(SessionState.Disconnected(DisconnectKind.Network), true, text));
         Assert.Equal("PS5 ile bağlantı koptu, yeniden bağlanılıyor… Sık oluyorsa PS5'i modeme kabloyla bağlayın.",
@@ -1864,6 +1972,11 @@ public class AppControllerRunTests
             AppController.StatusText(SessionState.Disconnected(DisconnectKind.Rejected, ApplicationReasons.RemotePlayDisabled), true, Localizer.ForLanguage("tr")));
         Assert.Equal("The PS5 didn't accept this pairing. Pair the PS5 again with the second account in Settings.",
             AppController.StatusText(SessionState.Disconnected(DisconnectKind.RegistrationInvalid), true, text));
+        // GitHub #519: İngilizce "Remote Play on Console has crashed" yerine yerelleştirilmiş yönlendirme.
+        Assert.Equal("Remote Play on the PS5 has crashed. Turn the PS5 off completely (not rest mode) and back on, then connect again.",
+            AppController.StatusText(SessionState.Disconnected(DisconnectKind.ConsoleRemotePlayCrashed), true, text));
+        Assert.Equal("PS5'teki Uzaktan Oynatma çöktü. PS5'i tamamen kapatıp (bekleme modu değil) açın, sonra yeniden bağlanın.",
+            AppController.StatusText(SessionState.Disconnected(DisconnectKind.ConsoleRemotePlayCrashed), true, Localizer.ForLanguage("tr")));
         Assert.Equal("PS5 not found at 192.168.1.70. Make sure it is on and on the same network. Reconnecting…",
             AppController.StatusText(SessionState.Disconnected(DisconnectKind.NotFound, "192.168.1.70"), true, text));
         Assert.Equal("Reconnecting… (Session Request RP Version Mismatch)",
@@ -2118,7 +2231,7 @@ public class TvAppInstallTests
         var tr = TvAppMessages.Problem(controller.TvApp, TvBrand.Samsung, Localizer.ForLanguage("tr"), "x.log");
         Assert.Contains("192.168.1.50", tr);
         Assert.Contains("192.168.1.34", tr);
-        Assert.Contains("2 sn", tr);
+        Assert.Contains("Samsung logosu", tr);
         var en = TvAppMessages.Problem(controller.TvApp, TvBrand.Samsung, Localizer.ForLanguage("en"), "x.log");
         Assert.StartsWith("The TV's Host PC IP is 192.168.1.50, but this computer's address is 192.168.1.34.", en);
 
@@ -2237,7 +2350,7 @@ public class TvAppInstallTests
     {
         var text = Localizer.ForLanguage("tr");
         var unreachable = TvAppMessages.Problem(new TvAppState(TvAppKind.Failed, Error: DevModeError.Unreachable), TvBrand.Samsung, text, "x.log");
-        Assert.Contains("2 saniye", unreachable);
+        Assert.Contains("Samsung logosuyla", unreachable);
         Assert.DoesNotContain("Anynet+", unreachable);
         var dropped = TvAppMessages.Problem(new TvAppState(TvAppKind.Failed, Error: DevModeError.ConnectionLost), TvBrand.Samsung, text, "x.log");
         Assert.Contains("Anynet+ (HDMI-CEC)", dropped);
@@ -2247,7 +2360,7 @@ public class TvAppInstallTests
         Assert.NotEqual(TvAppMessages.RestartTip, text[TvAppMessages.RestartTip]);
         // LG'de Samsung'a özgü ipucu çıkmaz.
         var lg = TvAppMessages.Problem(new TvAppState(TvAppKind.Failed, Error: DevModeError.Unreachable), TvBrand.Lg, text, "x.log");
-        Assert.DoesNotContain("2 saniye", lg);
+        Assert.DoesNotContain("Samsung logosu", lg);
     }
 
     [Fact]
@@ -2266,6 +2379,29 @@ public class TvAppInstallTests
         Assert.Equal(new TvAppState(TvAppKind.UpToDate, "0.7.0"), controller.TvApp);
         Assert.Equal("192.168.1.40", controller.Tv?.Host);
         Assert.Equal("192.168.1.40", store.Load<LgTv>(StoreKeys.Tv)?.Host);
+    }
+
+    /// <summary>
+    /// Android TV uygulaması altyazı sunucusunun adresiyle açılır; sunucu elle seçilen portta (Linux'ta
+    /// COUCHSUBS_SERVER_PORT) dinler ve TV uygulaması 8787'yi taramadan onu bulur (#617).
+    /// </summary>
+    [Fact]
+    public async Task AndroidTvAppGetsTheServerAddressOnItsPort()
+    {
+        using var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        probe.Start();
+        var free = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        var services = new FakeServices { PreferredServerPort = free };
+        services.Bundled[TvBrand.AndroidTv] = new BundledTvApp("couchsubs-androidtv_0.7.0.apk", "0.7.0");
+        services.AndroidHosts.Add("192.168.1.40");
+        var controller = Make(services, new MemoryStore());
+        await controller.PairAsync(new LgTv("Android TV", "", TvBrand.AndroidTv));
+        Assert.Equal(new TvAppState(TvAppKind.UpToDate, "0.7.0"), controller.TvApp);
+        Assert.Equal(free, controller.ServerPort);
+        var launch = Assert.Single(services.AndroidLaunchParams);
+        using var json = System.Text.Json.JsonDocument.Parse(launch!);
+        Assert.EndsWith($":{free}", json.RootElement.GetProperty("server").GetString());
     }
 
     /// <summary>Aynı ağda iki Android TV: kurulum ilk bulunana gitmez, TV sorulur; seçilen TV'ye kurulur ve hatırlanır (#425).</summary>
@@ -2486,5 +2622,18 @@ internal sealed class FakeXbox(IReadOnlyList<XboxConsole> consoles) : IXboxServi
     {
         LegacyFrameRateRequests.Add(legacyFrameRate);
         return new FakeStream();
+    }
+}
+
+public class DisconnectLogNameTests
+{
+    /// altyazi.log'a kopmanın nedeni yazılır, PS5'in adresi yazılmaz (GitHub #456).
+    [Fact]
+    public void ReasonIsLoggedWithoutAddress()
+    {
+        Assert.Equal("NotFound", AppController.DisconnectLogName(new DisconnectReason(DisconnectKind.NotFound, "192.168.1.5")));
+        Assert.Equal("Network", AppController.DisconnectLogName(new DisconnectReason(DisconnectKind.Network)));
+        Assert.Equal("Rejected: 0x80108b12", AppController.DisconnectLogName(new DisconnectReason(DisconnectKind.Rejected, "0x80108b12")));
+        Assert.Equal("?", AppController.DisconnectLogName(null));
     }
 }

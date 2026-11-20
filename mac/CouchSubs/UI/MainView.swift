@@ -48,6 +48,12 @@ struct MainView: View {
         }
         .padding(Theme.space("screen"))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .alert(item: $model.tvPairingRequest) { ticket in
+            Alert(title: Text("Pair this TV?"),
+                  message: Text(String(format: String(localized: "TV code: %@. Approve only if this code is shown on your TV."), ticket.code)),
+                  primaryButton: .default(Text("Approve")) { model.resolveTVPairing(ticket, accept: true) },
+                  secondaryButton: .cancel(Text("Reject")) { model.resolveTVPairing(ticket, accept: false) })
+        }
         .sheet(isPresented: $model.showSettings, onDismiss: { model.settingsSection = .appearance }) {
             SettingsView(section: model.settingsSection).appSurface()
         }
@@ -270,7 +276,14 @@ private struct MainWarnings: View {
             }
         }
 
-        if let free = model.readingFailedFreeGB {
+        if model.readingStuck {
+            Card {
+                Label("macOS can't read the text on the screen.", systemImage: "exclamationmark.triangle")
+                    .font(.csBody.weight(.semibold))
+                    .foregroundStyle(Color.csWarning)
+                HintText(text: "Text reading got stuck. Quit CouchSubs (⌘Q), open it again and start the translation.")
+            }
+        } else if let free = model.readingFailedFreeGB {
             Card {
                 Label("macOS can't read the text on the screen.", systemImage: "exclamationmark.triangle")
                     .font(.csBody.weight(.semibold))
@@ -322,12 +335,22 @@ private struct LiveSubtitlesTile: View {
                 Spacer()
                 if model.isRunning { Pill(text: String(localized: "Translating…"), live: true) }
             }
+            // Çeviri PS5'ten (ikinci hesap) okunurken, ilk altyazıya kadar ve bağlantı koptuğunda: kolu açınca ana hesap
+            // seçilmeli (GitHub #231, MainAccountTip).
+            if model.isRunning && MainAccountTip.isVisible(ps5: model.settings.frameSource == .ps5, demo: model.demoMode,
+                                                           hasSubtitle: !model.lastTranslation.isEmpty,
+                                                           streaming: model.sessionState == .streaming) {
+                HintText(text: "When you turn on the controller to play, choose your MAIN account on the PS5. Don't play with the second account CouchSubs signs in with, or the controller will turn off by itself or won't work in the game.")
+            }
+            // Görüntü bir dakikadır geliyor ama hiç altyazı satırı okunmadı (GitHub #503, #566, #572; SubtitleOffTip).
+            if model.showsSubtitleOffTip {
+                HintText(text: "Turn on the game's own subtitles: CouchSubs reads the English subtitles on screen, not the audio.")
+                if model.settings.watchSubtitleBackground {
+                    HintText(text: "“Watch subtitle background” is on: only text on GTA 6’s dark subtitle panel is read. Set the game’s subtitle background to Solid or turn this setting off.")
+                }
+            }
             if model.lastTranslation.isEmpty {
                 HintText(text: "Subtitles will appear here while you play.")
-                // Çeviri PS5'ten (ikinci hesap) okunurken: kolu açınca ana hesap seçilmeli (GitHub #231).
-                if model.isRunning && model.settings.frameSource == .ps5 && !model.demoMode {
-                    HintText(text: "When you turn on the controller to play, choose your MAIN account on the PS5. Don't play with the second account CouchSubs signs in with, or the controller won't work in the game.")
-                }
             } else {
                 // Yeni satır kısa bir geçişle belirir (azaltılmış harekette geçiş yok); eskisiyle üst üste biner, karo zıplamaz.
                 ZStack(alignment: .topLeading) {

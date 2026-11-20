@@ -25,12 +25,13 @@
     <string name="phase_rejected_code">The PS5 rejected the connection (code %1$s). Another Remote Play app (PS Remote Play) may be open, or the PS5 may be in another session. Close PS Remote Play, restart the PS5, then try again.</string>
     <string name="phase_rejected">The PS5 didn\'t start the session. Another Remote Play app (PS Remote Play) may be open, or the PS5 may be in another session. Close PS Remote Play, restart the PS5, then try again.</string>
     <string name="phase_registration_invalid">The PS5 didn\'t accept this pairing. Pair the PS5 again with the second account in Settings.</string>
+    <string name="phase_console_rp_crashed">Remote Play on the PS5 has crashed. Turn the PS5 off completely (not rest mode) and back on, then connect again.</string>
     <string name="phase_no_picture">No picture from the PS5. Is Remote Play turned off, or is the PS5 in rest mode? Check, then start translating again.</string>
     <string name="phase_not_found">PS5 not found on the network. Are the phone and PS5 on the same network?</string>
     <string name="phase_asleep">PS5 did not wake from rest mode.</string>
     <string name="phase_passcode">The PS5 asks for this account\'s login passcode. Enter it in Settings, or turn off this account\'s login passcode on the PS5.</string>
     <string name="phase_passcode_incorrect">The PS5 didn\'t accept the login passcode in Settings. Correct it, or turn off this account\'s login passcode on the PS5.</string>
-    <string name="phase_refused">PS5 refused the connection. Pair again.</string>
+    <string name="phase_refused">The PS5 did not accept the connection yet. It may still be starting up, or its network address may have changed. Reconnecting and searching for the PS5; if this keeps happening, make sure the PS5 is on and on the same Wi-Fi as this phone.</string>
 
     <string name="error_not_paired">Sign in to PSN and pair your PS5 first.</string>
     <string name="error_native">The Remote Play library could not be loaded on this device.</string>
@@ -42,6 +43,7 @@
     <string name="error_model_unavailable">The translation model service is temporarily unavailable. Check Google Play services updates and try again.</string>
     <string name="error_model_timeout">The translation model download timed out. Check your connection and try again.</string>
     <string name="screen_translate">Translate screen</string>
+    <string name="screen_rotate">Rotate screen</string>
     <string name="screen_working">Translating…</string>
     <string name="screen_remove">Remove translations</string>
     <string name="screen_translating">Translating the screen…</string>
@@ -66,6 +68,13 @@
     <string name="psn_page_failed">Sony\'s sign-in page didn\'t open</string>
     <string name="psn_page_failed_hint">You can try again, or sign in in your phone\'s browser and paste the address here.</string>
     <string name="psn_retry">Try again</string>
+    <string name="psn_completing">Finishing sign-in…</string>
+    <string name="psn_error_timeout">Sony didn\'t answer in time. Check your connection and try again.</string>
+    <string name="psn_error_no_code">Sony didn\'t send a sign-in code.</string>
+    <string name="psn_error_refused">Sony didn\'t accept the sign-in.</string>
+    <string name="psn_error_rate_limited">Sony has paused sign-ins for a while after too many attempts. Wait a few minutes and try again.</string>
+    <string name="psn_error_http">Sony\'s server isn\'t responding right now (HTTP %1$s).</string>
+    <string name="psn_error_bad_response">Sony sent an unexpected response.</string>
     <string name="psn_browser">Open in browser</string>
     <string name="psn_browser_reopen">Open the browser again</string>
     <string name="psn_browser_title">Sign in in the browser</string>
@@ -94,6 +103,7 @@
     <string name="target_tv_body">The CouchSubs TV app finds this phone by itself when opened. You can install the TV app from this phone in Settings; no computer needed.</string>
     <string name="target_phone">On this phone</string>
     <string name="target_tvs_none">No TV seen on the network (it may be off; that\'s fine).</string>
+    <string name="target_tvs_none_help">No TV seen on the network. Is the TV on and on the same Wi-Fi? If the CouchSubs app is not on the TV, tap “Install the TV app from this phone” below. Using a monitor or a non-smart TV? Choose “On this phone”.</string>
 
     <string name="main_phone_view">Subtitle screen</string>
     <string name="main_target">Subtitles</string>
@@ -113,6 +123,30 @@
     <string name="packs_title">Game packs</string>
     <string name="packs_none_yet">No packs found. While online, tap Update packs.</string>
     <string name="packs_refresh">Update packs</string>
+    <string name="packs_updating">Updating packs…</string>
+    <string name="packs_offline">The pack server could not be reached. The packs on this phone are used; while online, tap Update packs.</string>
+    <string name="packs_failed">Some game packs could not be updated. The packs on this phone are used; try again in a little while.</string>
+    <string name="packs_updating_short">Updating…</string>
+    <string name="packs_result_current_title">Packs are up to date</string>
+    <string name="packs_result_current">The packs are already up to date.</string>
+    <string name="packs_result_updated_title">Packs updated</string>
+    <string name="packs_result_failed_title">The packs could not be updated</string>
+    <string name="packs_result_still_used">The packs on this phone are still used.</string>
+    <string name="packs_result_updated_one">1 pack updated: %1$s.</string>
+    <string name="packs_result_updated_many">%1$d packs updated: %2$s.</string>
+    <string name="packs_result_added_one">1 pack added: %1$s.</string>
+    <string name="packs_result_added_many">%1$d packs added: %2$s.</string>
+    <string name="packs_result_item_lines">%1$s (%2$s lines)</string>
+    <string name="packs_result_item_more">%1$s (+%2$s lines)</string>
+    <string name="packs_result_item_fewer">%1$s (%2$s fewer lines)</string>
+    <string name="packs_result_item_revised">%1$s (translations revised)</string>
+    <string name="packs_result_total">%1$s new lines in total.</string>
+    <string name="packs_error_offline">No internet connection, or the pack server could not be reached.</string>
+    <string name="packs_error_rate">Too many attempts. Wait a few minutes and try again.</string>
+    <string name="packs_error_server">The pack server did not respond (HTTP %1$d).</string>
+    <string name="packs_error_partial">Some packs could not be downloaded or verified; they may have arrived incomplete.</string>
+    <string name="packs_error_unknown">Something unexpected went wrong while updating the packs.</string>
+    <string name="packs_retry">Try again</string>
 
     <string name="packs_loading">Loading packs…</string>
     <string name="packs_imported_title">Imported packs</string>
@@ -153,8 +187,12 @@
     <string name="settings_display_mode">Picture mode (Android TV)</string>
     <string name="settings_display_mode_in_app">Inside the app</string>
     <string name="settings_display_mode_overlay">Overlay</string>
-    <string name="settings_display_mode_note">If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If no picture arrives, the TV app first lists its HDMI inputs and switches to Overlay where it can. The TV app from Google Play has no Overlay mode: there this choice is not applied and the TV says so on screen.</string>
+    <string name="settings_display_mode_note">If the PS5 picture stays black inside the CouchSubs TV app, choose Overlay: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. If no picture arrives, the TV app first lists its HDMI inputs and switches to Overlay where it can. Overlay also helps if the TV changes its picture mode or drops Game mode or HDR while the TV app is open: inside the app the TV handles the PS5 picture as an app, not as its HDMI input. The TV app from Google Play has no Overlay mode: there this choice is not applied and the TV says so on screen.</string>
     <string name="settings_screen_on">Keep screen on</string>
+    <string name="settings_screen_on_note">Translation to the TV keeps going when the phone is locked or the screen turns off. While the screen is off, though, Wi-Fi switches to power saving, and on some phones the connection can slow down or drop. The most reliable way is to leave the screen on and turn the brightness down.</string>
+    <string name="background_limit_title">Translation may stop when the phone locks</string>
+    <string name="background_limit_body">Battery restrictions are on for CouchSubs on this phone. When the screen turns off, the phone\'s battery saver can slow down or cut the connection, or stop translation. In the settings that open, set CouchSubs to Unrestricted under Battery. On Vivo, Xiaomi and Oppo, also allow it to run in the background and to auto-start.</string>
+    <string name="background_limit_button">Open battery settings</string>
     <string name="close">Close</string>
     <!-- Kendi ürünlerimizin tanıtım popup'ı (promo.json) -->
     <string name="promo_label">Sponsored</string>
@@ -187,7 +225,8 @@
     <string name="psn_password_safe_note">Sign-in happens on Sony\'s page</string>
     <string name="psn_why">Why a second account?</string>
     <string name="psn_why_body">When Remote Play connects with the same account, it takes over your session and controller. The second account only receives the picture; you keep playing with your own account and controller. The account is free, no PS Plus needed.</string>
-    <string name="psn_main_account">When you turn on the controller to play, choose your MAIN account on the PS5. Don\'t play with the second account CouchSubs signs in with, or the controller won\'t work in the game.</string>
+    <string name="subtitle_off_tip">Turn on the game\'s own subtitles: CouchSubs reads the English subtitles on screen, not the audio.</string>
+    <string name="psn_main_account">When you turn on the controller to play, choose your MAIN account on the PS5. Don\'t play with the second account CouchSubs signs in with, or the controller will turn off by itself or won\'t work in the game.</string>
     <string name="pair_found">%1$s found</string>
     <string name="pair_same_wifi">%1$s · same Wi-Fi</string>
     <string name="pair_code_note">The code is valid for 5 minutes. If something fails, the reason appears here.</string>
@@ -200,6 +239,9 @@
     <string name="regist_bad_address">This address could not be resolved. Check the PS5\'s IP address.</string>
     <string name="regist_no_answer">The PS5 did not respond. Are the phone and PS5 on the same Wi-Fi?</string>
     <string name="regist_no_reply">The PS5 received the code but did not respond. Try again.</string>
+    <string name="regist_pairing_closed">The PS5 is on the network but is not waiting for a code. On the PS5 open Settings › System › Remote Play › Pair Device and enter the new code it shows. If the PS5 is in rest mode, turn it on first.</string>
+    <string name="regist_connect_failed">The PS5 answered, but the pairing connection to it could not be opened. Turn off any VPN or app that blocks the network on the phone, then open Pair Device again on the PS5 and enter the new code.</string>
+    <string name="regist_no_free_port">This phone has no free network ports left, so it cannot connect to the PS5. Restart the phone, then open Pair Device again on the PS5 and enter the new code.</string>
     <string name="regist_failed">Pairing failed.</string>
     <string name="target_body">You can change this later from the home screen.</string>
     <string name="target_searching">Looking for TVs on the network…</string>
@@ -343,7 +385,7 @@
     <string name="tvinstall_step1">1. On the TV, open Apps.</string>
     <string name="tvinstall_step2">2. Press 1 2 3 4 5 on the remote (or type 12345 on the on-screen keypad). The Developer mode window opens. On some new models this works on Apps › App Settings.</string>
     <string name="tvinstall_step3">3. Turn Developer mode On, type this phone\'s address as Host PC IP and press OK:</string>
-    <string name="tvinstall_step4">4. Restart the TV: hold the power button on the remote for about 2 seconds until the TV turns off, then turn it on again. A short press only puts it on standby.</string>
+    <string name="tvinstall_step4">4. Restart the TV: hold the power button on the remote and keep holding until the TV turns off and comes back on with the Samsung logo (about 5 seconds); letting go when it turns off only puts it on standby. If no logo appears, unplug the TV for 30 seconds.</string>
     <string name="tvinstall_phone_ip_unknown">Could not find this phone\'s address; is it on Wi-Fi?</string>
     <string name="tvinstall_signin_note">The first install asks you to sign in once with a free Samsung account: Samsung only accepts the app signed with a certificate made for your TV. If the phone\'s address changes, repeat the Host PC IP step.</string>
     <string name="tvinstall_button">Install and open</string>
@@ -365,8 +407,17 @@
     <string name="tvinstall_share_log">Share the install log</string>
     <string name="tvinstall_signin_title">Samsung sign-in</string>
     <string name="tvinstall_signin_browser">Open in browser</string>
+    <string name="tvinstall_signin_loading">Opening Samsung\'s sign-in page…</string>
+    <string name="tvinstall_signin_loading_hint">If the page doesn\'t appear, tap Open in browser above to sign in in your phone\'s browser.</string>
+    <string name="tvinstall_signin_failed">Samsung\'s sign-in page didn\'t open</string>
+    <string name="tvinstall_signin_failed_hint">You can try again, or sign in in your phone\'s browser. When you\'re done, come back to CouchSubs; the install continues by itself.</string>
+    <string name="webview_out_of_memory">The phone ran out of memory for the in-app browser. Close apps running in the background and try again, or sign in in your browser.</string>
     <string name="tvinstall_maintenance">If the TV shows “Server under maintenance”, it cannot reach Samsung\'s servers: check the TV\'s internet connection and its date and time, restart the TV and try again.</string>
-    <string name="tvinstall_err_unreachable">The TV did not accept this phone. In the TV\'s Developer mode window, check that Host PC IP is this phone\'s address (%1$s), then restart the TV (hold the power button for about 2 seconds).</string>
+    <string name="tvinstall_err_unreachable">The TV did not accept this phone. In the TV\'s Developer mode window, check that Host PC IP is this phone\'s address (%1$s), then restart the TV fully: hold the power button until the Samsung logo appears (about 5 seconds), or unplug the TV for 30 seconds.</string>
+    <string name="tvinstall_err_other_network">The TV (%1$s) and this phone (%2$s) are on different networks, so the TV refuses the phone. Connect both to the same Wi-Fi (not a guest network or a second router), type the phone\'s new address as Host PC IP on the TV, then restart the TV fully (hold the power button until the Samsung logo appears, about 5 seconds).</string>
+    <string name="tvinstall_err_not_restarted">The TV\'s settings are right (Developer mode on, Host PC IP %1$s), but the TV has not fully restarted since then, so it does not accept the phone yet. Hold the power button on the remote until the TV turns off and comes back on with the Samsung logo (about 5 seconds), or unplug the TV for 30 seconds, then try again.</string>
+    <string name="tvinstall_err_other_ip">The TV\'s Host PC IP is %1$s, but this phone\'s address is %2$s. In the TV\'s Developer mode window, set Host PC IP to %2$s, then restart the TV fully (hold the power button until the Samsung logo appears, about 5 seconds).</string>
+    <string name="tvinstall_err_dev_off">Developer mode is off on the TV. Turn it on with the steps above, type this phone\'s address (%1$s) as Host PC IP, then restart the TV fully (hold the power button until the Samsung logo appears, about 5 seconds).</string>
     <string name="tvinstall_err_too_old">This Samsung TV is too old for the CouchSubs TV app (2016 models and later are supported).</string>
     <string name="tvinstall_err_login">Samsung sign-in did not complete. Try again and finish signing in on the page that opens.</string>
     <string name="tvinstall_err_certificate">Samsung did not issue the signing certificate. Try again in a few minutes.</string>
@@ -489,7 +540,9 @@
     <string name="xbox_error_timeout">Your Xbox didn\'t answer. Retrying…</string>
     <string name="xbox_error_network">The Xbox connection dropped. Reconnecting…</string>
     <string name="xbox_error_service">The Xbox service sent an unexpected reply. Retrying…</string>
-    <string name="xbox_connection_lost">The Xbox connection was lost: %1$s. Restart the Xbox to reconnect.</string>
+    <string name="xbox_connection_lost">The Xbox stream stopped (%1$s). Start translation again; if it keeps stopping, restart the Xbox.</string>
+    <string name="xbox_stopped_busy">Your Xbox is streaming to another device (the Xbox app, a phone or a PC). Close that session, then start translation again.</string>
+    <string name="xbox_stopped_console">Can\'t reach your Xbox. Make sure it\'s on and remote play is enabled in Settings › Devices &amp; connections › Remote features, then start translation again.</string>
     <string name="beta">Beta</string>
     <string name="platform_title">Your console</string>
     <string name="platform_body">Choose the console whose subtitles you want translated. You can change it later in Settings.</string>
@@ -531,4 +584,12 @@
     <string name="demo_mode_exit_short">Exit</string>
     <string name="demo_mode_body">Demo mode shows the whole app with sample pictures built into the app. No console, account or TV is needed.</string>
     <string name="demo_mode_frame_note">Sample game picture: the app reads the English subtitle in it, translates it and shows it below and on the phone screen.</string>
+    <string name="tv_pair_title">Pair this TV?</string>
+    <string name="tv_pair_code">TV code: %1$s. Approve only if this code is shown on your TV.</string>
+    <string name="tv_pair_approve">Approve</string>
+    <string name="tv_pair_reject">Reject</string>
+    <string name="tv_key_renew">Renew access key</string>
+    <string name="tv_legacy_warning">The TV app is old. Update it.</string>
+    <string name="tv_copy_address">Copy subtitle address</string>
+    <string name="tv_pair_expired">The pairing request expired. Try again on the TV.</string>
 </resources>

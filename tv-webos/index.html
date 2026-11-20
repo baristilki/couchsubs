@@ -27,6 +27,9 @@
     <div id="waiting-status" class="waiting-status"></div>
   </div></div>
 
+  <!-- Eşleştirme kodu: bekleme kutusunun dışında ve panelin üstünde; katman modunda ve panel açıkken de görünür. -->
+  <div id="pairing" class="hidden" role="status"></div>
+
   <div id="demo-badge" class="hidden"><b data-i18n="demoBadge"></b><span data-i18n="demoHint"></span></div>
 
   <!-- Samsung: TV kendiliğinden HDMI girişine geçtiyse (Anynet+) ne yapılacağı. -->
@@ -43,6 +46,8 @@
     <div class="row"><span class="label" data-i18n="hdmi"></span><span><span id="st-hdmi">-</span> <span id="st-video" class="muted"></span></span></div>
     <!-- HDMI görüntüsünün TV'nin bildirdiği çözünürlüğü ve yenileme hızı (yalnız Samsung bildirir; yoksa gizli). -->
     <div class="row" id="row-resolution" style="display: none"><span class="label" data-i18n="resolution"></span><span id="st-resolution" class="muted">-</span></div>
+    <!-- Samsung HDMI penceresinin denemeleri ve TV'nin bildirdiği ölçüler (#304; yalnız Samsung bildirir; yoksa gizli). -->
+    <div class="row" id="row-window" style="display: none"><span class="label" data-i18n="pictureWindow"></span><span id="st-window" class="muted">-</span></div>
     <div class="row"><span class="label" data-i18n="server"></span><span id="st-server">-</span></div>
     <div class="row"><span class="label" data-i18n="connection"></span><span id="st-conn">-</span></div>
     <div class="row"><span class="label" data-i18n="lastSubtitle"></span><span id="st-last" class="muted">-</span></div>

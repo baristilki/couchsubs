@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import CoreGraphics
 import Foundation
 
 /// Yazının yeri, içinde bulunduğu alanın kenarlarına oranla (0–1, üstten ve soldan).
@@ -49,6 +50,8 @@ public struct TextLine: Equatable, Sendable {
     public var words: [TextWord]?
     /// Metindeki her `ButtonIcons.marker` için, sırasıyla, simgenin yeri ve okunan hali.
     public var icons: [IconSlot]?
+    /// Telefon balonlarının eğimi düzeltilmiş ekrandaki yeri. TV için box kullanılır.
+    var phoneBox: TextBox?
 
     public init(_ text: String, box: TextBox? = nil, confidence: Double? = nil, words: [TextWord]? = nil, icons: [IconSlot]? = nil) {
         self.text = text
@@ -124,11 +127,11 @@ public struct Reading: Equatable, Sendable {
 
     /// Yazı tanımanın uydurduğu sözcük çöpleri ("ou$3e", "waters2aljd") ayıklanmış hali; çevirmen bunları olduğu
     /// gibi taşıyıp TV'de anlamsız harfler gösteriyordu.
-    public func withoutOcrNoise() -> Reading {
+    public func withoutOcrNoise(keepIdentifiers: Bool = false) -> Reading {
         // Sözcük ve simge yerleri korunur (simgenin imi çöp sayılmaz, bkz. `OcrNoise.clean`).
         Reading(lines: lines.map { line in
             var cleaned = line
-            cleaned.text = OcrNoise.clean(line.text)
+            cleaned.text = OcrNoise.clean(line.text, keepIdentifiers: keepIdentifiers)
             return cleaned
         })
     }
@@ -223,8 +226,10 @@ public struct Reading: Equatable, Sendable {
     }
 
     /// Yazının içindeki kumanda simgeleri `ButtonIcons.marker` ile işaretlenmiş hali (bkz. `ButtonIcons.mark`).
-    public func withButtonIcons() -> Reading {
-        Reading(lines: ButtonIcons.joinHints(self).lines.map(ButtonIcons.mark))
+    public func withButtonIcons(frame: CGImage? = nil) -> Reading {
+        let marked = ButtonIcons.joinHints(self).lines.map(ButtonIcons.mark)
+        guard let frame else { return Reading(lines: marked) }
+        return Reading(lines: marked.map { ButtonIcons.markFree($0, frame: frame) })
     }
 }
 

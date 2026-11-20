@@ -38,7 +38,11 @@ jobs:
         run: |
           git submodule update --init --depth 1 third-party/chiaki-ng
           git -C third-party/chiaki-ng submodule update --init --depth 1 third-party/nanopb third-party/jerasure third-party/gf-complete third-party/curl
-          git -C third-party/chiaki-ng apply ../patches/chiaki-takion-send-after-close.patch
+          # Mac (scripts/build-chiaki-macos.sh) ve Android (scripts/patch-chiaki.sh) gibi bütün yamalar uygulanır.
+          Get-ChildItem third-party/patches/chiaki-*.patch | Sort-Object Name | ForEach-Object {
+            git -C third-party/chiaki-ng apply "../patches/$($_.Name)"
+            if ($LASTEXITCODE -ne 0) { throw "chiaki yaması uygulanamadı: $($_.Name)" }
+          }
 
       - uses: msys2/setup-msys2@v2
         with:
@@ -190,7 +194,8 @@ jobs:
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION=0.1.0-dev; fi
           dotnet publish windows/src/CouchSubs.App -c Release -r win-x64 --self-contained -o publish/CouchSubs -p:Version="$VERSION" \
-            -p:CouchSubsPacksUrl=https://couchsubs-packs.enmera.workers.dev -p:CouchSubsRepository="$GITHUB_REPOSITORY"
+            -p:CouchSubsPacksUrl=https://couchsubs-packs.enmera.workers.dev \
+            -p:CouchSubsPacksFallbackUrl=https://couchsubs-packs.enmeraapps.com -p:CouchSubsRepository="$GITHUB_REPOSITORY"
 
       # CTranslate2'nin resmi Windows wheel'i CPU ve NVIDIA CUDA kodunu içerir. Python uygulamayla birlikte
       # gelir; kullanıcının Python kurması gerekmez. CUDA bulunmazsa uygulama CPU'ya döner.

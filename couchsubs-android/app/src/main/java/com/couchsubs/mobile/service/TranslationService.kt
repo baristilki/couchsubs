@@ -18,6 +18,7 @@ import com.couchsubs.mobile.BuildConfig
 import com.couchsubs.mobile.R
 import com.couchsubs.mobile.Services
 import com.couchsubs.mobile.account.Backend
+import com.couchsubs.mobile.account.SessionHealth
 import com.couchsubs.mobile.account.Telemetry
 import com.couchsubs.mobile.core.CropRegion
 import com.couchsubs.mobile.core.DemoTranslator
@@ -110,6 +111,23 @@ class TranslationService : Service() {
          * telefonda ve TV'de yazının yerinde görünür. Çeviri sürerken ya da sonuçlar ekrandayken yeniden çağrılmak onları
          * kaldırır (Mac ⌥⌘T ve iPhone ile aynı). Çeviri çalışmıyorsa false.
          */
+        fun resolvePairing(id: String, accept: Boolean) {
+            val resolved = liveServer?.pairing?.resolve(id, accept) == true
+            LiveState.update { it.copy(pairing = null, error = if (accept && !resolved) current?.getString(R.string.tv_pair_expired) else it.error) }
+        }
+        fun viewerAddress(): String? {
+            val host = java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())
+                .filter { it.isUp && !it.isLoopback }.sortedBy { if (it.name.startsWith("wlan")) 0 else 1 }
+                .flatMap { java.util.Collections.list(it.inetAddresses) }
+                .firstOrNull { it is java.net.Inet4Address && com.couchsubs.mobile.core.SubtitleAccess.isLocalPeer(it) }?.hostAddress ?: return null
+            return "http://$host:${current?.subtitlePort ?: 8787}/obs?k=${Services.settings.subtitleAccessKey}"
+        }
+        fun renewAccessKey() {
+            val key = Services.settings.renewSubtitleAccessKey()
+            liveServer?.rotateKey(key)
+            current?.launchTv(key)
+            LiveState.update { it.copy(pairing = null) }
+        }
         fun translateScreen(): Boolean {
             val service = current ?: return false
             service.toggleScreen()
@@ -130,6 +148,13 @@ class TranslationService : Service() {
         }
     }
 
+    @Volatile private var subtitlePort = 8787
+    private fun launchTv(key: String) {
+        if (settings.target != SubtitleTarget.TV) return
+        Thread({ runCatching {
+            com.couchsubs.mobile.tv.TvSessionLauncher.launch(settings, subtitlePort, key) { !destroyed && server?.accessKey == key }
+        } }, "CouchSubs TV launch").apply { isDaemon = true }.start()
+    }
     private lateinit var settings: AppSettings
     @Volatile private var session: FrameSource? = null
     @Volatile private var server: SubtitleServer? = null
@@ -147,7 +172,7 @@ class TranslationService : Service() {
     private var lastOcrMs: Int? = null
     private var reusedReads = 0
     private var wakeLock: PowerManager.WakeLock? = null
-    private var wifiLock: WifiManager.WifiLock? = null
+    private var wifiLocks: List<WifiManager.WifiLock> = emptyList()
     /** Altyazı bölgesi ve ek alanlar (Ayarlar › Altyazı alanı); çeviri sürerken değişirse hemen yenisi okunur. */
     @Volatile private var region = CropRegion()
     @Volatile private var extraAreas: List<com.couchsubs.mobile.core.ExtraArea> = emptyList()
@@ -156,6 +181,8 @@ class TranslationService : Service() {
     @Volatile private var regionWatcher: com.couchsubs.mobile.core.RegionWatcher? = null
     @Volatile private var regionReader: SubtitleReader? = null
     private val regionWork = Executors.newSingleThreadExecutor { Thread(it, "CouchSubs extra areas").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } }
+    /** Ek alan yazısı kararlı mı diye beklenirken çevirisinin önceden istendiği iş parçacığı (turu bekletmesin). */
+    private val regionPrefetch = Executors.newSingleThreadExecutor { Thread(it, "CouchSubs extra area translations").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } }
     private val lifecycle = Any()
     @Volatile private var destroyed = false
     @Volatile private var streaming = false
@@ -233,6 +260,7 @@ class TranslationService : Service() {
             return
         }
         acquireLocks()
+        settings.lastHealth = null
         settings.translating = true
         Backend.breadcrumb("çeviri: başlıyor (${settings.target.name}, ${settings.engine.name}, paketler ${settings.packsEnabled})")
         startedAt = System.currentTimeMillis()
@@ -268,7 +296,10 @@ class TranslationService : Service() {
         glossaryInUse = glossary
         val free = MlKitTranslator(cache(MlKitTranslator.ENGINE_ID), glossary).also { freeTranslator = it }
         val translator = engineTranslator(free)
-        val subtitleServer = SubtitleServer(instanceId = installationId(this)).also { server = it }
+        val subtitleServer = SubtitleServer(instanceId = installationId(this), key = settings.subtitleAccessKey, obsOverlay = assets.open("obs-overlay.html").bufferedReader().use { it.readText() }).also { server = it }
+        subtitleServer.pairing.setSession(true)
+        subtitleServer.onPairingRequest = { ticket -> LiveState.update { it.copy(pairing = ticket) } }
+        subtitleServer.onLegacyClient = { LiveState.update { it.copy(legacyTv = true) }; Log.i(TAG, "TV uygulamasını güncelleyin; geçiş bağlantısı.") }
         subtitleServer.sendsToTv = settings.target == SubtitleTarget.TV
         subtitleServer.onClientsChanged = { count ->
             val before = LiveState.status.value.connectedTvs
@@ -289,9 +320,10 @@ class TranslationService : Service() {
             extraAreas = settings.extraAreas.watched(settings.areaPreset)
         }
         try {
-            subtitleServer.start()
+            subtitlePort = subtitleServer.start()
             subtitleServer.sendStyle(settings.style)
             liveServer = subtitleServer
+            launchTv(subtitleServer.accessKey)
         } catch (error: Exception) {
             Log.e(TAG, "SSE server", error)
             LiveState.update { it.copy(error = getString(R.string.error_port)) }
@@ -347,8 +379,14 @@ class TranslationService : Service() {
         // Ek alanlar aynı paketlerle ve aynı motorla (ayrı bir örnekle; altyazının bağlamına karışmasın) çevrilir; satırları
         // ortak havuza önerilmez (arayüz yazıları havuzu kirletmesin). Mac ve iPhone ile aynı.
         val areaReader = SubtitleReader().also { regionReader = it }
+        // Ön okuma, bulut kotasını tüketmemeli veya paketin son eşleşmesini (oyun tanıma) değiştirmemeli.
+        val areaTranslator = engineTranslator(free.separate())
+        val earlyTranslator = if (settings.engine == EngineChoice.FREE && packTitles == null) engineTranslator(free.separate()) else null
         regionWatcher = com.couchsubs.mobile.core.RegionWatcher({ crop -> areaReader.read(crop.pixels as RegionPixels) },
-            engineTranslator(free.separate()), subtitleServer).apply {
+            areaTranslator, subtitleServer,
+            prefetchWork = regionPrefetch,
+            prefetchTranslator = earlyTranslator ?: areaTranslator).apply {
+            prefetchesTranslations = earlyTranslator != null
             packLookup = { text ->
                 if (packTitles != null && settings.packsEnabled) {
                     library.setDisabled(settings.disabledPacks)
@@ -395,7 +433,7 @@ class TranslationService : Service() {
                 SubtitleReader.copyRegion(frame, r)?.let {
                     com.couchsubs.mobile.core.RegionWatcher.Crop(it, com.couchsubs.mobile.core.RegionSignature.of(it.nv21, it.width, it.height), it.gray)
                 }
-            }) { task -> runCatching { regionWork.execute(task) } }
+            }) { task -> regionWork.execute(task) }
             FramePreview.offer(frame, now)
         }
         val onState: (SessionState) -> Unit = { state ->
@@ -404,7 +442,7 @@ class TranslationService : Service() {
                 PlayedGame.consoleReported(null)
                 regionWatcher?.reset()
             }
-            LiveState.update { it.copy(phase = describe(state), streaming = state == SessionState.Streaming) }
+            LiveState.update { it.withStreaming(state == SessionState.Streaming).copy(phase = describe(state)) }
         }
         // Oynanan oyun (PS5'in bildirdiği, kullanıcının seçtiği ya da paketten tanınan; bkz. PlayedGame): havuza giden
         // satırlar bu oyunla gider. Klipte oyun aranmaz, sorulmaz.
@@ -413,6 +451,7 @@ class TranslationService : Service() {
             // Elle seçilen oyunda satırlar yalnız o oyunun paketinde aranır, paketi yoksa hiç aranmaz (#218).
             PlayedGame.packs = library
             PlayedGame.onChange = { game ->
+                regionWatcher?.reset()
                 linePool.setGame(game)
                 // Yeni oyun: o oyunun (havuzdan otomatik) paketi sunucuda yeni çıkmış olabilir; inerse bu oturumun
                 // paketleri hemen yeniden okunur (iPhone'daki gibi).
@@ -459,8 +498,57 @@ class TranslationService : Service() {
             source.start()
         }
         background.scheduleWithFixedDelay({
-            session?.let { s -> LiveState.update { it.copy(framesReceived = s.framesReceived) } }
+            // Kare sayacıyla "oyunun kendi altyazısını açın" ipucu da güncellenir (SubtitleOffTip; GitHub #503, #566).
+            session?.let { s -> LiveState.update { it.withFrames(s.framesReceived, System.currentTimeMillis()) } }
         }, 2, 2, TimeUnit.SECONDS)
+        background.scheduleWithFixedDelay({ writeHealth() }, SessionHealth.INTERVAL_MS, SessionHealth.INTERVAL_MS, TimeUnit.MILLISECONDS)
+    }
+
+    // --- Uzun oturum tanısı ---
+
+    /** Bu oturumda sistemin gönderdiği bellek uyarıları (onTrimMemory/onLowMemory). */
+    @Volatile private var memoryWarnings = 0
+
+    /**
+     * Telefon uygulaması uzun oyunda (40-45 dk) kendiliğinden kapanıyordu, iz kalmıyordu. On dakikada bir (ve bellek
+     * uyarısında) bellek, ısı ve süre Crashlytics izine yazılır ve saklanır; süreç ölürse sonraki açılışta kapanış
+     * nedeniyle birlikte raporlanır (iPhone ile aynı).
+     */
+    private fun writeHealth(note: String? = null) {
+        if (startedAt <= 0 || destroyed) return
+        try {
+            val memory = android.app.ActivityManager.MemoryInfo()
+            getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(memory)
+            val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                SessionHealth.thermalLevel(getSystemService(PowerManager::class.java).currentThermalStatus) else 0
+            val runtime = Runtime.getRuntime()
+            val line = SessionHealth.line((System.currentTimeMillis() - startedAt) / 60_000, android.os.Debug.getPss() / 1024,
+                memory.availMem / 1_048_576, memoryWarnings, thermal) +
+                "; java ${(runtime.totalMemory() - runtime.freeMemory()) / 1_048_576}/${runtime.maxMemory() / 1_048_576} MB" +
+                "; yerel ${android.os.Debug.getNativeHeapAllocatedSize() / 1_048_576} MB"
+            val text = note?.let { "$it; $line" } ?: line
+            Backend.breadcrumb("sağlık: $text")
+            settings.lastHealth = text
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "health", error)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Ön plan hizmeti için RUNNING_LOW ve üstü: sistemin belleği azalıyor (arka plan uygulamaları kapatılıyor).
+        if (level >= TRIM_MEMORY_RUNNING_LOW && level < TRIM_MEMORY_UI_HIDDEN || level >= TRIM_MEMORY_COMPLETE) {
+            memoryWarnings++
+            // Hizmet kapanırken zamanlayıcı durmuş olabilir.
+            runCatching { background.execute { writeHealth("Android bellek uyarısı ($level)") } }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        memoryWarnings++
+        runCatching { background.execute { writeHealth("Android bellek az") } }
     }
 
     // --- Ekranı çevir ---
@@ -641,6 +729,8 @@ class TranslationService : Service() {
                 else -> getString(R.string.phase_rejected_code, state.detail)
             }
             DisconnectKind.NO_PICTURE -> getString(R.string.phase_no_picture)
+            // Eskiden İngilizce "Remote Play on Console has crashed" ile sonsuza kadar yeniden bağlanılıyordu (GitHub #519).
+            DisconnectKind.CONSOLE_RP_CRASHED -> getString(R.string.phase_console_rp_crashed)
             DisconnectKind.CONSOLE_ASLEEP -> getString(R.string.phase_asleep)
             DisconnectKind.LOGIN_PASSCODE -> getString(R.string.phase_passcode)
             DisconnectKind.LOGIN_PASSCODE_INCORRECT -> getString(R.string.phase_passcode_incorrect)
@@ -652,9 +742,17 @@ class TranslationService : Service() {
     private fun acquireLocks() {
         // Ekran kapalıyken de Wi-Fi uyumasın ve işlemci kareleri işlemeye devam etsin.
         wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CouchSubs:translate").apply { acquire() }
-        @Suppress("DEPRECATION")
-        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
-        wifiLock = (applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager).createWifiLock(mode, "CouchSubs").apply { acquire() }
+        wifiLocks = wifiLockModes(Build.VERSION.SDK_INT).mapNotNull { mode ->
+            try {
+                (applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager).createWifiLock(mode, "CouchSubs:$mode").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "Wi-Fi kilidi alınamadı ($mode)", error)
+                null
+            }
+        }
     }
 
     private val packsUsed = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -689,6 +787,7 @@ class TranslationService : Service() {
         pipeline = null
         liveServer = null
         server?.stop()
+        LiveState.update { it.copy(pairing = null) }
         server = null
         reader?.close()
         reader = null
@@ -709,6 +808,7 @@ class TranslationService : Service() {
         background.shutdownNow()
         ocr.shutdownNow()
         regionWork.shutdownNow()
+        regionPrefetch.shutdownNow()
         screenGeneration.incrementAndGet()
         screenTask?.cancel(true)
         screenWork.shutdownNow()
@@ -717,11 +817,25 @@ class TranslationService : Service() {
         screenReader = null
         if (current === this) current = null
         wakeLock?.takeIf { it.isHeld }?.release()
-        wifiLock?.takeIf { it.isHeld }?.release()
-        LiveState.update { it.copy(running = false, phase = "", streaming = false, current = "", previous = "", regions = emptyList(), screen = emptyList(), screenState = LiveStatus.ScreenState.IDLE) }
+        wifiLocks.forEach { lock -> runCatching { if (lock.isHeld) lock.release() } }
+        wifiLocks = emptyList()
+        LiveState.update { it.copy(running = false, phase = "", streaming = false, framesSince = null, subtitleOffTip = false, current = "", previous = "", regions = emptyList(), screen = emptyList(), screenState = LiveStatus.ScreenState.IDLE) }
         super.onDestroy()
     }
 }
+
+/**
+ * Çeviri sürerken tutulan Wi-Fi kilitleri. Android 10+'da yalnız WIFI_MODE_FULL_LOW_LATENCY tutuluyordu; bu kilit yalnız
+ * ekran açık ve uygulama ön plandayken etkilidir: telefon kilitlenince hiçbir kilit kalmıyor, Wi-Fi güç tasarrufuna
+ * geçiyor, PS5 görüntüsü takılıp bağlantı kopabiliyordu. WifiManager belgesindeki gibi ikisi birlikte tutulur: ekran
+ * açıkken düşük gecikme, kapalıyken ya da arka plandayken HIGH_PERF etkilidir. (Android 14 ve sonrası HIGH_PERF'i de düşük
+ * gecikme kısıtlarıyla uygulayabilir; orada ekran kapalıyken Wi-Fi'ın uykuya geçmesini uygulama önleyemez, bkz.
+ * settings_screen_on_note.)
+ */
+@Suppress("DEPRECATION")
+internal fun wifiLockModes(sdk: Int): List<Int> =
+    if (sdk >= Build.VERSION_CODES.Q) listOf(WifiManager.WIFI_MODE_FULL_HIGH_PERF, WifiManager.WIFI_MODE_FULL_LOW_LATENCY)
+    else listOf(WifiManager.WIFI_MODE_FULL_HIGH_PERF)
 
 /**
  * Bu kurulumun kalıcı kimliği (`/hello` yanıtında; Mac ve Windows'taki gibi): ilk istekte rastgele üretilir ve saklanır.

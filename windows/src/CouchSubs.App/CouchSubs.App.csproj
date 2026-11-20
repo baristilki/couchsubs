@@ -32,6 +32,8 @@
     <AssemblyMetadata Include="CouchSubsPacksUrl" Value="$(CouchSubsPacksUrl)" />
     <!-- Güncelleme deposu ("sahip/ad"): `-p:CouchSubsRepository=$GITHUB_REPOSITORY`; boşsa ana proje (Updater). -->
     <AssemblyMetadata Include="CouchSubsRepository" Value="$(CouchSubsRepository)" />
+    <!-- Yedek adres: workers.dev'e ulaşılamazsa (ağ hatası/zaman aşımı/5xx) denenir (#583); `-p:CouchSubsPacksFallbackUrl=https://…`. -->
+    <AssemblyMetadata Include="CouchSubsPacksFallbackUrl" Value="$(CouchSubsPacksFallbackUrl)" />
   </ItemGroup>
 
   <ItemGroup>

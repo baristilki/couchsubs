@@ -70,9 +70,11 @@ enum {
 enum {
     CS_QUIT_STOPPED = 0,
     CS_QUIT_IN_USE = 1,           /* Remote Play başka cihazda kullanılıyor */
-    CS_QUIT_REFUSED = 2,          /* bağlantı reddedildi / kayıt geçersiz */
+    CS_QUIT_REFUSED = 2,          /* PS5'in adresi TCP bağlantısını reddetti (yeni uyanıyor ya da adres değişmiş); eşleme sorunu değil */
     CS_QUIT_NETWORK = 3,          /* bağlantı koptu */
-    CS_QUIT_OTHER = 4             /* reason_text açıklar */
+    CS_QUIT_OTHER = 4,            /* reason_text açıklar */
+    CS_QUIT_RP_CRASHED = 5,       /* PS5'teki Uzaktan Oynatma çöktü (CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_CRASH, GitHub #519) */
+    CS_QUIT_PSN_REGIST_FAILED = 6 /* PSN üzerinden eşleme reddedildi: yeniden eşleme gerekir */
 };
 typedef void (*cs_event_cb)(int event, int quit_reason, const char *reason_text, void *user);
 

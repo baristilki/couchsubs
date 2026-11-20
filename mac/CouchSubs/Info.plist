@@ -22,6 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CSPacksBaseURL</key>
 	<string>$(PACKS_API_BASE_URL)</string>
+	<key>CSPacksFallbackURL</key>
+	<string>$(PACKS_API_FALLBACK_URL)</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>NSHumanReadableCopyright</key>
@@ -35,6 +37,6 @@
 	<key>SUFeedURL</key>
 	<string>https://github.com/yorulmazsinan/couchsubs/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>GRsdOlnDQSm2yPnUTF/VoD/0202u2J0GPmJ8CCzVdfc=</string>
+	<string>hZ5yMZAZtlZZuf2lmp46zoV7K5BPyhcliz4J0b9ljQg=</string>
 </dict>
 </plist>

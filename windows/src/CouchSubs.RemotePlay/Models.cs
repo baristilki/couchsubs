@@ -37,7 +37,9 @@ public enum DisconnectKind
     ConsoleAsleep,
     /// <summary>Remote Play başka bir cihazda kullanılıyor.</summary>
     InUse,
-    /// <summary>PS5 bağlantıyı reddetti (ör. kayıt geçersiz ya da Uzaktan Oynatma kapalı).</summary>
+    /// <summary>PS5'in adresi oturum ya da ctrl bağlantısını (TCP 9295) reddetti: PS5 yeni uyanıyor ya da adres başka bir
+    /// cihaza geçmiş. Eşleme sorunu değildir; beklenip yeniden denenir ve PS5 ağda yeniden aranır. (Xbox'ta: konsol yayını
+    /// reddetti, ayrıntıda neden.)</summary>
     Refused,
     Network,
     /// <summary>PS5 bu hesap için giriş şifresi istiyor; Ayarlar'da kayıtlı şifre yok.</summary>
@@ -55,6 +57,11 @@ public enum DisconnectKind
     /// "Unknown Session Request Error" diye verir (GitHub #33, #202). Ayrıntı: PS5'in "Reported Application Reason" kodu
     /// (ör. 0x80108bff; günlükte kod yoksa null).</summary>
     Rejected,
+    /// <summary>PS5'teki Uzaktan Oynatma çöktü (libchiaki CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_CRASH, "Remote Play on Console
+    /// has crashed"). PS5 tamamen kapatılıp açılana kadar her oturum isteği aynı yanıtı alır; eskiden İngilizce metinle
+    /// sonsuza kadar "Yeniden bağlanılıyor…" deneniyordu (GitHub #519). <see cref="CrashRetryLimit.MaxRetries"/> denemeden
+    /// sonra durulur.</summary>
+    ConsoleRemotePlayCrashed,
 }
 
 /// <summary>PS5 oturum giriş şifresi (4 hane). PS5 ikinci hesapta şifre isterse Ayarlar'da kayıtlı şifre gönderilir.</summary>
@@ -117,6 +124,12 @@ public enum RegistrationFailure
     NoReply,
     /// <summary>Girilen adres çözülemedi (yanlış yazılmış IP).</summary>
     BadAddress,
+    /// <summary>PS5 ağda ama aramayı reddetti: Cihazı Eşleştir ekranı açık değil, kodun süresi dolmuş ya da PS5 dinlenmede.</summary>
+    PairingClosed,
+    /// <summary>PS5 aramaya yanıt verdi ama eşleştirme bağlantısı (TCP 9295) açılamadı.</summary>
+    ConnectFailed,
+    /// <summary>Bilgisayarda yeni bağlantı için boş port ya da soket kalmadı (GitHub #590'daki şikâyet).</summary>
+    NoFreePort,
 }
 
 /// <param name="reason">PS5'in bildirdiği RP-Application-Reason (ör. 0x80108b09); PS5 yanıt vermediyse null.</param>

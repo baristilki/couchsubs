@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.couchsubs.tv;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -9,6 +10,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.PixelFormat;
 import android.media.tv.TvContract;
@@ -16,6 +18,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.WindowManager;
@@ -49,6 +52,8 @@ public class OverlayService extends Service implements TvPage.Host {
     private int tunedPort;
     private int pendingPort;
     private final Runnable switchInput = () -> switchInput(pendingPort);
+    /** WebView işleminin gidişleri (bkz. pageGone): kısa sürede çok giderse katman bırakılır. */
+    private final PageRestarts restarts = new PageRestarts();
 
     /**
      * Servisi başlatır; başlatılamadıysa false döner ve çağıran uygulama içinde kalır. Android 12+ arka plandan ön plan
@@ -69,6 +74,14 @@ public class OverlayService extends Service implements TvPage.Host {
         }
     }
 
+    static boolean canDrawOverlays(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return Settings.canDrawOverlays(context);
+        }
+        return context.checkCallingOrSelfPermission(Manifest.permission.SYSTEM_ALERT_WINDOW)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
     static void stop(Context context) {
         context.stopService(new Intent(context, OverlayService.class));
     }
@@ -83,7 +96,7 @@ public class OverlayService extends Service implements TvPage.Host {
         }
         String params = intent == null ? null : intent.getStringExtra(EXTRA_PARAMS);
         if (page == null) {
-            if (!Settings.canDrawOverlays(this)) {
+            if (!canDrawOverlays(this)) {
                 // İzin geri alınmış: uygulama içi moda dönülür, iznin nasıl verileceği gösterilir.
                 stopSelf();
                 openApp(DisplayMode.FAILED_PERMISSION);
@@ -178,6 +191,34 @@ public class OverlayService extends Service implements TvPage.Host {
 
     @Override
     public void exit() { stopSelf(); }
+
+    /**
+     * Katmandaki WebView işlemi çöktü ya da sistem kapattı (#616: Philips Android 8'de HDMI girişi açılınca). Eskiden
+     * Android bunu ele alınmadı sayıp uygulamayı kapatıyordu, katman sessizce kayboluyordu. Sayfa yeniden kurulur; kısa
+     * sürede birkaç kez yinelenirse katman bırakılır ve uygulama nedeni söyleyerek açılır.
+     */
+    @Override
+    public void pageGone(boolean crashed) {
+        String params = page == null ? "" : page.launchParams();
+        if (page != null) {
+            try { windows.removeView(page.webView); } catch (RuntimeException ignored) { /* pencere zaten yok */ }
+            page.destroy();
+            page = null;
+        }
+        if (!restarts.allow(SystemClock.elapsedRealtime())) {
+            Log.w(TAG, "overlay page keeps dying; leaving overlay mode");
+            stopSelf();
+            openApp(DisplayMode.FAILED_RENDERER);
+            return;
+        }
+        ui.postDelayed(() -> {
+            if (!running || page != null) return;
+            if (!showWindow(params == null ? "" : params)) {
+                stopSelf();
+                openApp(DisplayMode.FAILED_WINDOW);
+            }
+        }, PageRestarts.DELAY_MS);
+    }
 
     /**
      * Konsolun girişi bulunamadı: TV HDMI 1'e geçirilmez (#367), olduğu girişte kalır. Katmanda kumanda yok, seçici

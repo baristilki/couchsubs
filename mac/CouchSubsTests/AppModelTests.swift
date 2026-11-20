@@ -65,7 +65,7 @@ final class FakeServices: AppServices {
         return console
     }
     func discoverTVs() async -> [LGTV] { tvs }
-    func pairTV(_ tv: LGTV, key: String?, server: String) async throws -> TVPairing {
+    func pairTV(_ tv: LGTV, key: String?, server: String, accessKey: String) async throws -> TVPairing {
         launchedServer = server
         pairCount += 1
         return TVPairing(key: pairKey, launched: appOnTV != nil)
@@ -389,6 +389,7 @@ final class AppModelTests: XCTestCase {
             (.wrongCode, .wrongCode), (.noAnswer, .consoleNoAnswer), (.noReply, .consoleNoReply), (.canceled, .consoleNoReply),
             (.inUse, .consoleInUse), (.consoleCrashed, .consoleCrashed), (.versionMismatch, .consoleVersion),
             (.badAddress, .badAddress), (.localNetworkBlocked, .localNetworkBlocked),
+            (.pairingClosed, .consolePairingClosed), (.connectFailed, .consoleConnectFailed), (.noFreePort, .noFreePort),
         ]
         for (kind, expected) in cases {
             let error = await registrationError(Registration.RegistrationError(kind))
@@ -549,6 +550,22 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(services.keepers.count, 1)
         XCTAssertFalse(services.keepers[0].running)
         XCTAssertFalse(model.openingTVAppForTest)
+    }
+
+    /// X @Eaglaris (20 Kas): çeviri sürmeden "TV'de test et"e basılınca Android TV 0.9.34'ün eşleştirme isteği 409 ile
+    /// reddediliyordu; TV "Eşleştirme tamamlanmadı" yazıyor, deneme altyazısı hiç çıkmıyordu. Deneme onay penceresini açar.
+    func testTestOnTVOpensThePairingWindowForAnAndroidTV() async throws {
+        let store = MemoryStore()
+        store.save(LGTV(name: "Android TV", host: "127.0.0.1", brand: .androidTV), for: StoreKey.tv)
+        let model = AppModel(services: FakeServices(), store: store, defaults: .isolated())
+        model.settings.output = .tv
+        model.testPairWait = .milliseconds(300)
+        await model.testSubtitle()
+        XCTAssertFalse(model.openingTVAppForTest)
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(model.serverPort)/pair")!)
+        request.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
     }
 
     /// #40: Samsung jetonla gelen bağlantıda jeton göndermeyince saklı jeton silinmemeli (yoksa TV her seferinde izin sorar).
@@ -854,10 +871,16 @@ final class AppModelRunTests: XCTestCase {
                        String(localized: "The PS5 didn't accept the login passcode in Settings. Correct it, or turn off this account's login passcode on the PS5."))
     }
 
+    /// GitHub #519: İngilizce "Remote Play on Console has crashed" yerine yerelleştirilmiş yönlendirme.
+    func testConsoleRemotePlayCrashIsExplained() {
+        XCTAssertEqual(AppModel.statusText(.disconnected(.consoleRemotePlayCrashed), running: true),
+                       String(localized: "Remote Play on the PS5 has crashed. Turn the PS5 off completely (not rest mode) and back on, then connect again."))
+    }
+
     func testDisconnectReasonsAreExplained() {
         XCTAssertEqual(AppModel.statusText(.disconnected(.consoleAsleep), running: true), String(localized: "Turn on your PS5"))
         XCTAssertEqual(AppModel.statusText(.disconnected(.inUse), running: true), String(localized: "Remote Play is in use on another device"))
-        XCTAssertEqual(AppModel.statusText(.disconnected(.refused), running: true), String(localized: "The PS5 refused the connection. Set up the PS5 again."))
+        XCTAssertEqual(AppModel.statusText(.disconnected(.refused), running: true), String(localized: "The PS5 did not accept the connection yet. It may still be starting up, or its network address may have changed. Reconnecting and searching for the PS5… If this keeps happening, make sure the PS5 is on and on the same network."))
         XCTAssertEqual(AppModel.statusText(.disconnected(.network), running: true),
                        String(localized: "Lost the connection to the PS5. Reconnecting… If this keeps happening, connect the PS5 to the router with a cable."))
         // 0x80108b12: PS5'te Uzaktan Oynatma kapalı (GitHub #9); genel "başka Remote Play açık olabilir" metni yanıltıyordu.
@@ -1004,7 +1027,7 @@ final class TVAppInstallTests: XCTestCase {
     /// sırasında bağlantı koparsa HDMI-CEC (Anynet+) ve otomatik kaynak değiştirme anlatılır.
     func testSamsungFailureExplainsRestartAndSourceSwitching() {
         // Bilgisayarın diline göre İngilizce ya da Türkçe gelir; ipucu metni de aynı dilde aranır.
-        let restart = String(localized: "To restart a Samsung TV fully, hold the power button on the remote for about 2 seconds until it turns off; a short press only puts it on standby.")
+        let restart = String(localized: "To restart a Samsung TV fully, hold the power button on the remote until the TV turns off and comes back on with the Samsung logo (about 5 seconds), or unplug it for 30 seconds. Letting go when it turns off only puts it on standby.")
         let unreachable = TVAppCard.message(for: .unreachable, brand: .samsung, reason: nil)
         XCTAssertTrue(unreachable.contains(restart))
         XCTAssertFalse(unreachable.contains("Anynet+"))

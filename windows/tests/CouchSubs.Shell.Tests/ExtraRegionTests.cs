@@ -151,6 +151,47 @@ public class ExtraRegionTests
         lock (received) Assert.Contains(received, e => e.Kind == SubtitleEventKind.RegionClear);
     }
 
+
+    [Fact]
+    public async Task SwitchingGamesRefreshesAnUnchangedLivePromptFromTheNewPack()
+    {
+        const string prompt = "Find the blacksmith";
+        byte[] Pack(string translation) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+            new Dictionary<string, string> { [PackKey.Key(prompt)!] = translation });
+        var (controller, services) = Ready();
+        services.GamePacks = new GamePackLibrary(() => [("Hades.json", Pack("Demirciyi bul.")), ("Celeste.json", Pack("Nalbandı bul."))], null);
+        services.ReaderLines = new Reading([new TextLine(prompt, new TextBox(0.1, 0.2, 0.9, 0.3))]);
+        controller.Settings = (controller.Settings with { Output = SubtitleOutput.Computer, GamePacks = true })
+            .WithExtraRegion(1, ExtraAreaPreset.Quest.Region()).WithExtraLive(1, true);
+        var received = new System.Collections.Concurrent.ConcurrentQueue<SubtitleEvent>();
+        controller.OverlayEvent += received.Enqueue;
+        var frame = Frame.Blank(64, 64);
+        async Task<bool> Shows(string translation)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(4);
+            while (DateTime.UtcNow < deadline)
+            {
+                services.Streams[0].Emit(frame);
+                if (received.Any(e => e.Kind == SubtitleEventKind.Region && e.Id == "area1" && e.Text == translation)) return true;
+                await Task.Delay(50);
+            }
+            return false;
+        }
+
+        try
+        {
+            await controller.StartAsync();
+            controller.ChooseGame("Hades");
+            Assert.True(await Shows("Demirciyi bul."));
+            received.Clear();
+            controller.ChooseGame("Celeste");
+            Assert.True(await Shows("Nalbandı bul."));
+            Assert.Contains(received, e => e.Kind == SubtitleEventKind.RegionClear);
+            Assert.DoesNotContain(received, e => e.Kind == SubtitleEventKind.Region && e.Text == "Demirciyi bul.");
+        }
+        finally { controller.Stop(); }
+    }
+
     [Fact]
     public void ExtraRegionIsSetAndClearedBySlot()
     {
@@ -322,15 +363,16 @@ public class ScreenTranslationControllerTests
         controller.Settings = controller.Settings with { Output = SubtitleOutput.Computer };
         services.ReaderLines = new Reading([new TextLine("Open the door.", new TextBox(0.4, 0.8, 0.6, 0.84))]);
         var received = new List<SubtitleEvent>();
-        controller.OverlayEvent += received.Add;
+        controller.OverlayEvent += e => { lock (received) received.Add(e); };
         await controller.StartAsync();
         services.Streams[0].Emit(Frame.Blank(64, 64));
         Assert.Equal(ScreenOutcome.Shown, await controller.TranslateScreenAsync());
-        var screen = Assert.Single(received, e => e.Kind == SubtitleEventKind.Screen);
+        SubtitleEvent screen;
+        lock (received) screen = Assert.Single(received, e => e.Kind == SubtitleEventKind.Screen);
         Assert.NotEqual("", screen.Text);
         Assert.NotEqual("Open the door.", screen.Text);
         Assert.Equal(ScreenOutcome.Cleared, await controller.TranslateScreenAsync());
-        Assert.Contains(received, e => e.Kind == SubtitleEventKind.ScreenClear);
+        lock (received) Assert.Contains(received, e => e.Kind == SubtitleEventKind.ScreenClear);
         controller.Stop();
     }
 
@@ -341,10 +383,10 @@ public class ScreenTranslationControllerTests
         var (controller, _) = Ready();
         controller.Settings = controller.Settings with { Output = SubtitleOutput.Computer };
         var received = new List<SubtitleEvent>();
-        controller.OverlayEvent += received.Add;
+        controller.OverlayEvent += e => { lock (received) received.Add(e); };
         await controller.StartAsync();
         Assert.Equal(ScreenOutcome.NotRunning, await controller.TranslateScreenAsync());
-        Assert.Contains(received, e => e.Kind == SubtitleEventKind.Subtitle && e.Text.Contains("PS5", StringComparison.Ordinal));
+        lock (received) Assert.Contains(received, e => e.Kind == SubtitleEventKind.Subtitle && e.Text.Contains("PS5", StringComparison.Ordinal));
         controller.Stop();
     }
 }

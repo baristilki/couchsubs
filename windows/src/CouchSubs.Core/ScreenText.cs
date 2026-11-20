@@ -26,5 +26,7 @@ public static class ScreenText
     /// <summary>Seçili oyun kuralın ölçüldüğü GTA oyunu mu.</summary>
     public static bool IsGta(string? game) =>
         game is { Length: > 0 } g && (g.Contains("Grand Theft Auto VI", StringComparison.OrdinalIgnoreCase)
-            || g.Contains("GTA 6", StringComparison.OrdinalIgnoreCase) || g.Contains("GTA VI", StringComparison.OrdinalIgnoreCase));
+            || g.Contains("GTA 6", StringComparison.OrdinalIgnoreCase) || g.Contains("GTA VI", StringComparison.OrdinalIgnoreCase)
+            // Fork: telefon ve menü kurallarıyla aynı ad anahtarı; "GTA6", "gta-6", "Grand Theft Auto VI™" de tanınır.
+            || GameName.Key(g) == "gta 6");
 }

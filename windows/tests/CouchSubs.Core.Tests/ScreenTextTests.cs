@@ -26,6 +26,10 @@ public class ScreenTextTests
     [Theory]
     [InlineData("Grand Theft Auto VI", true)]
     [InlineData("GTA 6", true)]
+    [InlineData("GTA6", true)]
+    [InlineData("gta-6", true)]
+    [InlineData("Grand Theft Auto VI™", true)]
+    [InlineData("Grand Theft Auto V", false)]
     [InlineData("Red Dead Redemption 2", false)]
     [InlineData(null, false)]
     public void OnlyGta(string? game, bool expected) => Assert.Equal(expected, ScreenText.IsGta(game));

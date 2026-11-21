@@ -50,6 +50,8 @@ public class OverlayService extends Service implements TvPage.Host {
     private TvPage page;
     /** TV'nin en son geçirildiği giriş (0: henüz geçilmedi). */
     private int tunedPort;
+    /** Bilgi panelinin tanı satırı için girişe nasıl geçildiği; sayfanın iş parçacığından okunur. */
+    private volatile String inputState = "none";
     private int pendingPort;
     private final Runnable switchInput = () -> switchInput(pendingPort);
     /** WebView işleminin gidişleri (bkz. pageGone): kısa sürede çok giderse katman bırakılır. */
@@ -171,6 +173,7 @@ public class OverlayService extends Service implements TvPage.Host {
             // TV girişlerini uygulamalara açmıyor (#275): girişe biz geçemiyoruz, kullanıcı kumandadan geçer; altyazı
             // yine görüntünün üstünde çıkar. Eskiden yalnız "kaynak desteklenmiyor" yazıyordu.
             tunedPort = port;
+            inputState = "HDMI " + port + " not offered";
             page.status("sourceError");
             Toast.makeText(this, getString(R.string.overlay_choose_input, port), Toast.LENGTH_LONG).show();
             return;
@@ -180,10 +183,12 @@ public class OverlayService extends Service implements TvPage.Host {
         try {
             startActivity(view);
             tunedPort = port;
+            inputState = "HDMI " + port + " opened";
             page.status("ready");
         } catch (ActivityNotFoundException | SecurityException e) {
             // TV bu yolla girişe geçemiyor: kullanıcı girişi kumandadan seçer, altyazı yine üstte görünür.
             tunedPort = port;
+            inputState = "HDMI " + port + " refused";
             page.status("sourceError");
             Toast.makeText(this, getString(R.string.overlay_choose_input, port), Toast.LENGTH_LONG).show();
         }
@@ -192,10 +197,18 @@ public class OverlayService extends Service implements TvPage.Host {
     @Override
     public void exit() { stopSelf(); }
 
+    /** Bilgi panelinin tanı satırı: katman modu ve TV'nin girişe nasıl geçirildiği. */
+    @Override
+    public String diagnostics() { return "mode overlay · input " + inputState; }
+
     /**
      * Katmandaki WebView işlemi çöktü ya da sistem kapattı (#616: Philips Android 8'de HDMI girişi açılınca). Eskiden
      * Android bunu ele alınmadı sayıp uygulamayı kapatıyordu, katman sessizce kayboluyordu. Sayfa yeniden kurulur; kısa
-     * sürede birkaç kez yinelenirse katman bırakılır ve uygulama nedeni söyleyerek açılır.
+     * sürede birkaç kez yinelenirse katman bırakılır ve nedeni söylenir.
+     *
+     * Katman bırakılırken CouchSubs ekranı öne getirilmez (0.9.41'de getiriliyordu): katmanı kullanan TV'lerin çoğu HDMI'yı
+     * uygulamanın içinde gösteremiyor. Oyunun ortasında açılan ekran orada siyah kalır, 10 sn sonra yeniden katmana geçilir
+     * (FallbackWatch), sayfa yine gider ve görüntü tekrar tekrar kararır. Görüntü TV'nin kendi giriş ekranında kalır.
      */
     @Override
     public void pageGone(boolean crashed) {
@@ -207,8 +220,8 @@ public class OverlayService extends Service implements TvPage.Host {
         }
         if (!restarts.allow(SystemClock.elapsedRealtime())) {
             Log.w(TAG, "overlay page keeps dying; leaving overlay mode");
+            Toast.makeText(this, R.string.overlay_renderer_failed, Toast.LENGTH_LONG).show();
             stopSelf();
-            openApp(DisplayMode.FAILED_RENDERER);
             return;
         }
         ui.postDelayed(() -> {

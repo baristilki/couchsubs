@@ -11,7 +11,13 @@ namespace CouchSubs.Shell.Tests;
 internal sealed class MemoryStore : IAppStore
 {
     public Dictionary<string, object?> Values { get; } = [];
-    public void Save<T>(string key, T value) => Values[key] = value;
+    /// <summary>Şifreli deponun yazamadığı durum (dosya kilitli, DPAPI hatası).</summary>
+    public bool RejectWrites { get; set; }
+    public void Save<T>(string key, T value)
+    {
+        if (RejectWrites) throw new IOException("locked");
+        Values[key] = value;
+    }
     public T? Load<T>(string key) => Values.TryGetValue(key, out var value) && value is T typed ? typed : default;
     public void Remove(string key) => Values.Remove(key);
 }
@@ -121,10 +127,11 @@ internal sealed class FakeTranslation : ITranslationModel
     }
 }
 
-internal sealed class FakeReader(Reading? lines = null) : ITextReader
+/// <summary>Okuma anındaki <c>ReaderLines</c>'ı verir; test okuyucu kurulduktan sonra ekranı değiştirebilir.</summary>
+internal sealed class FakeReader(Func<Reading?> lines) : ITextReader
 {
-    public string Read(Frame image) => lines?.Text ?? "";
-    public Reading ReadLines(Frame image, bool deep) => lines ?? Reading.Empty;
+    public string Read(Frame image) => lines()?.Text ?? "";
+    public Reading ReadLines(Frame image, bool deep) => lines() ?? Reading.Empty;
 }
 
 internal sealed class FakeServices : IAppServices
@@ -275,7 +282,7 @@ internal sealed class FakeServices : IAppServices
         return stream;
     }
     public IKeeper MakeKeeper(LgTv tv, string? key, IReadOnlyDictionary<string, string> parameters, Func<bool> appConnected, Action<LgTv> onMoved,
-                              Action<string> onKey)
+                              Action<string> onKey, Func<int?>? consolePort = null)
     {
         TvCalls++;
         OnKey = onKey;
@@ -381,7 +388,7 @@ internal sealed class FakeServices : IAppServices
     public ITextReader? MakeReader(string language)
     {
         ReaderLanguages.Add(language);
-        return HasOcr ? new FakeReader(ReaderLines) : null;
+        return HasOcr ? new FakeReader(() => ReaderLines) : null;
     }
     public List<OcrEngine> ReaderEngines { get; } = [];
     public ITextReader? MakeReader(string language, OcrEngine engine)
@@ -982,6 +989,25 @@ public class AppControllerTests
         services.AiTest = new AiTestResult(OnlineKeyState.QuotaExceeded);
         await controller.SetAiKeyAsync(AiProvider.Gemini, "AIza-busy");
         Assert.True(controller.UsesFreeGemini);
+    }
+
+    /// <summary>
+    /// Hizmet anahtarı kabul etse de şifreli depoya yazılamazsa (dosya kilitli, DPAPI hatası) kayıt başarılı sayılmaz,
+    /// motor değişmez ve ayrı bir ileti gösterilir (Mac'teki Anahtar Zinciri kuralıyla aynı).
+    /// </summary>
+    [Fact]
+    public async Task KeyIsNotReportedSavedWhenTheSecureStoreRejectsIt()
+    {
+        var store = new MemoryStore();
+        var controller = Make(new FakeServices(), store);
+        store.RejectWrites = true;
+        Assert.Equal(OnlineKeyState.KeychainWriteFailed, (await controller.SetAiKeyAsync(AiProvider.Claude, "claude-key")).State);
+        Assert.Equal(OnlineKeyState.KeychainWriteFailed, (await controller.SetDeepLKeyAsync("deepl-key")).State);
+        Assert.False(controller.HasKey(TranslationEngine.Claude));
+        Assert.False(controller.HasDeepLKey);
+        Assert.Equal(TranslationEngine.Free, controller.Settings.Engine);
+        Assert.Equal("The API key could not be saved to this computer's secure storage.",
+                     OnlineKeyState.KeychainWriteFailed.Describe(TranslationEngine.Claude, Localizer.ForLanguage("en")));
     }
 
     /// <summary>
@@ -1656,6 +1682,31 @@ public class AppControllerRunTests
         Assert.False(controller.IsTvPairingPending("not-the-request-secret"));
         Assert.True(controller.ResolveTvPairing(asked.Id, true));
         Assert.False(controller.IsTvPairingPending(asked.Id));
+        controller.Dispose();
+    }
+
+    [Fact]
+    public async Task TvRetryReplacesTheShownRequest()
+    {
+        // TV'de Tamam ile yeniden denenince bekleyen istek yenisiyle değişir; eski pencereden verilen onay yok sayılır,
+        // yeni istek bekler ve onaylanınca anahtar TV'ye döner (Mac ve iPhone ile aynı).
+        var controller = AppControllerTests.Make();
+        var asked = new List<SubtitlePairing.Ticket>();
+        controller.TvPairingRequested += asked.Add;
+        await controller.OpenTvPairingAsync();
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{controller.ServerPort}") };
+        using (var first = await http.PostAsync("/pair", null)) Assert.Equal(200, (int)first.StatusCode);
+        using (var tooSoon = await http.PostAsync("/pair", null)) Assert.Equal(409, (int)tooSoon.StatusCode);
+        await Task.Delay(TimeSpan.FromMilliseconds(SubtitlePairing.SupersedeAfterMs + 100));
+        using var second = await http.PostAsync("/pair", null);
+        Assert.Equal(200, (int)second.StatusCode);
+        Assert.Equal(2, asked.Count);
+        Assert.Equal(asked[1], controller.PendingTvPairing);
+        Assert.False(controller.ResolveTvPairing(asked[0].Id, true));
+        Assert.Equal(asked[1], controller.PendingTvPairing);
+        Assert.True(controller.ResolveTvPairing(asked[1].Id, true));
+        Assert.Null(controller.PendingTvPairing);
+        Assert.Contains("approved", await http.GetStringAsync("/pair?id=" + asked[1].Id));
         controller.Dispose();
     }
 
@@ -2335,12 +2386,47 @@ public class TvAppInstallTests
         Assert.EndsWith("(timeout)", TvAppMessages.PairingProblem(new SsapException("timeout"), TvBrand.Lg, Localizer.ForLanguage("en")));
     }
 
-    [Fact]
-    public void LgFailureKeepsItsShortForm()
+    /// LG ve Android TV hatasında da gönderilecek günlük dosyası yazar (önceden yalnız Samsung'da); Samsung'a özgü
+    /// ipuçları eklenmez.
+    [Theory]
+    [InlineData(TvBrand.Lg)]
+    [InlineData(TvBrand.AndroidTv)]
+    public void LgAndAndroidFailuresNameTheLogFileToo(TvBrand brand)
     {
         var state = new TvAppState(TvAppKind.Failed, Error: DevModeError.InstallFailed, Reason: "Invalid package");
-        var text = TvAppMessages.Problem(state, TvBrand.Lg, Localizer.ForLanguage("en"), "x.log");
-        Assert.EndsWith("TV says: Invalid package", text);
+        var text = TvAppMessages.Problem(state, brand, Localizer.ForLanguage("en"), @"C:\CouchSubs\tvinstall.log");
+        Assert.Contains("TV says: Invalid package", text);
+        Assert.EndsWith(@"send us this file: C:\CouchSubs\tvinstall.log", text);
+        Assert.DoesNotContain("Samsung", text);
+    }
+
+    /// LG kurulumunun adımları günlüğe telefonlardaki satırlarla yazılır; hata da sebebiyle yazılır.
+    [Fact]
+    public async Task LgInstallStepsAreWrittenToTheInstallLog()
+    {
+        var lines = new List<string>();
+        var log = new LgInstallLog(lines.Add);
+        Assert.Equal("anahtar", await log.KeyAsync("192.168.1.20", () => Task.FromResult("anahtar")));
+        Assert.Null(await log.InstalledVersionAsync("192.168.1.20", "0.9.43", () => Task.FromResult<string?>(null)));
+        await log.InstallAsync(() => Task.CompletedTask);
+        Assert.Equal(new[]
+        {
+            "--- LG kurulumu başlıyor: TV 192.168.1.20, Key Server'dan anahtar isteniyor",
+            "Key Server'dan anahtar alındı.",
+            "--- LG kurulumu başlıyor: TV 192.168.1.20, paket 0.9.43",
+            "TV'deki CouchSubs: yok",
+            "Kurulum tamam.",
+        }, lines);
+
+        lines.Clear();
+        var error = await Assert.ThrowsAsync<DevModeException>(() =>
+            log.InstallAsync(() => throw new DevModeException(DevModeError.InstallFailed, "FAILED_IPKG_INSTALL")));
+        Assert.Equal(DevModeError.InstallFailed, error.Error);
+        Assert.Equal(new[] { "HATA InstallFailed: FAILED_IPKG_INSTALL" }, lines);
+
+        lines.Clear();
+        await Assert.ThrowsAsync<DevModeException>(() => log.KeyAsync("192.168.1.20", () => throw new DevModeException(DevModeError.WrongPassphrase)));
+        Assert.Equal("HATA WrongPassphrase: ", lines[^1]);
     }
 
     /// Samsung kısa basışta tam kapanmaz: "yeniden başlatın" diyen hatada güç tuşunun basılı tutulacağı yazar.
@@ -2560,15 +2646,104 @@ public class TvAppInstallTests
     }
 
     [Fact]
-    public async Task ReinstallIsOfferedOnlyForSamsungAndAndroidTv()
+    public async Task ReinstallIsOfferedForAllThreeBrandsWhileTheTvAppIsNotConnected()
     {
         var services = new FakeServices();
         services.Bundled[TvBrand.AndroidTv] = AndroidApp;
         var controller = Make(services);
+        Assert.False(controller.CanReconnectTv);
+        Assert.False(controller.CanChangeTv);
         await controller.PairAsync(Tv);
-        Assert.False(controller.CanReinstallTvApp);
+        // LG'de de "yeniden kur" var (önceden yalnız Samsung ve Android TV); "TV'ye bağlan" onunla birlikte çıkmaz,
+        // TV adımına "TV'yi değiştir" götürür.
+        Assert.True(controller.CanReinstallTvApp);
+        Assert.False(controller.CanReconnectTv);
+        Assert.True(controller.CanChangeTv);
         await controller.PairAsync(new LgTv("Android TV", "", TvBrand.AndroidTv));
         Assert.True(controller.CanReinstallTvApp);
+        Assert.False(controller.CanReconnectTv);
+        Assert.True(controller.CanChangeTv);
+    }
+
+    /// LG paketi uygulamayla gelmediyse yeniden kurulamaz; TV adımına "TV'ye bağlan" götürür (#662), iki düğme birden çıkmaz.
+    [Fact]
+    public async Task WithoutTheLgPackageConnectATvIsOfferedInstead()
+    {
+        var controller = Make(new FakeServices { BundledTvAppVersion = null });
+        await controller.PairAsync(Tv);
+        Assert.False(controller.CanReinstallTvApp);
+        Assert.True(controller.CanReconnectTv);
+        Assert.False(controller.CanChangeTv);
+    }
+
+    /// LG'de "yeniden kur": kayıtlı anahtar varsa Passphrase sorulmadan, TV'deki sürüm güncel olsa da yeniden kurulur.
+    [Fact]
+    public async Task LgReinstallWithASavedKeyInstallsAgainWithoutAskingThePassphrase()
+    {
+        var services = new FakeServices { DevMode = true };
+        var store = new MemoryStore();
+        store.Save(StoreKeys.TvDevKey, "dev-key");
+        var controller = Make(services, store);
+        await controller.PairAsync(Tv);
+        // TV'deki sürüm güncel: açılışta kurulmaz.
+        Assert.Equal(0, services.Installs);
+        await controller.ReinstallTvAppAsync();
+        Assert.Equal(1, services.Installs);
+        Assert.Equal(new TvAppState(TvAppKind.UpToDate, "0.6.1"), controller.TvApp);
+        // İstek bir kerelik: sonraki denetim güncel uygulamayı yeniden kurmaz.
+        await controller.RefreshTvAppAsync();
+        Assert.Equal(1, services.Installs);
+    }
+
+    /// Kayıtlı anahtar yoksa Passphrase adımı açılır; parola yazılınca güncel uygulama da yeniden kurulur.
+    [Fact]
+    public async Task LgReinstallWithoutAKeyAsksThePassphraseThenInstallsAgain()
+    {
+        var services = new FakeServices { DevMode = true };
+        var controller = Make(services);
+        await controller.PairAsync(Tv);
+        await controller.ReinstallTvAppAsync();
+        Assert.Equal(new TvAppState(TvAppKind.NeedsPassphrase), controller.TvApp);
+        Assert.Equal(0, services.Installs);
+        await controller.InstallTvAppAsync("ABC123");
+        Assert.Equal(1, services.Installs);
+        Assert.Equal(TvAppKind.UpToDate, controller.TvApp.Kind);
+    }
+
+    /// TV kayıtlı anahtarı reddederse (geliştirici modu yeniden açılmış) anahtar bırakılır ve Passphrase adımı açılır;
+    /// geliştirici modu kapalıysa adımları görünür.
+    [Fact]
+    public async Task LgReinstallFallsBackToThePassphraseOrDeveloperModeSteps()
+    {
+        var services = new FakeServices { DevMode = true, RefuseKey = true };
+        var store = new MemoryStore();
+        store.Save(StoreKeys.TvDevKey, "eski-anahtar");
+        var controller = Make(services, store);
+        await controller.PairAsync(Tv);
+        await controller.ReinstallTvAppAsync();
+        Assert.Equal(new TvAppState(TvAppKind.NeedsPassphrase), controller.TvApp);
+        Assert.Null(store.Load<string>(StoreKeys.TvDevKey));
+        services.RefuseKey = false;
+        await controller.InstallTvAppAsync("ABC123");
+        Assert.Equal(1, services.Installs);
+
+        services.DevMode = false;
+        await controller.ReinstallTvAppAsync();
+        Assert.Equal(new TvAppState(TvAppKind.DevModeOff), controller.TvApp);
+    }
+
+    /// "TV'yi değiştir" yalnız TV adımını açar; kayıtlı PS5, hesap ve TV silinmez ("Yeniden kur…" değil).
+    [Fact]
+    public async Task ChangeTvOpensOnlyTheTvStepAndKeepsTheSetup()
+    {
+        var store = new MemoryStore();
+        var controller = Make(new FakeServices(), store);
+        await controller.PairAsync(Tv);
+        Assert.True(controller.CanChangeTv);
+        controller.Step = OnboardingStep.Tv;
+        Assert.Equal(OnboardingStep.Tv, controller.Step);
+        Assert.Equal(Tv, controller.Tv);
+        Assert.NotNull(store.Load<LgTv>(StoreKeys.Tv));
     }
 
     [Fact]
@@ -2598,6 +2773,33 @@ public class TvAppInstallTests
         controller.TvMoved(moved);
         Assert.Equal(moved, controller.Tv);
         Assert.Equal(moved, store.Load<LgTv>(StoreKeys.Tv));
+    }
+
+    /// <summary>
+    /// Samsung TV yeni adrese taşındı: uygulamanın orada kurulu olduğu bilgisi de taşınır ve saklanır (tvAppSeen), bekçi
+    /// yeni adreste listeye bakmadan açar.
+    /// </summary>
+    [Fact]
+    public void MovedSamsungTvStaysKnownInstalled()
+    {
+        var old = "198.51.100." + Random.Shared.Next(1, 120);
+        var moved = "198.51.100." + Random.Shared.Next(130, 250);
+        var store = new MemoryStore();
+        store.Save(StoreKeys.Tv, new LgTv("Samsung", old, TvBrand.Samsung));
+        store.Save(StoreKeys.TvAppSeen, old);
+        try
+        {
+            var controller = Make(new FakeServices(), store);
+            Assert.True(SamsungAppKnowledge.IsKnown(old));
+            controller.TvMoved(new LgTv("Samsung", moved, TvBrand.Samsung));
+            Assert.True(SamsungAppKnowledge.IsKnown(moved));
+            Assert.Equal(moved, store.Load<string>(StoreKeys.TvAppSeen));
+        }
+        finally
+        {
+            SamsungAppKnowledge.Forget(old);
+            SamsungAppKnowledge.Forget(moved);
+        }
     }
 }
 

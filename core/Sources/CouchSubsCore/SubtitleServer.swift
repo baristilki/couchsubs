@@ -99,8 +99,9 @@ public enum SubtitleEvent: Equatable, Sendable {
     /// `replaces`: satır öncekinin uzamış ya da düzelmiş okumasıdır; öncekinin üstüne yığılmaz, yerine geçer.
     case subtitle(text: String, durationMs: Int, paragraphs: Bool, replaces: Bool = false)
     case clear
-    /// "Ekranı çevir" sonuçları: grupların çevirisi, yukarıdan aşağı, her biri ayrı satırda.
-    case screen(text: String, durationMs: Int)
+    /// "Ekranı çevir" sonuçları: grupların çevirisi, yukarıdan aşağı, her biri ayrı satırda; `items` her birini yeri ve
+    /// özgün stiliyle taşır (yayın penceresi onları kendi yerinde çizer, telefon kartı dahil).
+    case screen(text: String, durationMs: Int, items: [ScreenTranslation.Item] = [])
     /// "Ekranı çevir" çevirileri kaldırıldı.
     case screenClear
     /// Ek alanın (görev, telefon, bildirim) çevirisi; `text` boşsa o alanın kutusu kalkar.
@@ -109,6 +110,9 @@ public enum SubtitleEvent: Equatable, Sendable {
     case regionClear
     /// Oyun içi telefonun renkleri ve yerleriyle gösterilen balonları. Boş liste yalnız telefonu kaldırır.
     case gamePhone([ScreenTranslation.Item])
+    /// Kendiliğinden bulunan ekran yazısının blokları, özgün yazının yeri ve stiliyle (`TextLook`). Kutu kaldırılırken
+    /// `region` olayı boş metinle gelir.
+    case screenText(id: String, items: [ScreenTranslation.Item])
 }
 
 /// TV uygulamasının bağlandığı yerel Server-Sent Events sunucusu.
@@ -130,7 +134,7 @@ public final class SubtitleServer: @unchecked Sendable {
     private var speechNumber = 0
     private var key: String
     private let allowLegacy: Bool
-    public let pairing = SubtitlePairing()
+    public let pairing: SubtitlePairing
     public var onPairingRequest: (@Sendable (SubtitlePairing.Ticket) -> Void)?
     private var legacySeen = false
     public var onLegacyClient: (@Sendable () -> Void)?
@@ -161,6 +165,25 @@ public final class SubtitleServer: @unchecked Sendable {
     }
     private var tvEnabled = true
 
+    /// Konuşana göre renk: açıksa adlı satırları olan `subtitle` olayına `speakers` alanı ([{name, color}]) eklenir;
+    /// TV o adla başlayan satırı o renkte gösterir. Alanı tanımayan eski TV uygulaması yok sayar.
+    public var speakerColors: Bool {
+        get { queue.sync { colorsEnabled } }
+        set { queue.sync { colorsEnabled = newValue } }
+    }
+    private var colorsEnabled = false
+
+    /// Oturumun konuşan renkleri (v2; çeviri başlayınca sıfırlanır). Bilgisayar ekranındaki pencereler de buradan boyar.
+    public let speakerBook = SpeakerColorBook()
+
+    /// "Ekran yazılarını altyazıdan ayır": TV ek alan kutularını özgün renginde ve kendi yerinde, altyazı kutusundan farklı
+    /// zeminde çizer (`style` olayının `setApart` alanı; yoksa açık sayılır). Değişince `sendStyle` yeniden gönderilmeli.
+    public var setApart: Bool {
+        get { queue.sync { apart } }
+        set { queue.sync { apart = newValue } }
+    }
+    private var apart = true
+
     /// Bağlantı canlı tutma çerçevesi: yorum satırını EventSource görmez; adlı "ping" olayını TV görür ve
     /// bir süre gelmezse yarı açık kalmış bağlantıyı kapatıp yeniden bağlanır (Windows ile aynı).
     static let pingFrame = ": ping\n\nevent: ping\ndata: {}\n\n"
@@ -171,8 +194,10 @@ public final class SubtitleServer: @unchecked Sendable {
     public let instanceId: String
 
     public init(port: UInt16 = 8787, pingInterval: TimeInterval = 15, key: String? = nil,
-                allowLegacy: Bool = SubtitleAccess.allowLegacyClients, instanceId: String = SubtitleServer.installationId) {
+                allowLegacy: Bool = SubtitleAccess.allowLegacyClients, instanceId: String = SubtitleServer.installationId,
+                pairing: SubtitlePairing = SubtitlePairing()) {
         requestedPort = port
+        self.pairing = pairing
         self.pingInterval = pingInterval
         self.key = key ?? SubtitleAccess.createKey()
         self.allowLegacy = allowLegacy
@@ -200,6 +225,19 @@ public final class SubtitleServer: @unchecked Sendable {
         queue.sync { clients.count - viewers.count }
     }
 
+    private var reportedPort: Int?
+
+    /// TV uygulamasının gösterdiği HDMI girişi (1-4): altyazı akışına bağlanırken `/events?hdmi=2` ile bildirir. Bağlantı
+    /// kopsa da son bildirilen akılda kalır. Bekçi (TVKeeper) PS tuşunun TV'yi konsol girişine geçirmesini kullanıcının
+    /// başka girişe geçmesinden bununla ayırır (Windows ve Android ile aynı). Eski TV uygulaması bildirmez: nil.
+    public var consolePort: Int? { queue.sync { reportedPort } }
+
+    /// `hdmi` parametresi: 1-4 arası tek rakam, değilse nil.
+    static func hdmiPort(_ value: String?) -> Int? {
+        guard let value, value.count == 1, let port = Int(value), (1...4).contains(port) else { return nil }
+        return port
+    }
+
     /// Dinleyici açık ve bağlantı kabul ediyor. iPhone'da uygulama arka planda askıya alınınca iOS dinleyiciyi
     /// kapatabiliyor; eskiden bu sessiz kalıyor, sunucu "başlamış" sayıldığı için TV bir daha bağlanamıyordu.
     public var isListening: Bool { queue.sync { listening } }
@@ -215,7 +253,27 @@ public final class SubtitleServer: @unchecked Sendable {
     }()
 
     /// Sunucuyu başlatır ve dinlenen portu döner (`port: 0` ise rastgele seçilen port).
+    ///
+    /// Sabit portta "Address already in use" gelirse kısa aralıklarla yeniden denenir: az önce kapatılan dinleyici portu
+    /// birkaç milisaniye sonra bırakır. Eskiden `stop()` ardından `start()` hep bu hatayı veriyor, çağıran rastgele bir
+    /// porta düşüyordu; ağı yalnız 8787'de tarayan TV uygulaması (Android TV) telefonu bir daha bulamıyordu.
     public func start() async throws -> UInt16 {
+        var attempt = 0
+        while true {
+            do {
+                return try await startOnce()
+            } catch PortBusy.busy(let reason) {
+                attempt += 1
+                guard requestedPort != 0, attempt < Self.busyRetries else { throw ServerError.failedToStart(reason) }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+    }
+
+    private enum PortBusy: Error { case busy(String) }
+    static let busyRetries = 10
+
+    private func startOnce() async throws -> UInt16 {
         let port: NWEndpoint.Port = requestedPort == 0 ? .any : NWEndpoint.Port(rawValue: requestedPort)!
         // Sessizce kaybolan TV'ler (fişten çekme, Wi-Fi kopması) TCP canlılık denetimiyle fark edilir.
         let tcp = NWProtocolTCP.Options()
@@ -256,7 +314,11 @@ public final class SubtitleServer: @unchecked Sendable {
                     // .waiting: port ya da ağ şu an kullanılamıyor; beklemek yerine hata ver ki çağıran başka port denesin.
                     self.startContinuation = nil
                     listener.cancel()
-                    continuation.resume(throwing: ServerError.failedToStart(error.localizedDescription))
+                    if case .posix(.EADDRINUSE) = error {
+                        continuation.resume(throwing: PortBusy.busy(error.localizedDescription))
+                    } else {
+                        continuation.resume(throwing: ServerError.failedToStart(error.localizedDescription))
+                    }
                 default:
                     break
                 }
@@ -267,8 +329,11 @@ public final class SubtitleServer: @unchecked Sendable {
 
     private var startContinuation: CheckedContinuation<UInt16, Error>?
 
-    public func stop() {
-        pairing.setSession(false)
+    /// `keepPairing`: sunucu hemen yeniden açılacaksa (dinleyici düştü, port geri alınıyor) eşleştirme durumu korunur.
+    /// Eskiden her kapanış onay bekleyen isteği ve "TV eşleştir" süresini siliyordu: TV'de kod beklerken sunucu yeniden
+    /// açılınca TV "Eşleştirme tamamlanmadı" diyor, telefondaki pencere artık geçersiz isteği gösteriyordu.
+    public func stop(keepPairing: Bool = false) {
+        if !keepPairing { pairing.setSession(false) }
         queue.sync {
             listening = false
             pingTimer?.cancel()
@@ -289,6 +354,10 @@ public final class SubtitleServer: @unchecked Sendable {
         var json: [String: Any] = ["text": text, "duration": durationMs, "at": at]
         if let box { json["box"] = Self.json(box) }
         if replaces { json["replace"] = true }
+        if speakerColors {
+            let speakers = SpeakerColors.speakers(in: text, book: speakerBook)
+            if !speakers.isEmpty { json["speakers"] = speakers.map { ["name": $0.name, "color": $0.color] } }
+        }
         broadcast(event: "subtitle", json: json)
         onEvent?(.subtitle(text: text, durationMs: durationMs, paragraphs: false, replaces: replaces))
     }
@@ -304,8 +373,14 @@ public final class SubtitleServer: @unchecked Sendable {
         let line = Decimal(Int((max(0, min(1, item.lineHeight)) * 10000).rounded())) / 10000
         var result: [String: Any] = ["box": Self.json(item.box), "line": line, "text": item.translation]
         if item.paragraphs { result["paragraphs"] = true }
-        if phone, let style = item.style, isRGB(style.background), isRGB(style.foreground) {
-            result["surface"] = ["background": style.background, "foreground": style.foreground]
+        if phone || item.look != nil, let style = item.style, isRGB(style.background), isRGB(style.foreground) {
+            var surface: [String: Any] = ["background": style.background, "foreground": style.foreground]
+            if let look = item.look { surface["flat"] = look.flat }
+            result["surface"] = surface
+        }
+        // Otomatik ekran yazısı: özgün yazının görünüşü (eski TV yok sayar).
+        if let look = item.look {
+            result["style"] = ["align": look.align.rawValue, "bold": look.bold, "condensed": look.condensed, "upper": look.upper]
         }
         if let icons = item.icons, !icons.isEmpty { result["icons"] = Self.json(icons) }
         return result
@@ -350,10 +425,13 @@ public final class SubtitleServer: @unchecked Sendable {
     /// kumanda simgeleri varsa `icons` her simgenin düz metindeki yerini (`at`) ve PNG'sini (`src`) taşır; eski TV
     /// uygulamaları alanı yok sayıp düz metni gösterir (Windows ile aynı).
     public func sendScreen(_ items: [ScreenTranslation.Item], durationMs: Int) {
+        let items = items.filter { Self.area($0.box) <= Self.maxBoxArea }
         broadcast(event: "screen", json: ["duration": durationMs, "items": items.map { Self.json($0) }])
         // Altyazı yalnız bilgisayardaysa (TV yok) çeviriler başka hiçbir yere gitmiyordu: tuşa basınca yalnız
         // "Ekran çevriliyor…" görünüyordu.
-        onEvent?(.screen(text: items.map(\.translation).joined(separator: "\n"), durationMs: durationMs))
+        // Telefon kartının zemini (`ScreenPhoneCard.backdropText`) düz metne girmez.
+        let text = items.filter { !ScreenPhoneCard.isBackdrop($0) }.map(\.translation).joined(separator: "\n")
+        onEvent?(.screen(text: text, durationMs: durationMs, items: items))
     }
 
     /// Ek alanın çevirisi: `region` olayı alanın kimliğini (`id`), çeviriyi (`text`; boşsa kutu kalkar), yazının karedeki
@@ -374,6 +452,7 @@ public final class SubtitleServer: @unchecked Sendable {
     /// uygulamaları birleşik `text`'i tek kutuda gösterir (Windows ile aynı).
     public func sendRegion(id: String, text: String, box: TextBox?, lineHeight: Double?, icons: [IconPlacement]?,
                            blocks: [ScreenTranslation.Item]?) {
+        let (text, blocks) = Self.guarded(text: text, box: box, blocks: blocks)
         var json: [String: Any] = ["id": id, "text": text]
         if let icons, !icons.isEmpty { json["icons"] = Self.json(icons) }
         if let blocks, !blocks.isEmpty, !text.isEmpty { json["blocks"] = blocks.map { Self.json($0, phone: id == "game-phone") } }
@@ -381,7 +460,31 @@ public final class SubtitleServer: @unchecked Sendable {
         if let lineHeight { json["line"] = Decimal(Int((max(0, min(1, lineHeight)) * 10000).rounded())) / 10000 }
         broadcast(event: "region", json: json)
         if id == "game-phone" { onEvent?(.gamePhone(text.isEmpty ? [] : blocks ?? [])) }
-        else { onEvent?(.region(id: id, text: text, box: box)) }
+        else if let blocks, !blocks.isEmpty, !text.isEmpty, blocks.contains(where: { $0.look != nil }) {
+            onEvent?(.screenText(id: id, items: blocks))
+        } else { onEvent?(.region(id: id, text: text, box: box)) }
+    }
+
+    /// Ekranın bu oranından büyük çeviri kutusu gönderilmez. TV ve OBS kutuyu opak zeminle çizer; yanlış bir algılamanın
+    /// (oyun telefonu, otomatik ekran yazısı) ekranın büyük kısmını kaplayan kutusu oyun görüntüsünü kapatıyordu
+    /// (LG'de "siyah ekran, ses var"). Windows: SubtitleServer.MaxBoxArea, Android: SubtitleServer.MAX_BOX_AREA.
+    public static let maxBoxArea = 0.4
+
+    static func area(_ box: TextBox) -> Double { max(0, box.right - box.left) * max(0, box.bottom - box.top) }
+
+    /// Büyük kutu koruması: alanı `maxBoxArea`'dan büyük bloklar atılır; blokların toplamı da sınırı aşıyorsa ya da
+    /// bloksuz alanın kutusu sınırdan büyükse alan boş gönderilir (TV kutuyu kaldırır).
+    static func guarded(text: String, box: TextBox?, blocks: [ScreenTranslation.Item]?) -> (String, [ScreenTranslation.Item]?) {
+        guard !text.isEmpty else { return (text, blocks) }
+        var blocks = blocks
+        if let all = blocks, !all.isEmpty {
+            let kept = all.filter { area($0.box) <= maxBoxArea }
+            if kept.reduce(0, { $0 + area($1.box) }) > maxBoxArea { return ("", nil) }
+            if !kept.isEmpty { return (text, kept) }
+            blocks = nil
+        }
+        if let box, area(box) > maxBoxArea { return ("", nil) }
+        return (text, blocks)
     }
 
     /// Bütün ek alan kutularını kaldırır.
@@ -421,7 +524,9 @@ public final class SubtitleServer: @unchecked Sendable {
 
     public func sendStyle(_ style: SubtitleStyle) {
         queue.async { self.lastStyle = style }
-        broadcast(event: "style", json: style.json)
+        var json = style.json
+        json["setApart"] = setApart
+        broadcast(event: "style", json: json)
     }
 
     // MARK: - Bağlantılar
@@ -495,6 +600,7 @@ public final class SubtitleServer: @unchecked Sendable {
                 legacySeen = true
                 if let handler = onLegacyClient { DispatchQueue.main.async { handler() } }
             }
+            if !obs, let port = Self.hdmiPort(request.parameter("hdmi")) { reportedPort = port }
             openStream(connection, viewer: obs, cors: cors)
         } else if method == "GET" && path == "/obs" {
             respondAndClose(connection, status: "200 OK", data: Self.obsOverlay, type: "text/html; charset=utf-8", cors: cors)
@@ -530,7 +636,9 @@ public final class SubtitleServer: @unchecked Sendable {
         head += cors + "\r\n"
         head += "retry: 2000\n\n"
         if let style = lastStyle {
-            head += Self.frame(event: "style", json: style.json)
+            var json = style.json
+            json["setApart"] = apart
+            head += Self.frame(event: "style", json: json)
         }
         connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
 

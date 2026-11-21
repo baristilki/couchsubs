@@ -138,6 +138,86 @@ sealed class SessionState {
 }
 
 /**
+ * Son PS5 aramasının sonucu ve "bulunamadı" etiketi (Mac/iPhone ve Windows'taki ConsoleSearchState ile aynı kural).
+ * Oturum ağ hatasıyla düşer ve PS5 son aramada da yanıt vermediyse neden "bulunamadı"dır. Eskiden aramanın sonucu PS5'e
+ * bağlanınca unutulmuyordu: arama yanıtı kaçıp "yine de bağlanılıyor" ile kurulan oturum saatlerce sürse de sonraki her
+ * kopma (görüntü bekçisininki dahil) "PS5 … adresinde bulunamadı" diye gösteriliyordu (X'te bildirim, iPad, 60-70 dk
+ * sonra). Art arda yanıtsız aramalarda bu cihazın ağ durumu günlüğe yazılır (bkz. [DeviceDiagnostics]).
+ */
+class ConsoleSearchState {
+    companion object {
+        /** İlk yanıtsız aramada ve sonra her bu kadar yanıtsız aramada bir tanı satırı yazılır. */
+        const val DIAGNOSE_EVERY = 5
+    }
+
+    /** Son aramada PS5 yanıt verdi mi (ya da o aramadan sonra PS5'e bağlanıldı mı). */
+    var answered = true
+        private set
+    /** Art arda yanıtsız arama sayısı. */
+    var unanswered = 0
+        private set
+
+    fun reset() {
+        answered = true
+        unanswered = 0
+    }
+
+    /** Arama bitti; tanı satırı yazılacaksa true. */
+    fun searched(answered: Boolean): Boolean {
+        this.answered = answered
+        if (answered) {
+            unanswered = 0
+            return false
+        }
+        unanswered++
+        return unanswered == 1 || unanswered % DIAGNOSE_EVERY == 0
+    }
+
+    /** Oturum bağlandı: PS5'e ulaşılıyor, sonraki kopma "bulunamadı" sayılmaz. */
+    fun connected() {
+        answered = true
+        unanswered = 0
+    }
+
+    fun classify(state: SessionState.Disconnected, host: String): SessionState.Disconnected =
+        if (!answered && (state.kind == DisconnectKind.NETWORK || state.kind == DisconnectKind.OTHER))
+            SessionState.Disconnected(DisconnectKind.NOT_FOUND, host) else state
+}
+
+/**
+ * PS5 aramaya yanıt vermeyince bu cihazın kendi ağ durumu (Mac/iPhone ve Windows'taki DeviceDiagnostics ile aynı satır):
+ * açık dosya tanıtıcısı sayısı ve sınırı, IPv4 ağları. "PS5 ağdan düştü" ile "bu cihaz PS5'e paket gönderemiyor"
+ * günlükten ayrılsın.
+ */
+object DeviceDiagnostics {
+    fun line(): String = describe(openFiles(), openFileLimit(), ipv4Networks())
+
+    fun describe(openFiles: Int, limit: Int?, networks: List<String>): String =
+        "açık tanıtıcı $openFiles/${limit?.toString() ?: "-"}; " +
+            if (networks.isEmpty()) "IPv4 ağı yok" else "IPv4 " + networks.joinToString(", ")
+
+    private fun openFiles(): Int = java.io.File("/proc/self/fd").list()?.size ?: -1
+
+    private fun openFileLimit(): Int? = try {
+        java.io.File("/proc/self/limits").readLines().firstOrNull { it.startsWith("Max open files") }
+            ?.split(Regex("\\s{2,}"))?.getOrNull(1)?.trim()?.toIntOrNull()
+    } catch (error: Exception) {
+        null
+    }
+
+    private fun ipv4Networks(): List<String> = try {
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { adapter ->
+                adapter.interfaceAddresses.filter { it.address is java.net.Inet4Address }
+                    .map { "${adapter.name} ${it.address.hostAddress}/${it.networkPrefixLength}" }
+            }
+    } catch (error: Exception) {
+        listOf("okunamadı (${error.javaClass.simpleName})")
+    }
+}
+
+/**
  * PS5'teki Uzaktan Oynatma çöktüyse ([DisconnectKind.CONSOLE_RP_CRASHED]) kaç kez yeniden denenir (Mac/iPhone ve
  * Windows'taki CrashRetryLimit ile aynı kural). PS5 tamamen kapatılıp açılmadan her oturum isteği aynı yanıtı alır; eskiden
  * sonsuza kadar "yeniden bağlanılıyor" deneniyordu (GitHub #519). Art arda [MAX_RETRIES] denemeden sonra durulur ve
@@ -161,23 +241,33 @@ class CrashRetryLimit {
 }
 
 /**
- * Bağlantı koptuğunda yeniden deneme aralıkları: 2, 4, 8, 16, en çok 30 sn (Mac/iPhone ve Windows ile aynı). Aralık
+ * Bağlantı koptuğunda yeniden deneme aralıkları: 2, 4, 8, 16, 32, en çok 60 sn (Mac/iPhone ve Windows ile aynı). Aralık
  * bağlanınca hemen değil, oturum [STABLE_AFTER_MS] kadar sürdükten sonra kapanınca baştan başlar. Eskiden her bağlanışta
  * sıfırlanıyordu: PS5 oturumu açılıp birkaç saniyede düşürünce 2 sn sonra yeniden bağlanılıyor, PS5'te ikinci hesap
  * durmadan girip çıkıyordu.
+ *
+ * Akış sürerken kopan oturumdan sonra en az 8 sn beklenir; aralık 2 dk süren oturumdan sonra baştan başlar. Eskiden
+ * 60 sn yetiyordu ve en çok 30 sn beklenirdi: kablosuz ağ bozulunca oturumlar birer dakika sürüp düşüyor, her seferinde
+ * 2 sn sonra yeniden deneniyor, bağlan-kop döngüsü uzun süre sürüyordu (Redmi Pad, iPad). Yeni oturum istekleri PS5'in
+ * eski oturumu bırakmasını beklemeden geldikçe PS5 30 sn ile birkaç dakika yanıt vermiyordu (GitHub #593). Bir ara
+ * 5 dk'ydı: üç dört dakikada bir kopan ağda bekleme 8, 16, 32, 60 sn diye büyüyüp 60 sn'de kalıyor, her kopma bir
+ * dakikadan uzun sürüyordu ("sürekli kopuyor").
  */
 class ReconnectPolicy {
     companion object {
-        const val STABLE_AFTER_MS = 60_000L
+        const val STABLE_AFTER_MS = 2 * 60_000L
+        const val MAX_DELAY_SECONDS = 60
+        /** Akış sürerken kopan oturumdan sonraki en kısa bekleme: 2 shl 2 = 8 sn. */
+        const val AFTER_DROP_ATTEMPT = 2
     }
 
     private var attempt = 0
     private var connectedAt: Long? = null
 
-    /** [inUse]: Uzaktan Oynatma başka cihazda; sık denemek boşuna, en az 8 sn beklenir (8, 16, 30). */
+    /** [inUse]: Uzaktan Oynatma başka cihazda; sık denemek boşuna, en az 8 sn beklenir (8, 16, 32). */
     fun nextDelaySeconds(inUse: Boolean = false): Int {
         if (inUse) attempt = maxOf(attempt, 2)
-        val delay = minOf(30, 2 shl attempt)
+        val delay = minOf(MAX_DELAY_SECONDS, 2 shl attempt)
         attempt = minOf(attempt + 1, 5)
         return delay
     }
@@ -191,10 +281,16 @@ class ReconnectPolicy {
         connectedAt = nowMs
     }
 
-    /** Oturum kapandı: uzun sürdüyse aralık baştan başlar, kısa sürdüyse büyümeye devam eder. */
+    /**
+     * Oturum kapandı: uzun sürdüyse aralık baştan başlar, kısa sürdüyse büyümeye devam eder. Bağlı oturum kapandıysa PS5
+     * eski oturumu bıraksın diye en az 8 sn beklenir.
+     */
     fun ended(nowMs: Long) {
         val at = connectedAt
-        if (at != null && nowMs - at >= STABLE_AFTER_MS) attempt = 0
+        if (at != null) {
+            if (nowMs - at >= STABLE_AFTER_MS) attempt = 0
+            attempt = maxOf(attempt, AFTER_DROP_ATTEMPT)
+        }
         connectedAt = null
     }
 }
@@ -272,16 +368,17 @@ class QualityFallback {
 
 /**
  * Bağlı oturumda PS5'ten görüntü gelmiyor mu (Mac ve Windows'taki PictureWatchdog ile aynı kural).
- * libchiaki bir karenin FEC onarımı tutmayınca PS5'ten bir kez yeni anahtar kare (IDR) ister ve o gelene kadar bütün
- * kareleri atlar (enable_idr_on_fec_failure). İstenen IDR karesinin kendisi de bozuk gelirse yeniden istemez ("Video FEC
- * failure, already waiting for requested IDR"): bağlantı açık kalır, ama bir daha hiç kare gelmez; altyazı ancak
- * uygulamayı kapatıp açınca dönüyordu. Bağlıyken [STALL_AFTER_MS] boyunca hiç görüntü gelmezse oturum yeniden kurulur;
- * yeni oturum anahtar kareyle başlar.
+ * libchiaki bir karenin FEC onarımı tutmayınca PS5'ten yeni anahtar kare (IDR) ister ve o gelene kadar bütün kareleri
+ * atlar (enable_idr_on_fec_failure). İstek ya da IDR karesi kaybolursa eskiden bir daha istenmiyordu: bağlantı açık
+ * kalıyor, ama bir daha hiç kare gelmiyordu. chiaki-stream-recovery.patch ile istek saniyede bir yinelenir. Bağlıyken
+ * [STALL_AFTER_MS] boyunca hiç görüntü gelmezse oturum yine yeniden kurulur; yeni oturum anahtar kareyle başlar.
+ * [STALL_AFTER_MS] eskiden 8 sn'ydi: ağ birkaç saniye bozulunca IDR yinelenmeden oturum kapatılıyor, PS5 ardından 30 sn
+ * ile birkaç dakika yanıt vermiyordu (GitHub #593).
  */
 class PictureWatchdog {
     companion object {
-        /** IDR ile olağan toparlanma bir saniyeden kısa sürer; bundan uzun boşluk takılmadır. */
-        const val STALL_AFTER_MS = 8_000L
+        /** Saniyede bir yinelenen IDR isteğine ve libchiaki'nin 5 sn'lik yeniden gönderme süresine yer kalır. */
+        const val STALL_AFTER_MS = 15_000L
         /** Bağlandıktan sonra ilk kare bu sürede gelmezse çözücü türü değiştirilip yeniden denenir. */
         const val FIRST_PICTURE_MS = 5_000L
         /** Art arda bu kadar oturumda hiç görüntü gelmezse yeniden bağlanma bırakılır. */
@@ -306,6 +403,9 @@ class PictureWatchdog {
     private var hasPicture = false
     /** Art arda hiç görüntü gelmeyen oturum sayısı; görüntü gelince sıfırlanır. */
     private var noPictureSessions = 0
+    /** Oturumun bağlandığı an (ms) ve o andan beri gelen görüntü sayısı: kopma günlüğü için. */
+    private var connectedAt = 0L
+    private var pictures = 0L
 
     /** Bir sonraki oturum, üreticiye göre seçilen çözücü türünün (yazılım/donanım) tersiyle başlasın mı. */
     val swapDecoder: Boolean @Synchronized get() = noPictureSessions % 2 == 1
@@ -324,6 +424,8 @@ class PictureWatchdog {
     @Synchronized fun connected(nowMs: Long) {
         since = nowMs
         hasPicture = false
+        connectedAt = nowMs
+        pictures = 0
     }
 
     /** Görüntü geldi (kare iş parçacığından). */
@@ -331,8 +433,21 @@ class PictureWatchdog {
         if (since != null) {
             since = nowMs
             hasPicture = true
+            pictures++
             noPictureSessions = 0
         }
+    }
+
+    /**
+     * Kopma günlüğüne eklenen özet: oturum kaç saniye sürdü, kaç görüntü geldi, son görüntü kaç saniye önceydi. Bağlı
+     * değilken null. Kopmanın nedenini ayırır: görüntü son ana kadar geliyorsa bağlantıyı PS5 ya da ağ kesmiştir;
+     * saniyelerdir gelmiyorsa akış önce donmuştur.
+     */
+    @Synchronized fun summary(nowMs: Long): String? {
+        val last = since ?: return null
+        val lasted = (nowMs - connectedAt) / 1000
+        return if (hasPicture) "oturum $lasted sn sürdü, $pictures görüntü geldi, sonuncusu ${(nowMs - last) / 100 / 10.0} sn önce"
+        else "oturum $lasted sn sürdü, hiç görüntü gelmedi"
     }
 
     /** [stalledMs] boşluk bildirdi; oturum kapatılırken ne yapılacağı. */
@@ -398,7 +513,8 @@ class StreamSession(
     private var running = false
     private var generation = 0
     private var nextRelocate = 0L
-    private var searchAnswered = true
+    /** Son aramanın sonucu ve "bulunamadı" etiketi (yalnız kuyrukta). */
+    private val search = ConsoleSearchState()
 
     /** Yalnız kuyrukta okunur/yazılır. */
     private var native = 0L
@@ -411,6 +527,7 @@ class StreamSession(
             wakePolicy.reset()
             watchdog.reset()
             crashLimit.reset()
+            search.reset()
             connect(current)
         }
     }
@@ -462,7 +579,11 @@ class StreamSession(
             if (atHost != null) Log.i(TAG, "PS5 ${console.host} adresinde başka PS5 yanıt verdi (${atHost.name}), ${console.name} aranıyor")
             relocate() ?: atHost
         }
-        searchAnswered = info != null
+        if (search.searched(answered = info != null)) {
+            val text = "PS5 aranıyor: art arda ${search.unanswered}. yanıtsız arama; bu cihaz: ${DeviceDiagnostics.line()}"
+            Log.w(TAG, text)
+            Backend.breadcrumb(text)
+        }
         val action = wakePolicy.action(info?.isAwake)
         Log.i(TAG, if (info == null) "PS5 ${console.host} aramaya yanıt vermedi, yine de bağlanılıyor"
             else "PS5 ${info.name} ${info.host} " + when {
@@ -514,7 +635,7 @@ class StreamSession(
         var described = false
         // Çözücünün çıkış iş parçacığından gelir. Kare Java'nın arabelleğindedir (Image.getPlanes yok): okunamayan
         // kare yerel tarafta atlanır, burada JNI'yi durduracak bir çağrı kalmadı.
-        val frames = NativeFrameListener { buffer, frameWidth, frameHeight, rowStride, colorFormat ->
+        val frames = NativeFrameListener { buffer, frameWidth, frameHeight, rowStride, colorFormat, chroma ->
             framesReceived++
             watchdog.picture(SystemClock.elapsedRealtime())
             if (!described) {
@@ -524,7 +645,8 @@ class StreamSession(
                 Backend.breadcrumb(text)
             }
             try {
-                onFrame(VideoFrame(buffer, frameWidth, frameHeight, rowStride, colorFormat))
+                onFrame(VideoFrame(buffer, frameWidth, frameHeight, rowStride, colorFormat,
+                    if (chroma) ChromaPlanes.after(buffer, frameWidth, frameHeight) else null))
             } catch (error: RuntimeException) {
                 Log.e(TAG, "frame handler", error)
             }
@@ -569,6 +691,7 @@ class StreamSession(
                 policy.connected(SystemClock.elapsedRealtime())
                 wakePolicy.streamed()
                 crashLimit.reset()
+                search.connected()
                 streaming = true
                 watchdog.connected(SystemClock.elapsedRealtime())
                 emit(SessionState.Streaming)
@@ -608,6 +731,12 @@ class StreamSession(
                         else SessionState.Disconnected(general, text)
                     val kind = state.kind
                     Log.i(TAG, "Oturum kapandı: $kind ${state.detail.orEmpty()} $text")
+                    // Bekçi değil libchiaki kapattı (PS5 ya da ağ); görüntünün son ana kadar gelip gelmediği nedeni ayırır.
+                    watchdog.summary(SystemClock.elapsedRealtime())?.let {
+                        val note = "PS5 oturumunu libchiaki kapattı ($kind); $it"
+                        Log.i(TAG, note)
+                        Backend.breadcrumb(note)
+                    }
                     val wasStreaming = streaming
                     closeNative()
                     policy.ended(SystemClock.elapsedRealtime())
@@ -656,7 +785,8 @@ class StreamSession(
                 val next = watchdog.stalled()
                 val streak = watchdog.noPictureStreak
                 val text = "PS5: ${gap / 1000} sn'dir görüntü yok (bağlantı açık, kare $framesReceived, " +
-                    "art arda görüntüsüz oturum $streak): ${next.name}"
+                    "art arda görüntüsüz oturum $streak); oturumu görüntü bekçisi kapatıyor: ${next.name}; " +
+                    watchdog.summary(SystemClock.elapsedRealtime()).orEmpty()
                 Log.w(TAG, text)
                 Backend.breadcrumb(text)
                 Telemetry.event("no_picture", "next" to next.name.lowercase(), "streak" to streak, "frames" to framesReceived)
@@ -688,8 +818,7 @@ class StreamSession(
 
     private fun scheduleReconnect(current: Int, state: SessionState.Disconnected) {
         // Ağ hatasıyla düştüyse ve PS5 aramaya da yanıt vermediyse neden "bulunamadı"dır.
-        val classified = if (!searchAnswered && (state.kind == DisconnectKind.NETWORK || state.kind == DisconnectKind.OTHER))
-            SessionState.Disconnected(DisconnectKind.NOT_FOUND, console.host) else state
+        val classified = search.classify(state, console.host)
         emit(classified)
         if (!isCurrent(current)) return
         queue.schedule({ connect(current) }, policy.nextDelaySeconds(inUse = state.kind == DisconnectKind.IN_USE).toLong(), TimeUnit.SECONDS)

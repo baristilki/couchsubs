@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.couchsubs.mobile.R
 import com.couchsubs.mobile.Services
+import com.couchsubs.mobile.core.GameCatalog
 import com.couchsubs.mobile.packs.PackUpdateOutcome
 import com.couchsubs.mobile.packs.PackUpdateSummary
 import com.couchsubs.mobile.service.FramePreview
@@ -190,8 +191,8 @@ fun MainScreen(
                             corner = { Pill(stringResource(R.string.beta)) }, chevron = true, onClick = onPairing)
                           else StatusTile(CouchIcons.Gamepad, "PS5", settings.console?.name ?: stringResource(R.string.profile_not_paired), it,
                             corner = { if (settings.console != null) StatusLabel(stringResource(R.string.main_paired)) }, chevron = true, onClick = onPairing) },
-                        { StatusTile(if (settings.target == SubtitleTarget.TV) CouchIcons.Tv else CouchIcons.Smartphone, stringResource(R.string.main_target),
-                            if (settings.target == SubtitleTarget.TV) settings.tvName ?: stringResource(R.string.main_target_tv) else stringResource(R.string.main_target_phone),
+                        { StatusTile(if (settings.target.showsOnTv) CouchIcons.Tv else CouchIcons.Smartphone, stringResource(R.string.main_target),
+                            targetName(settings),
                             it.then(mark(TourStep.TARGET)), chevron = true, onClick = onTarget) },
                     )
                     // Paket karosu: başlık ve not tek satır, sağda yalnız `›`; paketler kapalıysa nötr "Kapalı" etiketi.
@@ -308,14 +309,20 @@ private fun RunningScreen(status: LiveStatus, topBar: @Composable () -> Unit, on
         if (!status.streaming && status.phase.isNotEmpty()) Text(status.phase, style = Tokens.Type.caption, color = Tokens.Color.secondary)
         AnimatedNote(status.error)
         // TV'ye çevirirken telefon kilitlenebilir: pil kısıtlaması açıksa çeviri ekran kapanınca durabilir.
-        if (!status.demo && Services.settings.target == SubtitleTarget.TV) BackgroundLimitNote()
+        if (!status.demo && Services.settings.target.showsOnTv) BackgroundLimitNote()
         val current = status.recent.firstOrNull()
         // İlk altyazı gelene kadar ve bağlantı koptuğunda: kolu açınca PS5'te ana hesap seçilmeli (GitHub #231, MainAccountTip).
         if (com.couchsubs.mobile.remoteplay.MainAccountTip.visible(ps5 = !Services.settings.xbox, demo = status.demo,
                 hasSubtitle = current != null, streaming = status.streaming))
             NoteTile(stringResource(R.string.psn_main_account), Tokens.Color.secondary)
+        // Otomatik ekran yazısı beta.63'te açık geliyordu; bir kez kapatıldı, kullanıcıya söylenir.
+        if (com.couchsubs.mobile.settings.AppSettings.autoScreenTextNotice)
+            NoteTile(stringResource(R.string.auto_screen_text_notice), Tokens.Color.secondary)
         // Görüntü bir dakikadır geliyor ama hiç altyazı satırı okunmadı (GitHub #503, #566, #572; SubtitleOffTip).
-        if (status.subtitleOffTip) NoteTile(stringResource(R.string.subtitle_off_tip), Tokens.Color.secondary)
+        if (status.subtitleOffTip) {
+            NoteTile(stringResource(R.string.subtitle_off_tip), Tokens.Color.secondary)
+            if (Services.settings.watchSubtitleBackground) NoteTile(stringResource(R.string.subtitle_background_tip), Tokens.Color.secondary)
+        }
         if (!status.demo) GameSection(status)
         Tile(Modifier.fillMaxWidth()) {
             TileLabel(stringResource(R.string.running_now))
@@ -353,7 +360,7 @@ private fun RunningScreen(status: LiveStatus, topBar: @Composable () -> Unit, on
             } },
             { Tile(it) {
                 TileLabel(stringResource(R.string.main_tvs_label))
-                Text(if (Services.settings.target == SubtitleTarget.TV) status.connectedTvs.toString() else stringResource(R.string.main_target_phone),
+                Text(if (Services.settings.target.showsOnTv) status.connectedTvs.toString() else stringResource(R.string.main_target_phone),
                     style = Tokens.Type.titleNumeric, color = Tokens.Color.text)
             } },
         )
@@ -408,7 +415,8 @@ fun PacksScreen(onBack: () -> Unit, packInUse: String?) {
     var packsOn by remember { mutableStateOf(settings.packsEnabled) }
     LaunchedEffect(version) { catalog = withContext(Dispatchers.IO) { Services.catalog(context) } }
     val unlocked = packsOn
-    val list = catalog.orEmpty()
+    // Oyunun "(ek satırlar)" paketi asıl paketin karosunda; ikisi birlikte açılıp kapanır (#353).
+    val list = GameCatalog.packShelf(catalog.orEmpty(), { it.id }, { it.title }, { it.entries })
     // "Paketleri güncelle"ye basıldı, sonuç bekleniyor: sayfa bulanıklaşır (Android 12+; öncesinde koyu perde), ortada
     // gösterge döner; bitince ne geldiği uyarıda yazar (iPhone ile aynı).
     var updating by remember { mutableStateOf(false) }
@@ -461,15 +469,15 @@ fun PacksScreen(onBack: () -> Unit, packInUse: String?) {
                     Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(Tokens.Space.gap)) {
                         row.forEach { entry ->
                             val (code, short) = packShort(entry.id, entry.title)
-                            val on = entry.id !in disabled
-                            val playing = packInUse != null && packInUse == entry.title
+                            val on = entry.packIds.none { it in disabled }
+                            val playing = packInUse != null && packInUse in entry.titles
                             PackTile(code, short, linesText(context, entry.entries), Modifier.weight(1f).fillMaxHeight(),
                                 style = if (playing) TileStyle.ACTIVE else TileStyle.NORMAL, dim = !unlocked || !on,
                                 corner = { if (playing) StatusLabel(stringResource(R.string.packs_now)) else if (unlocked && !on) Pill(stringResource(R.string.packs_off)) },
                                 // Karo paketin anahtarıdır: ekran okuyucu "açık/kapalı" diye okur.
                                 toggled = on,
                                 onClick = {
-                                    disabled = if (on) disabled + entry.id else disabled - entry.id
+                                    disabled = if (on) disabled + entry.packIds else disabled - entry.packIds.toSet()
                                     settings.disabledPacks = disabled
                                 })
                         }

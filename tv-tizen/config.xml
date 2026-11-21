@@ -7,7 +7,7 @@
      de kurar. İzinlerin hepsi "public" düzeyde; Samsung'un herkese verdiği geliştirici sertifikası yeter. Sayfa ES5 ile
      yazıldığı için Tizen 3.0'ın tarayıcısında (Chromium 47) da çalışır. -->
 <widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets"
-        id="https://github.com/yorulmazsinan/couchsubs" version="0.9.42" viewmodes="maximized">
+        id="https://github.com/yorulmazsinan/couchsubs" version="0.9.54" viewmodes="maximized">
     <tizen:application id="CouchSubsT.CouchSubs" package="CouchSubsT" required_version="2.4"/>
     <content src="index.html"/>
     <feature name="http://tizen.org/feature/screen.size.normal.1080.1920"/>
@@ -16,7 +16,10 @@
          Samsung'un belgelediği "extensive" gerçek ultrawide ekranda etkisiz kaldı, "fullscreen" 32:9 Samsung ekranda (SH37C)
          denendi (jellyfin-tizen #231/#315). 16:9 TV'de yüzey zaten tam ekran olduğundan bir şey değişmez,
          ayarı tanımayan eski modeller yok sayar. Samsung yüzeyi ancak sayfanın görünümü "width=device-width" ise genişletir;
-         paket bu yüzden öyle üretilir (package-tizen.sh), asıl görünümü platform.js ayarlar. -->
+         paket bu yüzden öyle üretilir (package-tizen.sh), asıl görünümü platform.js ayarlar.
+         Samsung belgesine (base_screen_resolution) göre ayar yalnız 23TV_PREMIUM2 model grubunda (32:9 için
+         23_OSCARS_GMT9) geçerli; ekranı 1920x1080 bildiren ultra geniş monitörde yüzey 16:9 kalıyor (0.9.49), platform.js
+         panelin gerçek ölçüsünü DISPLAY/model adından okuyup pencere yöntemlerini dener. -->
     <tizen:metadata key="http://tizen.org/metadata/app_ui_type/base_screen_resolution" value="fullscreen"/>
     <icon src="icon.png"/>
     <name>CouchSubs</name>

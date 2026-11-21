@@ -3,8 +3,8 @@
 <!-- İngilizce arayüz (cihaz dili İngilizceyken). Türkçesi values/strings.xml; yeni metin ikisine birden eklenir. -->
 <resources>
     <string name="channel_translation">Subtitle translation</string>
-    <string name="notification_title">Translating</string>
-    <string name="notification_text">Reading PS5 subtitles and translating them into Turkish</string>
+    <string name="notification_title">CouchSubs is translating</string>
+    <string name="notification_text">Reading subtitles and translating them into Turkish; keeps going while the screen is locked</string>
     <string name="stop">Stop translation</string>
     <string name="start">Start translation</string>
     <string name="next">Next</string>
@@ -102,6 +102,9 @@
     <string name="target_tv">On the TV, over the game</string>
     <string name="target_tv_body">The CouchSubs TV app finds this phone by itself when opened. You can install the TV app from this phone in Settings; no computer needed.</string>
     <string name="target_phone">On this phone</string>
+    <string name="target_both">Both</string>
+    <string name="target_both_note">On the TV and on this phone</string>
+    <string name="main_target_both">%1$s and this phone</string>
     <string name="target_tvs_none">No TV seen on the network (it may be off; that\'s fine).</string>
     <string name="target_tvs_none_help">No TV seen on the network. Is the TV on and on the same Wi-Fi? If the CouchSubs app is not on the TV, tap “Install the TV app from this phone” below. Using a monitor or a non-smart TV? Choose “On this phone”.</string>
 
@@ -293,8 +296,28 @@
     <string name="settings_ask_game_short">If no pack recognises the game, asked once two minutes after translation starts.</string>
     <string name="settings_speaker_names">Show speaker name</string>
     <string name="settings_speaker_names_short">Keeps the character\'s name in front of the translation (ARTHUR: …). The name itself is never translated.</string>
+    <string name="settings_speaker_colors">Color by speaker</string>
+    <string name="settings_game_area_presets">Use ready areas for known games</string>
+    <string name="settings_game_area_presets_short">When a game with ready areas (such as GTA 6) is being played, its help box and messages are read and translated automatically. Your own extra areas take precedence.</string>
+    <string name="settings_auto_screen_text">Automatically translate on-screen text (experimental)</string>
+    <string name="auto_screen_text_notice">Automatic on-screen text translation is experimental; you can turn it on in Settings.</string>
+    <string name="settings_auto_screen_text_short">Text boxes that appear on screen (objectives, help, messages) are found and translated in place. Counters, the map and short labels are skipped.</string>
+    <string name="settings_screen_text_kinds">Which on-screen text to translate</string>
+    <string name="settings_screen_text_phone">Phone (GTA 6 phone)</string>
+    <string name="settings_screen_text_mission">Mission and objective text</string>
+    <string name="settings_screen_text_help">Help boxes and actions (button prompts)</string>
+    <string name="settings_screen_text_menus">Menus (pause, map, settings)</string>
+    <string name="settings_screen_text_other">Other on-screen text</string>
+    <string name="settings_screen_text_manual">Translate the screen always translates everything.</string>
+    <string name="settings_set_text_apart">Set on-screen text apart from subtitles</string>
+    <string name="settings_set_text_apart_short">On-screen text keeps its own colours and place, and never looks like the subtitle box.</string>
+    <string name="settings_speaker_colors_short">Each speaker\'s name and line keep their own color.</string>
     <string name="settings_fast_reading">Check unchanged subtitle areas more often</string>
     <string name="settings_fast_reading_short">When the subtitle area looks unchanged, read it again after 2 frames instead of 20. Uses more CPU.</string>
+    <string name="settings_game_phone">Automatically translate the GTA 6 phone (experimental)</string>
+    <string name="settings_subtitle_background">Watch subtitle background (GTA 6 experimental)</string>
+    <string name="settings_subtitle_background_short">In GTA 6, set the subtitle background to Solid. Only text on the dark blue subtitle panel will be translated.</string>
+    <string name="subtitle_background_tip">“Watch subtitle background” is on: only text on GTA 6’s dark subtitle panel is read. Set the game’s subtitle background to Solid or turn this setting off.</string>
     <string name="settings_xbox_audio">Play Xbox sound on this device</string>
     <string name="settings_xbox_audio_short">While remote play is running, the Xbox mutes the TV and sends game sound only to this device (an Xbox limitation). If you turn this off, the game has no sound. To hear it from the TV or speakers, connect this phone to a Bluetooth speaker or headphones.</string>
     <string name="running_now">Now</string>
@@ -359,6 +382,8 @@
     <string name="packs_switch_note">When off, all lines are translated with your chosen engine.</string>
     <string name="profile_no_account">CouchSubs has no accounts: your settings stay only on this phone. The app and game packs are free.</string>
     <string name="notify_disconnect">When the PS5 connection drops</string>
+    <string name="settings_background_pip">Keep translating in the background (Picture in Picture)</string>
+    <string name="settings_background_pip_short">When you leave CouchSubs while translating, the game picture and the live subtitle stay in a small window; reading and sending to the TV continue.</string>
     <string name="profile_tvs">TV and subtitle target</string>
     <string name="tvinstall_entry">Install the TV app from this phone</string>
     <string name="settings_tv_app">TV app</string>
@@ -443,9 +468,12 @@
     <string name="tvinstall_lg_step2">2. On the TV, install the Developer Mode app from the LG Content Store, open it, sign in with your account and turn on Dev Mode Status. The TV restarts.</string>
     <string name="tvinstall_lg_step3">3. Open the Developer Mode app again and turn on Key Server. Leave the app on screen; a 6-character Passphrase appears at the bottom left.</string>
     <string name="tvinstall_lg_step4">4. Type the Passphrase above and press Install and open. The passphrase is only needed for the first install.</string>
-    <string name="tvinstall_lg_session_note">Developer mode stays on for at most 1000 hours. The phone does not extend it: before it runs out, press EXTEND in the TV\'s Developer Mode app (CouchSubs on a computer does this by itself). If it runs out, the TV app is removed.</string>
+    <string name="tvinstall_lg_session_note">Developer mode stays on for at most 1000 hours. CouchSubs extends it by itself once a day while the phone can reach the TV.</string>
     <string name="tvinstall_lg_tv_says">TV says: %1$s</string>
     <string name="tvinstall_lg_err_unreachable">The TV did not respond. Make sure the TV is on and on the same Wi-Fi as this phone, and that Dev Mode Status is on in the Developer Mode app.</string>
+    <string name="tvinstall_lg_err_restart_needed">The TV\'s Key Server is on, but its developer connection is closed. After Dev Mode Status is turned on the TV has to restart: press RESTART in the Developer Mode app (or unplug the TV and plug it back in), then open the app again, turn on Key Server and try again.</string>
+    <string name="tvinstall_lg_err_dev_mode_off">The TV is on at this address, but developer mode is off. Open the Developer Mode app on the TV: Dev Mode Status must be on (it turns off by itself when its time runs out; turn it on again and the TV restarts). Then turn on Key Server and try again.</string>
+    <string name="tvinstall_lg_err_tv_not_found">No TV responds at this address. The TV may be off, on another Wi-Fi, or its address may have changed. Turn the TV on, check its IP address in the TV\'s Settings › Network, and pick the right TV from the list above.</string>
     <string name="tvinstall_lg_err_key_server">Key Server is off. Turn it on in the Developer Mode app and keep the app on screen.</string>
     <string name="tvinstall_lg_err_passphrase">The passphrase is not correct. Check it on the TV screen.</string>
     <string name="tvinstall_lg_err_key_refused">The TV refused the key. Open Key Server and type the passphrase again.</string>
@@ -524,12 +552,18 @@
     <string name="settings_key_checking">Testing…</string>
     <string name="settings_key_remove">Remove key</string>
     <string name="settings_key_rejected">The key did not work. Check it and try again.</string>
+    <string name="settings_key_not_stored">The API key could not be saved to this phone\'s secure storage.</string>
+    <string name="deepl_usage">This month: %1$s of %2$s characters used.</string>
+    <string name="deepl_quota_used_up">This month\'s DeepL limit is used up. Until it renews, the free translation on this phone translates.</string>
+    <string name="deepl_key_not_accepted">DeepL did not accept this key. Copy it again from your DeepL account page.</string>
+    <string name="deepl_unreachable">DeepL could not be reached. Check your internet connection.</string>
     <string name="metrics_ocr">OCR %1$d ms</string>
     <string name="metrics_pack">Ready pack</string>
     <string name="metrics_translation">Translation %1$d ms</string>
     <string name="metrics_delay">Delay %1$d ms</string>
     <string name="settings_test_subtitle">Test on TV</string>
     <string name="settings_test_needs_start">Start translation first; the test subtitle shows once the TV app connects to the phone.</string>
+    <string name="settings_test_tv_not_connected">The test subtitle did not reach the TV because the TV app is not connected. Open CouchSubs on the TV. If the TV shows a 6-digit code, don\'t type it anywhere: approve it in the “Pair this TV?” window that opens on this phone, then test again.</string>
     <string name="test_subtitle_text">This is a test subtitle. Can you see it on top of the game?</string>
     <!-- Xbox (Beta) -->
     <string name="error_xbox_not_ready">Sign in with your Microsoft account and choose your Xbox first.</string>
@@ -540,6 +574,7 @@
     <string name="xbox_error_timeout">Your Xbox didn\'t answer. Retrying…</string>
     <string name="xbox_error_network">The Xbox connection dropped. Reconnecting…</string>
     <string name="xbox_error_service">The Xbox service sent an unexpected reply. Retrying…</string>
+    <string name="xbox_error_no_picture">No picture from the Xbox. Reconnecting…</string>
     <string name="xbox_connection_lost">The Xbox stream stopped (%1$s). Start translation again; if it keeps stopping, restart the Xbox.</string>
     <string name="xbox_stopped_busy">Your Xbox is streaming to another device (the Xbox app, a phone or a PC). Close that session, then start translation again.</string>
     <string name="xbox_stopped_console">Can\'t reach your Xbox. Make sure it\'s on and remote play is enabled in Settings › Devices &amp; connections › Remote features, then start translation again.</string>
@@ -585,11 +620,13 @@
     <string name="demo_mode_body">Demo mode shows the whole app with sample pictures built into the app. No console, account or TV is needed.</string>
     <string name="demo_mode_frame_note">Sample game picture: the app reads the English subtitle in it, translates it and shows it below and on the phone screen.</string>
     <string name="tv_pair_title">Pair this TV?</string>
-    <string name="tv_pair_code">TV code: %1$s. Approve only if this code is shown on your TV.</string>
+    <string name="tv_pair_code">TV code: %1$s. You don\'t type this code anywhere: if your TV shows the same code, approve it here.</string>
     <string name="tv_pair_approve">Approve</string>
     <string name="tv_pair_reject">Reject</string>
+    <string name="tv_pair_banner">A TV wants to pair</string>
     <string name="tv_key_renew">Renew access key</string>
     <string name="tv_legacy_warning">The TV app is old. Update it.</string>
-    <string name="tv_copy_address">Copy subtitle address</string>
+    <string name="obs_overlay">OBS overlay</string>
+    <string name="share">Share</string>
     <string name="tv_pair_expired">The pairing request expired. Try again on the TV.</string>
 </resources>

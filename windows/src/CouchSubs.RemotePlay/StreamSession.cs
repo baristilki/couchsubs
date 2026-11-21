@@ -8,6 +8,93 @@ using CouchSubs.Core;
 namespace CouchSubs.RemotePlay;
 
 /// <summary>
+/// Son PS5 aramasının sonucu ve "bulunamadı" etiketi (Mac/iPhone ve Android'deki ConsoleSearchState ile aynı kural).
+/// Oturum ağ hatasıyla düşer ve PS5 son aramada da yanıt vermediyse neden "bulunamadı"dır. Eskiden aramanın sonucu PS5'e
+/// bağlanınca unutulmuyordu: arama yanıtı kaçıp "yine de bağlanılıyor" ile kurulan oturum saatlerce sürse de sonraki her
+/// kopma (görüntü bekçisininki dahil) "PS5 … adresinde bulunamadı" diye gösteriliyordu (X'te bildirim, iPad, 60-70 dk
+/// sonra). Art arda yanıtsız aramalarda bu cihazın ağ durumu günlüğe yazılır (bkz. <see cref="DeviceDiagnostics"/>).
+/// </summary>
+internal sealed class ConsoleSearchState
+{
+    /// <summary>İlk yanıtsız aramada ve sonra her bu kadar yanıtsız aramada bir tanı satırı yazılır.</summary>
+    public const int DiagnoseEvery = 5;
+
+    /// <summary>Son aramada PS5 yanıt verdi mi (ya da o aramadan sonra PS5'e bağlanıldı mı).</summary>
+    public bool Answered { get; private set; } = true;
+
+    /// <summary>Art arda yanıtsız arama sayısı.</summary>
+    public int Unanswered { get; private set; }
+
+    public void Reset()
+    {
+        Answered = true;
+        Unanswered = 0;
+    }
+
+    /// <returns>Tanı satırı yazılacaksa true.</returns>
+    public bool Searched(bool answered)
+    {
+        Answered = answered;
+        if (answered)
+        {
+            Unanswered = 0;
+            return false;
+        }
+        Unanswered++;
+        return Unanswered == 1 || Unanswered % DiagnoseEvery == 0;
+    }
+
+    /// <summary>Oturum bağlandı: PS5'e ulaşılıyor, sonraki kopma "bulunamadı" sayılmaz.</summary>
+    public void Connected()
+    {
+        Answered = true;
+        Unanswered = 0;
+    }
+
+    public DisconnectReason Classify(DisconnectReason reason, string host) => StreamSession.Classify(reason, Answered, host);
+}
+
+/// <summary>
+/// PS5 aramaya yanıt vermeyince bu cihazın kendi ağ durumu (Mac/iPhone ve Android'deki DeviceDiagnostics ile aynı satır):
+/// açık tanıtıcı sayısı ve IPv4 ağları. "PS5 ağdan düştü" ile "bu cihaz PS5'e paket gönderemiyor" günlükten ayrılsın.
+/// Windows'ta süreç başına tanıtıcı sınırı yoktur; sınır yerine "-" yazılır.
+/// </summary>
+internal static class DeviceDiagnostics
+{
+    public static string Line()
+    {
+        int handles;
+        try { handles = System.Diagnostics.Process.GetCurrentProcess().HandleCount; }
+        catch { handles = -1; }
+        return Describe(handles, null, Ipv4Networks());
+    }
+
+    public static string Describe(int openFiles, int? limit, IReadOnlyList<string> networks) =>
+        $"açık tanıtıcı {openFiles}/{(limit is { } value ? value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "-")}; "
+        + (networks.Count == 0 ? "IPv4 ağı yok" : "IPv4 " + string.Join(", ", networks));
+
+    private static List<string> Ipv4Networks()
+    {
+        var result = new List<string>();
+        try
+        {
+            foreach (var adapter in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (adapter.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up
+                    || adapter.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                foreach (var unicast in adapter.GetIPProperties().UnicastAddresses)
+                {
+                    if (unicast.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                    result.Add($"{adapter.Name} {unicast.Address}/{unicast.PrefixLength}");
+                }
+            }
+        }
+        catch (Exception error) { result.Add($"okunamadı ({error.GetType().Name})"); }
+        return result;
+    }
+}
+
+/// <summary>
 /// Dinlenme modundaki PS5 uyandırılsın mı (Mac/iPhone ve Android'deki WakePolicy ile aynı kural). Yalnız kullanıcı çeviriyi
 /// başlattıktan sonra, PS5'e henüz bağlanılmamışken uyandırılır. Eskiden yeniden bağlanma döngüsü de uyandırıyordu: oyuncu
 /// PS5'i kapatınca (dinlenme modu) uygulama birkaç saniye sonra PS5'i yeniden açıp bağlanıyor, TV kapalıyken "PS5 bağlı"
@@ -38,22 +125,31 @@ internal sealed class WakePolicy
 }
 
 /// <summary>
-/// Bağlantı koptuğunda yeniden deneme aralıkları: 2, 4, 8, 16, en çok 30 sn (Mac'teki ReconnectPolicy ile aynı kural).
-/// Aralık bağlanınca hemen değil, oturum <see cref="StableAfter"/> kadar sürdükten sonra kapanınca baştan başlar. Eskiden her
-/// bağlanışta sıfırlanıyordu: PS5 oturumu açılıp birkaç saniyede düşürünce (ör. "açıldıktan 3-4 sn sonra kapanıyor")
-/// 2 sn sonra yeniden bağlanılıyor, PS5'te ikinci hesap durmadan girip çıkıyordu.
+/// Bağlantı koptuğunda yeniden deneme aralıkları: 2, 4, 8, 16, 32, en çok 60 sn (Mac ve Android'deki ReconnectPolicy ile
+/// aynı kural). Aralık bağlanınca hemen değil, oturum <see cref="StableAfter"/> kadar sürdükten sonra kapanınca baştan
+/// başlar. Eskiden her bağlanışta sıfırlanıyordu: PS5 oturumu açılıp birkaç saniyede düşürünce (ör. "açıldıktan 3-4 sn
+/// sonra kapanıyor") 2 sn sonra yeniden bağlanılıyor, PS5'te ikinci hesap durmadan girip çıkıyordu.
+///
+/// Akış sürerken kopan oturumdan sonra en az 8 sn beklenir; aralık 2 dk süren oturumdan sonra baştan başlar. Eskiden
+/// 60 sn yetiyordu ve en çok 30 sn beklenirdi: kablosuz ağ bozulunca oturumlar birer dakika sürüp düşüyor, her seferinde
+/// 2 sn sonra yeniden deneniyordu. Yeni oturum istekleri PS5'in eski oturumu bırakmasını beklemeden geldikçe PS5 30 sn ile
+/// birkaç dakika yanıt vermiyordu (GitHub #593). Bir ara 5 dk'ydı: üç dört dakikada bir kopan ağda bekleme 8, 16, 32,
+/// 60 sn diye büyüyüp 60 sn'de kalıyor, her kopma bir dakikadan uzun sürüyordu ("sürekli kopuyor").
 /// </summary>
 internal sealed class ReconnectPolicy
 {
-    public static readonly TimeSpan StableAfter = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan StableAfter = TimeSpan.FromMinutes(2);
+    public const int MaxDelay = 60;
+    /// <summary>Akış sürerken kopan oturumdan sonraki en kısa bekleme: 2 &lt;&lt; 2 = 8 sn.</summary>
+    public const int AfterDropAttempt = 2;
     private int attempt;
     private long? connectedAt;
 
-    /// <param name="inUse">Uzaktan Oynatma başka cihazda: sık denemek boşuna, en az 8 sn beklenir (8, 16, 30).</param>
+    /// <param name="inUse">Uzaktan Oynatma başka cihazda: sık denemek boşuna, en az 8 sn beklenir (8, 16, 32).</param>
     public int NextDelay(bool inUse = false)
     {
         if (inUse) attempt = Math.Max(attempt, 2);
-        var delay = Math.Min(30, 2 << attempt);
+        var delay = Math.Min(MaxDelay, 2 << attempt);
         attempt = Math.Min(attempt + 1, 5);
         return delay;
     }
@@ -66,10 +162,15 @@ internal sealed class ReconnectPolicy
 
     public void Connected(long nowMs) => connectedAt = nowMs;
 
-    /// <summary>Oturum kapandı: uzun sürdüyse aralık baştan başlar, kısa sürdüyse büyümeye devam eder.</summary>
+    /// <summary>Oturum kapandı: uzun sürdüyse aralık baştan başlar, kısa sürdüyse büyümeye devam eder. Bağlı oturum
+    /// kapandıysa PS5 eski oturumu bıraksın diye en az 8 sn beklenir.</summary>
     public void Ended(long nowMs)
     {
-        if (connectedAt is { } at && nowMs - at >= (long)StableAfter.TotalMilliseconds) attempt = 0;
+        if (connectedAt is { } at)
+        {
+            if (nowMs - at >= (long)StableAfter.TotalMilliseconds) attempt = 0;
+            attempt = Math.Max(attempt, AfterDropAttempt);
+        }
         connectedAt = null;
     }
 }
@@ -127,33 +228,68 @@ internal sealed class QualityFallback
 
 /// <summary>
 /// Bağlı oturumda PS5'ten görüntü gelmiyor mu (Mac'teki PictureWatchdog ve Android'deki eşi ile aynı kural).
-/// libchiaki bir karenin FEC onarımı tutmayınca PS5'ten bir kez yeni anahtar kare (IDR) ister ve o gelene kadar bütün
-/// kareleri atlar (enable_idr_on_fec_failure). İstenen IDR karesinin kendisi de bozuk gelirse yeniden istemez ("Video FEC
-/// failure, already waiting for requested IDR"): bağlantı açık kalır, ama bir daha hiç kare gelmez. Kablosuz ağda bu
-/// birkaç dakikada bir olur; altyazı duruyor, TV bağlı görünüyor ve ancak uygulamayı kapatıp açmak düzeltiyordu.
-/// Bağlıyken <see cref="StallAfter"/> boyunca hiç görüntü gelmezse oturum yeniden kurulur; yeni oturum anahtar kareyle başlar.
+/// libchiaki bir karenin FEC onarımı tutmayınca PS5'ten yeni anahtar kare (IDR) ister ve o gelene kadar bütün kareleri
+/// atlar (enable_idr_on_fec_failure). İstek ya da IDR karesi kaybolursa eskiden bir daha istenmiyordu: bağlantı açık
+/// kalıyor, ama bir daha hiç kare gelmiyordu. chiaki-stream-recovery.patch ile istek saniyede bir yinelenir. Bağlıyken
+/// görüntü <see cref="StallAfter"/> (oturumda henüz görüntü gelmediyse <see cref="FirstPictureAfter"/>) boyunca gelmezse
+/// oturum yine yeniden kurulur; yeni oturum anahtar kareyle başlar. <see cref="StallAfter"/> eskiden 8 sn'ydi: ağ birkaç
+/// saniye bozulunca IDR yinelenmeden oturum kapatılıyor, PS5 ardından 30 sn ile birkaç dakika yanıt vermiyordu (GitHub #593).
 /// </summary>
 internal sealed class PictureWatchdog
 {
-    /// <summary>IDR ile olağan toparlanma bir saniyeden kısa sürer; bundan uzun boşluk takılmadır.</summary>
-    public static readonly TimeSpan StallAfter = TimeSpan.FromSeconds(8);
+    /// <summary>Saniyede bir yinelenen IDR isteğine ve libchiaki'nin 5 sn'lik yeniden gönderme süresine yer kalır.</summary>
+    public static readonly TimeSpan StallAfter = TimeSpan.FromSeconds(15);
+    /// <summary>Bağlandıktan sonra ilk görüntü bu sürede gelmezse takılma sayılır.</summary>
+    public static readonly TimeSpan FirstPictureAfter = TimeSpan.FromSeconds(8);
     /// <summary>Yeniden bağlanırken ana ekranda "Yeniden bağlanılıyor… (…)" içinde görünen neden.</summary>
     public const string Reason = "no picture from the PS5";
 
     private readonly Lock gate = new();
     /// <summary>Bağlıyken son görüntünün (ya da bağlanmanın) anı (ms); bağlı değilken null.</summary>
     private long? since;
+    /// <summary>Bu oturumda görüntü geldi mi.</summary>
+    private bool hasPicture;
+    /// <summary>Oturumun bağlandığı an (ms) ve o andan beri gelen görüntü sayısı: kopma günlüğü için.</summary>
+    private long connectedAt;
+    private long pictures;
 
     /// <summary>Oturum bağlandı: süre bağlanma anından sayılır (ilk kare hiç gelmezse de yakalanır).</summary>
     public void Connected(long nowMs)
     {
-        lock (gate) since = nowMs;
+        lock (gate)
+        {
+            since = nowMs;
+            hasPicture = false;
+            connectedAt = nowMs;
+            pictures = 0;
+        }
     }
 
     /// <summary>Görüntü geldi (kare iş parçacığından).</summary>
     public void Picture(long nowMs)
     {
-        lock (gate) if (since is not null) since = nowMs;
+        lock (gate)
+        {
+            if (since is null) return;
+            since = nowMs;
+            hasPicture = true;
+            pictures++;
+        }
+    }
+
+    /// <summary>Kopma günlüğüne eklenen özet: oturum kaç saniye sürdü, kaç görüntü geldi, son görüntü kaç saniye önceydi.
+    /// Bağlı değilken null. Kopmanın nedenini ayırır: görüntü son ana kadar geliyorsa bağlantıyı PS5 ya da ağ kesmiştir;
+    /// saniyelerdir gelmiyorsa akış önce donmuştur.</summary>
+    public string? Summary(long nowMs)
+    {
+        lock (gate)
+        {
+            if (since is not { } last) return null;
+            var lasted = (nowMs - connectedAt) / 1000;
+            return hasPicture
+                ? $"oturum {lasted} sn sürdü, {pictures} görüntü geldi, sonuncusu {(nowMs - last) / 1000.0:0.0} sn önce"
+                : $"oturum {lasted} sn sürdü, hiç görüntü gelmedi";
+        }
     }
 
     /// <summary>Oturum kapandı ya da yeniden kuruluyor.</summary>
@@ -162,14 +298,15 @@ internal sealed class PictureWatchdog
         lock (gate) since = null;
     }
 
-    /// <summary>Bağlıyken <see cref="StallAfter"/>'dan uzun süredir görüntü yoksa boşluğun süresi; yoksa null.</summary>
+    /// <summary>Bağlıyken <see cref="StallAfter"/>'dan (oturumda henüz görüntü yoksa <see cref="FirstPictureAfter"/>'dan)
+    /// uzun süredir görüntü yoksa boşluğun süresi; yoksa null.</summary>
     public TimeSpan? Stalled(long nowMs)
     {
         lock (gate)
         {
             if (since is not { } last) return null;
             var gap = TimeSpan.FromMilliseconds(nowMs - last);
-            return gap >= StallAfter ? gap : null;
+            return gap >= (hasPicture ? StallAfter : FirstPictureAfter) ? gap : null;
         }
     }
 }
@@ -438,6 +575,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
             policy.Reset();
             wakePolicy.Reset();
             crashLimit.Reset();
+            search.Reset();
             Connect(current);
         });
     }
@@ -537,7 +675,8 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
                 RemotePlayLog.Note($"PS5 oturumu: {console.Host} adresinde başka PS5 yanıt verdi ({atHost.Name}), {console.Name} aranıyor");
             info = Relocate() ?? atHost;
         }
-        searchAnswered = info is not null;
+        if (search.Searched(answered: info is not null))
+            RemotePlayLog.Note($"PS5 aranıyor: art arda {search.Unanswered}. yanıtsız arama; bu cihaz: {DeviceDiagnostics.Line()}");
         var action = wakePolicy.Decide(info?.IsAwake);
         RemotePlayLog.Note(info is null
             ? $"PS5 oturumu: {console.Host} aramaya yanıt vermedi, yine de bağlanılıyor"
@@ -559,8 +698,8 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
         }
     }
 
-    /// <summary>Son aramada PS5 yanıt verdi mi (yalnız kuyrukta).</summary>
-    private bool searchAnswered = true;
+    /// <summary>Son aramanın sonucu ve "bulunamadı" etiketi (yalnız kuyrukta).</summary>
+    private readonly ConsoleSearchState search = new();
 
     /// <summary>Oturum ağ hatasıyla düştüyse ve PS5 aramaya da yanıt vermediyse neden "bulunamadı"dır (adresle).
     /// Eskiden ikisi de yalnız "Yeniden bağlanılıyor…" idi.</summary>
@@ -630,6 +769,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
                     policy.Connected(Environment.TickCount64);
                     wakePolicy.Streamed();
                     crashLimit.Reset();
+                    search.Connected();
                     streaming = true;
                     box!.Connected = true;
                     lastNudge = Environment.TickCount64;
@@ -665,6 +805,9 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
                     if (box?.Generation != eventGeneration || !IsCurrent(eventGeneration)) return;
                     NoteHighQualityFailure(box, reason.Kind);
                     var wasStreaming = streaming;
+                    // Bekçi değil libchiaki kapattı (PS5 ya da ağ); görüntünün son ana kadar gelip gelmediği nedeni ayırır.
+                    if (watchdog.Summary(Environment.TickCount64) is { } summary)
+                        RemotePlayLog.Note($"PS5 oturumunu libchiaki kapattı ({reason.Kind}); {summary}");
                     CloseBox();
                     policy.Ended(Environment.TickCount64);
                     if (wasStreaming && QualityFallback.CountsAsDrop(reason.Kind)) NoteDrop();
@@ -713,7 +856,8 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
                 return;
             }
             NoteHighQualityFailure(box, DisconnectKind.Other, stalled: true);
-            RemotePlayLog.Note($"PS5'ten {(int)gap.TotalSeconds} sn'dir görüntü gelmiyor (bağlantı açık); oturum yeniden kuruluyor");
+            RemotePlayLog.Note($"PS5'ten {(int)gap.TotalSeconds} sn'dir görüntü gelmiyor (bağlantı açık); oturumu görüntü bekçisi yeniden kuruyor; "
+                               + watchdog.Summary(Environment.TickCount64));
             CloseBox();
             policy.Ended(Environment.TickCount64);
             NoteDrop();
@@ -749,7 +893,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
         // Fork: PS5 aramaya yanıt vermediyse (uykudan uyanıyor) kopma kalitenin suçu değildir; eskiden ilk uyanışta
         // bağlantı kopunca bütün oturum H.264 15 Mbps'e düşüyor, görüntü bulanık kalıyordu. Bir kopma da şans eseri
         // olabilir: standarda ancak art arda iki başarısız yüksek kalite bağlantıdan sonra dönülür.
-        if (!searchAnswered) return;
+        if (!search.Answered) return;
         if (!ShouldRejectHighQuality(++highQualityFailures)) return;
         highQualityRejected = true;
         RemotePlayLog.Note("PS5 yüksek görüntü kalitesini (HEVC) vermedi; standart kaliteyle bağlanılıyor");
@@ -767,10 +911,11 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
 
     private void ScheduleReconnect(int current, DisconnectReason reason)
     {
-        reason = Classify(reason, searchAnswered, console.Host);
+        reason = search.Classify(reason, console.Host);
         Emit(new SessionState(SessionPhase.Disconnected, reason));
         if (!IsCurrent(current)) return;
         var delay = policy.NextDelay(inUse: reason.Kind == DisconnectKind.InUse);
+        RemotePlayLog.Note($"PS5 oturumu: {delay} sn sonra yeniden denenecek");
         queue.PostAfter(TimeSpan.FromSeconds(delay), () => Connect(current));
     }
 

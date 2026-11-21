@@ -430,8 +430,28 @@ static void bench_decode(const uint8_t *data, size_t size, bool hardware)
 	avcodec_free_context(&parse_context);
 }
 
+#ifdef _WIN32
+/* couchsubs_native_test --crash <klasör> <tür>: çökme kaydını kurar ve kasıtlı erişim ihlali yapar (CI doğrular). */
+static int crash_main(const char *directory, int kind)
+{
+	wchar_t wide[512];
+	if(!MultiByteToWideChar(CP_UTF8, 0, directory, -1, wide, 512))
+		return 2;
+	/* Windows'un hata penceresi CI'ı bekletmesin. */
+	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+	if(cs_crash_install((const uint16_t *)wide, "Deneme: yerel test\r\n") != 0)
+		return 3;
+	cs_crash_test(kind);
+	return 4; /* buraya gelinmemeli */
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef _WIN32
+	if(argc == 4 && strcmp(argv[1], "--crash") == 0)
+		return crash_main(argv[2], atoi(argv[3]));
+#endif
 	if(argc == 3 && strcmp(argv[1], "--bench") == 0)
 	{
 		size_t size = 0;

@@ -73,6 +73,11 @@ struct ProfileScreen: View {
                 RowDivider()
                 toggleRow("PS5 connection", "Notify me when the connection drops", isOn: $notifyDisconnect)
                 RowDivider()
+                // Android'de aynı ad ve açıklama (ön plan hizmetiyle zaten süren çeviriye küçük pencere).
+                toggleRow("Keep translating in the background (Picture in Picture)",
+                          "When you leave CouchSubs while translating, the game picture and the live subtitle stay in a small window; reading and sending to the TV continue.",
+                          isOn: $model.backgroundPiP)
+                RowDivider()
                 toggleRow("Contribute to the shared pool", "English lines that are read, anonymous", isOn: $model.settings.sharePool)
                 RowDivider()
                 toggleRow("Ask which game I'm playing", "If no pack recognises the game, asked once two minutes after translation starts.",
@@ -81,9 +86,49 @@ struct ProfileScreen: View {
                 toggleRow("Show speaker name", "Keeps the character's name in front of the translation (ARTHUR: …). The name itself is never translated.",
                           isOn: $model.settings.showSpeakerNames)
                 RowDivider()
+                toggleRow("Color by speaker", "Each speaker's name and line keep their own color.",
+                          isOn: $model.settings.speakerColors)
+                RowDivider()
+                toggleRow("Automatically translate on-screen text (experimental)",
+                          "Text boxes that appear on screen (objectives, help, messages) are found and translated in place. Counters, the map and short labels are skipped.",
+                          isOn: $model.settings.autoScreenText)
+                // Türler yalnız ayar açıkken görünür; dört platformda aynı ad ve sıra (bkz. ScreenTextKind).
+                if model.settings.autoScreenText {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Which on-screen text to translate").font(Mobile.TypeScale.caption)
+                            .foregroundStyle(Mobile.Palette.secondary)
+                        kindToggle("Phone (GTA 6 phone)", isOn: $model.settings.screenTextPhone)
+                        kindToggle("Mission and objective text", isOn: $model.settings.screenTextMission)
+                        kindToggle("Help boxes and actions (button prompts)", isOn: $model.settings.screenTextHelp)
+                        kindToggle("Menus (pause, map, settings)", isOn: $model.settings.screenTextMenus)
+                        kindToggle("Other on-screen text", isOn: $model.settings.screenTextOther)
+                        Text("Translate the screen always translates everything.").font(Mobile.TypeScale.caption)
+                            .foregroundStyle(Mobile.Palette.secondary)
+                    }
+                    .padding(.leading, 12)
+                }
+                RowDivider()
+                toggleRow("Set on-screen text apart from subtitles",
+                          "On-screen text keeps its own colours and place, and never looks like the subtitle box.",
+                          isOn: $model.settings.setTextApart)
+                RowDivider()
+                toggleRow("Use ready areas for known games",
+                          "When a game with ready areas (such as GTA 6) is being played, its help box and messages are read and translated automatically. Your own extra areas take precedence.",
+                          isOn: $model.settings.gameAreaPresets)
+                RowDivider()
+                // Mac ve Windows'taki iki deneysel GTA 6 ayarı; ikisi de kapalı gelir.
+                Toggle(isOn: $model.settings.autoReadGamePhone) {
+                    Text("Automatically translate the GTA 6 phone (experimental)").font(Mobile.TypeScale.headline)
+                }
+                .tint(Mobile.Palette.accent)
+                RowDivider()
                 toggleRow("Check unchanged subtitle areas more often",
                           "When the subtitle area looks unchanged, read it again after 2 frames instead of 20. Uses more CPU.",
                           isOn: $model.settings.fastSubtitleDetection)
+                RowDivider()
+                toggleRow("Watch subtitle background (GTA 6 experimental)",
+                          "In GTA 6, set the subtitle background to Solid. Only text on the dark blue subtitle panel will be translated.",
+                          isOn: $model.settings.watchSubtitleBackground)
                 RowDivider()
                 // Yalnız Xbox: uzaktan oynatmada Xbox sesi istemciye verip TV'yi susturabilir (PS5'te ses TV'de kalır).
                 if model.isXbox {
@@ -125,7 +170,13 @@ struct ProfileScreen: View {
 
     private var targetName: String {
         if model.settings.output == .computer { return String(localized: "This phone") }
+        if model.settings.output == .both, model.hasTV { return String(format: String(localized: "%@ and this phone"), model.tv?.name ?? "TV") }
         return model.hasTV ? model.tv?.name ?? "TV" : String(localized: "Not set up")
+    }
+
+    /// Otomatik ekran yazısının türü (bkz. ScreenTextKind): açıklamasız, girintili anahtar.
+    private func kindToggle(_ title: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) { Text(title).font(Mobile.TypeScale.body) }.tint(Mobile.Palette.accent)
     }
 
     private func toggleRow(_ title: LocalizedStringKey, _ caption: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
@@ -149,6 +200,7 @@ struct SettingsScreen: View {
     @State private var key = ""
     @State private var checking = false
     @State private var keyResult: String?
+    @State private var addressCopied = false
 
     /// Segmentteki seçim: Ücretsiz, DeepL, Gemini, Diğer (OpenAI, Claude).
     private enum Choice: Hashable { case free, deepL, gemini, other }
@@ -160,7 +212,31 @@ struct SettingsScreen: View {
         } content: {
             Tile {
                 Button("Pair TV") { Task { await model.openTVPairing() } }
-                ShareLink("Copy or share subtitle address", item: model.subtitleViewerAddress)
+                if model.tvPairingOpened, model.tvPairingRequest == nil, model.tvClients == 0 {
+                    MobileNote(text: String(localized: "Pairing is open for 2 minutes. Open CouchSubs on the TV; if the TV says pairing did not finish, press OK on its remote. When the TV shows a code, approve it in the window that opens on this phone."),
+                               tone: Mobile.Palette.secondary)
+                }
+                // OBS katmanı adresi (Mac ve Windows'taki gibi adres görünür ve kopyalanır; telefonda ayrıca paylaşılır).
+                Text("OBS overlay").font(Mobile.TypeScale.headline)
+                Text(verbatim: model.subtitleViewerAddress)
+                    .font(Mobile.TypeScale.caption.monospaced())
+                    .textSelection(.enabled)
+                    .padding(.horizontal, Mobile.Space.tile)
+                    .frame(maxWidth: .infinity, minHeight: Mobile.Control.field, alignment: .leading)
+                    .background(Mobile.Palette.surface2, in: RoundedRectangle(cornerRadius: Mobile.Radius.control))
+                    .overlay(RoundedRectangle(cornerRadius: Mobile.Radius.control).strokeBorder(Mobile.Palette.border))
+                HStack(spacing: Mobile.Space.gap) {
+                    Button {
+                        UIPasteboard.general.string = model.subtitleViewerAddress
+                        addressCopied = true
+                    } label: {
+                        Label(addressCopied ? "Copied" : "Copy", systemImage: addressCopied ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(MobileButtonStyle(kind: .secondary, compact: true))
+                    .resetsAfterDelay($addressCopied)
+                    ShareLink(item: model.subtitleViewerAddress) { Label("Share", systemImage: "square.and.arrow.up") }
+                        .buttonStyle(MobileButtonStyle(kind: .secondary, compact: true))
+                }
                 Button("Renew access key") { model.rotateSubtitleKey() }
                 if model.legacyTVWarning { Text("The TV app is old. Update it.") }
                 Text("Translation engine").font(Mobile.TypeScale.headline)
@@ -172,7 +248,8 @@ struct SettingsScreen: View {
                                                      set: { model.settings.translationEngine = $0 }))
                 }
                 let engine = model.settings.translationEngine
-                if engine == .gemini { GeminiModelChoice() }
+                // Model seçimi üç hizmette de var (Mac ve Windows ile aynı liste ve varsayılanlar).
+                if let provider = engine.aiProvider, provider != .local { AIModelChoice(provider: provider) }
                 if engine != .free {
                     HStack(spacing: Mobile.Space.inline) {
                         if model.hasKey(engine) {
@@ -193,7 +270,7 @@ struct SettingsScreen: View {
                             SecureField(String(format: String(localized: "%@ key"), engine.displayName), text: $key)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
-                            Button("Save") { Task { await save(engine) } }
+                            Button(checking ? LocalizedStringKey("Testing…") : LocalizedStringKey("Save")) { Task { await save(engine) } }
                                 .foregroundStyle(Mobile.Palette.accent)
                                 .disabled(checking || key.isEmpty)
                         }
@@ -205,6 +282,8 @@ struct SettingsScreen: View {
                     .overlay(RoundedRectangle(cornerRadius: Mobile.Radius.control).strokeBorder(Mobile.Palette.border))
                     if checking { ProgressView().tint(Mobile.Palette.accent) }
                     if let keyResult { MobileNote(text: keyResult) }
+                    // Mac ve Windows'taki kullanım satırı (#625): kayıtlı DeepL anahtarının bu ayki karakter kullanımı.
+                    if engine == .deepL, model.hasKey(.deepL) { DeepLUsageRow() }
                 }
                 // Ek talimat (#306) yalnız yapay zekâ motorlarında; DeepL'de yoktur (Android ile aynı).
                 if engine.aiProvider != nil { AIInstructionField() }
@@ -349,6 +428,9 @@ struct SettingsScreen: View {
             }
             DeveloperSignature()
         } bottom: {
+            if model.settings.output.showsOnTV, model.testTVNotConnected, model.tvClients == 0 {
+                MobileNote(text: String(localized: "The test subtitle did not reach the TV because the TV app is not connected. Open CouchSubs on the TV. If the TV shows a 6-digit code, don't type it anywhere: approve it in the “Pair this TV?” window that opens on this phone, then test again."))
+            }
             Button("Send test subtitle") { model.sendTestSubtitle() }.buttonStyle(.mobileSecondary)
         }
         .onAppear { app.analytics.screen("settings") }
@@ -384,30 +466,56 @@ struct SettingsScreen: View {
 
     private var targetName: String {
         if model.settings.output == .computer { return String(localized: "This phone") }
+        if model.settings.output == .both, model.hasTV { return String(format: String(localized: "%@ and this phone"), model.tv?.name ?? "TV") }
         return model.hasTV ? model.tv?.name ?? "TV" : String(localized: "Not set up")
     }
 
     private func save(_ engine: TranslationEngine) async {
         checking = true
         keyResult = nil
-        let accepted = await model.saveKey(key, for: engine)
-        keyResult = accepted ? nil : String(localized: "The key did not work. Check it and try again.")
-        if accepted { key = "" }
+        switch await model.saveKey(key, for: engine) {
+        case .saved:
+            keyResult = nil
+            key = ""
+        case .rejected:
+            keyResult = String(localized: "The key did not work. Check it and try again.")
+        case .notStored:
+            keyResult = String(localized: "The API key could not be saved to this iPhone's keychain.")
+        }
         checking = false
     }
 }
 
-/// Gemini modeli (Mac ve Windows'taki Model seçimi, Android ile aynı): seçenekler ortak `ai-models.json`'dan gelir, ilki
-/// varsayılandır. Kayıt `UserSettings.geminiModel`; dakikalık istek hakkı seçilen modelin sınırıdır (`RequestBudget.shared`).
-private struct GeminiModelChoice: View {
+/// DeepL anahtarının bu ayki kullanımı: "Bu ay: 500.000 karakterin 12.345 kadarı kullanıldı." (Mac, Windows ve Android
+/// ile aynı metin). Ayarlar açılınca ve anahtar kaydedilince sorulur; sorgu karakter kotasından yemez.
+private struct DeepLUsageRow: View {
     @EnvironmentObject private var model: PhoneModel
+    @State private var usage: OnlineKeyCheck?
 
     var body: some View {
-        let provider = AIProvider.gemini
-        let selected = provider.model(model.settings.geminiModel).id
+        Group {
+            if let usage {
+                Text(DeepLUsageText.describe(usage, quotaUsedUp: String(localized: "This month's DeepL limit is used up. Until it renews, the free translation on this phone translates.")))
+                    .font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task { usage = await model.deepLUsage() }
+    }
+}
+
+/// Yapay zekâ modeli: Gemini, OpenAI ve Claude (Mac ve Windows'taki Model seçimi, Android ile aynı). Seçenekler ortak
+/// `ai-models.json`'dan gelir, ilki varsayılandır. Kayıt `UserSettings.geminiModel` / `openAIModel` / `claudeModel`;
+/// Gemini'de dakikalık istek hakkı seçilen modelin sınırıdır (`RequestBudget.shared`).
+private struct AIModelChoice: View {
+    @EnvironmentObject private var model: PhoneModel
+    let provider: AIProvider
+
+    var body: some View {
+        let selected = provider.model(model.settings.model(for: provider)).id
         Text("Model").font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
         SegmentedTabs(options: provider.models.map { (key: $0.id, value: Self.label($0)) },
-                      selection: Binding(get: { selected }, set: { model.settings.geminiModel = $0 }))
+                      selection: Binding(get: { selected }, set: { model.settings.setModel($0, for: provider) }))
         Text(verbatim: selected).font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
     }
 

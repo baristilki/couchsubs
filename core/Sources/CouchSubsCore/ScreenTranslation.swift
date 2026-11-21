@@ -17,6 +17,8 @@ public enum ScreenTranslation {
         public var lineHeight: Double
         /// Her parçadaki kumanda simgeleri, parçadaki `ButtonIcons.marker` sırasıyla; simge yoksa nil.
         public var icons: [[IconSlot]]? = nil
+        /// GTA 6 telefonunun ekranındaki grubun rolü ve düz ekrandaki yeri (`PhoneChat`); telefon dışındaysa nil.
+        var phone: ScreenPhoneCard.Placement? = nil
     }
 
     public struct Item: Equatable, Sendable {
@@ -28,6 +30,12 @@ public enum ScreenTranslation {
         /// Çevirinin içindeki kumanda simgeleri (kareden kesilmiş); TV `translation`'ın o yerine koyar.
         public var icons: [IconPlacement]?
         public var style: PhoneTextStyle?
+        /// Özgün yazının görünüşü (otomatik ekran yazısı ve "Ekranı çevir"); TV ve masaüstü çeviriyi bu stilde çizer.
+        public var look: TextLook?
+        /// Çevirisi aslıyla aynı (ad, "ok"): yalnız telefon kartında gösterilir, başka yerde atılır (`ScreenPhoneCard`).
+        var unchanged = false
+        /// Telefondaki yazının rolü ve düz ekrandaki yeri; kart bunlarla dizilir (`ScreenPhoneCard.layout`).
+        var phone: ScreenPhoneCard.Placement?
 
         public init(source: String, translation: String, box: TextBox, lineHeight: Double, icons: [IconPlacement]? = nil) {
             self.source = source
@@ -48,19 +56,32 @@ public enum ScreenTranslation {
     /// Grupları sırayla çevirir; her grup çevrilince o ana kadarki sonuçlarla `progress` çağrılır. Çevirisi aslıyla
     /// aynı olan (ad, sayı, zaten Türkçe yazı) grup gösterilmez. `frame` okunan kareyse yazıların içindeki kumanda
     /// simgeleri ondan kesilip çeviriye konur; simgelerin yeri çeviride uydurma adlarla korunur (`IconText`).
+    ///
+    /// Kare verilince her çeviri özgün yazının stilinde (zemin ve yazı rengi, kalınlık, hiza, BÜYÜK HARF; otomatik ekran
+    /// yazısıyla aynı, `TextStyleSampler`) kendi kutusunun yerine çizilir; karede GTA 6 telefonu varsa telefonun yazıları
+    /// yanında bir mesaj kartında dizilir (`ScreenPhoneCard`).
     public static func translate(_ reading: Reading, using translate: (String) async throws -> String,
                                  frame: CGImage? = nil, progress: ([Item]) -> Void = { _ in }) async throws -> [Item] {
+        let phone = frame.flatMap(ScreenPhoneCard.phone(in:))
         var items: [Item] = []
-        for group in withImages(groups(reading, frame: frame), from: frame) {
+        for group in withImages(groups(reading, frame: frame, wholeScreen: true, handset: phone), from: frame) {
             try Task.checkCancellation()
             let prepared = group.paragraphs.map(IconText.protect)
             var translated: [String] = []
-            for paragraph in prepared { translated.append(try await translate(paragraph.text)) }
-            guard let item = item(group, prepared, translated) else { continue }
-            items.append(item)
-            progress(items)
+            for (index, paragraph) in prepared.enumerated() {
+                if let known = known(group.paragraphs[index], in: group) {
+                    translated.append(known)
+                    continue
+                }
+                let prices = PriceText.protect(paragraph.text)
+                translated.append(PriceText.restore(try await translate(prices.text), prices.values))
+            }
+            guard let item = item(group, prepared, translated, keepUnchanged: phone != nil) else { continue }
+            items.append(styled(item, frame: frame))
+            let shown = present(items, phone: phone)
+            if !shown.isEmpty { progress(shown) }
         }
-        return items
+        return present(items, phone: phone)
     }
 
     /// Çevirmen parçaları tek istekte çevirebiliyorsa (yapay zekâ) ekranın bütün parçaları birlikte gider ve sonuç bir
@@ -70,22 +91,79 @@ public enum ScreenTranslation {
         guard translator.translatesTogether else {
             return try await translate(reading, using: { try await translator.translate($0) }, frame: frame, progress: progress)
         }
-        let groups = withImages(groups(reading, frame: frame), from: frame)
+        let phone = frame.flatMap(ScreenPhoneCard.phone(in:))
+        let groups = withImages(groups(reading, frame: frame, wholeScreen: true, handset: phone), from: frame)
         let prepared = groups.map { group in group.paragraphs.map(IconText.protect) }
-        let paragraphs = prepared.flatMap { list in list.map { $0.text } }
-        guard !paragraphs.isEmpty else { return [] }
-        let translations = try await translator.translateAll(paragraphs)
+        // Sözlükteki kısa arayüz etiketleri ("SCROLL", "SEND", "BACK") ve telefondaki kişi adları çevirmene gitmez;
+        // fiyatlar adla korunur.
+        let sources = groups.flatMap(\.paragraphs)
+        let knowns = groups.flatMap { group in group.paragraphs.map { known($0, in: group) } }
+        let prices = prepared.flatMap { list in list.map { PriceText.protect($0.text) } }
+        let asked = prices.indices.filter { knowns[$0] == nil }
+        guard !sources.isEmpty else { return [] }
+        let answers = asked.isEmpty ? [] : try await translator.translateAll(asked.map { prices[$0].text })
         try Task.checkCancellation()
+        var translations = knowns.map { $0 ?? "" }
+        for (k, index) in asked.enumerated() where k < answers.count {
+            translations[index] = PriceText.restore(answers[k], prices[index].values)
+        }
         var items: [Item] = []
         var next = 0
         for (index, group) in groups.enumerated() {
             let count = group.paragraphs.count
             let translated = (next..<next + count).map { $0 < translations.count ? translations[$0] : "" }
             next += count
-            if let item = item(group, prepared[index], translated) { items.append(item) }
+            if let item = item(group, prepared[index], translated, keepUnchanged: phone != nil) {
+                items.append(styled(item, frame: frame))
+            }
         }
-        if !items.isEmpty { progress(items) }
-        return items
+        let shown = present(items, phone: phone)
+        if !shown.isEmpty { progress(shown) }
+        return shown
+    }
+
+    /// Oyun arayüzü sözlüğündeki kısa etiketin Türkçesi ("SCROLL" → "KAYDIR", "TIP" → "BAHŞİŞ VER"); simgeli ya da
+    /// sözlükte olmayan parçada nil (çevirmene gider).
+    static func known(_ paragraph: String, in group: Group? = nil) -> String? {
+        // Telefondaki kişi adı (sohbet başlığı, listedeki ad) çevrilmez: "Rose" "Gül", "May" "Mayıs" olmasın.
+        if group?.phone?.role.keepsText == true { return paragraph }
+        guard !paragraph.contains(ButtonIcons.marker) else { return nil }
+        return UiCommands.translateLabel(paragraph)
+    }
+
+    /// Öğeye özgün yazının görünüşü: zemin ve yazı rengi, kalınlık, dar yazı, hiza; özgün yazı BÜYÜK HARFse çeviri de
+    /// büyütülür. Önceden "Ekranı çevir" her yazıyı aynı siyah kutuda gösteriyordu, otomatik ekran yazısı ise özgün
+    /// stilde; kullanıcılar çevirinin "ayrı bir kutuda" durduğunu söylüyordu.
+    static func styled(_ item: Item, frame: CGImage?) -> Item {
+        guard let frame else { return item }
+        var styled = item
+        let (surface, look) = TextStyleSampler.sample(frame, box: item.box, lines: [], source: item.source)
+        styled.style = surface
+        styled.look = look
+        if look.upper { styled.translation = TextStyleSampler.turkishUpper(item.translation) }
+        return styled
+    }
+
+    /// Gösterilecek öğeler: telefon varsa kartı dizilir; çevirisi aslıyla aynı öğeler (kart dışında) atılır.
+    static func present(_ items: [Item], phone: ScreenPhoneCard.Handset?) -> [Item] {
+        let laid = phone.map { ScreenPhoneCard.layout(items, handset: $0) } ?? items
+        return laid.filter { !$0.unchanged }
+    }
+
+    /// Ekranın yazılarının izi: tuşa yeniden basınca ekranın değişip değişmediği buna bakılarak anlaşılır (`isSameScreen`).
+    public static func fingerprint(_ reading: Reading) -> String {
+        TextMatch.normalize(groups(reading).flatMap(\.paragraphs).map(IconText.plain).joined(separator: " "))
+    }
+
+    /// İki iz aynı ekranın mı. Çeviriler ekrandayken tuşa yeniden basmak önceden hep onları kaldırıyordu: telefonda başka
+    /// bir sohbete geçip basınca yeni sohbet çevrilmiyor, ekran boşalıyordu. Artık ekran değiştiyse yeni kare çevrilir,
+    /// değişmediyse çeviriler kalkar (Windows ve Android ile aynı).
+    /// Aynı ekranın iki okuması en az bu kadar benzer; yeni bir mesajın eklenmesi bile ekranı "değişmiş" yapar.
+    public static let sameScreenSimilarity = 0.95
+
+    public static func isSameScreen(_ a: String, _ b: String) -> Bool {
+        if a.isEmpty || b.isEmpty { return a == b }
+        return TextMatch.isSimilar(a, b, threshold: sameScreenSimilarity)
     }
 
     /// Simgelerin resimleri kareden kesilir; kare yoksa gruplar olduğu gibi kalır (simge okunan haliyle yazılır).
@@ -101,7 +179,8 @@ public enum ScreenTranslation {
 
     /// Grubun gösterilecek çevirisi; çevirisi aslıyla aynıysa (ad, sayı, zaten Türkçe yazı) nil. Boş çeviride parçanın
     /// aslı gösterilir; simgeler TV'de çevirinin içindeki yerlerine konur.
-    static func item(_ group: Group, _ prepared: [IconText.Protected], _ translations: [String]) -> Item? {
+    static func item(_ group: Group, _ prepared: [IconText.Protected], _ translations: [String],
+                     keepUnchanged: Bool = false) -> Item? {
         var changed = false
         var texts: [String] = []
         var slots: [IconSlot] = []
@@ -114,10 +193,13 @@ public enum ScreenTranslation {
             texts.append(text)
             if let all = group.icons, index < all.count { slots += all[index] }
         }
-        guard changed else { return nil }
+        guard changed || keepUnchanged else { return nil }
         let rendered = IconText.render(texts.joined(separator: "\n"), slots: slots)
-        return Item(source: group.paragraphs.map(IconText.plain).joined(separator: "\n"), translation: rendered.text,
-                    box: group.box, lineHeight: group.lineHeight, icons: rendered.icons.isEmpty ? nil : rendered.icons)
+        var item = Item(source: group.paragraphs.map(IconText.plain).joined(separator: "\n"), translation: rendered.text,
+                        box: group.box, lineHeight: group.lineHeight, icons: rendered.icons.isEmpty ? nil : rendered.icons)
+        item.unchanged = !changed
+        item.phone = group.phone
+        return item
     }
 
     /// Satırları gruplara toplar. Yazının içindeki kumanda simgeleri işaretlenir (`ButtonIcons`); kumanda ipuçları ve
@@ -125,8 +207,22 @@ public enum ScreenTranslation {
     /// satır, üstündeki satırın hemen altındaysa, yatayda onunla üst üste biniyorsa ve yazı boyu benziyorsa o gruba
     /// katılır; küçük harfle başlayan satır üstteki bitmemiş cümleye katılır (`continues`). Gruplar yukarıdan aşağı; en çok
     /// `maxGroups`, en çok yazısı olanlar.
-    public static func groups(_ reading: Reading, frame: CGImage? = nil, keepIdentifiers: Bool = false) -> [Group] {
-        var marked = reading.withButtonIcons()
+    ///
+    /// `wholeScreen` ("Ekranı çevir"): yazı tanımanın bozduğu fiyatlar düzelir (`PriceText.repair`) ve tuş çubukları
+    /// atılmaz, etiketlerine bölünür (`promptPieces`): tuş simgeleri ve fiyatlar çeviriye girmez, ekranda görünür kalır;
+    /// aynı satırdaki her seçenek kendi kutusunda çevrilir, çeviriler üst üste binmez.
+    ///
+    /// `handset`: karede GTA 6 telefonu varsa ekranındaki satırlar ayrı gruplanır (`PhoneChat`: balon, başlık, liste).
+    public static func groups(_ reading: Reading, frame: CGImage? = nil, keepIdentifiers: Bool = false,
+                              wholeScreen: Bool = false, handset: ScreenPhoneCard.Handset? = nil) -> [Group] {
+        var marked = (wholeScreen ? Reading(lines: reading.lines.map(repaired)) : reading).withButtonIcons()
+        if wholeScreen {
+            marked = Reading(lines: marked.lines.flatMap { line -> [TextLine] in
+                guard (line.icons ?? []).isEmpty, line.box != nil,
+                      ButtonPrompts.isPrompt(line.text) || hasWideGap(line) else { return [line] }
+                return promptPieces(line)
+            })
+        }
         // Tam ekranda yalnız aksi halde atılacak kısa ipuçlarında simgeyi görüntüden doğrula.
         if let frame {
             marked = Reading(lines: marked.lines.map { line in
@@ -135,8 +231,66 @@ public enum ScreenTranslation {
         }
         let lines = marked.withoutButtonPrompts().withoutOcrNoise(keepIdentifiers: keepIdentifiers).lines
             .filter { $0.box != nil && isWords($0.text) }
-            .sorted { $0.box!.top < $1.box!.top }
-        return groups(from: lines)
+            // Aynı satırdaki parçalar (tuş çubuğunun etiketleri) soldan sağa; sıralama kararlı değildir.
+            .sorted { $0.box!.top != $1.box!.top ? $0.box!.top < $1.box!.top : $0.box!.left < $1.box!.left }
+        guard let handset else { return groups(from: lines) }
+        let onPhone = lines.filter { PhoneChat.onScreen(handset.flat($0.box!)) }
+        guard !onPhone.isEmpty else { return groups(from: lines) }
+        return groups(from: lines.filter { !PhoneChat.onScreen(handset.flat($0.box!)) }) + PhoneChat.groups(onPhone, handset: handset)
+    }
+
+    /// Satırın ve sözcüklerinin fiyat düzeltmesi (uzunluk değişmez).
+    static func repaired(_ line: TextLine) -> TextLine {
+        var fixed = line
+        fixed.text = PriceText.repair(line.text)
+        fixed.words = line.words?.map { TextWord(PriceText.repair($0.text), box: $0.box) }
+        return fixed
+    }
+
+    /// Tuş çubuğunun etiketleri: tuş adları ve simgeleri ("R1", "△", okunmuş "X"/"O"), fiyatlar ("$10") ve harfsiz
+    /// parçalar ayırıcıdır, çeviriye girmez; aralarındaki her sözcük öbeği ayrı satır olur, kutusu sözcüklerinin yeri.
+    /// Sözcük yerleri biliniyorsa geniş boşluk da ayırır ("TIP $10   ORDER   BARTENDER"). İki harfi olmayan öbek atılır.
+    static func promptPieces(_ line: TextLine) -> [TextLine] {
+        guard let box = line.box else { return [line] }
+        let measured = !(line.words ?? []).isEmpty
+        let words = measured ? line.words! : ButtonIcons.estimate(line.text, box)
+        let gap = measured ? wideGap(words) : .infinity
+        var runs: [[TextWord]] = [[]]
+        for word in words {
+            if isPromptSeparator(word.text) {
+                runs.append([])
+                continue
+            }
+            if let last = runs[runs.count - 1].last, word.box.left - last.box.right > gap { runs.append([]) }
+            runs[runs.count - 1].append(word)
+        }
+        return runs.filter { run in run.reduce(0) { $0 + $1.text.filter(\.isLetter).count } >= 2 }.map { run in
+            let span = run.dropFirst().reduce(run[0].box) { $0.union($1.box) }
+            return TextLine(run.map(\.text).joined(separator: " "),
+                            box: TextBox(left: span.left, top: box.top, right: span.right, bottom: box.bottom),
+                            confidence: line.confidence, words: run)
+        }
+    }
+
+    /// Sözcüklerin arasında bu kadar boşluk (harf başına ortalama genişliğin üç katı) ayrı seçenek demektir.
+    private static func wideGap(_ words: [TextWord]) -> Double {
+        let chars = words.reduce(0) { $0 + $1.text.count }
+        guard chars > 0 else { return .infinity }
+        return words.reduce(0.0) { $0 + ($1.box.right - $1.box.left) } / Double(chars) * 3
+    }
+
+    /// Sözcük yerleri bilinen satırda aynı satıra düşmüş ayrı seçenekler var mı (geniş boşluk).
+    static func hasWideGap(_ line: TextLine) -> Bool {
+        guard let words = line.words, words.count >= 2 else { return false }
+        let gap = wideGap(words)
+        return zip(words, words.dropFirst()).contains { $1.box.left - $0.box.right > gap }
+    }
+
+    /// Tuş çubuğunda çeviriye girmeyen parça: tuş adı/simgesi, tek harf (okunmuş simge), fiyat ya da harfsiz parça.
+    static func isPromptSeparator(_ word: String) -> Bool {
+        let core = word.trimmingCharacters(in: CharacterSet(charactersIn: "()[]{}<>"))
+        return ButtonIcons.isButtonName(core) || PriceText.isMoney(core) || !core.contains(where: \.isLetter)
+            || (core.count == 1 && core != "a")
     }
 
     /// Kutuları bilinen, süzülmüş ve sıralı satırları yeniden işaretlemeden gruplar.

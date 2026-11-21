@@ -3,8 +3,8 @@
 <!-- Mobil metinler "sen" diliyle (TASARIM-MOBIL.md örnekleri). İngilizcesi values-en/strings.xml'de; yeni metin ikisine birden eklenir. -->
 <resources>
     <string name="channel_translation">Altyazı çevirisi</string>
-    <string name="notification_title">Çeviri sürüyor</string>
-    <string name="notification_text">PS5 altyazıları okunup Türkçeye çevriliyor</string>
+    <string name="notification_title">CouchSubs çeviriyor</string>
+    <string name="notification_text">Altyazılar okunup Türkçeye çevriliyor; ekran kilitliyken de sürer</string>
     <string name="stop">Çeviriyi durdur</string>
     <string name="start">Çeviriyi başlat</string>
     <string name="next">İleri</string>
@@ -104,6 +104,9 @@
     <string name="target_tv">TV\'de, oyunun üstünde</string>
     <string name="target_tv_body">CouchSubs TV uygulaması açılınca bu telefonu kendisi bulur. TV uygulamasını Ayarlar\'dan bu telefonla kurabilirsin; bilgisayar gerekmez.</string>
     <string name="target_phone">Bu telefonda</string>
+    <string name="target_both">İkisi de</string>
+    <string name="target_both_note">TV\'de ve bu telefonda</string>
+    <string name="main_target_both">%1$s ve bu telefon</string>
     <string name="target_tvs_none">Ağda TV görülmedi (TV kapalı olabilir; sorun değil).</string>
     <string name="target_tvs_none_help">Ağda TV görülmedi. TV açık ve aynı Wi-Fi\'da mı? TV\'de CouchSubs uygulaması yoksa aşağıdaki “TV uygulamasını bu telefondan kur”a dokun. Monitör ya da akıllı olmayan TV kullanıyorsan “Bu telefonda”yı seç.</string>
 
@@ -300,8 +303,28 @@
     <string name="settings_ask_game_short">Oyun paketle tanınmazsa çeviri başladıktan iki dakika sonra bir kez sorulur.</string>
     <string name="settings_speaker_names">Konuşan adını göster</string>
     <string name="settings_speaker_names_short">Karakterin adı çevirinin başında kalır (ARTHUR: …). Adın kendisi hiçbir zaman çevrilmez.</string>
+    <string name="settings_speaker_colors">Konuşana göre renk</string>
+    <string name="settings_game_area_presets">Bilinen oyunlarda hazır alanları kullan</string>
+    <string name="settings_game_area_presets_short">Hazır alanı olan bir oyun (ör. GTA 6) oynanırken yardım kutusu ve mesajlar kendiliğinden okunup çevrilir. Kendi ek alanlarınız varsa onlar kullanılır.</string>
+    <string name="settings_auto_screen_text">Ekran yazılarını otomatik çevir (deneysel)</string>
+    <string name="auto_screen_text_notice">Ekran yazılarını otomatik çevirme deneysel; Ayarlar\'dan açabilirsiniz.</string>
+    <string name="settings_auto_screen_text_short">Ekranda beliren yazı kutuları (görev, yardım, mesaj) bulunur ve kendi yerinde çevrilir. Sayaçlar, harita ve kısa etiketler atlanır.</string>
+    <string name="settings_screen_text_kinds">Hangi ekran yazıları çevrilsin</string>
+    <string name="settings_screen_text_phone">Telefon (GTA 6 telefonu)</string>
+    <string name="settings_screen_text_mission">Görev ve hedef yazısı</string>
+    <string name="settings_screen_text_help">Yardım kutuları ve eylemler (tuş ipuçları)</string>
+    <string name="settings_screen_text_menus">Menüler (duraklatma, harita, ayarlar)</string>
+    <string name="settings_screen_text_other">Diğer ekran yazıları</string>
+    <string name="settings_screen_text_manual">Ekranı çevir her zaman her şeyi çevirir.</string>
+    <string name="settings_set_text_apart">Ekran yazılarını altyazıdan ayır</string>
+    <string name="settings_set_text_apart_short">Ekran yazıları kendi rengini ve yerini korur, altyazı kutusuna benzemez.</string>
+    <string name="settings_speaker_colors_short">Her konuşanın adı ve satırı kendi renginde görünür.</string>
     <string name="settings_fast_reading">Değişmeyen altyazı alanını daha sık oku</string>
     <string name="settings_fast_reading_short">Altyazı alanı değişmemiş görünüyorsa 20 yerine 2 kare sonra yeniden oku. Daha fazla CPU kullanır.</string>
+    <string name="settings_game_phone">GTA 6\'daki telefonu otomatik çevir (deneysel)</string>
+    <string name="settings_subtitle_background">Altyazı zeminini izle (GTA 6, deneysel)</string>
+    <string name="settings_subtitle_background_short">GTA 6’nın altyazı ayarlarında arka planı Solid (opak) olarak seçin. Yalnızca koyu lacivert altyazı zeminindeki yazılar çevrilir.</string>
+    <string name="subtitle_background_tip">“Altyazı zeminini izle” açık: yalnız GTA 6’nın koyu altyazı zeminindeki yazı okunur. Oyunda altyazı zeminini Solid (opak) yapın ya da bu ayarı kapatın.</string>
     <string name="settings_xbox_audio">Xbox sesini bu cihazda çal</string>
     <string name="settings_xbox_audio_short">Xbox, uzaktan oynatma sürerken TV\'nin sesini kapatır ve oyun sesini yalnız bu cihaza gönderir (Xbox kısıtı). Kapatırsanız oyunun sesi hiç gelmez. TV\'den ya da hoparlörden duymak için telefonu Bluetooth ile hoparlöre ya da kulaklığa bağlayın.</string>
     <string name="running_now">Şimdi</string>
@@ -366,6 +389,8 @@
     <string name="packs_switch_note">Kapalıysa bütün satırlar seçtiğin motorla çevrilir.</string>
     <string name="profile_no_account">CouchSubs\'ta hesap yok: ayarların yalnız bu telefonda durur. Uygulama ve oyun paketleri ücretsizdir.</string>
     <string name="notify_disconnect">PS5 bağlantısı koptuğunda</string>
+    <string name="settings_background_pip">Arka planda sürdür (Resim içinde resim)</string>
+    <string name="settings_background_pip_short">Çeviri sürerken CouchSubs’tan çıkınca oyun görüntüsü ve canlı altyazı küçük bir pencerede kalır; okuma ve TV’ye gönderim sürer.</string>
     <string name="profile_tvs">TV ve altyazı hedefi</string>
 
     <!-- TV uygulamasını bu telefondan kurmak ve güncellemek (Samsung, LG, Android TV). -->
@@ -452,9 +477,12 @@
     <string name="tvinstall_lg_step2">2. TV\'de LG Content Store\'dan Developer Mode uygulamasını kur, açıp hesabınla giriş yap ve Dev Mode Status\'u aç. TV yeniden başlar.</string>
     <string name="tvinstall_lg_step3">3. Developer Mode uygulamasını yeniden aç ve Key Server\'ı aç. Uygulamayı ekranda bırak; sol altta 6 karakterli Passphrase görünür.</string>
     <string name="tvinstall_lg_step4">4. Passphrase\'i yukarıya yaz ve Kur ve aç\'a bas. Parola yalnız ilk kurulumda gerekir.</string>
-    <string name="tvinstall_lg_session_note">Geliştirici modu en çok 1000 saat açık kalır. Telefon bu süreyi uzatmaz: süre dolmadan TV\'deki Developer Mode uygulamasında EXTEND\'e bas (bilgisayardaki CouchSubs bunu kendisi yapar). Süre dolarsa TV uygulaması silinir.</string>
+    <string name="tvinstall_lg_session_note">Geliştirici modu en çok 1000 saat açık kalır. Telefon TV\'ye ulaşabildiği sürece CouchSubs bunu günde bir kez kendisi uzatır.</string>
     <string name="tvinstall_lg_tv_says">TV\'nin yanıtı: %1$s</string>
     <string name="tvinstall_lg_err_unreachable">TV yanıt vermedi. TV\'nin açık ve bu telefonla aynı Wi-Fi\'da olduğundan, Developer Mode uygulamasında Dev Mode Status\'un açık olduğundan emin ol.</string>
+    <string name="tvinstall_lg_err_restart_needed">TV\'de Key Server açık ama geliştirici bağlantısı kapalı. Dev Mode Status açıldıktan sonra TV yeniden başlamalı: Developer Mode uygulamasında RESTART\'a bas (ya da TV\'yi fişten çekip tak), sonra uygulamayı yeniden açıp Key Server\'ı aç ve tekrar dene.</string>
+    <string name="tvinstall_lg_err_dev_mode_off">TV bu adreste açık ama geliştirici modu kapalı. TV\'de Developer Mode uygulamasını aç: Dev Mode Status açık olmalı (süresi dolunca kendiliğinden kapanır; yeniden aç, TV yeniden başlar). Sonra Key Server\'ı açıp tekrar dene.</string>
+    <string name="tvinstall_lg_err_tv_not_found">Bu adreste TV yanıt vermiyor. TV kapalı, başka bir Wi-Fi\'da ya da adresi değişmiş olabilir. TV\'yi aç, TV\'de Ayarlar › Ağ\'dan IP adresine bak ve yukarıdaki listeden doğru TV\'yi seç.</string>
     <string name="tvinstall_lg_err_key_server">Key Server kapalı. TV\'deki Developer Mode uygulamasında Key Server\'ı aç ve uygulamayı ekranda açık tut.</string>
     <string name="tvinstall_lg_err_passphrase">Passphrase doğru değil. TV ekranındakiyle karşılaştır.</string>
     <string name="tvinstall_lg_err_key_refused">TV anahtarı kabul etmedi. Key Server\'ı açıp Passphrase\'i yeniden yaz.</string>
@@ -533,12 +561,18 @@
     <string name="settings_key_checking">Deneniyor…</string>
     <string name="settings_key_remove">Anahtarı kaldır</string>
     <string name="settings_key_rejected">Anahtar çalışmadı. Kontrol edip yeniden deneyin.</string>
+    <string name="settings_key_not_stored">API anahtarı telefonun güvenli deposuna kaydedilemedi.</string>
+    <string name="deepl_usage">Bu ay: %2$s karakterin %1$s kadarı kullanıldı.</string>
+    <string name="deepl_quota_used_up">Bu ayın DeepL sınırı doldu. Sınır yenilenene kadar bu telefondaki ücretsiz çeviri çevirir.</string>
+    <string name="deepl_key_not_accepted">DeepL bu anahtarı kabul etmedi. Anahtarı DeepL hesap sayfanızdan yeniden kopyalayın.</string>
+    <string name="deepl_unreachable">DeepL\'e ulaşılamadı. İnternet bağlantınızı kontrol edin.</string>
     <string name="metrics_ocr">OCR %1$d ms</string>
     <string name="metrics_pack">Hazır paket</string>
     <string name="metrics_translation">Çeviri %1$d ms</string>
     <string name="metrics_delay">Gecikme %1$d ms</string>
     <string name="settings_test_subtitle">TV\'de test et</string>
     <string name="settings_test_needs_start">Deneme altyazısı için önce çeviriyi başlatın; TV uygulaması telefona bağlanınca yazı görünür.</string>
+    <string name="settings_test_tv_not_connected">Deneme yazısı TV\'ye gitmedi, çünkü TV uygulaması bağlı değil. TV\'de CouchSubs\'ı açın. TV\'de 6 haneli bir kod çıkarsa onu bir yere yazmayın: bu telefonda açılan “Bu TV eşleşsin mi?” penceresinde onaylayın, sonra yeniden deneyin.</string>
     <string name="test_subtitle_text">Bu bir deneme altyazısı. Oyunun üstünde görüyor musunuz?</string>
     <!-- Xbox (Beta) -->
     <string name="error_xbox_not_ready">Önce Microsoft hesabıyla giriş yapıp Xbox\'unuzu seçin.</string>
@@ -549,6 +583,7 @@
     <string name="xbox_error_timeout">Xbox yanıt vermedi. Yeniden deneniyor…</string>
     <string name="xbox_error_network">Xbox bağlantısı koptu. Yeniden bağlanılıyor…</string>
     <string name="xbox_error_service">Xbox hizmeti beklenmedik yanıt verdi. Yeniden deneniyor…</string>
+    <string name="xbox_error_no_picture">Xbox\'tan görüntü gelmiyor. Yeniden bağlanılıyor…</string>
     <string name="xbox_connection_lost">Xbox yayını durdu (%1$s). Çeviriyi yeniden başlatın; sürekli duruyorsa Xbox\'ı yeniden başlatın.</string>
     <string name="xbox_stopped_busy">Xbox şu an başka bir cihaza yayın yapıyor (Xbox uygulaması, telefon ya da bilgisayar). O oturumu kapatıp çeviriyi yeniden başlatın.</string>
     <string name="xbox_stopped_console">Xbox\'a ulaşılamadı. Xbox\'ın açık olduğundan ve Ayarlar › Cihazlar ve bağlantılar › Uzak özellikler\'de uzaktan oynatmanın açık olduğundan emin olup çeviriyi yeniden başlatın.</string>
@@ -594,11 +629,13 @@
     <string name="demo_mode_body">Deneme modu, uygulamanın tamamını içindeki örnek görüntülerle gösterir. Konsol, hesap ya da TV gerekmez.</string>
     <string name="demo_mode_frame_note">Örnek oyun görüntüsü: uygulama içindeki İngilizce altyazıyı okur, çevirir; çeviri aşağıda ve telefon ekranında görünür.</string>
     <string name="tv_pair_title">Bu TV eşleşsin mi?</string>
-    <string name="tv_pair_code">TV kodu: %1$s. Yalnız bu kod TV ekranınızda görünüyorsa onaylayın.</string>
+    <string name="tv_pair_code">TV kodu: %1$s. Bu kod bir yere yazılmaz: TV ekranınızdaki kod aynıysa burada onaylayın.</string>
     <string name="tv_pair_approve">Onayla</string>
     <string name="tv_pair_reject">Reddet</string>
+    <string name="tv_pair_banner">TV eşleşmek istiyor</string>
     <string name="tv_key_renew">Erişim anahtarını yenile</string>
     <string name="tv_legacy_warning">TV uygulaması eski. Güncelleyin.</string>
-    <string name="tv_copy_address">Altyazı adresini kopyala</string>
+    <string name="obs_overlay">OBS katmanı</string>
+    <string name="share">Paylaş</string>
     <string name="tv_pair_expired">Eşleştirme isteğinin süresi doldu. TV’den yeniden deneyin.</string>
 </resources>

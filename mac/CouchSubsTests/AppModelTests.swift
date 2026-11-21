@@ -7,7 +7,11 @@ import XCTest
 
 final class MemoryStore: AppStore {
     var values: [String: Data] = [:]
-    func save<T: Encodable>(_ value: T, for key: String) { values[key] = try? JSONEncoder().encode(value) }
+    var rejectedWrites: Set<String> = []
+    func save<T: Encodable>(_ value: T, for key: String) {
+        guard !rejectedWrites.contains(key) else { return }
+        values[key] = try? JSONEncoder().encode(value)
+    }
     func load<T: Decodable>(_ type: T.Type, for key: String) -> T? { values[key].flatMap { try? JSONDecoder().decode(type, from: $0) } }
     func remove(_ key: String) { values[key] = nil }
 }
@@ -17,10 +21,31 @@ extension UserDefaults {
     static func isolated() -> UserDefaults { UserDefaults(suiteName: "couchsubs-test-\(UUID())")! }
 }
 
+/// Testler gerçek Microsoft ve Xbox hizmetlerine gitmez: sahte verilmemişse her istek ağ hatasıdır.
+struct UnreachableXboxHTTP: XboxHTTP {
+    func request(_ method: String, _ url: String, headers: [String: String], body: String?) async throws -> XboxHTTPResponse {
+        throw XboxError(.network, "test: ağ yok")
+    }
+}
+
 final class FakeServices: AppServices {
     /// PS Remote Play / chiaki-ng bu Mac'te kurulu mu (Ayarlar'daki indirme satırları, ana ekran uyarısı).
     var remotePlayInstalledResult = true
     func remotePlayInstalled(_ app: RemotePlayApp) -> Bool { remotePlayInstalledResult }
+    /// Seçilen pencereden okuma: gerçek ScreenCaptureKit'e gidilmez; açık pencereler ve izin elle verilir.
+    var captureWindowStreams: [WindowCaptureTarget] = []
+    var openCaptureWindows: [WindowCaptureTarget] = []
+    var screenRecordingAllowedResult = true
+    var screenRecordingSettingsOpened = 0
+    func makeCaptureWindowStream(target: WindowCaptureTarget) -> StreamControlling {
+        captureWindowStreams.append(target)
+        let stream = FakeStream()
+        streams.append(stream)
+        return stream
+    }
+    func captureWindows() async -> [WindowCaptureTarget] { screenRecordingAllowedResult ? openCaptureWindows : [] }
+    func screenRecordingAllowed() -> Bool { screenRecordingAllowedResult }
+    func openScreenRecordingSettings() { screenRecordingSettingsOpened += 1 }
     var consoles = [ConsoleInfo(host: "192.168.1.253", name: "PS5-789", isAwake: true)]
     var tvs = [LGTV(name: "LG TV", host: "192.168.1.153")]
     var registered: RegisteredConsole?
@@ -48,6 +73,21 @@ final class FakeServices: AppServices {
     func testLocalAI(server: LocalAIServer, key: String) async -> Result<String, AIFailure> {
         localTests.append((server, key))
         return aiResult
+    }
+
+    // Xbox (Beta): Microsoft ve Xbox uçları sahte HTTP'den yanıtlanır; oturum sahte akıştır.
+    var xboxHTTP: XboxHTTP?
+    var xboxStreams: [(console: XboxConsole, playAudio: Bool, stream: FakeStream)] = []
+    func makeXboxAuth(userToken: XboxUserToken?, onUserToken: @escaping @Sendable (XboxUserToken?) -> Void) -> XboxAuth {
+        XboxAuth(http: xboxHTTP ?? UnreachableXboxHTTP(), sleep: { _ in }, userToken: userToken, onUserToken: onUserToken)
+    }
+    func xboxConsoles(auth: XboxAuth) async throws -> [XboxConsole] {
+        try await XboxHome(auth: auth, http: xboxHTTP ?? UnreachableXboxHTTP()).consoles()
+    }
+    func makeXboxStream(auth: XboxAuth, console: XboxConsole, playAudio: Bool) -> StreamControlling {
+        let stream = FakeStream()
+        xboxStreams.append((console, playAudio, stream))
+        return stream
     }
 
     func discoverConsoles() async -> [ConsoleInfo] { consoles }
@@ -81,7 +121,8 @@ final class FakeServices: AppServices {
         return stream
     }
     func makeKeeper(tv: LGTV, key: String?, params: [String: Any], appConnected: @escaping @Sendable () -> Bool,
-                    onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void) -> KeeperControlling {
+                    onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void,
+                    consolePort: @escaping @Sendable () -> Int?) -> KeeperControlling {
         let keeper = FakeKeeper()
         keepers.append(keeper)
         self.onMoved = onMoved
@@ -631,6 +672,18 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.step, .done)
     }
 
+    func testSuccessfulClaudeCheckDoesNotReportKeySavedWhenStorageRejectsIt() async {
+        let store = MemoryStore()
+        store.rejectedWrites.insert(StoreKey.claudeKey)
+        let model = AppModel(services: FakeServices(), store: store, defaults: .isolated())
+
+        let result = await model.setAIKey("example-claude-key", for: .claude)
+
+        XCTAssertEqual(result, .failure(.keychainWriteFailed))
+        XCTAssertFalse(model.hasKey(.claude))
+        XCTAssertEqual(model.settings.translationEngine, .free)
+    }
+
     /// Yerel model anahtarsız hazırdır; "Bağlantıyı dene" ayardaki adres ve modelle gider, yazılan anahtarı yalnız sunucu
     /// kabul ederse saklar; anahtar kaldırılınca yerel model seçili kalır.
     func testLocalModelNeedsNoKey() async {
@@ -1020,7 +1073,7 @@ final class TVAppInstallTests: XCTestCase {
         XCTAssertEqual(model.tvApp, .failed(.installFailed, reason: "Invalid package (errorCode -5)"))
         // Boş alan yalnız TV öyle dediğinde suçlanır.
         XCTAssertFalse(TVAppCard.message(for: .installFailed, brand: .lg, reason: "Invalid package").contains("free space"))
-        XCTAssertTrue(TVAppCard.message(for: .installFailed, brand: .lg, reason: "Invalid package").hasSuffix("Invalid package"))
+        XCTAssertTrue(TVAppCard.message(for: .installFailed, brand: .lg, reason: "Invalid package").contains(String(localized: "TV says:") + " Invalid package"))
     }
 
     /// Samsung kısa basışta tam kapanmaz: "yeniden başlatın" diyen hatada güç tuşunun basılı tutulacağı yazar. Kurulum
@@ -1242,9 +1295,14 @@ final class TVAppInstallTests: XCTestCase {
         for error in [DevModeError.certificateMismatch, .certificateRejected, .tvClockWrong, .packageBlocked, .connectionLost] {
             XCTAssertNotEqual(TVAppCard.message(for: error, brand: .samsung), generic, "\(error)")
         }
-        // Ayrıntısı olmasa da Samsung hatası günlük dosyasını söyler; LG'de değişiklik yok.
+        // Ayrıntısı olmasa da Samsung hatası günlük dosyasını söyler. LG ve Android TV hatası da söyler (önceden yalnız
+        // Samsung); Samsung'a özgü ipuçları onlara eklenmez.
         XCTAssertTrue(TVAppCard.message(for: .signInFailed, brand: .samsung, reason: nil).contains(TVInstallLog.displayPath))
-        XCTAssertFalse(TVAppCard.message(for: .installFailed, brand: .lg, reason: nil).contains(TVInstallLog.displayPath))
+        for brand in [TVBrand.lg, .androidTV] {
+            let text = TVAppCard.message(for: .installFailed, brand: brand, reason: "Invalid package")
+            XCTAssertTrue(text.hasSuffix(TVInstallLog.displayPath), "\(brand)")
+            XCTAssertFalse(text.contains("Samsung"), "\(brand)")
+        }
     }
 
     func testSamsungPairingSaysWhetherThePermissionBoxWasMissedOrRefused() {
@@ -1296,6 +1354,32 @@ final class TVAppInstallTests: XCTestCase {
         XCTAssertTrue(text.contains("] bir\n"))
         XCTAssertTrue(text.contains("] iki\n"))
         XCTAssertEqual(TVInstallLog.displayPath, "~/Library/Logs/CouchSubs/tvinstall.log")
+    }
+
+    /// "Günlüğü kopyala": günlüğün sonu panoya gider (telefonlardaki "Kurulum günlüğünü paylaş" gibi).
+    func testLogTailIsTheEndOfTheLog() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("tvinstall.log")
+        XCTAssertEqual(TVInstallLog.tail(of: file), "", "Dosya yoksa boş")
+        TVInstallLog.write("bir", to: file)
+        TVInstallLog.write("iki", to: file)
+        XCTAssertEqual(TVInstallLog.tail(of: file), try String(contentsOf: file, encoding: .utf8))
+        XCTAssertEqual(TVInstallLog.tail(of: file, limit: 6), "] iki\n")
+    }
+
+    /// LG kurulumunun adımları ve hatası günlüğe telefonlardaki satırlarla yazılır.
+    func testLGInstallLinesMatchThePhones() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("tvinstall.log")
+        TVInstallLog.lgKeyRequest(host: "192.168.1.20", to: file)
+        TVInstallLog.lgStart(host: "192.168.1.20", package: "0.9.43", to: file)
+        TVInstallLog.failure(DevModeFailure(.installFailed, detail: "FAILED_IPKG_INSTALL"), to: file)
+        TVInstallLog.failure(DevModeError.wrongPassphrase, to: file)
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map { String($0.drop { $0 != "]" }.dropFirst(2)) }
+        XCTAssertEqual(lines, [
+            "--- LG kurulumu başlıyor: TV 192.168.1.20, Key Server'dan anahtar isteniyor",
+            "--- LG kurulumu başlıyor: TV 192.168.1.20, paket 0.9.43",
+            "HATA installFailed: FAILED_IPKG_INSTALL",
+            "HATA wrongPassphrase",
+        ])
     }
 
     func testAndroidTVIsFoundOnTheNetworkAndRemembered() async {
@@ -1369,16 +1453,88 @@ final class TVAppInstallTests: XCTestCase {
         XCTAssertEqual(model.tvApp, .devModeOff)
     }
 
-    func testReinstallIsOfferedOnlyForSamsungAndAndroidTV() {
+    /// "Yeniden kur" üç markada da var (önceden yalnız Samsung ve Android TV); TV uygulaması bağlıyken çıkmaz.
+    func testReinstallIsOfferedForAllThreeBrandsWhileTheTVAppIsNotConnected() {
         let services = FakeServices()
         services.bundled[.androidTV] = BundledTVApp(url: URL(fileURLWithPath: "/tmp/a_0.7.0.apk"), version: "0.7.0")
         let model = model(services)
         model.tv = LGTV(name: "LG TV", host: "192.168.1.153")
-        XCTAssertFalse(model.canReinstallTVApp)
+        XCTAssertTrue(model.canReinstallTVApp)
         model.tv = LGTV(name: "Android TV", host: "", brand: .androidTV)
         XCTAssertTrue(model.canReinstallTVApp)
         model.tvClients = 1
         XCTAssertFalse(model.canReinstallTVApp)
+    }
+
+    /// LG paketi uygulamayla gelmediyse yeniden kurulamaz; TV adımına "TV'ye bağlan" götürür (#662). Paket varken aynı
+    /// yere "TV'yi değiştir" götürür; iki düğme birden çıkmaz, TV uygulaması bağlıyken de "TV'yi değiştir" kalır.
+    func testChangeTVIsOfferedWheneverATVIsPaired() async throws {
+        let services = FakeServices()
+        let model = model(services)
+        XCTAssertFalse(model.canReconnectTV)
+        XCTAssertFalse(model.canChangeTV)
+        try await model.pair(LGTV(name: "LG TV", host: "192.168.1.153"))
+        XCTAssertTrue(model.canReinstallTVApp)
+        XCTAssertFalse(model.canReconnectTV)
+        XCTAssertTrue(model.canChangeTV)
+        model.tvClients = 1
+        XCTAssertFalse(model.canReinstallTVApp)
+        XCTAssertTrue(model.canChangeTV, "TV uygulaması bağlıyken de TV değiştirilebilir")
+        model.tvClients = 0
+        services.bundledTVAppVersion = nil
+        XCTAssertFalse(model.canReinstallTVApp)
+        XCTAssertTrue(model.canReconnectTV)
+        XCTAssertFalse(model.canChangeTV)
+    }
+
+    /// LG'de "yeniden kur": kayıtlı anahtar varsa Passphrase sorulmadan, TV'deki sürüm güncel olsa da yeniden kurulur.
+    func testLGReinstallWithASavedKeyInstallsAgainWithoutAskingThePassphrase() async throws {
+        let services = FakeServices()
+        services.devMode = true
+        let store = MemoryStore()
+        store.save("dev-key", for: StoreKey.tvDevKey)
+        let model = model(services, store: store)
+        try await model.pair(LGTV(name: "LG TV", host: "192.168.1.153"))
+        XCTAssertEqual(services.installs, 0, "TV'deki sürüm güncel: açılışta kurulmaz")
+        await model.reinstallTVApp()
+        XCTAssertEqual(services.installs, 1)
+        XCTAssertEqual(model.tvApp, .upToDate("0.6.1"))
+        // İstek bir kerelik: sonraki denetim güncel uygulamayı yeniden kurmaz.
+        await model.refreshTVApp()
+        XCTAssertEqual(services.installs, 1)
+    }
+
+    /// Kayıtlı anahtar yoksa Passphrase adımı açılır; parola yazılınca güncel uygulama da yeniden kurulur. Geliştirici
+    /// modu kapalıysa adımları görünür.
+    func testLGReinstallWithoutAKeyAsksThePassphraseThenInstallsAgain() async throws {
+        let services = FakeServices()
+        services.devMode = true
+        let model = model(services)
+        try await model.pair(LGTV(name: "LG TV", host: "192.168.1.153"))
+        await model.reinstallTVApp()
+        XCTAssertEqual(model.tvApp, .needsPassphrase(error: nil))
+        XCTAssertEqual(services.installs, 0)
+        await model.installTVApp(passphrase: "ABC123")
+        XCTAssertEqual(services.installs, 1)
+        XCTAssertEqual(model.tvApp, .upToDate("0.6.1"))
+
+        services.devMode = false
+        await model.reinstallTVApp()
+        XCTAssertEqual(model.tvApp, .devModeOff)
+    }
+
+    /// TV kayıtlı anahtarı reddederse (geliştirici modu yeniden açılmış) anahtar bırakılır ve Passphrase adımı açılır.
+    func testLGReinstallWithARefusedKeyFallsBackToThePassphraseStep() async throws {
+        let services = FakeServices()
+        services.devMode = true
+        services.refuseKey = true
+        let store = MemoryStore()
+        store.save("eski-anahtar", for: StoreKey.tvDevKey)
+        let model = model(services, store: store)
+        try await model.pair(LGTV(name: "LG TV", host: "192.168.1.153"))
+        await model.reinstallTVApp()
+        XCTAssertEqual(model.tvApp, .needsPassphrase(error: nil))
+        XCTAssertNil(store.load(String.self, for: StoreKey.tvDevKey))
     }
 
     func testInstalledAndroidAppNeedsNothingWhenDebuggingIsOff() async {

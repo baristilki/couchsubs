@@ -56,6 +56,53 @@ public class SubtitleServerTests
         Assert.Contains(lines, l => l.StartsWith("data:") && l.Contains("\"text\":\"Merhaba dostum\"") && l.Contains("\"replace\":true"));
     }
 
+    /// TV uygulaması gösterdiği HDMI girişini akışa bağlanırken bildirir; bekçi PS tuşunu bununla tanır.
+    [Fact]
+    public async Task RemembersTheHdmiInputTheTvAppShows()
+    {
+        using var server = new SubtitleServer(0);
+        var port = await server.StartAsync();
+        Assert.Null(server.ConsolePort);
+        using (var obs = await Http.GetAsync($"http://127.0.0.1:{port}/events?viewer=obs&hdmi=1", HttpCompletionOption.ResponseHeadersRead))
+        {
+            await Task.Delay(100);
+            Assert.Null(server.ConsolePort); // izleyici (OBS) giriş bildirmez
+        }
+        using (var response = await Http.GetAsync($"http://127.0.0.1:{port}/events?hdmi=3", HttpCompletionOption.ResponseHeadersRead))
+        {
+            await WaitUntil(() => server.ConnectedClients == 1);
+            Assert.Equal(3, server.ConsolePort);
+        }
+        await WaitUntil(() => server.ConnectedClients == 0);
+        Assert.Equal(3, server.ConsolePort); // bağlantı kopsa da akılda kalır
+        Assert.Null(SubtitleServer.ParseHdmiPort("9"));
+        Assert.Null(SubtitleServer.ParseHdmiPort("12"));
+        Assert.Null(SubtitleServer.ParseHdmiPort(null));
+        Assert.Equal(4, SubtitleServer.ParseHdmiPort("4"));
+    }
+
+    /// Konuşana göre renk açıkken adlı satır "speakers" alanını taşır; kapalıyken ve adsız satırda alan yoktur.
+    [Fact]
+    public async Task SubtitleCarriesSpeakerColorsOnlyWhenEnabled()
+    {
+        using var server = new SubtitleServer(0);
+        var port = await server.StartAsync();
+        using var response = await Http.GetAsync($"http://127.0.0.1:{port}/events", HttpCompletionOption.ResponseHeadersRead);
+        await WaitUntil(() => server.ConnectedClients == 1);
+        server.SendSubtitle("Mattia: Kapat.", 4000);
+        server.SpeakerColors = true;
+        server.SendSubtitle("Mattia: Gel.\nLucia: Hayır.", 4000);
+        server.SendSubtitle("Adsız satır.", 4000);
+        server.Clear();
+
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+        var lines = await ReadLines(reader, "event: clear");
+        Assert.Contains(lines, l => l.Contains("Kapat.") && !l.Contains("speakers"));
+        Assert.Contains(lines, l => l.Contains("Lucia: Hayır.")
+            && l.Contains("\"speakers\":[{\"color\":\"#90CAF9\",\"name\":\"Mattia\"},{\"color\":\"#F06292\",\"name\":\"Lucia\"}]"));
+        Assert.Contains(lines, l => l.Contains("Adsız satır.") && !l.Contains("speakers"));
+    }
+
     /// TV yarı açık bağlantıyı adlı "ping" olayının gelmemesinden anlar; yorum satırını EventSource görmez.
     [Fact]
     public async Task PingIsSentAsNamedEvent()
@@ -195,6 +242,29 @@ public class SubtitleServerTests
         Assert.DoesNotContain("surface", events[2]);
     }
 
+    /// Otomatik ekran yazısı blokları özgün stili taşır: surface (flat ile) ve style.
+    [Fact]
+    public async Task AutoScreenTextBlocksCarrySurfaceAndStyle()
+    {
+        using var server = new SubtitleServer(0);
+        var port = await server.StartAsync();
+        using var response = await Http.GetAsync($"http://127.0.0.1:{port}/events", HttpCompletionOption.ResponseHeadersRead);
+        await WaitUntil(() => server.ConnectedClients == 1);
+        var box = new TextBox(0.02, 0.05, 0.3, 0.1);
+        var item = new ScreenTranslation.Item("ROB VICKI'S BOSS", "VİCKİ'NİN PATRONUNU SOY", box, 0.03)
+        {
+            Style = new("#14161E", "#F0F0F0"),
+            Look = new TextLook(Bold: true, Condensed: true, Align: "left", Upper: true, Flat: true),
+        };
+        server.SendRegion("auto-1", item.Translation, box, 0.03, null, [item]);
+        server.ClearRegions();
+
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+        var data = Assert.Single((await ReadLines(reader, "event: region-clear")).Where(l => l.StartsWith("data: ") && l.Contains("\"blocks\"")));
+        Assert.Contains("\"surface\":{\"background\":\"#14161E\",\"flat\":true,\"foreground\":\"#F0F0F0\"}", data);
+        Assert.Contains("\"style\":{\"align\":\"left\",\"bold\":true,\"condensed\":true,\"upper\":true}", data);
+    }
+
     /// <summary>Eşleştirilmiş TV anahtarlı bağlantıda da ek alan bloklarını (<c>blocks</c>) aynen alır; eski (anahtarsız)
     /// bağlantılar kapalıyken anahtarsız istek reddedilir.</summary>
     [Fact]
@@ -279,9 +349,18 @@ public class SubtitleServerTests
         var received = new List<SubtitleEvent>();
         server.EventSent += received.Add;
         var box = new TextBox(0.1, 0.1, 0.4, 0.2);
-        server.SendScreen([new ScreenTranslation.Item("Map\nInventory", "Harita\nEnvanter", box, 0.03), new ScreenTranslation.Item("Leave", "Ayrıl", box, 0.03)], 12000);
+        ScreenTranslation.Item[] items =
+        [
+            new("Map\nInventory", "Harita\nEnvanter", box, 0.03), new("", ScreenPhoneCard.BackdropText, box, 0.03),
+            new("Leave", "Ayrıl", box, 0.03),
+        ];
+        server.SendScreen(items, 12000);
         server.ClearScreen();
-        Assert.Equal([new SubtitleEvent(SubtitleEventKind.Screen, "Harita\nEnvanter\nAyrıl", 12000, Paragraphs: true), new SubtitleEvent(SubtitleEventKind.ScreenClear)], received);
+        // Telefon kartının zemini düz metne girmez; öğeler yerleriyle pencereye de gider.
+        Assert.Equal(2, received.Count);
+        Assert.Equal(new SubtitleEvent(SubtitleEventKind.Screen, "Harita\nEnvanter\nAyrıl", 12000, Paragraphs: true), received[0] with { Blocks = null });
+        Assert.Equal(items, received[0].Blocks);
+        Assert.Equal(new SubtitleEvent(SubtitleEventKind.ScreenClear), received[1]);
     }
 
     [Fact]

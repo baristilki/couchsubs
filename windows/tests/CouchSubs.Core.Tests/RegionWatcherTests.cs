@@ -5,7 +5,7 @@ using CouchSubs.Core;
 namespace CouchSubs.Core.Tests;
 
 /// <summary>Ek alanlar: ana altyazıdan ayrı, seyrek okunur; yazı kararlıysa ve değiştiyse çevrilir (Mac: RegionWatcherTests.swift).</summary>
-public class RegionWatcherTests
+public partial class RegionWatcherTests
 {
     private sealed class Reader : ITextReader
     {
@@ -109,6 +109,104 @@ public class RegionWatcherTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (watcher.IsBusy) await Task.Delay(5, timeout.Token);
     }
+
+    // Hazır alan (GTA 6 yardım kutusu) bölgenin tamamını kaplayan kare: zemin düz panel ya da oyun dünyası.
+    private static Frame PresetFrame(bool panel) => UiPanelTests.Region(panel ? (_, _) => 28 : null, 240, width: 320, height: 180);
+    private static readonly WatchedArea PresetHelp = new("preset-help", "Help", new CropRegion(0, 1, 0, 1)) { RequiresPanel = true };
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LongPhoneMessageConfirmsAdjacentOcrTyposOnce(bool realChange)
+    {
+        const string original = "Cool. I'll check it out. Would be nice to clear my head for a second.";
+        const string alternate = "Cool. I'll check ct ocut. Would be nice to clear my head for a second.";
+        using var lifetime = new CancellationTokenSource();
+        var phone = Phone with { PanelLifetime = lifetime.Token, Region = new CropRegion(0, 1, 0, 1) };
+        var reader = new Reader { Lines = [Line(original)] };
+        var translator = new Translator { Map = text => text == original ? "Gidip bakarım." : "Değişen mesaj." };
+        var server = new Server();
+        var watcher = new RegionWatcher(reader, translator, server);
+        await watcher.PassAsync(Shade(32), [phone]);
+        Assert.Equal("Gidip bakarım.", Assert.Single(server.Sent).Text);
+
+        var next = Shade(32);
+        Array.Fill(next.Pixels, (byte)200, next.Stride * 100, next.Stride * 60);
+        reader.Lines = [Line(alternate)];
+        await watcher.PassAsync(next, [phone]);
+        Assert.Equal(2, reader.ScreenReads);
+        Assert.Single(server.Sent);
+        Assert.Single(translator.Calls);
+
+        reader.Lines = [Line(realChange ? alternate : original)];
+        await watcher.PassAsync(next, [phone]);
+        await watcher.PassAsync(next, [phone]);
+        Assert.Equal(3, reader.ScreenReads);
+        Assert.Equal(realChange ? 2 : 1, translator.Calls.Count);
+        Assert.Equal(realChange ? "Değişen mesaj." : "Gidip bakarım.", server.Sent[^1].Text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OmittingOneBubbleBetweenUnchangedNeighborsRequiresASecondRead(bool stillMissing)
+    {
+        using var lifetime = new CancellationTokenSource();
+        var phone = Phone with { PanelLifetime = lifetime.Token, Region = new CropRegion(0, 1, 0, 1) };
+        List<TextLine> full = [Line("Lucia!", .05, .035), Line("How's work?", .25, .04), Line("Not great.", .45, .04), Line("See you.", .7, .04)];
+        var reader = new Reader { Lines = full };
+        var server = new Server();
+        var watcher = new RegionWatcher(reader, new Translator(), server)
+            { PackLookup = source => new PackMatch(source switch { "Lucia!" => "Lucia!", "How's work?" => "İş nasıl?", "Not great." => "Pek iyi değil.", _ => "Görüşürüz." }, []) };
+        await watcher.PassAsync(Shade(20), [phone]);
+        Assert.Contains("Lucia!", server.Sent[^1].Text);
+        Assert.Equal(3, server.Blocks[^1]?.Count);
+        var sends = server.Sent.Count;
+        reader.Lines = [full[0], full[1], full[3]];
+        await watcher.PassAsync(Shade(170), [phone]);
+        Assert.Equal(sends, server.Sent.Count);
+        if (!stillMissing) reader.Lines = full;
+
+        await watcher.PassAsync(Shade(170), [phone]);
+        Assert.Equal(stillMissing ? 2 : 3, server.Blocks[^1]?.Count);
+        Assert.DoesNotContain(server.Blocks, blocks => blocks?.Count == 2 && !stillMissing);
+    }
+
+    [Fact]
+    public async Task PresetAreaWithoutAnInterfacePanelIsNeverReadOrShown()
+    {
+        // Oyun yanlış seçiliyse (PS5 ana ekranı, başka oyun) ya da bölgede yalnız dünya yazısı varsa hazır alan çevrilmez.
+        var reader = new Reader { Lines = [Line("LIQUOR STORE OPEN 24 HOURS")] };
+        var server = new Server();
+        long clock = 0;
+        var watcher = new RegionWatcher(reader, new Translator(), server, clock: () => clock);
+        for (var i = 0; i < 3; i++)
+        {
+            await watcher.PassAsync(PresetFrame(panel: false), [PresetHelp]);
+            clock += 1000;
+        }
+        Assert.Equal(0, reader.Count);
+        Assert.Empty(server.Sent);
+    }
+
+    [Fact]
+    public async Task PresetAreaOnAPanelIsTranslatedAndRemovedWhenThePanelGoes()
+    {
+        var reader = new Reader { Lines = [Line("Follow Vicki to the car.")] };
+        var server = new Server();
+        long clock = 0;
+        var watcher = new RegionWatcher(reader, new Translator(), server, clock: () => clock);
+        await watcher.PassAsync(PresetFrame(panel: true), [PresetHelp]);
+        await watcher.PassAsync(PresetFrame(panel: true), [PresetHelp]);
+        Assert.Contains(server.Sent, message => message.Id == "preset-help" && message.Text == "TR: Follow Vicki to the car.");
+        clock += 1000;
+        await watcher.PassAsync(PresetFrame(panel: false), [PresetHelp]);
+        Assert.Equal(("preset-help", ""), (server.Sent[^1].Id, server.Sent[^1].Text));
+    }
+
+    [Fact]
+    public void GameAreaPresetsRequireAnInterfacePanel() =>
+        Assert.All(GameAreaPresets.Areas("GTA 6"), area => Assert.True(area.RequiresPanel));
 
     [Fact]
     public async Task SmallChangingMenuLabelIsReadEvenWhenTheAreaSignatureMatches()
@@ -284,6 +382,52 @@ public class RegionWatcherTests
         await pending.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal([""], server.Sent.Select(s => s.Text));
         Assert.Equal(0, server.Clears);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FirstEmptyPhoneReadingGetsOneOcrRetryOnTheSameFrame(bool recover)
+    {
+        using var lifetime = new CancellationTokenSource();
+        var phone = Phone with { PanelLifetime = lifetime.Token };
+        var reader = new Reader();
+        var translator = new Translator();
+        var watcher = new RegionWatcher(reader, translator, new Server());
+        var frame = Shade(70);
+        await watcher.PassAsync(frame, [phone]);
+        if (recover) reader.Lines = [Line("Call me.")];
+        for (int i = 0; i < 5; i++) await watcher.PassAsync(frame, [phone]);
+        Assert.Equal(2, reader.ScreenReads);
+        Assert.Equal(recover ? 1 : 0, translator.Calls.Count);
+    }
+
+    [Fact]
+    public async Task SamePhoneBubbleIgnoresSubpixelNoiseButTracksMovementAndTheme()
+    {
+        using var lifetime = new CancellationTokenSource();
+        var phone = Phone with { PanelLifetime = lifetime.Token, Region = new CropRegion(0, 1, 0, 1) };
+        var reader = new Reader { Lines = [Line("Call me.")] };
+        var translator = new Translator();
+        var server = new Server();
+        var watcher = new RegionWatcher(reader, translator, server);
+        await watcher.PassAsync(Shade(32), [phone]);
+
+        // Değişen bir arayüz pikseli OCR tetikler; yer ve yüzey örneği çok az oynar.
+        var noise = Shade(40);
+        Array.Fill(noise.Pixels, (byte)200, 0, 4);
+        reader.Lines = [Line("Call me.", .2 + 1.5 / 180)];
+        await watcher.PassAsync(noise, [phone]);
+        Assert.Equal(2, reader.ScreenReads);
+        Assert.Single(server.Sent);
+
+        reader.Lines = [Line("Call me.", .2 + 3.0 / 180)];
+        await watcher.PassAsync(Shade(40), [phone]);
+        Assert.Equal(2, server.Sent.Count);
+        Assert.Equal(.2 + 3.0 / 180, server.Sent[^1].Box!.Value.Top, 5);
+        await watcher.PassAsync(Shade(180), [phone]);
+        Assert.Equal(3, server.Sent.Count);
+        Assert.Single(translator.Calls);
     }
 
     [Fact]
@@ -689,6 +833,39 @@ public class RegionWatcherTests
             Assert.Single(translator.Calls);
             Assert.Equal(1, reader.ScreenReads);
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmptyRecheckDuringPhoneTranslationGetsOneRealReadOnUnchangedPixels(bool recovers)
+    {
+        using var lifetime = new CancellationTokenSource();
+        var phone = Phone with { PanelLifetime = lifetime.Token, Region = new CropRegion(0, 1, 0, 1) };
+        var reader = new Reader { Lines = [Line("Old message.")] };
+        var translator = new WaitingPhoneTranslator();
+        var server = new Server();
+        long clock = 0;
+        var watcher = new RegionWatcher(reader, translator, server, clock: () => clock);
+        watcher.Offer(Shade(10), [phone]);
+        await translator.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        reader.Lines = [];
+        var next = Shade(180);
+        watcher.Offer(next, [phone]);
+        translator.Release.SetResult();
+        await WaitForPass(watcher);
+        Assert.Equal(2, reader.ScreenReads);
+        Assert.DoesNotContain(server.Sent, item => item.Text.Length > 0);
+
+        if (recovers) reader.Lines = [Line("New message.")];
+        for (int i = 0; i < 3; i++)
+        {
+            clock += 2000;
+            watcher.Offer(next, [phone]);
+            await WaitForPass(watcher);
+        }
+        Assert.Equal(3, reader.ScreenReads);
+        Assert.Equal(recovers ? new[] { "TR: New message." } : [], server.Sent.Where(x => x.Text.Length > 0).Select(x => x.Text));
     }
 
     [Fact]
@@ -1315,5 +1492,141 @@ public class RegionWatcherTests
         watcher.Offer(Shade(10), []);
         Assert.False(watcher.IsBusy);
         Assert.Equal(0, reader.Count);
+    }
+
+    private static readonly WatchedArea AutoArea = new("auto-1", ScreenTextDetector.AreaName, new CropRegion(0.02, 0.2, 0.02, 0.4)) { Auto = true };
+
+    [Fact]
+    public async Task AutoAreaTranslatesRealTextInPlace()
+    {
+        var reader = new Reader { Lines = [Line("Lamar has sent you a message.")] };
+        var server = new Server();
+        var rejected = new List<string>();
+        var translator = new Translator { Map = _ => "Lamar sana mesaj gönderdi." };
+        var watcher = new RegionWatcher(reader, translator, server) { Rejected = rejected.Add };
+        await watcher.PassAsync(Shade(10), [AutoArea]);
+        await watcher.PassAsync(Shade(10), [AutoArea]);
+        Assert.Equal(["auto-1|Lamar sana mesaj gönderdi."], server.Sent.Select(item => item.Id + "|" + item.Text));
+        Assert.Empty(rejected);
+    }
+
+    [Theory]
+    [InlineData("$1,250")]
+    [InlineData("HONOR")]
+    [InlineData("LIQUOR STORE")]
+    public async Task AutoAreaWithNoiseIsRejectedNotTranslated(string text)
+    {
+        var reader = new Reader { Lines = [Line(text)] };
+        var translator = new Translator();
+        var server = new Server();
+        var rejected = new List<string>();
+        var watcher = new RegionWatcher(reader, translator, server) { Rejected = rejected.Add };
+        await watcher.PassAsync(Shade(10), [AutoArea]);
+        await watcher.PassAsync(Shade(10), [AutoArea]);
+        Assert.Empty(translator.Calls);
+        Assert.Empty(server.Sent);
+        Assert.Equal(["auto-1"], rejected);
+    }
+
+    [Fact]
+    public async Task AutoAreaWithoutTextIsRejected()
+    {
+        var server = new Server();
+        var rejected = new List<string>();
+        var watcher = new RegionWatcher(new Reader(), new Translator(), server) { Rejected = rejected.Add };
+        await watcher.PassAsync(Shade(10), [AutoArea]);
+        await watcher.PassAsync(Shade(10), [AutoArea]);
+        Assert.Equal(["auto-1"], rejected);
+        Assert.Empty(server.Sent);
+    }
+
+    [Fact]
+    public async Task NoiseInAUserAreaIsStillHandledAsBefore()
+    {
+        // Gürültü elemesi yalnız otomatik alanlarda: kullanıcının alanı eskisi gibi çevrilir.
+        var reader = new Reader { Lines = [Line("LIQUOR STORE")] };
+        var server = new Server();
+        var rejected = new List<string>();
+        // Fork: kullanıcı alanında tek başına etiketler yalnız "Tuş ipuçlarını da çevir" açıkken çevrilir.
+        var watcher = new RegionWatcher(reader, new Translator(), server) { Rejected = rejected.Add, TranslatesPrompts = () => true };
+        await watcher.PassAsync(Shade(10), [Quest]);
+        await watcher.PassAsync(Shade(10), [Quest]);
+        Assert.Empty(rejected);
+        Assert.Equal(["TR: LIQUOR STORE"], server.Sent.Select(item => item.Text));
+    }
+
+    [Fact]
+    public async Task AutoAreasAreReadEveryHalfSecond()
+    {
+        long clock = 0;
+        var reader = new Reader { Lines = [Line("Follow Paulie to the car.")] };
+        var watcher = new RegionWatcher(reader, new Translator(), new Server(), clock: () => clock);
+        watcher.Offer(Shade(10), [AutoArea]);
+        await WaitForPass(watcher);
+        clock = RegionWatcher.AutoIntervalMs;
+        watcher.Offer(Shade(20), [AutoArea]);
+        await WaitForPass(watcher);
+        Assert.Equal(2, watcher.Passes);
+
+        var user = new RegionWatcher(reader, new Translator(), new Server(), clock: () => clock);
+        clock = 0;
+        user.Offer(Shade(10), [Quest]);
+        await WaitForPass(user);
+        clock = RegionWatcher.AutoIntervalMs;
+        user.Offer(Shade(20), [Quest]);
+        await WaitForPass(user);
+        Assert.Equal(1, user.Passes);
+    }
+
+    /// <summary>Altyazı okuması yavaşken (ReadPressure) ek alan turları seyrekleşir; hızlanınca eski aralığa döner.</summary>
+    [Fact]
+    public async Task PassesSlowDownWhileSubtitleReadsAreSlow()
+    {
+        long clock = 0;
+        var slowdown = 4;
+        var reader = new Reader { Lines = [Line("Follow Paulie to the car.")] };
+        var watcher = new RegionWatcher(reader, new Translator(), new Server(), clock: () => clock) { Slowdown = () => slowdown };
+        watcher.Offer(Shade(10), [AutoArea]);
+        await WaitForPass(watcher);
+        clock = RegionWatcher.AutoIntervalMs;
+        watcher.Offer(Shade(20), [AutoArea]);
+        await WaitForPass(watcher);
+        Assert.Equal(1, watcher.Passes);
+        clock = RegionWatcher.AutoIntervalMs * 4;
+        watcher.Offer(Shade(30), [AutoArea]);
+        await WaitForPass(watcher);
+        Assert.Equal(2, watcher.Passes);
+        slowdown = 1;
+        clock += RegionWatcher.AutoIntervalMs;
+        watcher.Offer(Shade(40), [AutoArea]);
+        await WaitForPass(watcher);
+        Assert.Equal(3, watcher.Passes);
+    }
+
+    private static readonly WatchedArea MenuLabel = new("auto-2", ScreenTextDetector.AreaName, new CropRegion(0.2, 0.3, 0.2, 0.3)) { Auto = true, Menu = true };
+
+    [Fact]
+    public async Task MenuLabelIsTranslatedFromTheDictionaryAtOnce()
+    {
+        var reader = new Reader { Lines = [Line("OFF")] };
+        var translator = new Translator();
+        var server = new Server();
+        var watcher = new RegionWatcher(reader, translator, server) { TranslatesUiCommands = true };
+        await watcher.PassAsync(Shade(10), [MenuLabel]);
+        await watcher.PassAsync(Shade(10), [MenuLabel]);
+        Assert.Empty(translator.Calls);
+        Assert.Equal(["KAPALI"], server.Sent.Select(item => item.Text));
+    }
+
+    [Fact]
+    public async Task NumberLabelInAMenuIsNotDrawn()
+    {
+        var reader = new Reader { Lines = [Line("40")] };
+        var server = new Server();
+        var rejected = new List<string>();
+        var watcher = new RegionWatcher(reader, new Translator(), server) { TranslatesUiCommands = true, Rejected = rejected.Add };
+        await watcher.PassAsync(Shade(10), [MenuLabel]);
+        await watcher.PassAsync(Shade(10), [MenuLabel]);
+        Assert.Empty(server.Sent.Where(item => item.Text.Length > 0));
     }
 }

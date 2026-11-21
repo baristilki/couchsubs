@@ -146,18 +146,32 @@ public sealed partial class SubtitleOverlayWindow : Window
             // "Ekranı çevir": çeviriler satır satır gösterilir. Hemen ardından gelen "temizle" ("Ekran çevriliyor…"
             // yazısı için) onları kaldırmaz; yeniden basmak (ScreenClear) ya da yeni altyazı kaldırır.
             case SubtitleEventKind.Screen:
+                // Özgün stiliyle gelen çeviriler ekran yazısı gibi stilli kutularda (telefon kartı balonlarıyla);
+                // "Ekran yazılarını altyazıdan ayır" kapalıysa eskisi gibi satır satır.
+                if (ScreenRegions.Styled(e, controller.Settings.SetTextApart) is { } styled)
+                {
+                    regions[ScreenRegions.Id] = styled;
+                    screenRegionUntil = Now + e.DurationMs / 1000.0;
+                    break;
+                }
                 stack.Show(e.Text, e.DurationMs, paragraphs: true, Now);
                 screenUntil = Now + e.DurationMs / 1000.0;
                 break;
             case SubtitleEventKind.ScreenClear:
                 if (screenUntil > Now) stack.Hide();
                 screenUntil = 0;
+                regions.Remove(ScreenRegions.Id);
+                screenRegionUntil = 0;
                 break;
             // Ek alanların çevirisi altyazının üstünde, alanın bulunduğu yana yaslı küçük kutularda durur.
             case SubtitleEventKind.Region:
                 if (e.Id is null) break;
+                // Kendiliğinden bulunan ekran yazıları (auto-…) bu pencerede gösterilmez: saydam pencere kullanıcının
+                // seçtiği altyazı yeridir; oyunun her yerindeki yazılar burada altyazının üstüne yığılıp altyazı
+                // "istenmeyen yerden çıkıyor" gibi görünüyordu (beta.63). Onlar TV'de ve yayın penceresinde kendi yerinde.
+                if (ScreenTextAreas.IsAuto(e.Id)) break;
                 regions.Remove(e.Id);
-                if (e.Text.Length > 0) regions[e.Id] = (e.Text, e.Box);
+                if (e.Text.Length > 0) regions[e.Id] = (e.Text, e.Box, e.Blocks);
                 break;
             case SubtitleEventKind.RegionClear:
                 regions.Clear();
@@ -171,9 +185,11 @@ public sealed partial class SubtitleOverlayWindow : Window
 
     /// <summary>"Ekranı çevir" çevirilerinin pencerede kalacağı an (<see cref="Now"/> saatiyle); yoksa 0.</summary>
     private double screenUntil;
+    /// <summary>Stilli "Ekranı çevir" kutularının kalkacağı an; yoksa 0 (yeni altyazı onları kaldırmaz, TV'deki gibi).</summary>
+    private double screenRegionUntil;
 
     /// <summary>Ek alanların penceredeki çevirileri (kimlik → metin ve oyundaki yeri).</summary>
-    private readonly Dictionary<string, (string Text, CouchSubs.Core.TextBox? Box)> regions = [];
+    private readonly Dictionary<string, (string Text, CouchSubs.Core.TextBox? Box, IReadOnlyList<ScreenTranslation.Item>? Blocks)> regions = [];
 
     private void OnHidden() => Guard("gizleme", () =>
     {
@@ -214,6 +230,11 @@ public sealed partial class SubtitleOverlayWindow : Window
     private void Refresh()
     {
         var now = Now;
+        if (screenRegionUntil > 0 && screenRegionUntil <= now)
+        {
+            regions.Remove(ScreenRegions.Id);
+            screenRegionUntil = 0;
+        }
         var lines = stack.Lines(now).ToList();
         var adjusting = controller.OverlayAdjusting;
         if (lines.Count == 0 && adjusting)
@@ -246,7 +267,7 @@ public sealed partial class SubtitleOverlayWindow : Window
         if (visible) topmost.RaiseThrottled();
 
         timer.Stop();
-        if (stack.NextChange(now) is { } next)
+        if (ScreenRegions.NextChange(stack.NextChange(now), screenRegionUntil) is { } next)
         {
             timer.Interval = TimeSpan.FromSeconds(Math.Max(0.01, next - now));
             timer.Start();
@@ -268,7 +289,6 @@ public sealed partial class SubtitleOverlayWindow : Window
         var band = style.BackgroundShape == SubtitleBackgroundShape.Band;
         var text = new TextBlock
         {
-            Text = wrapped.Text,
             FontSize = size,
             FontWeight = style.Bold ? FontWeights.Bold : FontWeights.SemiBold,
             Foreground = style.TextColor == SubtitleTextColor.Yellow ? new SolidColorBrush(Color.FromRgb(0xFF, 0xE1, 0x35)) : Brushes.White,
@@ -277,6 +297,8 @@ public sealed partial class SubtitleOverlayWindow : Window
             LineHeight = size * 1.3,
             Effect = new DropShadowEffect { Color = Colors.Black, ShadowDepth = 2 * scale, BlurRadius = 4 * scale, Opacity = 1, Direction = 270 },
         };
+        // Konuşana göre renk: "Ad: …" satırı o konuşanın renginde (ayar kapalıysa düz metin).
+        SpeakerText.Fill(text, wrapped.Text, line.Text, controller.Settings.SpeakerColors, controller.SpeakerBook);
         return new Border
         {
             Background = new SolidColorBrush(Color.FromArgb((byte)Math.Round(alpha * 255), 0, 0, 0)),
@@ -290,11 +312,16 @@ public sealed partial class SubtitleOverlayWindow : Window
     }
 
     /// <summary>Ek alanın çevirisi: altyazıdan küçük, koyu zeminli kutu; oyundaki yazının bulunduğu yana yaslı.</summary>
-    private Border MakeRegionBox(string text, CouchSubs.Core.TextBox? area)
+    private Border MakeRegionBox(string text, CouchSubs.Core.TextBox? area, IReadOnlyList<ScreenTranslation.Item>? blocks)
     {
         var style = controller.Settings.Style;
         var scale = Scale;
         var size = Math.Max(12, OverlayPlacement.FontSize(style.FontSize) * scale * 0.55);
+        // Otomatik bulunan ekran yazısı: çeviri özgün yazının stilinde.
+        var apart = controller.Settings.SetTextApart;
+        if (apart && StyledRegionBox.Make(blocks, size, scale, translucent: true) is { } styled) return styled;
+        // Ayrık gösterim: stili bilinmeyen ek alan kutusu altyazı kutusuna benzemesin, zeminsiz ve koyu gölgeli.
+        if (apart && StyledRegionBox.Plain(text, size, scale, area) is { } plain) return plain;
         var middle = area is { } box ? (box.Left + box.Right) / 2 : 0.5;
         return new Border
         {

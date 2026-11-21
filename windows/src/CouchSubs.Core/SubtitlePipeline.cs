@@ -90,6 +90,8 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
     private StabilizerNote? lastNote;
     /// <summary>Son gerçek okumanın süresi (ms); kare değişmediği için yeniden okunmayınca bu kullanılır.</summary>
     private int? lastReadMs;
+    /// <summary>Son altyazı okumasının süresi (ms); ek alan okumaları buna göre kendini kısar (<see cref="ReadPressure"/>).</summary>
+    public int? LastReadMs { get { lock (gate) return lastReadMs; } }
     /// <summary>Son işlenen karenin okuma bilgisi; o karede doğrulanan satırın isteğine eklenir (ölçümler için).</summary>
     private ReadInfo? currentRead;
 
@@ -176,6 +178,21 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
     private string Present(string translation, Request request) => SpeakerPrefix.Present(translation, request.Source, ShowSpeakerNames);
     /// <summary>Hiçbir pakette bulunmayan kararlı satır (ortak havuz için).</summary>
     public event Action<string>? PackMissed;
+
+    /// <summary>
+    /// Görev satırının bölgesi değişti (null: görev kalktı). Görev altyazıya girmez; bölgesi "auto-mission" ek alanı olarak
+    /// kendi yerinde ve özgün stilinde gösterilir (bkz. <see cref="MissionLine"/>). Okuma iş parçacığında çağrılır.
+    /// </summary>
+    public event Action<CropRegion?>? MissionChanged;
+
+    private readonly MissionLine mission = new();
+    /// <summary>
+    /// Altyazının son okunan satırları ve alanı; ekran yazısı okuyucuları bunlarla altyazıyı dışlar (bkz.
+    /// <see cref="SubtitleEcho"/>). Uygulama (AppController) hatla ek alan okuyucusuna aynı örneği verir.
+    /// </summary>
+    public SubtitleEcho? Echo { get; init; }
+    /// <summary>Doğruysa bu karede okunan blok kaydedilmez (ekranda menü var, altyazı gönderilmiyor).</summary>
+    public Func<bool>? EchoPaused { get; init; }
     /// <summary>Son gösterilen çevirinin nereden geldiği: "paket" ya da "motor" (günlük ve sayım için).</summary>
     public string? LastOrigin { get; private set; }
     /// <summary>Bu hatta paketten gelen satır sayısı.</summary>
@@ -280,13 +297,25 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
         if (DropsScreenText?.Invoke() == true) cleaned = cleaned.WithoutScreenText();
         // Fork: yazı tanıma ipucunu tuş simgesinden bölebiliyor ("Hold" + "to interact with Andrew"); birleşen satır da denetlenir.
         var rows = cleaned.JoiningRows().WithoutButtonPrompts();
+        bool missionMoved;
+        CropRegion? missionRegion;
         lock (gate)
         {
             rows = stickyRows.Filter(rows, now());
             foreach (var row in stickyRows.NewlySticky)
                 Write($"sabit satır: {SubtitleLog.Excerpt(row)} görev/HUD yazısı sayıldı, çevrilmiyor");
+            missionMoved = mission.Observe(stickyRows.Removed, area, now());
+            missionRegion = mission.Region;
+        }
+        if (missionMoved)
+        {
+            Write(missionRegion is null ? "görev satırı kalktı" : "görev satırı kendi yerinde gösteriliyor");
+            MissionChanged?.Invoke(missionRegion);
         }
         var reading = rows.SubtitleBlock(area);
+        // Ekran yazısı okuyucuları altyazıyı ikinci kez çizmesin (bkz. SubtitleEcho). Menüde altyazı gönderilmez; okunan
+        // menü satırları altyazı sayılmaz (yoksa menünün kendi çevirisi metin eşleşmesiyle atılırdı).
+        if (Echo is { } echo && EchoPaused?.Invoke() != true) echo.Record(reading, region);
 
         Action? after = null;
         Action? flushed = null;
@@ -990,6 +1019,8 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             currentRead = null;
             schedule.Reset();
             stickyRows.Reset();
+            mission.Reset();
+            Echo?.Reset();
             if (stabilizer.Reset() == StabilizerAction.Clear) sender.Clear();
         }
     }

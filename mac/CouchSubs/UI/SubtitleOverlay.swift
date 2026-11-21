@@ -201,7 +201,10 @@ struct SubtitleOverlayView: View {
                 resizeHandles
             }
             VStack(spacing: 14 * scale) {
-                ForEach(model.overlayRegions) { regionBox($0) }
+                // Kendiliğinden bulunan ekran yazıları (items) saydam pencerede gösterilmez: bu pencere kullanıcının seçtiği
+                // altyazı yeridir (beta.63: oyunun her yerindeki yazılar altyazının üstüne yığılıyordu). Yayın penceresinde ve
+                // TV'de kendi yerinde çizilirler.
+                ForEach(model.overlayRegions.filter { $0.items == nil }) { regionBox($0) }
                 if model.overlayPhoneItems.isEmpty {
                     Spacer(minLength: 0)
                 } else {
@@ -289,9 +292,9 @@ struct SubtitleOverlayView: View {
         let band = style.backgroundShape == .band
         let corner: CGFloat = band ? 0 : 10 * scale
         let shown: Double = line.fading ? 0 : opacity
-        let text = Text(verbatim: wrapped.text)
+        let colored = model.settings.speakerColors && !line.paragraphs
+        let text = Self.subtitleText(wrapped.text, colored: colored, base: Self.color(style.textColor), book: model.speakerBook)
             .font(.system(size: size, weight: weight))
-            .foregroundStyle(Self.color(style.textColor))
         return text
             .multilineTextAlignment(alignment)
             .lineSpacing(size * 0.3)
@@ -307,7 +310,9 @@ struct SubtitleOverlayView: View {
             .gesture(moveGesture)
     }
 
-    /// Ek alanın çevirisi: altyazıdan küçük, koyu zeminli kutu; oyundaki yazının bulunduğu yana yaslı.
+    /// Ek alanın çevirisi: altyazıdan küçük, koyu zeminli kutu; oyundaki yazının bulunduğu yana yaslı. Kendiliğinden
+    /// bulunan ekran yazısının blokları özgün yazının renkleri ve görünüşüyle çizilir.
+    @ViewBuilder
     private func regionBox(_ region: OverlayRegion) -> some View {
         let style = model.settings.style
         let size = max(12, CGFloat(style.fontSize) * scale * 0.55)
@@ -316,17 +321,54 @@ struct SubtitleOverlayView: View {
         case .center: .center
         case .trailing: .trailing
         }
+        if let items = region.items {
+            VStack(alignment: .leading, spacing: 4 * scale) {
+                ForEach(items.indices, id: \.self) { index in
+                    StyledScreenText.label(items[index], size: size)
+                        .padding(.vertical, 4 * scale)
+                        .padding(.horizontal, 10 * scale)
+                        .background(StyledScreenText.background(items[index]), in: RoundedRectangle(cornerRadius: 4 * scale))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: alignment)
+            .contentShape(Rectangle())
+            .gesture(moveGesture)
+        } else {
+            plainRegionBox(region, size: size, alignment: alignment)
+        }
+    }
+
+    private func plainRegionBox(_ region: OverlayRegion, size: CGFloat, alignment: Alignment) -> some View {
+        let style = model.settings.style
         return Text(verbatim: region.text)
             .font(.system(size: size, weight: .semibold))
-            .foregroundStyle(Self.color(style.textColor))
+            .foregroundStyle(model.settings.setTextApart ? .white : Self.color(style.textColor))
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 6 * scale)
             .padding(.horizontal, 14 * scale)
-            .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 8 * scale))
+            // "Ekran yazılarını altyazıdan ayır": stili bilinmeyen ek alan kutusu altyazı kutusuna benzemesin; zeminsiz,
+            // beyaz ve koyu gölgeli (Windows ile aynı).
+            .background(Color.black.opacity(model.settings.setTextApart ? 0 : 0.85), in: RoundedRectangle(cornerRadius: 8 * scale))
+            .shadow(color: .black.opacity(model.settings.setTextApart ? 1 : 0), radius: 3 * scale)
             .frame(maxWidth: .infinity, alignment: alignment)
             .contentShape(Rectangle())
             .gesture(moveGesture)
+    }
+
+    /// Altyazı yazısı. Konuşana göre renk açıksa "Mattia: …" satırı (bölünmüş devamıyla) o konuşanın renginde
+    /// (bkz. `SpeakerColors`); adsız satırlar ve görev paneli gibi paragraflar `base` renginde kalır.
+    static func subtitleText(_ text: String, colored: Bool, base: Color, book: SpeakerColorBook? = nil) -> Text {
+        guard colored else { return Text(verbatim: text).foregroundColor(base) }
+        return SpeakerColors.segments(in: text, book: book).reduce(Text(verbatim: "")) { result, segment in
+            let color = segment.color.flatMap(speakerColor) ?? base
+            return result + Text(verbatim: segment.text).foregroundColor(color)
+        }
+    }
+
+    private static func speakerColor(_ hex: String) -> Color? {
+        guard let (r, g, b) = SpeakerColors.rgb(hex) else { return nil }
+        return Color(.sRGB, red: r, green: g, blue: b)
     }
 
     /// TV uygulamasındaki renklerle aynı (beyaz, #FFE135).

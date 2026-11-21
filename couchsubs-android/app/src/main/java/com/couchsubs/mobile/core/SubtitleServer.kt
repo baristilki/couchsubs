@@ -56,7 +56,8 @@ sealed class SubtitleEvent {
     data class Subtitle(val text: String, val durationMs: Int, val replaces: Boolean = false) : SubtitleEvent()
     data object Cleared : SubtitleEvent()
     /** Ek alanın (görev, telefon, bildirim) çevirisi; [text] boşsa o alanın kutusu kalkar. */
-    data class Region(val id: String, val text: String, val box: TextBox?) : SubtitleEvent()
+    /** [blocks]: alandaki ayrı yazı gruplarının çevirileri kendi yerleri ve (otomatik ekran yazısında) özgün stilleriyle. */
+    data class Region(val id: String, val text: String, val box: TextBox?, val blocks: List<ScreenTranslation.Item>? = null) : SubtitleEvent()
     /** Bütün ek alan kutuları kalktı (çeviri durdu). */
     data object RegionsCleared : SubtitleEvent()
     /** "Ekranı çevir" sonuçları: her çeviri yazının yerinde gösterilir. */
@@ -82,10 +83,14 @@ class SubtitleServer(
     key: String = SubtitleAccess.createKey(),
     private val allowLegacy: Boolean = SubtitleAccess.ALLOW_LEGACY_CLIENTS,
     private val obsOverlay: String = "",
+    /**
+     * Eşleştirme durumu. Sunucu yeni örnekle yeniden kurulunca (port değişti) eskisininki verilir: onay bekleyen istek,
+     * "TV eşleştir" süresi ve onaylanmış istek taşınır (Mac/iPhone ve Windows ile aynı).
+     */
+    val pairing: SubtitlePairing = SubtitlePairing(),
 ) : SubtitleSender, RegionSender {
     @Volatile var accessKey: String = key
         private set
-    val pairing = SubtitlePairing()
     var onPairingRequest: ((SubtitlePairing.Ticket) -> Unit)? = null
     @Volatile var hasLegacyClient = false
         private set
@@ -102,6 +107,12 @@ class SubtitleServer(
     companion object {
         const val DEFAULT_PORT = 8787
 
+        /** Oyun içi telefonun çevirisini taşıyan ek alanın kimliği (Mac/iPhone ve Windows ile aynı). */
+        const val GAME_PHONE_ID = "game-phone"
+
+        /** `hdmi` parametresi: 1-4 arası tek rakam, değilse null. */
+        fun hdmiPort(value: String?): Int? = value?.singleOrNull()?.takeIf { it in '1'..'4' }?.let { it - '0' }
+
         /** `/hello` yanıtı: uygulama, kurulum kimliği ve bağlı TV sayısı (Mac ve Windows ile aynı biçim). */
         fun helloBody(id: String, tvs: Int): String =
             "{\"app\":\"couchsubs\",\"auth\":1,\"id\":\"${id.filter { it.isLetterOrDigit() && it.code < 128 || it == '-' }}\",\"tvs\":${maxOf(0, tvs)}}"
@@ -116,10 +127,18 @@ class SubtitleServer(
             "right" to Json.Decimal(box.right), "top" to Json.Decimal(box.top),
         )
 
-        fun subtitleFrame(text: String, durationMs: Int, box: TextBox?, at: Long, paragraphs: Boolean = false, replaces: Boolean = false): String {
+        /** [speakerColors]: açıksa satırlardaki konuşanlar renkleriyle `speakers` alanında gider (bkz. [SpeakerColors]). */
+        fun subtitleFrame(
+            text: String, durationMs: Int, box: TextBox?, at: Long, paragraphs: Boolean = false, replaces: Boolean = false,
+            speakerColors: Boolean = false,
+        ): String {
             val json = mutableMapOf<String, Any?>("at" to at, "duration" to durationMs, "text" to text)
             if (paragraphs) json["paragraphs"] = true
             if (replaces) json["replace"] = true
+            // Konuşan adı yoksa ya da ayar kapalıysa alan hiç yazılmaz; eski TV uygulamaları alanı yok sayar.
+            if (speakerColors) SpeakerColors.speakers(text).takeIf { it.isNotEmpty() }?.let { speakers ->
+                json["speakers"] = speakers.map { mapOf("color" to it.color, "name" to it.name) }
+            }
             if (box != null) json["box"] = boxJson(box)
             return frame("subtitle", json)
         }
@@ -134,10 +153,11 @@ class SubtitleServer(
             id: String, text: String, box: TextBox?, lineHeight: Double?, icons: List<IconPlacement>? = null,
             blocks: List<ScreenTranslation.Item>? = null,
         ): String {
+            val (text, blocks) = guarded(text, box, blocks)
             val json = mutableMapOf<String, Any?>("id" to id, "text" to text)
             if (!icons.isNullOrEmpty()) json["icons"] = iconsJson(icons)
             // Alanda ayrı duran yazı gruplarının çevirileri kendi yerleriyle; eski TV uygulamaları birleşik `text`'i gösterir.
-            if (!blocks.isNullOrEmpty() && text.isNotEmpty()) json["blocks"] = blocks.map { itemJson(it) }
+            if (!blocks.isNullOrEmpty() && text.isNotEmpty()) json["blocks"] = blocks.map { itemJson(it, phone = id == GAME_PHONE_ID) }
             if (box != null) json["box"] = boxJson(box)
             if (lineHeight != null) json["line"] = Json.Decimal(Math.round(lineHeight.coerceIn(0.0, 1.0) * 10000) / 10000.0)
             return frame("region", json)
@@ -148,24 +168,64 @@ class SubtitleServer(
          * çok parçalıysa `paragraphs` ile gider (Mac/iPhone `screen` olayı ile aynı). TV öncekinin yerine bunları koyar.
          */
         fun screenFrame(items: List<ScreenTranslation.Item>, durationMs: Int): String {
-            return frame("screen", mapOf("duration" to durationMs, "items" to items.map { itemJson(it) }))
+            val kept = items.filter { area(it.box) <= MAX_BOX_AREA }
+            return frame("screen", mapOf("duration" to durationMs, "items" to kept.map { itemJson(it) }))
+        }
+
+        /**
+         * Ekranın bu oranından büyük çeviri kutusu gönderilmez. TV ve OBS kutuyu opak zeminle çizer; yanlış bir algılamanın
+         * (otomatik ekran yazısı) ekranın büyük kısmını kaplayan kutusu oyun görüntüsünü kapatıyordu (LG'de "siyah ekran,
+         * ses var"). Windows: SubtitleServer.MaxBoxArea, Mac/iPhone: SubtitleServer.maxBoxArea.
+         */
+        const val MAX_BOX_AREA = 0.4
+
+        fun area(box: TextBox) = maxOf(0.0, box.right - box.left) * maxOf(0.0, box.bottom - box.top)
+
+        /**
+         * Büyük kutu koruması: alanı [MAX_BOX_AREA]'dan büyük bloklar atılır; blokların toplamı da sınırı aşıyorsa ya da
+         * bloksuz alanın kutusu sınırdan büyükse alan boş gönderilir (TV kutuyu kaldırır).
+         */
+        fun guarded(text: String, box: TextBox?, blocks: List<ScreenTranslation.Item>?): Pair<String, List<ScreenTranslation.Item>?> {
+            if (text.isEmpty()) return text to blocks
+            var rest = blocks
+            if (!blocks.isNullOrEmpty()) {
+                val kept = blocks.filter { area(it.box) <= MAX_BOX_AREA }
+                if (kept.sumOf { area(it.box) } > MAX_BOX_AREA) return "" to null
+                if (kept.isNotEmpty()) return text to kept
+                rest = null
+            }
+            return if (box != null && area(box) > MAX_BOX_AREA) "" to null else text to rest
         }
 
         /** Yeriyle bir çeviri ("Ekranı çevir" öğesi ya da ek alan bloğu). */
-        private fun itemJson(item: ScreenTranslation.Item): Map<String, Any?> {
+        private fun itemJson(item: ScreenTranslation.Item, phone: Boolean = false): Map<String, Any?> {
             val json = mutableMapOf<String, Any?>(
                 "box" to boxJson(item.box), "line" to Json.Decimal(Math.round(item.lineHeight.coerceIn(0.0, 1.0) * 10000) / 10000.0),
                 "text" to item.translation,
             )
             if (item.paragraphs) json["paragraphs"] = true
             item.icons?.takeIf { it.isNotEmpty() }?.let { json["icons"] = iconsJson(it) }
+            // Otomatik ekran yazısının özgün görünüşü; eski TV uygulamaları bu alanları yok sayar.
+            // Oyun telefonunun balonu yalnız zemin ve yazı rengini taşır (Mac/iPhone ve Windows ile aynı; `flat` yok).
+            item.surface?.let {
+                if (!phone) json["surface"] = mapOf("background" to it.background, "flat" to it.flat, "foreground" to it.foreground)
+                else if (isRgb(it.background) && isRgb(it.foreground)) json["surface"] = mapOf("background" to it.background, "foreground" to it.foreground)
+            }
+            item.look?.let { json["style"] = mapOf("align" to it.align, "bold" to it.bold, "condensed" to it.condensed, "upper" to it.upper) }
             return json
         }
+
+        private fun isRgb(color: String) =
+            color.length == 7 && color[0] == '#' && color.drop(1).all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 
         /** Çevirinin içindeki kumanda simgeleri: düz metindeki yeri (`at`) ve PNG'si (`src`); eski TV uygulamaları yok sayar. */
         fun iconsJson(icons: List<IconPlacement>) = icons.map { mapOf("at" to it.at, "src" to it.image) }
 
-        fun styleFrame(style: SubtitleStyle) = frame(
+        /**
+         * [setApart]: "Ekran yazılarını altyazıdan ayır"; TV ek alan kutularını özgün renginde ve kendi yerinde, altyazı
+         * kutusundan farklı zeminde çizer (`setApart`; eski TV uygulamaları yok sayar, yeni olanlar yoksa açık sayar).
+         */
+        fun styleFrame(style: SubtitleStyle, setApart: Boolean = true) = frame(
             "style", mapOf(
                 "background" to style.background.coerceIn(0, 100),
                 "backgroundShape" to style.backgroundShape.name.lowercase(Locale.ROOT),
@@ -174,6 +234,7 @@ class SubtitleServer(
                 "displayMode" to if (style.displayMode == TvDisplayMode.OVERLAY) "overlay" else "inApp",
                 "fontSize" to style.fontSize,
                 "placement" to style.placement.name.lowercase(Locale.ROOT),
+                "setApart" to setApart,
                 "stackPrevious" to style.stackPrevious,
                 "textColor" to style.textColor.name.lowercase(Locale.ROOT),
             )
@@ -190,6 +251,9 @@ class SubtitleServer(
     private var pinger: ScheduledExecutorService? = null
     private var lastStyle: SubtitleStyle? = null
 
+    /** "Ekran yazılarını altyazıdan ayır" (bkz. [styleFrame]); değişince [sendStyle] yeniden çağrılmalı. */
+    @Volatile var setApart: Boolean = true
+
     /** Bağlı TV sayısı değişince çağrılır (sunucunun iş parçacığında). */
     @Volatile var onClientsChanged: ((Int) -> Unit)? = null
 
@@ -198,8 +262,18 @@ class SubtitleServer(
 
     /** false ise altyazı olayları TV'lere gitmez (altyazı yalnız telefon ekranında). */
     @Volatile var sendsToTv: Boolean = true
+    /** "Konuşana göre renk": altyazı olayına konuşanların renkleri eklenir (`speakers`). */
+    @Volatile var speakerColors: Boolean = false
 
     val connectedClients: Int get() = synchronized(lock) { clients.count { !it.viewer } }
+
+    /**
+     * TV uygulamasının gösterdiği HDMI girişi (1-4): altyazı akışına bağlanırken `/events?hdmi=2` ile bildirir. Bağlantı
+     * kopsa da son bildirilen akılda kalır. LG bekçisi PS tuşunun TV'yi konsol girişine geçirmesini kullanıcının başka
+     * girişe geçmesinden bununla ayırır (Windows ve Mac/iPhone ile aynı). Eski TV uygulaması bildirmez: null.
+     */
+    @Volatile var consolePort: Int? = null
+        private set
 
     /** Sunucuyu başlatır ve dinlenen portu döner (port 0 ise rastgele seçilen). */
     fun start(): Int {
@@ -213,8 +287,12 @@ class SubtitleServer(
         return socket.localPort
     }
 
-    fun stop() {
-        pairing.setSession(false)
+    /**
+     * `keepPairing`: sunucu hemen yeniden açılacaksa eşleştirme durumu korunur. Sıradan kapanış (çeviri durdu) onay
+     * bekleyen isteği ve "TV eşleştir" süresini siler.
+     */
+    fun stop(keepPairing: Boolean = false) {
+        if (!keepPairing) pairing.setSession(false)
         pinger?.shutdownNow()
         pinger = null
         try {
@@ -228,7 +306,7 @@ class SubtitleServer(
     }
 
     override fun sendSubtitle(text: String, durationMs: Int, box: TextBox?, replaces: Boolean) {
-        broadcast(subtitleFrame(text, durationMs, box, clock(), replaces = replaces), subtitle = true)
+        broadcast(subtitleFrame(text, durationMs, box, clock(), replaces = replaces, speakerColors = speakerColors), subtitle = true)
         onEvent?.invoke(SubtitleEvent.Subtitle(text, durationMs, replaces))
     }
 
@@ -249,7 +327,16 @@ class SubtitleServer(
         blocks: List<ScreenTranslation.Item>?,
     ) {
         broadcast(regionFrame(id, text, box, lineHeight, icons, blocks), subtitle = true)
-        onEvent?.invoke(SubtitleEvent.Region(id, text, box))
+        if (id == GAME_PHONE_ID) {
+            // Telefon ekranında oyun telefonunun çevirisi ek alan kutusu gibi tek kutuda görünür (iPhone ile aynı); büyük
+            // kutu korumasından geçen balonlar gösterilir.
+            val (kept, shown) = guarded(text, box, blocks)
+            val balloons = if (kept.isEmpty()) emptyList() else shown ?: emptyList()
+            onEvent?.invoke(SubtitleEvent.Region(id, balloons.joinToString("\n") { it.translation },
+                balloons.map { it.box }.reduceOrNull { a, b -> a.union(b) }))
+            return
+        }
+        onEvent?.invoke(SubtitleEvent.Region(id, text, box, blocks?.takeIf { text.isNotEmpty() }))
     }
 
     override fun clearRegions() {
@@ -271,7 +358,7 @@ class SubtitleServer(
 
     fun sendStyle(style: SubtitleStyle) {
         synchronized(lock) { lastStyle = style }
-        broadcast(styleFrame(style), subtitle = true)
+        broadcast(styleFrame(style, setApart), subtitle = true)
     }
 
     private fun acceptLoop(socket: ServerSocket) {
@@ -329,6 +416,7 @@ class SubtitleServer(
                     // Anahtarsız OBS sayfası eski bir OBS adresidir; TV uygulamasının eski olduğu anlamına gelmez.
                     val notify = synchronized(lock) { (access.legacy && !obs && !hasLegacyClient).also { if (it) hasLegacyClient = true } }
                     if (notify) onLegacyClient?.invoke()
+                    if (!obs) hdmiPort(request.parameter("hdmi"))?.let { consolePort = it }
                     openStream(socket, obs, cors, checkedKey)
                 }
                 // TV uygulaması ağdaki CouchSubs'ı bu yanıtla tanır.
@@ -375,7 +463,7 @@ class SubtitleServer(
         val count = synchronized(client) {
             val count = synchronized(lock) {
                 if (accessKey != checkedKey) { closeQuietly(socket); return }
-                lastStyle?.let { head.append(styleFrame(it)) }
+                lastStyle?.let { head.append(styleFrame(it, setApart)) }
                 clients.add(client)
                 clients.count { !it.viewer }
             }

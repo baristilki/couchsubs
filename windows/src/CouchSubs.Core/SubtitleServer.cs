@@ -119,14 +119,11 @@ public sealed record SubtitleLook(bool OneLine, bool MatchSize, string? Font, st
 /// <param name="Replaces">Satır öncekinin uzamış ya da düzelmiş okumasıdır; öncekinin üstüne yığılmaz, yerine geçer.</param>
 /// <param name="Id">Ek alan olayında alanın kimliği (<see cref="SubtitleEventKind.Region"/>; metin boşsa kutu kalkar).</param>
 /// <param name="Box">Ek alan olayında yazının karedeki yeri.</param>
-/// <param name="Blocks">Fork: ek alanda ayrı duran yazıların çevirileri kendi yerleriyle (TV'deki gibi); yoksa null.</param>
+/// <param name="Blocks">Ek alan olayında ayrı yazı gruplarının çevirileri (otomatik ekran yazısında stilleriyle).</param>
 /// <param name="LineHeight">Fork: ek alanda İngilizce satırın yüksekliği (karenin boyuna oranla); TV yazı boyunu bundan alır.</param>
 /// <param name="Icons">Fork: ek alan çevirisinin içindeki tuş simgeleri (TV'deki gibi).</param>
-/// <summary>Fork: ek alanda yeriyle bir çeviri bloğu (TV'deki <c>blocks</c> öğesi).</summary>
-public sealed record RegionBlock(TextBox Box, string Text, double LineHeight, IReadOnlyList<IconPlacement>? Icons);
-
 public sealed record SubtitleEvent(SubtitleEventKind Kind, string Text = "", int DurationMs = 0, bool Paragraphs = false, bool Replaces = false,
-                                   string? Id = null, TextBox? Box = null, IReadOnlyList<RegionBlock>? Blocks = null,
+                                   string? Id = null, TextBox? Box = null, IReadOnlyList<ScreenTranslation.Item>? Blocks = null,
                                    double? LineHeight = null, IReadOnlyList<IconPlacement>? Icons = null)
 {
     public static readonly SubtitleEvent Cleared = new(SubtitleEventKind.Clear);
@@ -137,10 +134,12 @@ public sealed record SubtitleEvent(SubtitleEventKind Kind, string Text = "", int
 /// <c>GET /events</c> akışında <c>subtitle</c>, <c>clear</c> ve <c>style</c> olaylarını yayınlar.
 /// </summary>
 public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = null, string? key = null,
-    bool allowLegacy = SubtitleAccess.AllowLegacyClients) : ISubtitleSender, IRegionSender, IDisposable
+    bool allowLegacy = SubtitleAccess.AllowLegacyClients, SubtitlePairing? pairing = null) : ISubtitleSender, IRegionSender, IDisposable
 {
     private string accessKey = key ?? SubtitleAccess.CreateKey();
-    public SubtitlePairing Pairing { get; } = new();
+    /// <summary>Eşleştirme durumu. Sunucu yeni örnekle yeniden kurulunca (port değişti) eskisininki verilir: onay bekleyen
+    /// istek, "TV eşleştir" süresi ve onaylanmış istek taşınır (Mac/iPhone ve Android ile aynı).</summary>
+    public SubtitlePairing Pairing { get; } = pairing ?? new();
     public event Action<SubtitlePairing.Ticket>? PairingRequested;
     private int legacySeen;
     public event Action? LegacyClientConnected;
@@ -240,12 +239,38 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
     /// <summary>false ise altyazı olayları TV'lere gitmez (altyazı yalnız bilgisayar ekranında); OBS katmanı almaya devam eder.</summary>
     public bool SendsToTv { get; set; } = true;
 
+    /// <summary>
+    /// Konuşana göre renk: açıkken <c>subtitle</c> olayı satır başındaki konuşan adlarını ve renklerini <c>speakers</c>
+    /// alanında taşır (<see cref="Core.SpeakerColors"/>); kapalıyken ya da metinde ad yoksa alan yazılmaz. Eski TV
+    /// uygulamaları alanı yok sayar.
+    /// </summary>
+    public bool SpeakerColors { get; set; }
+
+    /// <summary>Oturumun konuşan renkleri (v2; çeviri başlayınca sıfırlanır). Bilgisayar ekranındaki pencereler de buradan boyar.</summary>
+    public SpeakerColorBook SpeakerBook { get; } = new();
+
     public int ConnectedClients
     {
         get { lock (gate) return TvCount(); }
     }
 
     private int TvCount() => clients.Count(c => !c.Viewer);
+
+    private int? consolePort;
+
+    /// <summary>
+    /// TV uygulamasının gösterdiği HDMI girişi (1-4): altyazı akışına bağlanırken <c>/events?hdmi=2</c> ile bildirir.
+    /// Bağlantı kopsa da son bildirilen akılda kalır. Bekçi (TvKeeper) PS tuşunun TV'yi konsol girişine geçirmesini
+    /// kullanıcının başka girişe geçmesinden bununla ayırır. Eski TV uygulaması bildirmez: null.
+    /// </summary>
+    public int? ConsolePort
+    {
+        get { lock (gate) return consolePort; }
+    }
+
+    /// <summary><c>hdmi</c> parametresi: 1-4 arası tek rakam, değilse null.</summary>
+    public static int? ParseHdmiPort(string? value) =>
+        value is { Length: 1 } && value[0] is >= '1' and <= '4' ? value[0] - '0' : null;
 
     /// <summary>OBS'de "Tarayıcı kaynağı" olarak eklenen altyazı katmanı (<c>GET /obs</c>; Mac ile aynı dosya).</summary>
     public static byte[] ObsOverlay { get; } = LoadObsOverlay();
@@ -271,9 +296,13 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
         return Task.FromResult(((IPEndPoint)listener.LocalEndpoint).Port);
     }
 
-    public void Stop()
+    /// <summary>
+    /// <paramref name="keepPairing"/>: sunucu hemen yeniden açılacaksa (port değişiyor) eşleştirme durumu korunur. Sıradan
+    /// kapanış (çeviri durdu) onay bekleyen isteği ve "TV eşleştir" süresini siler.
+    /// </summary>
+    public void Stop(bool keepPairing = false)
     {
-        Pairing.SetSession(false);
+        if (!keepPairing) Pairing.SetSession(false);
         pingTimer?.Dispose();
         pingTimer = null;
         listener?.Stop();
@@ -302,6 +331,8 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
         if (paragraphs) json["paragraphs"] = true;
         if (replaces) json["replace"] = true;
         if (box is { } b) json["box"] = BoxJson(b);
+        if (SpeakerColors && Core.SpeakerColors.Speakers(text) is { Count: > 0 } speakers)
+            json["speakers"] = speakers.Select(name => new SortedDictionary<string, object> { ["name"] = name, ["color"] = SpeakerBook.Color(name)! }).ToList();
         Broadcast(Frame("subtitle", json), subtitle: true);
         // Kutu: İngilizce altyazının karedeki yeri; yayın penceresi çeviriyi (TV'deki "Üstünü örtsün" gibi) onun üstüne koyar.
         EventSent?.Invoke(new SubtitleEvent(SubtitleEventKind.Subtitle, text, durationMs, paragraphs, replaces, Box: box));
@@ -343,12 +374,15 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
     /// </summary>
     public void SendScreen(IReadOnlyList<ScreenTranslation.Item> items, int durationMs)
     {
+        items = [.. items.Where(item => Area(item.Box) <= MaxBoxArea)];
         var list = items.Select(item => ItemJson(item, phone: false)).ToList();
         Broadcast(Frame("screen", new SortedDictionary<string, object> { ["duration"] = durationMs, ["items"] = list }), subtitle: true);
         // Altyazı yalnız bilgisayardaysa (TV yok) çeviriler başka hiçbir yere gitmiyordu: tuşa basınca yalnız
         // "Ekran çevriliyor…" görünüyordu.
-        EventSent?.Invoke(new SubtitleEvent(SubtitleEventKind.Screen, string.Join('\n', items.Select(item => item.Translation)), durationMs,
-                                            Paragraphs: true));
+        // Telefon kartının zemini (ScreenPhoneCard.BackdropText) düz metne girmez; öğeler yerleri ve stilleriyle de gider.
+        EventSent?.Invoke(new SubtitleEvent(SubtitleEventKind.Screen,
+                                            string.Join('\n', items.Where(item => !ScreenPhoneCard.IsBackdrop(item)).Select(item => item.Translation)),
+                                            durationMs, Paragraphs: true, Blocks: items));
     }
 
     /// <summary>
@@ -375,17 +409,55 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
     public void SendRegion(string id, string text, TextBox? box, double? lineHeight, IReadOnlyList<IconPlacement>? icons,
                            IReadOnlyList<ScreenTranslation.Item>? blocks)
     {
+        (text, blocks) = Guard(text, box, blocks);
+        Broadcast(Frame("region", RegionData(id, text, box, lineHeight, icons, blocks)), subtitle: true);
+        // Fork: satır yüksekliği ve tuş simgeleri de gider; yayın penceresi oyun görüntüsünde TV'nin kurallarıyla yerleştirir.
+        EventSent?.Invoke(new SubtitleEvent(SubtitleEventKind.Region, text, Id: id, Box: box,
+                                            Blocks: blocks is { Count: > 0 } && text.Length > 0 ? blocks : null,
+                                            LineHeight: text.Length > 0 ? lineHeight : null, Icons: text.Length > 0 ? icons : null));
+    }
+
+    /// <summary>
+    /// Ekranın bu oranından büyük çeviri kutusu gönderilmez. TV ve OBS kutuyu opak zeminle çizer; yanlış bir algılamanın
+    /// (oyun telefonu, otomatik ekran yazısı) ekranın büyük kısmını kaplayan kutusu oyun görüntüsünü kapatıyordu
+    /// (LG'de "siyah ekran, ses var").
+    /// </summary>
+    internal const double MaxBoxArea = 0.4;
+
+    internal static double Area(TextBox box) => Math.Max(0, box.Right - box.Left) * Math.Max(0, box.Bottom - box.Top);
+
+    /// <summary>
+    /// Büyük kutu koruması: alanı <see cref="MaxBoxArea"/>'dan büyük bloklar atılır; blokların toplamı da sınırı aşıyorsa
+    /// ya da bloksuz alanın kutusu sınırdan büyükse alan boş gönderilir (TV kutuyu kaldırır).
+    /// </summary>
+    internal static (string Text, IReadOnlyList<ScreenTranslation.Item>? Blocks) Guard(string text, TextBox? box,
+        IReadOnlyList<ScreenTranslation.Item>? blocks)
+    {
+        if (text.Length == 0) return (text, blocks);
+        if (blocks is { Count: > 0 })
+        {
+            var kept = blocks.Where(item => Area(item.Box) <= MaxBoxArea).ToList();
+            if (kept.Sum(item => Area(item.Box)) > MaxBoxArea) return ("", null);
+            if (kept.Count > 0) return (text, kept.Count == blocks.Count ? blocks : kept);
+            blocks = null;
+        }
+        return box is { } b && Area(b) > MaxBoxArea ? ("", null) : (text, blocks);
+    }
+
+    /// <summary><c>region</c> olayının verisi (TV'ye gidenin aynısı; gerçek kare doğrulaması da bunu döker).</summary>
+    internal static SortedDictionary<string, object> RegionData(string id, string text, TextBox? box, double? lineHeight,
+        IReadOnlyList<IconPlacement>? icons, IReadOnlyList<ScreenTranslation.Item>? blocks)
+    {
         var json = new SortedDictionary<string, object> { ["id"] = id, ["text"] = text };
         if (icons is { Count: > 0 }) json["icons"] = IconsJson(icons);
         if (blocks is { Count: > 0 } && text.Length > 0) json["blocks"] = blocks.Select(item => ItemJson(item, id == "game-phone")).ToList();
         if (box is { } b) json["box"] = BoxJson(b);
         if (lineHeight is { } line) json["line"] = Round(line);
-        Broadcast(Frame("region", json), subtitle: true);
-        IReadOnlyList<RegionBlock>? placed = blocks is { Count: > 0 } && text.Length > 0
-            ? [.. blocks.Select(block => new RegionBlock(block.Box, block.Translation, block.LineHeight, block.Icons))] : null;
-        EventSent?.Invoke(new SubtitleEvent(SubtitleEventKind.Region, text, Id: id, Box: box, Blocks: placed,
-                                            LineHeight: text.Length > 0 ? lineHeight : null, Icons: text.Length > 0 ? icons : null));
+        return json;
     }
+
+    /// <summary>Olay verisini TV'ye giden JSON'a çevirir.</summary>
+    internal static string Json(SortedDictionary<string, object> data) => JsonSerializer.Serialize(data, JsonOptions);
 
     /// <summary>Bütün ek alan kutularını kaldırır.</summary>
     public void ClearRegions()
@@ -412,8 +484,18 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
         };
         if (item.Paragraphs) json["paragraphs"] = true;
         if (item.Icons is { Count: > 0 } icons) json["icons"] = IconsJson(icons);
-        if (phone && item.Style is { } style && IsRgb(style.Background) && IsRgb(style.Foreground))
-            json["surface"] = new { background = style.Background, foreground = style.Foreground };
+        if ((phone || item.Look is not null) && item.Style is { } style && IsRgb(style.Background) && IsRgb(style.Foreground))
+        {
+            json["surface"] = item.Look is { } flat
+                ? new SortedDictionary<string, object> { ["background"] = style.Background, ["foreground"] = style.Foreground, ["flat"] = flat.Flat }
+                : new SortedDictionary<string, object> { ["background"] = style.Background, ["foreground"] = style.Foreground };
+        }
+        // Otomatik ekran yazısı: özgün yazının görünüşü (eski TV yok sayar).
+        if (item.Look is { } look)
+            json["style"] = new SortedDictionary<string, object>
+            {
+                ["align"] = look.Align, ["bold"] = look.Bold, ["condensed"] = look.Condensed, ["upper"] = look.Upper,
+            };
         return json;
     }
 
@@ -456,7 +538,7 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
     public void SendStyle(SubtitleStyle style)
     {
         lock (gate) lastStyle = style;
-        Broadcast(StyleFrame(style), subtitle: true);
+        Broadcast(StyleFrame(style, SetApart), subtitle: true);
     }
 
     /// <summary>
@@ -488,6 +570,11 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
         if (look.Cover is { } cover) json["cover"] = cover;
         return Frame("look", json);
     }
+    /// "Ekran yazılarını altyazıdan ayır": TV ek alan kutularını özgün renginde ve kendi yerinde, altyazı kutusundan
+    /// farklı zeminde çizer (<c>style</c> olayının <c>setApart</c> alanı; yoksa açık sayılır). Değişince
+    /// <see cref="SendStyle"/> yeniden gönderilmeli.
+    /// </summary>
+    public bool SetApart { get; set; } = true;
 
     // --- Bağlantılar ---
 
@@ -553,7 +640,7 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
                 var obs = request.Parameter("viewer") == "obs";
                 // Anahtarsız OBS sayfası eski bir OBS adresidir; TV uygulamasının eski olduğu anlamına gelmez.
                 if (legacy && !obs && Interlocked.Exchange(ref legacySeen, 1) == 0) LegacyClientConnected?.Invoke();
-                await OpenStream(tcp, obs, cors, checkedKey);
+                await OpenStream(tcp, obs, cors, checkedKey, obs ? null : ParseHdmiPort(request.Parameter("hdmi")));
             }
             else if (method == "GET" && path == "/obs") await RespondAndClose(tcp, ObsOverlay, "text/html; charset=utf-8", cors);
             // TV uygulaması ağdaki bilgisayarı bu yanıtla tanır.
@@ -615,7 +702,7 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
         tcp.Dispose();
     }
 
-    private async Task OpenStream(TcpClient tcp, bool viewer, string cors, string checkedKey)
+    private async Task OpenStream(TcpClient tcp, bool viewer, string cors, string checkedKey, int? hdmi = null)
     {
         var head = new StringBuilder()
             .Append("HTTP/1.1 200 OK\r\n")
@@ -630,9 +717,10 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
         {
             // Yetki denetimi ile istemci kaydı arasındaki yenileme yarışını kapatır.
             if (accessKey != checkedKey) { tcp.Dispose(); return; }
-            if (lastStyle is { } style) head.Append(StyleFrame(style));
+            if (lastStyle is { } style) head.Append(StyleFrame(style, SetApart));
             if (lastLook is { } look) head.Append(LookFrame(look));
             clients.Add(client);
+            if (hdmi is not null) consolePort = hdmi;
             count = TvCount();
         }
         await Write(client, head.ToString());
@@ -704,7 +792,7 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
         catch (SocketException) { }
     }
 
-    private static string StyleFrame(SubtitleStyle style) =>
+    private static string StyleFrame(SubtitleStyle style, bool setApart) =>
         Frame("style", new SortedDictionary<string, object>
         {
             ["background"] = Math.Clamp(style.Background, 0, 100),
@@ -714,6 +802,7 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
             ["displayMode"] = style.DisplayMode == TvDisplayMode.Overlay ? "overlay" : "inApp",
             ["fontSize"] = style.FontSize,
             ["placement"] = style.Placement.ToString().ToLowerInvariant(),
+            ["setApart"] = setApart,
             ["stackPrevious"] = style.StackPrevious,
             ["textColor"] = style.TextColor.ToString().ToLowerInvariant(),
         });

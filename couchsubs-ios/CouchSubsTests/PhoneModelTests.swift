@@ -34,8 +34,11 @@ private final class FakeServices: PhoneServices {
         return stream
     }
     func makeKeeper(tv: LGTV, key: String?, params: [String: Any], appConnected: @escaping @Sendable () -> Bool,
-                    onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void) -> KeeperControlling { IdleKeeper() }
-    func checkDeepLKey(_ key: String) async -> OnlineKeyCheck { OnlineKeyCheck(state: key == "good" ? .valid : .invalid) }
+                    onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void,
+                    consolePort: @escaping @Sendable () -> Int?) -> KeeperControlling { IdleKeeper() }
+    func checkDeepLKey(_ key: String) async -> OnlineKeyCheck {
+        key == "good" ? OnlineKeyCheck(state: .valid, used: 12_345, limit: 500_000) : OnlineKeyCheck(state: .invalid)
+    }
     func testAIKey(provider: AIProvider, key: String, model: String?) async -> Result<String, AIFailure> {
         key == "good" ? .success("Merhaba") : .failure(.invalidKey)
     }
@@ -98,6 +101,67 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertTrue(model.hasTV)
         XCTAssertTrue(model.tvAppMissing)
         XCTAssertEqual(model.settings.output, .tv)
+    }
+
+    private func pairCall(_ method: String, _ model: PhoneModel, _ query: String = "") async throws -> (Int, [String: String]) {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(model.serverPort)/pair\(query)")!)
+        request.httpMethod = method
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] ?? [:]
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0, body)
+    }
+
+    private func waitForRequest(_ model: PhoneModel, id: String?) async throws {
+        for _ in 0..<200 where model.tvPairingRequest?.id != id { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(model.tvPairingRequest?.id, id)
+    }
+
+    /// TestFlight, 21 Kas: TV kod beklerken sunucu yeniden açılınca (sağlık yoklaması, arka plandan dönüş) istek siliniyor,
+    /// TV "Eşleştirme tamamlanmadı" diyor, telefondaki onay hiçbir şey yapmıyordu. İstek yeniden açılıştan sağ çıkar,
+    /// onay TV'ye anahtarı verir; eşleşmiş TV'nin anahtarı yeniden açılıştan sonra da geçerlidir.
+    func testTVPairingSurvivesServerRestart() async throws {
+        let model = makeModel()
+        await model.openTVPairing()
+        XCTAssertTrue(model.tvPairingOpened)
+        let (status, ticket) = try await pairCall("POST", model)
+        XCTAssertEqual(status, 200)
+        let id = try XCTUnwrap(ticket["id"])
+        try await waitForRequest(model, id: id)
+        await model.restartServer()
+        XCTAssertEqual(model.tvPairingRequest?.id, id)
+        model.resolveTVPairing(try XCTUnwrap(model.tvPairingRequest), accept: true)
+        XCTAssertNil(model.tvPairingRequest)
+        let (_, approved) = try await pairCall("GET", model, "?id=" + id)
+        XCTAssertEqual(approved["key"], model.subtitleAccessKey)
+        await model.restartServer()
+        let (_, valid) = try await pairCall("GET", model, "?validate=1&k=" + model.subtitleAccessKey)
+        XCTAssertEqual(valid["state"], "valid")
+        // "TV eşleştir"in iki dakikası yeniden açılışta kapanmaz: yeni TV isteği arayüze ulaşır.
+        let (again, next) = try await pairCall("POST", model)
+        XCTAssertEqual(again, 200)
+        try await waitForRequest(model, id: next["id"])
+        model.resolveTVPairing(try XCTUnwrap(model.tvPairingRequest), accept: false)
+        XCTAssertNil(model.tvPairingRequest)
+    }
+
+    /// TV'de Tamam ile yeniden denenince telefondaki istek yenisiyle değişir; eski pencereden verilen onay yok sayılır ve
+    /// yeni istek ekranda kalır.
+    func testTVRetryReplacesTheShownRequest() async throws {
+        let model = makeModel()
+        await model.openTVPairing()
+        let (_, first) = try await pairCall("POST", model)
+        try await waitForRequest(model, id: first["id"])
+        let old = try XCTUnwrap(model.tvPairingRequest)
+        try await Task.sleep(nanoseconds: 2_100_000_000)
+        let (status, second) = try await pairCall("POST", model)
+        XCTAssertEqual(status, 200)
+        try await waitForRequest(model, id: second["id"])
+        model.resolveTVPairing(old, accept: true)
+        XCTAssertEqual(model.tvPairingRequest?.id, second["id"])
+        model.resolveTVPairing(try XCTUnwrap(model.tvPairingRequest), accept: true)
+        let (_, approved) = try await pairCall("GET", model, "?id=" + (second["id"] ?? ""))
+        XCTAssertEqual(approved["state"], "approved")
     }
 
     /// Ayarlar'daki PS5 giriş şifresi oturuma verilir; yalnız 4 hane kaydedilir.
@@ -197,13 +261,65 @@ final class PhoneModelTests: XCTestCase {
     func testKeysAreTestedBeforeSaving() async {
         let model = makeModel()
         let rejected = await model.saveKey("bad", for: .deepL)
-        XCTAssertFalse(rejected)
+        XCTAssertEqual(rejected, .rejected)
         XCTAssertFalse(model.hasKey(.deepL))
         let accepted = await model.saveKey("good", for: .gemini)
-        XCTAssertTrue(accepted)
+        XCTAssertEqual(accepted, .saved)
         XCTAssertTrue(model.hasKey(.gemini))
         XCTAssertEqual(model.settings.translationEngine, .gemini)
         model.removeKey(.gemini)
         XCTAssertEqual(model.settings.translationEngine, .free)
+    }
+
+    /// Hizmet anahtarı kabul etse de Anahtarlık'a yazılamazsa anahtar kayıtlı sayılmaz, motor değişmez (Mac ile aynı).
+    func testKeyIsNotReportedSavedWhenKeychainRejectsIt() async {
+        final class RejectingStore: AppStore {
+            func save<T: Encodable>(_ value: T, for key: String) {}
+            func load<T: Decodable>(_ type: T.Type, for key: String) -> T? { nil }
+            func remove(_ key: String) {}
+        }
+        let model = PhoneModel(services: services, store: RejectingStore(), defaults: defaults)
+        let result = await model.saveKey("good", for: .gemini)
+        XCTAssertEqual(result, .notStored)
+        XCTAssertFalse(model.hasKey(.gemini))
+        XCTAssertEqual(model.settings.translationEngine, .free)
+    }
+
+    /// "GTA 6'daki telefonu otomatik çevir": kapalı gelir; yalnız çeviri sürerken, ayar açıkken ve oyun GTA 6 iken izlenir.
+    func testGamePhoneIsTrackedOnlyInGTA6WhenTurnedOn() {
+        XCTAssertFalse(UserSettings().autoReadGamePhone)
+        XCTAssertFalse(UserSettings().watchSubtitleBackground)
+        XCTAssertTrue(PhoneModel.tracksGamePhone(running: true, enabled: true, game: "Grand Theft Auto VI"))
+        XCTAssertTrue(PhoneModel.tracksGamePhone(running: true, enabled: true, game: "GTA 6"))
+        XCTAssertFalse(PhoneModel.tracksGamePhone(running: true, enabled: false, game: "GTA 6"))
+        XCTAssertFalse(PhoneModel.tracksGamePhone(running: false, enabled: true, game: "GTA 6"))
+        XCTAssertFalse(PhoneModel.tracksGamePhone(running: true, enabled: true, game: "Red Dead Redemption 2"))
+        XCTAssertFalse(PhoneModel.tracksGamePhone(running: true, enabled: true, game: nil))
+    }
+
+    /// Oyun telefonunun çevirisi telefon ekranında tek kutuda durur; boş liste yalnız o kutuyu kaldırır.
+    func testGamePhoneTranslationIsOneBoxOnThePhoneScreen() {
+        let other = PhoneModel.PhoneRegion(id: "help", text: "Yardım", box: nil)
+        let items = [ScreenTranslation.Item(source: "Hi", translation: "Selam", box: TextBox(left: 0.7, top: 0.3, right: 0.9, bottom: 0.35), lineHeight: 0.03),
+                     ScreenTranslation.Item(source: "Bye", translation: "Hoşça kal", box: TextBox(left: 0.72, top: 0.4, right: 0.88, bottom: 0.45), lineHeight: 0.03)]
+        let shown = PhoneModel.phoneRegions([other], gamePhone: items)
+        XCTAssertEqual(shown.map(\.id), ["help", "game-phone"])
+        XCTAssertEqual(shown.last?.text, "Selam\nHoşça kal")
+        XCTAssertEqual(shown.last?.box, TextBox(left: 0.7, top: 0.3, right: 0.9, bottom: 0.45))
+        XCTAssertEqual(PhoneModel.phoneRegions(shown, gamePhone: []), [other])
+    }
+
+    /// Ayarlar'daki DeepL kullanım satırı: kayıtlı anahtarın bu ayki kullanımı; anahtar yoksa satır çıkmaz.
+    func testDeepLUsageNeedsASavedKey() async {
+        let model = makeModel()
+        let none = await model.deepLUsage()
+        XCTAssertNil(none)
+        let accepted = await model.saveKey("good", for: .deepL)
+        XCTAssertEqual(accepted, .saved)
+        let usage = await model.deepLUsage()
+        XCTAssertEqual(usage, OnlineKeyCheck(state: .valid, used: 12_345, limit: 500_000))
+        model.removeKey(.deepL)
+        let removed = await model.deepLUsage()
+        XCTAssertNil(removed)
     }
 }

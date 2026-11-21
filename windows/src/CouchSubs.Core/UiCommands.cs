@@ -35,7 +35,81 @@ public static class UiCommands
         ["SIT"] = "Otur", ["STAND UP"] = "Kalk", ["SLEEP"] = "Uyu", ["SHOWER"] = "Duş al", ["TURN OFF"] = "Kapat",
         ["TURN ON"] = "Aç", ["WATCH"] = "İzle", ["LISTEN"] = "Dinle", ["DRIVE"] = "Sür", ["GET IN"] = "Bin",
         ["GET OUT"] = "İn", ["STEAL"] = "Çal", ["HACK"] = "Hackle", ["LOOT"] = "Yağmala", ["COLLECT"] = "Topla",
+        // GTA 6 telefonu ve bar menüsü ("SCROLL / SEND / BACK", "TIP $10 / ORDER / BARTENDER").
+        ["SEND"] = "Gönder", ["TIP"] = "Bahşiş ver", ["BARTENDER"] = "Barmen",
     };
+
+    /// <summary>
+    /// Menülerin kısa etiketleri (ayar değerleri, sekme ve düğme adları). <see cref="Commands"/>'ta olan bir etiketin
+    /// orada kayıtlı Türkçesi kullanılır; bunlar yalnız orada olmayanlardır.
+    /// </summary>
+    private static readonly Dictionary<string, string> Labels = new(StringComparer.Ordinal)
+    {
+        ["ON"] = "Açık", ["OFF"] = "Kapalı", ["LOAD"] = "Yükle", ["SETTINGS"] = "Ayarlar", ["MAP"] = "Harita",
+        ["RESUME"] = "Sürdür", ["QUIT"] = "Çık", ["NEXT"] = "İleri", ["PREVIOUS"] = "Önceki", ["ALL"] = "Tümü",
+        ["NONE"] = "Hiçbiri", ["DEFAULT"] = "Varsayılan", ["APPLY"] = "Uygula", ["RESET"] = "Sıfırla",
+        ["INVENTORY"] = "Envanter", ["OUTFITS"] = "Kıyafetler", ["OUTFIT"] = "Kıyafet", ["WEAPONS"] = "Silahlar",
+        ["STATS"] = "İstatistikler", ["GAME"] = "Oyun",
+    };
+
+    /// <summary>
+    /// Menüdeki kısa etiketin Türkçesi ("OFF" → "KAPALI", "Off" → "Kapalı", "off" → "kapalı"): etiketin tamamı sözlükte
+    /// olmalı (büyük/küçük harf fark etmez); biçimi Türkçe kurallarıyla korunur (i → İ). Sözlükte yoksa null.
+    /// </summary>
+    public static string? TranslateLabel(string label)
+    {
+        var words = label.Trim().Trim('.', ',', ':', '!', '?').Trim();
+        if (words.Length == 0 || !words.Any(char.IsLetter)) return null;
+        var key = Latin(words).ToUpperInvariant();
+        if (!Commands.TryGetValue(key, out var turkish) && !Labels.TryGetValue(key, out turkish)) return null;
+        var letters = words.Where(char.IsLetter).ToList();
+        if (letters.All(char.IsUpper)) return TurkishUpper(turkish);
+        if (letters.All(char.IsLower)) return TurkishLower(turkish);
+        return turkish;
+    }
+
+    /// <summary>Yazı tanımanın Kiril harfle okuduğu Latin harfler ("Мар" → "Map").</summary>
+    private static string Latin(string text) => string.Concat(text.Select(c => c switch
+    {
+        'А' => 'A', 'В' => 'B', 'Е' => 'E', 'К' => 'K', 'М' => 'M', 'Н' => 'H', 'О' => 'O', 'Р' => 'P', 'С' => 'C',
+        'Т' => 'T', 'Х' => 'X', 'а' => 'a', 'е' => 'e', 'о' => 'o', 'р' => 'p', 'с' => 'c', 'х' => 'x', 'у' => 'y',
+        _ => c,
+    }));
+
+    /// <summary>
+    /// <see cref="TranslateLabel"/>, yazı tanımanın etikete kattığı kırıntıyla da: simge imleriyle ayrılan her parça ayrı
+    /// aranır; baştaki ya da sondaki en çok iki harflik kırıntı (simgenin yanlış okunuşu: "pi Settings", "EXIT OR")
+    /// olduğu gibi kalır. Bir parça bulunmazsa null.
+    /// </summary>
+    public static string? TranslateLabelLoosely(string label)
+    {
+        if (label.Contains(ButtonIcons.Marker))
+        {
+            var parts = label.Split(ButtonIcons.Marker);
+            var done = new List<string>(parts.Length);
+            var any = false;
+            foreach (var part in parts)
+            {
+                if (part.Trim().Length == 0) { done.Add(""); continue; }
+                if (TranslateLabelLoosely(part) is not { } turkish) return null;
+                done.Add(turkish);
+                any = true;
+            }
+            return any ? string.Join(' ', string.Join($" {ButtonIcons.Marker} ", done).Split(' ', StringSplitOptions.RemoveEmptyEntries)) : null;
+        }
+        if (TranslateLabel(label) is { } direct) return direct;
+        var words = label.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length < 2) return null;
+        // Baştaki kırıntı tuş adıysa ("R3 LOOK BEHIND") kalır; değilse ("1 Map", "pi Settings": simgenin yanlış okunuşu) atılır.
+        if (words[0].Length <= 2 && TranslateLabel(string.Join(' ', words[1..])) is { } rest)
+            return ButtonIcons.IsButtonName(words[0]) ? words[0] + " " + rest : rest;
+        if (words[^1].Length <= 2 && TranslateLabel(string.Join(' ', words[..^1])) is { } head) return head + " " + words[^1];
+        return null;
+    }
+
+    private static string TurkishUpper(string text) => text.Replace('i', 'İ').Replace('ı', 'I').ToUpperInvariant();
+
+    private static string TurkishLower(string text) => text.Replace('I', 'ı').Replace('İ', 'i').ToLowerInvariant();
 
     /// <summary>
     /// Tuş çubuğunun Türkçesi: simgelerle (<see cref="ButtonIcons.Marker"/>) ayrılan her parça sözlükte olan büyük harfli

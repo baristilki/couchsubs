@@ -60,6 +60,8 @@
     white-space: pre-line; overflow-wrap: anywhere; text-align: left;
   }
   .phone .icon { height: 1.1em; vertical-align: -0.2em; }
+  /* Otomatik bulunan ekran yazısı: özgün yazının zemini, rengi, kalınlığı ve hizasıyla kendi yerinde (TV ile aynı). */
+  .phone-blocks .phone.auto { padding: 1px 4px; border-radius: 3px; font-weight: 500; text-align: center; }
 </style>
 </head>
 <body>
@@ -170,6 +172,46 @@
     return { text: wrapBalance(words, Math.min(lines, words.length)), scale: scale };
   }
 
+  // Örtme (cover): kutu en az İngilizce satır kadar geniştir. Çeviri 42 karakter kuralıyla dengeli bölününce geniş kutunun
+  // ortasında dar iki satır kalıyor, iki yanda boş siyah alan oluşuyordu ("Yerel bağımlılar ona katalitik / konvertörü
+  // …": kutu yazıdan her yanda ~%20 genişti). TV uygulamasındaki gibi (tv-webos/app.js wrapToCover) 1-3 satırın her biri
+  // için örtü ile yazının birleşik kutusunun alanı hesaplanır, en küçüğü seçilir; bir satır daha ancak kutuyu en az %20
+  // küçültüyorsa eklenir. Ölçüm yapılamazsa null döner, 42 karakter kuralı geçerli kalır.
+  var COVER_LINE_GAIN = 0.8, measureContext = null;
+  function textWidth(text, font) {
+    if (measureContext === null) {
+      var canvas = document.createElement('canvas');
+      measureContext = (canvas.getContext && canvas.getContext('2d')) || false;
+    }
+    if (!measureContext) return 0;
+    measureContext.font = font;
+    var widest = 0, parts = text.split('\n');
+    for (var i = 0; i < parts.length; i++) widest = Math.max(widest, measureContext.measureText(parts[i]).width);
+    return widest;
+  }
+
+  function wrapToCover(text, box) {
+    if (!box || text.indexOf('\n') >= 0) return null;
+    var words = wrapTokens(text);
+    var style = window.getComputedStyle(line);
+    var size = parseFloat(pixels(baseSize));
+    var font = style.fontWeight + ' ' + size + 'px ' + style.fontFamily;
+    var pageWidth = window.innerWidth || 1920, pageHeight = window.innerHeight || 1080;
+    // İç boşluk: yanlarda 0.6em, üstte ve altta 0.25em (#line); en çok 84vw.
+    var pad = size * 1.2, room = pageWidth * 0.84 - pad;
+    var coverWidth = (box.right - box.left) * pageWidth, coverHeight = (box.bottom - box.top) * pageHeight;
+    var best = null;
+    for (var lines = 1; lines <= Math.min(WRAP_MAX_LINES, words.length); lines++) {
+      var candidate = lines === 1 ? words.join(' ') : wrapBalance(words, lines);
+      var width = textWidth(candidate, font);
+      if (!width) return null;
+      if (width > room) continue;
+      var area = Math.max(coverWidth, width + pad) * Math.max(coverHeight, size * (1.3 * lines + 0.5));
+      if (!best || area < best.area * COVER_LINE_GAIN) best = { text: candidate, area: area };
+    }
+    return best ? { text: best.text, scale: 1 } : null;
+  }
+
   /// Yazı boyu 1080 satırlık ekrana göredir; sayfanın gerçek yüksekliğinde tam piksele yuvarlanır (keskin yazı).
   function pixels(size) {
     return Math.max(8, Math.round(size * (window.innerHeight || 1080) / 1080)) + 'px';
@@ -185,6 +227,8 @@
   function apply(style) {
     style = style || {};
     lastStyle = style;
+    // "Ekran yazılarını altyazıdan ayır" (alanı göndermeyen eski uygulamada açık).
+    setApart = style.setApart !== false;
     var size = Number(fixed.size || style.fontSize || 48);
     if (size > 0) { baseSize = size; line.style.fontSize = pixels(size * textScale); }
     hintBox.style.fontSize = pixels(Math.max(20, Math.round((size > 0 ? size : 48) * 0.6)));
@@ -207,6 +251,7 @@
   function styleRegion(node) {
     if (node.className === 'phone-blocks') return;
     var box = node.box;
+    delete node.dataset.baseTransform;
     node.style.fontSize = pixels(Math.max(12, baseSize * 0.55));
     node.style.color = line.style.color || '#fff';
     if (pageColor) node.style.background = '#000';
@@ -231,6 +276,7 @@
     var node = regions[id];
     if (!text) {
       if (node) { regionsBox.removeChild(node); delete regions[id]; }
+      avoidRegions();
       return;
     }
     hideHint();
@@ -240,20 +286,23 @@
       regionsBox.appendChild(node);
       regions[id] = node;
     }
-    if (id === 'game-phone' && Array.isArray(blocks) && blocks.length) {
+    var auto = setApart && id.indexOf('auto-') === 0;
+    if ((id === 'game-phone' || auto) && Array.isArray(blocks) && blocks.length) {
       node.textContent = '';
       node.style.cssText = '';
       node.className = 'phone-blocks';
-      for (var i = 0; i < blocks.length; i++) placePhoneBlock(node, blocks[i]);
+      for (var i = 0; i < blocks.length; i++) placePhoneBlock(node, blocks[i], auto);
+      avoidRegions();
       if (node.firstChild) return;
     }
     node.className = 'region';
     node.textContent = text;
     node.box = box || null;
     styleRegion(node);
+    avoidRegions();
   }
 
-  function placePhoneBlock(host, item) {
+  function placePhoneBlock(host, item, auto) {
     var b = item && item.box;
     if (!b || typeof item.text !== 'string' || !item.text ||
         ![b.left, b.top, b.right, b.bottom].every(function (n) { return typeof n === 'number' && n >= 0 && n <= 1; }) ||
@@ -263,8 +312,18 @@
     var surface = item.surface;
     function rgb(value) { return typeof value === 'string' && value.length === 7 && /^#[0-9a-f]{6}$/i.test(value); }
     if (surface && rgb(surface.background) && rgb(surface.foreground)) {
-      el.style.backgroundColor = surface.background;
+      el.style.backgroundColor = auto && surface.flat === false ? surface.background + 'f0' : surface.background;
       el.style.color = surface.foreground;
+    }
+    var look = auto && item.style && typeof item.style === 'object' ? item.style : null;
+    if (auto) {
+      el.className = 'phone auto';
+      if (look && look.bold === true) el.style.fontWeight = '700';
+      if (look && look.condensed === true) {
+        el.style.fontFamily = '"Roboto Condensed", "Arial Narrow", "Helvetica Neue", sans-serif';
+        el.style.fontStretch = 'condensed';
+      }
+      if (look && (look.align === 'left' || look.align === 'center' || look.align === 'right')) el.style.textAlign = look.align;
     }
     var at = 0;
     (Array.isArray(item.icons) ? item.icons : []).forEach(function (icon) {
@@ -285,10 +344,47 @@
     var lineHeight = typeof item.line === 'number' && item.line > 0 ? item.line * h : height;
     var floor = Math.max(10, Math.round(12 * h / 1080));
     var size = Math.max(floor, Math.min(96, Math.round(lineHeight * 0.95)));
+    // Otomatik yazı: özgün tek satırsa ya da kısa etiketse Türkçe de tek satır kalır, en çok %40 küçülür; uzun yazı en çok
+    // %20 küçülüp sonra aşağı uzar (TV ile aynı).
+    var single = auto && item.text.indexOf('\n') < 0 &&
+      (item.text.split(/\s+/).length <= 2 || height <= lineHeight * 1.6 + 2 * pad * h);
+    if (auto) floor = Math.max(10, Math.round(size * (single ? 0.6 : 0.8)));
+    if (single) el.style.whiteSpace = 'nowrap';
     el.style.fontSize = size + 'px'; host.appendChild(el);
-    while (el.scrollHeight > height + 1 && size > floor) {
+    while (single && el.scrollWidth > el.clientWidth && size > floor) {
+      size = Math.max(floor, size - 1); el.style.fontSize = size + 'px';
+    }
+    if (single && el.scrollWidth > el.clientWidth + 1 && item.text.split(/\s+/).length > 2) el.style.whiteSpace = '';
+    while (!auto && el.scrollHeight > height + 1 && size > floor) {
       size = Math.max(floor, size - 2); el.style.fontSize = size + 'px';
     }
+  }
+
+  // Ekran yazısı (görev satırı, ek alan) ile altyazı üst üste binmesin. Altyazının yeri kullanıcının seçimidir, değişmez:
+  // çakışan ekran yazısı kutusu yalnız gerektiği kadar (küçük boşlukla) altyazıdan uzağa kayar (TV: avoidRegions).
+  // Oyun telefonu bilerek altyazının altında kalır, kaydırılmaz.
+  var setApart = true;
+  function shiftBox(el, dy) {
+    var base = el.dataset.baseTransform !== undefined ? el.dataset.baseTransform : (el.dataset.baseTransform = el.style.transform || '');
+    el.style.transform = dy ? (base + ' translateY(' + Math.round(dy) + 'px)').trim() : base;
+  }
+  function avoidRegions() {
+    var parts = Array.prototype.slice.call(regionsBox.querySelectorAll('.region:not(#phone-region), .phone.auto'));
+    parts.forEach(function (el) { shiftBox(el, 0); });
+    if (!line.classList.contains('on') || !parts.length) return;
+    var sub = line.getBoundingClientRect();
+    if (!(sub.height > 0)) return;
+    var h = window.innerHeight || 1080, gap = Math.max(4, Math.round(h * 0.006));
+    parts.forEach(function (el) {
+      var r = el.getBoundingClientRect();
+      if (!(r.width > 0) || r.right <= sub.left || r.left >= sub.right) return;
+      if (r.bottom + gap <= sub.top || r.top - gap >= sub.bottom) return;
+      var up = sub.top - gap - r.bottom, down = sub.bottom + gap - r.top;
+      var above = (r.top + r.bottom) / 2 < (sub.top + sub.bottom) / 2;
+      var dy = above ? up : down;
+      if (r.top + dy < 0 || r.bottom + dy > h) dy = above ? down : up;
+      shiftBox(el, dy);
+    });
   }
 
   function clearRegions() {
@@ -303,13 +399,77 @@
     line.classList.remove('on');
   }
 
-  function show(text, duration, box) {
+  // Konuşana göre renk: TV uygulamasıyla aynı (tv-webos/app.js speakerSegments); eski uygulama alanı göndermez.
+  function speakerMap(list) {
+    if (!list || typeof list.length !== 'number') return null;
+    var map = null;
+    for (var i = 0; i < list.length && i < 16; i++) {
+      var item = list[i];
+      if (!item || typeof item.name !== 'string' || !item.name || item.name.length > 40) continue;
+      if (typeof item.color !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(item.color)) continue;
+      map = map || {};
+      map[item.name] = item.color;
+    }
+    return map;
+  }
+
+  // Metnin renkli parçaları: [{text, color}] (renksiz parçada color null). Ad yalnız satır başında aranır; bölünmüş
+  // satırda ("ARTHUR: Gitmeliyiz\nhemen.") renk sonraki satıra da sürer.
+  function speakerSegments(text, map) {
+    if (!map) return [{ text: text, color: null }];
+    var segments = [];
+    var color = null;
+    var start = 0;
+    var lineStart = 0;
+    while (lineStart <= text.length) {
+      var found = null;
+      for (var name in map) {
+        if (!Object.prototype.hasOwnProperty.call(map, name)) continue;
+        var after = text.charAt(lineStart + name.length);
+        if (text.substr(lineStart, name.length) === name && (after === ':' || after === '\uFF1A' ||
+            (after === ' ' && /[:\uFF1A]/.test(text.charAt(lineStart + name.length + 1))))) {
+          if (!found || name.length > found.length) found = name;
+        }
+      }
+      if (found && map[found] !== color) {
+        if (lineStart > start) segments.push({ text: text.slice(start, lineStart), color: color });
+        start = lineStart;
+        color = map[found];
+      }
+      var next = text.indexOf('\n', lineStart);
+      if (next < 0) break;
+      lineStart = next + 1;
+    }
+    if (start < text.length || !segments.length) segments.push({ text: text.slice(start), color: color });
+    return segments;
+  }
+
+  function paintSpeakers(el, text, map) {
+    var segments = speakerSegments(text, map);
+    if (segments.length === 1 && !segments[0].color) return;
+    el.textContent = '';
+    for (var i = 0; i < segments.length; i++) {
+      if (!segments[i].color) {
+        el.appendChild(document.createTextNode(segments[i].text));
+        continue;
+      }
+      var span = document.createElement('span');
+      span.className = 'speaker';
+      span.style.color = segments[i].color;
+      span.textContent = segments[i].text;
+      el.appendChild(span);
+    }
+  }
+
+  function show(text, duration, box, speakers) {
     clearTimeout(timer);
     if (!text) return hide();
     hideHint();
-    var wrapped = wrapSubtitle(text);
+    var covering = box && !fixed.bottom && placement === 'cover' && !(lastStyle && lastStyle.backgroundShape === 'band');
+    var wrapped = (covering && wrapToCover(text, box)) || wrapSubtitle(text);
     textScale = wrapped.scale;
     line.textContent = wrapped.text;
+    paintSpeakers(line, wrapped.text, speakerMap(speakers));
     line.style.fontSize = pixels(baseSize * textScale);
     // Çevirinin yeri TV ile aynı: İngilizce satırı örterek (cover), üstünde (above) ya da altında (below);
     // ekranın kenarında yer yoksa öbür yana geçer. Satırın yeri bilinmiyorsa ya da ?bottom verildiyse sabit yükseklik.
@@ -380,6 +540,7 @@
         if (bottom >= 0 && bottom <= 85) wrap.style.bottom = bottom + '%';
       }
     }
+    avoidRegions();
     timer = setTimeout(hide, Math.max(1000, duration || 8000));
   }
 
@@ -395,7 +556,7 @@
   events.onerror = function () { if (!everOpen) showHint(TEXTS.offline, 12); };
   events.addEventListener('style', function (e) { try { apply(JSON.parse(e.data)); } catch (err) {} });
   events.addEventListener('subtitle', function (e) {
-    try { var d = JSON.parse(e.data); show(d.text, d.duration, d.box); } catch (err) {}
+    try { var d = JSON.parse(e.data); show(d.text, d.duration, d.box, d.speakers); } catch (err) {}
   });
   events.addEventListener('clear', hide);
   // Sürekli okunan ek alanlar (Ayarlar > Altyazı alanı > Alan 1-3 > "Sürekli oku").

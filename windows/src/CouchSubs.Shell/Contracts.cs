@@ -22,6 +22,8 @@ public static class StoreKeys
     public const string TvDevKey = "tvDevKey";
     /// <summary>Samsung ve Android TV'ye CouchSubs'ın kurduğu sürüm (LG'de sürüm TV'den okunur).</summary>
     public const string TvAppVersion = "tvAppVersion";
+    /// <summary>TV uygulamasının daha önce bağlandığı Samsung TV'nin adresi (bkz. SamsungAppKnowledge).</summary>
+    public const string TvAppSeen = "tvAppSeen";
     /// <summary>LG geliştirici modu süresinin son uzatıldığı an.</summary>
     public const string DevSessionRenewed = "devSessionRenewed";
     public static string DevSessionRenewedFor(string host) => $"{DevSessionRenewed}.{host.Trim().ToLowerInvariant()}";
@@ -256,6 +258,7 @@ public static class TranslationEngines
     /// </summary>
     public static string Describe(this OnlineKeyState state, TranslationEngine engine, Localizer text, LocalAiServer? server = null)
     {
+        if (state == OnlineKeyState.KeychainWriteFailed) return text["The API key could not be saved to this computer's secure storage."];
         if (engine == TranslationEngine.Local) return state.DescribeLocal(server, text);
         var name = engine.DisplayName();
         return state switch
@@ -319,6 +322,32 @@ public sealed record WindowCaptureTarget(string ProcessName, string Title);
 public enum RemotePlayApp { Automatic, Sony, Chiaki }
 
 /// <summary>Kalıcı ayarlar (şifreli depo değil, sıradan ayar dosyası).</summary>
+/// <summary>
+/// "Ekran yazılarını otomatik çevir" bir kerelik göçü (Mac/iPhone AutoScreenTextMigration, Android aynı kural):
+/// işareti olmayan ayar dosyasında ayar kapatılır ve işaret konur. Ayar açıksa (beta.63 varsayılanı) kullanıcıya bir
+/// kez "deneysel; Ayarlar'dan açabilirsiniz" bilgisi gösterilir.
+/// </summary>
+public static class AutoScreenTextMigration
+{
+    public static (UserSettings Settings, bool Notice) Apply(UserSettings settings) => settings.AutoScreenTextReset
+        ? (settings, false)
+        : (settings with { AutoScreenText = false, AutoScreenTextReset = true }, settings.AutoScreenText);
+}
+
+/// <summary>
+/// "Bilinen oyunlarda hazır alanları kullan" ve "GTA 6 telefonunu otomatik çevir" bir kerelik göçü (Mac/iPhone
+/// migratingScreenTextExtras, Android aynı kural); <see cref="AutoScreenTextMigration"/>'dan sonra uygulanır. Hazır alanlar
+/// beta.63–68'de varsayılan açık geliyordu ve otomatik ekran yazısı kapalıyken de GTA 6'da menüyü ve bildirimleri
+/// çeviriyordu. İşaret yoksa: otomatik ekran yazısı kapalıysa ikisi de kapatılır; kullanıcı onu açmışsa dokunulmaz. Sonra
+/// işaret konur; kullanıcı ikisini bilerek yeniden açabilir.
+/// </summary>
+public static class ScreenTextExtrasMigration
+{
+    public static UserSettings Apply(UserSettings settings) => settings.ScreenTextExtrasReset ? settings
+        : settings.AutoScreenText ? settings with { ScreenTextExtrasReset = true }
+        : settings with { GameAreaPresets = false, AutoReadGamePhone = false, ScreenTextExtrasReset = true };
+}
+
 public sealed record UserSettings
 {
     public CropRegion Region { get; init; } = new();
@@ -378,6 +407,64 @@ public sealed record UserSettings
     public bool TranslateButtonPrompts { get; init; }
     /// <summary>GTA 6'da ekrandaki telefon açılınca yazılarını otomatik çevirir (deneysel).</summary>
     public bool AutoReadGamePhone { get; init; }
+    /// <summary>
+    /// Ekran yazıları kendiliğinden bulunup yerinde çevrilir (görev, yardım, mesaj; bütün oyunlarda, bkz.
+    /// <see cref="ScreenTextDetector"/>). Altyazı alanı Tam ekranken çalışmaz. Deneysel: varsayılan kapalı (beta.63'te açık
+    /// geliyordu; oyun dünyasındaki poster ve plakaları da çeviriyordu). Kullanıcı Ayarlar'dan açar.
+    /// </summary>
+    public bool AutoScreenText { get; init; }
+    /// <summary>
+    /// Bir kerelik göç yapıldı: beta.63'te varsayılan açık gelen <see cref="AutoScreenText"/> kapatıldı. Eski dosyalarda
+    /// yoktur (false); açılışta ayar kapatılır, bu işaret konur (<see cref="AutoScreenTextMigration"/>).
+    /// </summary>
+    public bool AutoScreenTextReset { get; init; }
+    /// <summary>
+    /// Hazır alanlar ve GTA 6 telefonu bir kerelik göçü yapıldı (<see cref="ScreenTextExtrasMigration"/>). Eski dosyalarda
+    /// yoktur (false).
+    /// </summary>
+    public bool ScreenTextExtrasReset { get; init; }
+    /// <summary>
+    /// Otomatik ekran yazısında hangi türler çevrilir (bkz. <see cref="ScreenTextKind"/>); yalnız <see cref="AutoScreenText"/>
+    /// açıkken geçerli. Eski ayar dosyalarında yoktur; varsayılanla gelir: telefon, görev, yardım/eylemler açık; menüler ve
+    /// diğerleri kapalı (kullanıcı isteği: "menülerde olmasını istemiyorum").
+    /// </summary>
+    public bool ScreenTextPhone { get; init; } = true;
+    public bool ScreenTextMission { get; init; } = true;
+    public bool ScreenTextHelp { get; init; } = true;
+    public bool ScreenTextMenus { get; init; }
+    public bool ScreenTextOther { get; init; }
+
+    /// <summary>
+    /// Bu tür ekran yazısı çevrilir mi. "Ekran yazılarını otomatik çevir" kapalıyken türler uygulanmaz (hazır alanlar ve
+    /// telefon kendi ayarlarıyla eskisi gibi çalışır).
+    /// </summary>
+    public bool ScreenTextAllows(ScreenTextKind kind) => !AutoScreenText || kind switch
+    {
+        ScreenTextKind.Phone => ScreenTextPhone,
+        ScreenTextKind.Mission => ScreenTextMission,
+        ScreenTextKind.Help => ScreenTextHelp,
+        ScreenTextKind.Menu => ScreenTextMenus,
+        _ => ScreenTextOther,
+    };
+
+    /// <summary>
+    /// GTA 6 telefonu okunur mu: kendi ayarı ("GTA 6 telefonunu otomatik çevir") ya da otomatik ekran yazısında Telefon
+    /// türü açık.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ReadsGamePhone => AutoReadGamePhone || (AutoScreenText && ScreenTextPhone);
+    /// <summary>
+    /// "Ekran yazılarını altyazıdan ayır": ek alan ve otomatik ekran yazısı kutuları özgün rengini ve zeminini korur,
+    /// altyazı kutusuna benzemez (zemin yoksa zeminsiz, koyu gölgeli). Eski ayar dosyalarında yoktur; açık başlar.
+    /// </summary>
+    public bool SetTextApart { get; init; } = true;
+    /// <summary>
+    /// Bilinen oyunlarda hazır ek alanlar (<see cref="Core.GameAreaPresets"/>; ör. GTA 6'nın yardım kutusu ve mesajları)
+    /// kendiliğinden okunur. Kullanıcının kendi ek alanı varsa onunki kullanılır. Varsayılan kapalı (beta.63–68'de açık
+    /// geliyordu: otomatik ekran yazısı kapalıyken de GTA 6'da menüyü ve bildirimleri çeviriyordu); kullanıcı açmadıkça
+    /// altyazı alanı dışında hiçbir şey çevrilmez.
+    /// </summary>
+    public bool GameAreaPresets { get; init; }
     /// <summary>Altyazı okuyucusu. Gelişmiş seçili ama modeli inmemişse Windows'unki kullanılır.</summary>
     public OcrEngine OcrEngine { get; init; } = OcrEngine.Windows;
     public DubbingSettings Dubbing { get; init; } = new();
@@ -419,6 +506,11 @@ public sealed record UserSettings
     public bool AskGame { get; init; } = true;
     /// <summary>Altyazıdaki konuşan adı ("ARTHUR: …") çeviride gösterilir; kapalıysa yalnız Türkçe cümle görünür.</summary>
     public bool ShowSpeakerNames { get; init; } = true;
+    /// <summary>
+    /// Konuşana göre renk: "Mattia: …" satırında ad ve satır o konuşana özgü renkte görünür (TV, bilgisayar ekranındaki
+    /// pencere ve yayın penceresi; bkz. <see cref="Core.SpeakerColors"/>). Eski ayar dosyalarında yoktur; açık başlar.
+    /// </summary>
+    public bool SpeakerColors { get; init; } = true;
     /// <summary>Koyu, açık ya da sistemle aynı. Eski ayar dosyalarında yoktur; onlar da koyu açılır.</summary>
     public AppAppearance Appearance { get; init; } = AppAppearance.Dark;
     /// <summary>Görüntü PS5 bağlantısından mı, bu bilgisayardaki Remote Play penceresinden mi okunur.</summary>
@@ -526,6 +618,14 @@ public sealed record UserSettings
             .Where(ExtraLive)
             .Select(slot => ExtraRegion(slot) is { } region ? new WatchedArea("area" + slot, "Area " + slot, region) : null)
             .OfType<WatchedArea>()];
+
+    /// <summary>
+    /// Oynanan oyunun hazır ek alanları (çalışma anında; ayarlara yazılmaz): ayar açık, altyazı alanı Tam ekran değil,
+    /// kullanıcının sürekli okunan kendi ek alanı ve etkin alan profili yok. GTA 6 telefonu açıkken mesaj alanı çıkar.
+    /// </summary>
+    public IReadOnlyList<WatchedArea> PresetAreas(string? game, bool phoneOpen) =>
+        !GameAreaPresets || ExtraAreasPausedByFullScreen || ActiveAreaProfile is not null || WatchedAreas().Count > 0 ? []
+            : [.. Core.GameAreaPresets.Areas(game).Where(area => !phoneOpen || area.Id != Core.GameAreaPresets.PhoneId)];
 
     /// <summary>
     /// Oyuna göre kaydedilmiş alanlar (son kullanılan sonda, en çok <see cref="Core.AreaProfiles.MaxCount"/>). Eski ayar
@@ -708,6 +808,11 @@ public interface IAppServices
     IStreamSession MakeWindowStream(RemotePlayApp app) => throw new NotSupportedException();
     /// <summary>Açıkça seçilen pencereyi okumak için aynı Windows Graphics Capture hattını kullanır.</summary>
     IStreamSession MakeCaptureWindowStream(WindowCaptureTarget target) => throw new NotSupportedException();
+    /// <summary>
+    /// Deneme modunun "konsolu": uygulamadaki örnek kareleri akış gibi verir, ağ kullanmaz. Uygulama katmanı kareleri
+    /// çizer (WPF); varsayılanı yazısız düz karedir.
+    /// </summary>
+    IStreamSession MakeDemoStream() => new DemoStream(DemoFrames.Plain);
     /// <summary>Kullanıcının seçebileceği görünür pencereler. PSN veya ekran paylaşım izni gerekmez.</summary>
     IReadOnlyList<WindowCaptureTarget> CaptureWindows() => [];
     /// <summary>Seçilen Remote Play uygulaması (PS Remote Play ya da chiaki-ng) bu bilgisayarda kurulu mu.</summary>
@@ -715,8 +820,9 @@ public interface IAppServices
     /// <param name="appConnected">TV uygulaması bilgisayara bağlı mı (Samsung'da bağlıyken TV'ye dokunulmaz).</param>
     /// <param name="onMoved">TV ağda yeni bir adreste bulununca çağrılır.</param>
     /// <param name="onKey">TV bağlantıda yeni jeton verdi (Samsung); saklanır.</param>
+    /// <param name="consolePort">TV uygulamasının gösterdiği HDMI girişi (LG bekçisi PS tuşunu buna göre tanır).</param>
     IKeeper MakeKeeper(LgTv tv, string? key, IReadOnlyDictionary<string, string> parameters, Func<bool> appConnected, Action<LgTv> onMoved,
-                       Action<string> onKey);
+                       Action<string> onKey, Func<int?>? consolePort = null);
     /// <summary>Uygulamayla gelen TV paketinin sürümü (geliştirici derlemesinde paket olmayabilir).</summary>
     string? BundledTvAppVersion { get; }
     Task<bool> IsDevModeOnAsync(string host);

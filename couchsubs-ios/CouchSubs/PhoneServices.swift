@@ -4,6 +4,7 @@ import CoreGraphics
 import CouchSubsCore
 import Foundation
 import RemotePlay
+import XboxStream
 
 /// PS5 bağlantısı (gerçekte `StreamSession`).
 protocol StreamControlling: AnyObject {
@@ -23,6 +24,8 @@ protocol KeeperControlling: AnyObject {
 }
 
 extension StreamSession: StreamControlling {}
+/// Xbox ev yayını (Beta): Mac uygulamasıyla ortak oturum (remoteplay/Sources/XboxStream).
+extension XboxStreamSession: StreamControlling {}
 extension TVKeeper: KeeperControlling {}
 
 /// Deneme modunun "konsolu": uygulamadaki örnek kareleri (`DemoFrameSource`) akış gibi verir; ağ kullanmaz.
@@ -43,7 +46,7 @@ final class DemoStream: StreamControlling {
     func reconnectNow() {}
 }
 
-/// Denetlenemeyen TV'ler (Android TV) için: TV uygulaması telefonu ağda kendisi bulur.
+/// Adresi bilinmeyen TV için: TV uygulaması telefonu ağda kendisi bulur.
 final class IdleKeeper: KeeperControlling {
     func start(interval: Duration) {}
     func stop() {}
@@ -68,7 +71,8 @@ protocol PhoneServices: AnyObject {
     func makeStream(console: RegisteredConsole, accountId: Data, loginPasscode: String?) -> StreamControlling
     /// `onKey`: TV bağlantıda yeni jeton verdi (Samsung); saklanır.
     func makeKeeper(tv: LGTV, key: String?, params: [String: Any], appConnected: @escaping @Sendable () -> Bool,
-                    onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void) -> KeeperControlling
+                    onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void,
+                    consolePort: @escaping @Sendable () -> Int?) -> KeeperControlling
     func checkDeepLKey(_ key: String) async -> OnlineKeyCheck
     func testAIKey(provider: AIProvider, key: String, model: String?) async -> Result<String, AIFailure>
 }
@@ -106,7 +110,13 @@ final class LivePhoneServices: PhoneServices {
     func pairTV(_ tv: LGTV, key: String?, server: String, accessKey: String) async throws -> TVPairing {
         switch tv.brand {
         case .androidTV:
-            // Telefon bu TV'yi denetlemez; TV uygulaması altyazı sunucusunu ağda kendisi bulur.
+            // ADB açıksa (uygulama bu telefondan kurulduysa) TV uygulaması telefonun adresiyle açılır; değilse TV
+            // uygulaması altyazı sunucusunu ağda kendisi bulur. İkisinde de TV, ekrandaki kodun onayıyla eşleşir.
+            guard !tv.host.isEmpty else { return TVPairing(key: "", launched: true) }
+            let port = InstalledTVApp.adbPort(for: tv.host)
+            _ = await Task.detached(priority: .utility) {
+                try? AndroidTvInstaller(host: tv.host, port: port).open(launchParams: AndroidTvInstaller.launchParams(server: server))
+            }.value
             return TVPairing(key: "", launched: true)
         case .samsung:
             let client = SamsungClient(tv: tv, token: key)
@@ -128,13 +138,18 @@ final class LivePhoneServices: PhoneServices {
     }
 
     func makeKeeper(tv: LGTV, key: String?, params: [String: Any], appConnected: @escaping @Sendable () -> Bool,
-                    onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void) -> KeeperControlling {
+                    onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void,
+                    consolePort: @escaping @Sendable () -> Int?) -> KeeperControlling {
         switch tv.brand {
         case .androidTV:
-            return IdleKeeper()
+            guard let server = params["server"] as? String, !tv.host.isEmpty else { return IdleKeeper() }
+            return AndroidTVKeeper(host: tv.host, port: InstalledTVApp.adbPort(for: tv.host), server: server, appConnected: appConnected)
         case .samsung:
             let token = SamsungTokenHolder(token: key, onChange: onKey)
+            let paired = tv.host
             let locator = TVLocator(tv: tv, connect: { tv in
+                // Adresi değişen TV'de kurulu olduğu bilgisi yeni adrese de geçer (yoksa bekçi listeye bakıp açmayabilir).
+                SamsungAppKnowledge.shared.carry(from: paired, to: tv.host)
                 let client = SamsungClient(tv: tv, token: token.current)
                 do {
                     let received = try await client.connect()
@@ -153,7 +168,7 @@ final class LivePhoneServices: PhoneServices {
                 do { _ = try await client.connect() } catch { client.close(); throw error }
                 return client
             }, search: { await LGDiscovery.search() }, onMoved: onMoved)
-            return TVKeeper(connect: { try await locator.connect() }, appId: AppIdentity.tvAppId, params: params)
+            return TVKeeper(connect: { try await locator.connect() }, appId: AppIdentity.tvAppId, params: params, consolePort: consolePort)
         }
     }
 

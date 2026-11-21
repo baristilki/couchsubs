@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 /// Ayarların bölümleri; solda kenar çubuğunda listelenir, sağda seçili olan gösterilir.
 enum SettingsSection: CaseIterable, Identifiable {
-    case appearance, dubbing, translation, packs, language, area, obs, source, ps5, about
+    case appearance, dubbing, translation, packs, language, area, obs, console, source, ps5, about
 
     var id: Self { self }
 
@@ -19,6 +19,7 @@ enum SettingsSection: CaseIterable, Identifiable {
         case .language: "Language"
         case .area: "Subtitle area"
         case .obs: "OBS overlay"
+        case .console: "Console"
         case .source: "Picture source"
         case .ps5: "PS5 login passcode"
         case .about: "About CouchSubs"
@@ -34,6 +35,7 @@ enum SettingsSection: CaseIterable, Identifiable {
         case .language: "character.bubble"
         case .area: "rectangle.dashed"
         case .obs: "dot.radiowaves.left.and.right"
+        case .console: "gamecontroller"
         case .source: "rectangle.on.rectangle"
         case .ps5: "lock"
         case .about: "info.circle"
@@ -123,6 +125,7 @@ struct SidebarRow: View {
 
 /// Seçili bölümün başlığı ve karoları.
 private struct SettingsPage: View {
+    @EnvironmentObject private var model: AppModel
     let section: SettingsSection
 
     var body: some View {
@@ -141,8 +144,10 @@ private struct SettingsPage: View {
             case .language: LanguageCard()
             case .area: AreaCards()
             case .obs: OBSCard()
+            case .console: ConsoleSettingsCard()
             case .source:
-                FrameSourceCard()
+                // Xbox'ta (Beta) görüntü hep Xbox'ın ev yayınından gelir; kaynak seçimi yerine oyun sesi ayarı durur.
+                if model.isXbox { XboxSoundCard() } else { FrameSourceCard() }
                 DemoModeCard()
             case .ps5: LoginPasscodeCard()
             case .about:
@@ -289,6 +294,17 @@ private struct AreaCards: View {
         }
         ExtraAreasCard()
         Card {
+            SwitchRow(title: "Automatically translate on-screen text (experimental)", isOn: $model.settings.autoScreenText)
+            HintText(text: "Text boxes that appear on screen (objectives, help, messages) are found and translated in place. Counters, the map and short labels are skipped.")
+            // Türler yalnız ayar açıkken görünür; dört platformda aynı ad ve sıra (bkz. ScreenTextKind).
+            if model.settings.autoScreenText { ScreenTextKindRows(settings: $model.settings) }
+            Divider().overlay(Color.csBorder)
+            SwitchRow(title: "Set on-screen text apart from subtitles", isOn: $model.settings.setTextApart)
+            HintText(text: "On-screen text keeps its own colours and place, and never looks like the subtitle box.")
+            Divider().overlay(Color.csBorder)
+            SwitchRow(title: "Use ready areas for known games", isOn: $model.settings.gameAreaPresets)
+            HintText(text: "When a game with ready areas (such as GTA 6) is being played, its help box and messages are read and translated automatically. Your own extra areas take precedence.")
+            Divider().overlay(Color.csBorder)
             SwitchRow(title: "Automatically translate the GTA 6 phone (experimental)", isOn: $model.settings.autoReadGamePhone)
         }
         Card(title: "Translate the screen (⌥⌘T)") {
@@ -565,6 +581,7 @@ private struct FrameSourceCard: View {
             Picker("Read the picture from", selection: $model.settings.frameSource) {
                 Text("The PS5 (second account)").tag(FrameSource.ps5)
                 Text("Remote Play window on this Mac").tag(FrameSource.remotePlayWindow)
+                Text("OBS projector or game window").tag(FrameSource.captureWindow)
             }
             if model.settings.frameSource == .remotePlayWindow {
                 Picker("Remote Play app", selection: $model.settings.remotePlayApp) {
@@ -592,6 +609,8 @@ private struct FrameSourceCard: View {
                         Button("Download chiaki-ng") { model.openDownload(for: .chiaki) }.buttonStyle(.secondary)
                     }
                 }
+            } else if model.settings.frameSource == .captureWindow {
+                CaptureWindowPanel()
             } else {
                 HintText(text: "CouchSubs connects to the PS5 with the second account. Sony's PS Remote Play can't be used at the same time.")
                 if model.needsPS5Link {
@@ -657,6 +676,10 @@ private struct GamePacksPage: View {
     @State private var readingImport = false
     @State private var importSelection: GamePackImportSelection?
     @State private var importError: String?
+    /// "Paketleri şimdi güncelle"ye basıldı, sonuç bekleniyor.
+    @State private var updating = false
+    @State private var updateResult: PackUpdateAlert?
+    @State private var showUpdateResult = false
     private let columns = [GridItem(.flexible(), spacing: Theme.space("gap"), alignment: .top),
                            GridItem(.flexible(), spacing: Theme.space("gap"), alignment: .top)]
     private let importTypes: [UTType] = [.json, .plainText] + [UTType(filenameExtension: "srt")].compactMap { $0 }
@@ -669,6 +692,28 @@ private struct GamePacksPage: View {
         .sheet(item: $importSelection) { selection in
             GamePackImportSheet(selection: selection)
         }
+        .alert(updateResult?.title ?? "", isPresented: $showUpdateResult, presenting: updateResult) { alert in
+            if alert.retry {
+                Button("Try again", action: updateNow)
+                Button("Close", role: .cancel) {}
+            } else {
+                Button("OK", role: .cancel) {}
+            }
+        } message: { alert in
+            Text(verbatim: alert.message)
+        }
+    }
+
+    private func updateNow() {
+        guard !updating else { return }
+        updating = true
+        Task {
+            let outcome = await model.updatePacksNow()
+            updating = false
+            guard let outcome else { return }
+            updateResult = PackUpdateAlert(outcome, stillUsed: String(localized: "The packs on this computer are still used."))
+            showUpdateResult = true
+        }
     }
 
     @ViewBuilder private var packList: some View {
@@ -676,25 +721,38 @@ private struct GamePacksPage: View {
             Text("Game packs").font(.csDisplay)
             Spacer()
             if !model.installedPacks.isEmpty {
-                Pill(text: String(format: String(localized: "Free · %lld games"), model.installedPacks.count))
+                Pill(text: String(format: String(localized: "Free · %lld games"), GameCatalog.packShelf(model.installedPacks).count))
             }
         }
         Text("Ready-made Turkish translations for some games. A line found in a pack appears at once, without the translation engine.")
             .font(.csBody)
             .foregroundStyle(Color.csSecondary)
             .fixedSize(horizontal: false, vertical: true)
-        Button("Import pack…") {
-            importError = nil
-            choosingImport = true
+        HStack(spacing: Theme.space("m")) {
+            Button("Import pack…") {
+                importError = nil
+                choosingImport = true
+            }
+            .buttonStyle(CSButtonStyle(kind: .secondary, height: "buttonLarge"))
+            .disabled(readingImport)
+            // Telefonlardaki "Paketleri şimdi güncelle" (Packs.swift): beklerken düğme "Güncelleniyor…", sonuç uyarıda.
+            Button(action: updateNow) {
+                if updating { Text("Updating…") } else { Text("Update the packs now") }
+            }
+            .buttonStyle(CSButtonStyle(kind: .secondary, height: "buttonLarge"))
+            .disabled(updating || !model.canUpdatePacks)
+            if updating {
+                ProgressView().controlSize(.small)
+                Text("Updating the packs…").font(.csCallout).foregroundStyle(Color.csSecondary)
+            }
         }
-        .buttonStyle(CSButtonStyle(kind: .secondary, height: "buttonLarge"))
-        .disabled(readingImport)
         ErrorText(error: importError)
         if model.installedPacks.isEmpty {
             Card { HintText(text: "No game pack is installed.") }
         } else {
             LazyVGrid(columns: columns, spacing: Theme.space("gap")) {
-                ForEach(model.installedPacks) { pack in PackTile(pack: pack) }
+                // Oyunun "(ek satırlar)" paketi asıl paketin karosunda (#353).
+                ForEach(GameCatalog.packShelf(model.installedPacks)) { pack in PackTile(pack: pack) }
             }
         }
         VStack(alignment: .leading, spacing: Theme.space("m")) {
@@ -708,6 +766,9 @@ private struct GamePacksPage: View {
             Divider().overlay(Color.csBorder)
             SwitchRow(title: "Show speaker name", isOn: $model.settings.showSpeakerNames)
             HintText(text: "Keeps the character's name in front of the translation (ARTHUR: …). The name itself is never translated.")
+            Divider().overlay(Color.csBorder)
+            SwitchRow(title: "Color by speaker", isOn: $model.settings.speakerColors)
+            HintText(text: "Each speaker's name and line keep their own color.")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .tile()
@@ -851,7 +912,7 @@ private struct GamePackImportSheet: View {
 
 /// Paket karosu: oyunun kısaltması, adı ve satır sayısı.
 private struct PackTile: View {
-    let pack: GamePackLibrary.Info
+    let pack: PackShelfItem
 
     /// Adın kelimelerinin baş harfleri (en çok üç): "Red Dead Redemption 2" → "RDR".
     private var initials: String {
@@ -882,6 +943,24 @@ private struct PackTile: View {
 }
 
 /// Açık/kapalı ayar: başlık (`body`) solda, anahtar sağda. Onay kutusu kullanılmaz.
+/// Otomatik ekran yazısında hangi türler çevrilir (iPhone: Profile, Windows: SettingsWindow, Android: ProfileScreens).
+struct ScreenTextKindRows: View {
+    @Binding var settings: UserSettings
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.space("s")) {
+            Text("Which on-screen text to translate").font(.csBody).foregroundStyle(Color.csSecondary)
+            SwitchRow(title: "Phone (GTA 6 phone)", isOn: $settings.screenTextPhone)
+            SwitchRow(title: "Mission and objective text", isOn: $settings.screenTextMission)
+            SwitchRow(title: "Help boxes and actions (button prompts)", isOn: $settings.screenTextHelp)
+            SwitchRow(title: "Menus (pause, map, settings)", isOn: $settings.screenTextMenus)
+            SwitchRow(title: "Other on-screen text", isOn: $settings.screenTextOther)
+            HintText(text: "Translate the screen always translates everything.")
+        }
+        .padding(.leading, Theme.space("m"))
+    }
+}
+
 struct SwitchRow: View {
     let title: LocalizedStringKey
     @Binding var isOn: Bool
@@ -985,6 +1064,7 @@ struct TranslationCard: View {
         case .modelRejected: String(format: String(localized: "%@ did not accept the request. Choose the other model or try again later."), name)
         case .unreachable: String(format: String(localized: "%@ could not be reached. Check your internet connection."), name)
         case .busy: String(format: String(localized: "%@ is busy or did not answer in time. Try again in a moment, or choose the faster model."), name)
+        case .keychainWriteFailed: String(localized: "The API key could not be saved to the Mac keychain.")
         }
     }
 
@@ -994,6 +1074,8 @@ struct TranslationCard: View {
         switch state {
         case .valid:
             return String(localized: "It works.")
+        case .keychainWriteFailed:
+            return String(localized: "The API key could not be saved to the Mac keychain.")
         case .invalid:
             return String(localized: "The local model server did not accept the API key. Check the key, or remove it if the server does not need one.")
         case .quotaExceeded:
@@ -1100,7 +1182,7 @@ private struct DeepLKeySection: View {
         }
         Group {
             if let status {
-                Text(Self.describe(status))
+                Text(DeepLUsageText.describe(status, quotaUsedUp: String(localized: "This month's DeepL limit is used up. Until it renews, the translation model on this computer translates.")))
                     .font(.csCallout)
                     .foregroundStyle(Color.csSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1111,19 +1193,6 @@ private struct DeepLKeySection: View {
         }
     }
 
-    private static func describe(_ check: OnlineKeyCheck) -> String {
-        switch check.state {
-        case .valid:
-            String(format: String(localized: "This month: %1$@ of %2$@ characters used."),
-                   check.used.formatted(), check.limit.formatted())
-        case .quotaExceeded:
-            String(localized: "This month's DeepL limit is used up. Until it renews, the translation model on this computer translates.")
-        case .invalid:
-            String(localized: "DeepL did not accept this key. Copy it again from your DeepL account page.")
-        case .unreachable, .modelRejected, .busy:
-            String(localized: "DeepL could not be reached. Check your internet connection.")
-        }
-    }
 }
 
 /// Yapay zekâ modeli (yalnız listedekiler), anahtar ve örnek satırla deneme.
@@ -1161,8 +1230,8 @@ private struct AIKeySection: View {
             }
         } else {
             HStack(spacing: Theme.space("m")) {
-                SecureField("API key", text: $key).textFieldStyle(CSTextFieldStyle())
-                Button("Save and test") {
+                SecureField("API key", text: $key).textFieldStyle(CSTextFieldStyle()).disabled(checking)
+                Button(checking ? LocalizedStringKey("Testing…") : LocalizedStringKey("Save and test")) {
                     let typed = key
                     run {
                         let result = await model.setAIKey(typed, for: provider)

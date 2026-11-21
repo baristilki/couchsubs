@@ -175,6 +175,8 @@ denenmedi; sonucu [Issues](https://github.com/yorulmazsinan/couchsubs/issues) sa
 desteği netleştiririz.
 
 - İlk açılışta **bağlantı hatası** görünürse TV'yi güç tuşunu basılı tutarak yeniden başlatın; o kullanıcıda böyle düzeldi.
+- 2016 modellerinde (Tizen 2.4) kurulumu dört uygulama da (Mac, Windows, Android telefon, iPhone) dener; bu TV'lerde
+  paket, TV'nin tanımadığı iki satır çıkarılarak kurulur.
 - 2015 ve önceki Samsung TV'ler (Tizen 2.3 ve eskisi, Orsay) desteklenmez; CouchSubs bunu kurulumda söyler.
 
 ### TV kendiliğinden HDMI'ya geçiyorsa
@@ -196,6 +198,9 @@ klasöre açıp:
 tizen package -t wgt -s SERTIFIKA_PROFILI -- KLASOR
 tizen install -n KLASOR/CouchSubs.wgt -t TV_ADI
 ```
+
+2016 modellerde (Tizen 2.4) Samsung sertifikası `install failed[118]` alabilir; orada **Tizen** türünde sertifikayla
+kurulum için: [2016 modellerde elle kurulum](tv-samsung.md#2016-modellerde-elle-kurulum-tizen-studio).
 
 ## Android TV / Google TV
 
@@ -232,6 +237,61 @@ TV, PS5'i kendi HDMI girişinde (kendi görüntü ayarları, oyun modu ve HDR il
 
 LG (webOS) ve Samsung (Tizen) TV uygulamaları HDMI'yi her zaman kendi içinde gösterir, bu TV'lerde Katman modu yoktur;
 oyun modu ya da HDR'nin kapanması bu TV'lerin uygulamalara koyduğu bir sınırdır.
+
+### LG'de Oyun Yöneticisi (Game Dashboard) açılmıyorsa
+
+LG'ye göre Oyun Yöneticisi (Game Optimizer) için konsolun HDMI ile bağlı ve TV'nin **harici girişinin konsola ayarlı**
+olması gerekir. CouchSubs TV uygulaması açıkken TV'de önde olan uygulamadır, PS5 girişi değil; bu yüzden ayar tuşu Oyun
+Yöneticisi yerine TV'nin genel menüsünü açar. Oyun modu, VRR gibi ayarları yapmak için önce çeviriyi durdurun, TV'de
+PS5'in HDMI girişine geçin, ayarları yapın, sonra çeviriyi yeniden başlatın.
+Çeviri sürerken TV PS5 girişine geçerse CouchSubs uygulamayı birkaç saniye içinde geri getirir.
+
+### LG'de PS tuşuna basınca çeviri kayboluyorsa
+
+PS tuşu (HDMI-CEC, LG'de SimpLink) TV'yi PS5'in girişine geçirir; ekran bir an kararır ve CouchSubs arka plana düşer.
+Bilgisayar ya da telefon uygulamayı 1-2 saniye içinde geri getirir, altyazı bağlantısı hemen yeniden kurulur (TV
+uygulaması 0.9.49 ve sonrası). PS5'in girişine geçiş "kullanıcı başka girişe geçti" sayılmaz; başka bir HDMI numarasına
+ya da yayına geçerseniz CouchSubs üç denemeden sonra sizi zorlamaz.
+
+### LG'de altyazı var ama oyunun sesi yok
+
+Ses, TV'nin sesi soundbar ya da ev sinema sistemine (HDMI ARC/eARC, optik, Bluetooth) verdiği düzende kesilebiliyor;
+PS tuşuyla TV kendi HDMI girişine geçince ses geri geliyor ama TV uygulaması arkaya düştüğü için altyazı gidiyor.
+Şunları sırayla deneyin:
+
+1. TV'de **Ayarlar › Tüm Ayarlar › Ses › Gelişmiş Ayarlar › Dijital Ses Çıkışı**'nı **Otomatik** ya da **PCM** yapın (**Geçiş/Pass
+   Through** değil).
+2. PS5'te **Ayarlar › Ses › Ses Çıkışı › Ses Biçimi (Öncelik)**'yi **Linear PCM** yapın.
+3. Olmazsa TV'nin ses çıkışını **TV Hoparlörü** yapın.
+
+Altyazı hedefi "Bu telefonda" iken ses geliyor, TV uygulaması açılınca TV hoparlöründe de gidiyorsa önce 2. adımı
+deneyin: soundbar bağlıyken PS5 sesi sıkıştırılmış (Dolby/DTS) gönderebiliyor, TV uygulamasının içindeki görüntü yolunda
+bu sesin çalınmadığından şüpheleniyoruz (gerçek LG'de doğrulanmadı).
+
+Bilgi panelindeki ikinci tanı satırının `snd` bölümü TV'nin ses çıkışını (`out`), dijital ses çıkışını (`dig`), ses
+düzeyini (`tv`), ses odağını (`mf`) ve TV'nin kısılı sesinin açılıp açılmadığını (`tvmute`) gösterir; sorun sürerse bunun
+fotoğrafını paylaşın.
+
+#### Sesi PS5 mi kesiyor?
+
+Çeviri başlayınca iki şey aynı anda olur: CouchSubs ikinci hesapla PS5'e Uzaktan Oynatma ile bağlanır, TV uygulaması
+da PS5 görüntüsünü kendi içinde açar. Ses bu ikisinden hangisinde gidiyor, şu denemeyle ayrılır:
+
+1. Altyazı hedefi olarak TV'yi değil telefonu (**Bu telefonda**) ya da bilgisayar ekranını seçin; TV uygulaması
+   açılmasın.
+2. Çeviriyi başlatın, TV'yi kumandanın giriş tuşuyla PS5'in HDMI girişine alın.
+3. Ses geliyorsa PS5 sesi kesmiyor; sorun TV uygulamasının içindeki HDMI ses yolunda, yukarıdaki üç adım geçerli.
+   Ses burada da yoksa altyazı günlüğüyle, TV ve ses sistemi modeliyle GitHub'da bildirin.
+
+Bilinenler:
+
+- CouchSubs Uzaktan Oynatma'dan gelen sesi istemcide atar (`CHIAKI_AUDIO_DISABLED`); PS5'e ses için bir istek ya da
+  bayrak gönderilmez. libchiaki'de PS5'in TV sesini koruyan ya da kesen bir seçenek yok.
+- Sony'nin [Uzaktan Oynatma ayarları](https://www.playstation.com/en-us/support/games/remote-play-settings/)
+  sayfasında (Ayarlar › Sistem › Uzaktan Oynatma) ses ile ilgili bir seçenek yok.
+- Kullanıcı bildirimlerinde Uzaktan Oynatma sürerken TV'den ses geliyor: Android TV'de Katman modunda (#57) ve LG
+  QNED86T6A'da TV hoparlöründe (#373; aynı TV'de Bluetooth ses cihazında ses yoktu).
+- Xbox başka: uzaktan oynatma sürerken TV'nin sesini kendisi kapatır ve sesi yalnız bağlanan cihaza verir (#379).
 
 ### USB bellekle kurulum
 

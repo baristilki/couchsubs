@@ -15,6 +15,8 @@
                 <TextBlock Style="{StaticResource HintText}" Text="{t:T '3. Turn on Dev Mode Status. The TV restarts and this screen continues by itself.'}" />
             </StackPanel>
             <StackPanel x:Name="SamsungSteps" Visibility="Collapsed" Margin="0,8,0,0">
+                <!-- Telefonlardaki kurulum ekranıyla aynı not: 2016 (Tizen 2.4) ve sonrası kurulur, 2016–2018 deneysel. -->
+                <TextBlock Style="{StaticResource HintText}" Margin="0,0,0,4" Text="{t:T 'Samsung TVs and smart monitors (2016 and later; 2016–2018 models are experimental).'}" />
                 <TextBlock Style="{StaticResource HintText}" Text="{t:T '1. On the TV, open Apps and scroll to the very bottom of the page.'}" />
                 <TextBlock Style="{StaticResource HintText}" Text="{t:T '2. There, press 1 2 3 4 5 on the remote (or type 12345 on the on-screen keypad). The Developer Mode window opens.'}" />
                 <TextBlock x:Name="SamsungHostStep" Style="{StaticResource HintText}" />
@@ -57,6 +59,12 @@
             </StackPanel>
             <TextBlock x:Name="Problem" Style="{StaticResource ErrorText}" Margin="0,8,0,0" />
             <Button x:Name="Retry" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,8,0,0" Content="{t:T 'Try again'}" Click="OnRetry" />
+            <!-- Kurulum hatasında günlük (tvinstall.log) üç markada da Explorer'da gösterilir ya da panoya kopyalanır
+                 (telefonlardaki "Kurulum günlüğünü paylaş"ın karşılığı). -->
+            <StackPanel x:Name="LogActions" Orientation="Horizontal" Visibility="Collapsed" Margin="0,8,0,0">
+                <Button Content="{t:T 'Show the install log'}" Click="OnShowLog" />
+                <Button x:Name="CopyLog" Margin="8,0,0,0" Content="{t:T 'Copy the log'}" Click="OnCopyLog" />
+            </StackPanel>
             <!-- TV'den kaldırılan uygulama bu bilgisayarın kaydında "kurulu" kalıyordu (#352, #389): kaydı unutup TV'ye yeniden bakar. -->
             <Button x:Name="Reinstall" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,8,0,0" Content="{t:T 'Reinstall the TV app'}" Click="OnReinstall" />
         </StackPanel>

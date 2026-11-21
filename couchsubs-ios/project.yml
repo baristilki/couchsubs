@@ -36,10 +36,6 @@ packages:
   Facebook:
     url: https://github.com/facebook/facebook-ios-sdk
     from: 18.0.0
-  # Xbox ev yayını (Beta): Google libwebrtc'nin hazır iOS derlemesi (BSD-3). Görüntü VideoToolbox'la çözülür.
-  WebRTC:
-    url: https://github.com/stasel/WebRTC
-    exactVersion: 150.0.0
 targets:
   CouchSubs:
     type: application
@@ -50,6 +46,12 @@ targets:
       - path: ../mac/CouchSubs/UI/Theme.swift
       - path: ../mac/CouchSubs/UI/Components.swift
       - path: ../mac/CouchSubs/UI/LoginWebView.swift
+      # Xbox (Beta) hata metinleri Mac uygulamasıyla ortak.
+      - path: ../mac/CouchSubs/UI/XboxText.swift
+      # "Paketleri şimdi güncelle"nin sonuç metni Mac uygulamasıyla ortak.
+      - path: ../mac/CouchSubs/UI/PackUpdateText.swift
+      # DeepL anahtarının bu ayki kullanım satırı Mac uygulamasıyla ortak.
+      - path: ../mac/CouchSubs/UI/DeepLUsageText.swift
       # Altyazı bölgesinin canlı önizlemesi (sürüklenen çerçeve).
       - path: ../mac/CouchSubs/UI/RegionPreview.swift
       # Ekran metinleri Mac uygulamasıyla aynı katalogda (Türkçe).
@@ -62,6 +64,7 @@ targets:
     dependencies:
       - package: CouchSubsCore
       - package: RemotePlay
+        product: RemotePlay
       # Reklam kimliği (IDFA) desteği ve reklam dönüşüm kitaplığı olmayan sürüm (GoogleAppMeasurementCore).
       - package: Firebase
         product: FirebaseAnalyticsCore
@@ -69,8 +72,10 @@ targets:
         product: FirebaseCrashlytics
       - package: Facebook
         product: FacebookCore
-      - package: WebRTC
-        product: WebRTC
+      # Xbox ev yayını (Beta): Mac uygulamasıyla ortak oturum (remoteplay/Sources/XboxStream); Google libwebrtc'nin
+      # hazır derlemesini (stasel/WebRTC, BSD-3) o paket getirir. Protokol katmanı CouchSubsCore/Xbox'ta.
+      - package: RemotePlay
+        product: XboxStream
     postBuildScripts:
       # Telefondan TV kurulumu: Samsung paketi kaynaktan, Android TV ve LG paketleri son GitHub sürümünden
       # (scripts/ios-tv-packages.sh; indirilemezse önceki indirilen kullanılır).
@@ -110,6 +115,10 @@ targets:
         # Samsung girişi sayfası jetonu bu telefondaki http://localhost:4794'e gönderir; TV'lerle düz HTTP konuşulur.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # "Audio, AirPlay, and Picture in Picture": "Arka planda sürdür" ayarının Resim içinde resim penceresi (oyun
+        # görüntüsü + canlı altyazı) ve bu telefonda çalınan Xbox oyun sesi için. Sessiz ses çalınmaz (BackgroundPiP.swift;
+        # App Review notu: docs/app-store.md).
+        UIBackgroundModes: [audio]
         UILaunchScreen: {}
         UIApplicationSupportsIndirectInputEvents: true
         UIRequiresFullScreen: false

@@ -124,6 +124,16 @@ public partial class SettingsWindow : Window
         SharePool.IsChecked = settings.SharePool;
         AskGame.IsChecked = settings.AskGame;
         SpeakerNames.IsChecked = settings.ShowSpeakerNames;
+        SpeakerColors.IsChecked = settings.SpeakerColors;
+        AutoScreenText.IsChecked = settings.AutoScreenText;
+        ScreenTextPhone.IsChecked = settings.ScreenTextPhone;
+        ScreenTextMission.IsChecked = settings.ScreenTextMission;
+        ScreenTextHelp.IsChecked = settings.ScreenTextHelp;
+        ScreenTextMenus.IsChecked = settings.ScreenTextMenus;
+        ScreenTextOther.IsChecked = settings.ScreenTextOther;
+        ScreenTextKindsPanel.Visibility = settings.AutoScreenText ? Visibility.Visible : Visibility.Collapsed;
+        SetTextApart.IsChecked = settings.SetTextApart;
+        GameAreaPresets.IsChecked = settings.GameAreaPresets;
         ShowPacks();
         AppearanceChoice.SelectedItem = AppearanceChoice.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == settings.Appearance.ToString());
         FrameSourceChoice.SelectedItem = FrameSourceChoice.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == settings.FrameSource.ToString());
@@ -360,9 +370,11 @@ public partial class SettingsWindow : Window
     {
         var text = Localizer.Current;
         PackList.Items.Clear();
-        var packs = controller.InstalledPacks;
+        // Oyunun "(ek satırlar)" paketi asıl paketin karosunda (#353).
+        var packs = GameCatalog.PackShelf(controller.InstalledPacks);
         PacksPill.Visibility = packs.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         PacksPillText.Text = text.Format("Free · %lld games", packs.Count);
+        if (UpdatePacksProgress.Visibility != Visibility.Visible) UpdatePacks.IsEnabled = controller.CanUpdatePacks;
         if (packs.Count == 0)
         {
             PackList.Items.Add(new TextBlock
@@ -376,7 +388,7 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>Square, user-selected cover art when available; otherwise the existing three-letter badge.</summary>
-    private FrameworkElement PackTile(GamePackLibrary.Info pack, string lines)
+    private FrameworkElement PackTile(PackShelfItem pack, string lines)
     {
         var text = Localizer.Current;
         var badge = new Border { Style = (Style)FindResource("GameMonogram") };
@@ -512,6 +524,41 @@ public partial class SettingsWindow : Window
         return string.Concat(letters);
     }
 
+    /// <summary>
+    /// "Paketleri şimdi güncelle": beklerken düğme "Güncelleniyor…" olur; sonuç ("Paketler zaten güncel." ya da neyin
+    /// geldiği) iletide gösterilir, hatada "Yeniden dene" sorulur.
+    /// </summary>
+    private async void OnUpdatePacks(object sender, RoutedEventArgs e)
+    {
+        var text = Localizer.Current;
+        while (true)
+        {
+            UpdatePacks.IsEnabled = false;
+            UpdatePacks.Content = text["Updating…"];
+            UpdatePacksProgress.Visibility = UpdatePacksStatus.Visibility = Visibility.Visible;
+            PackUpdateOutcome? outcome;
+            try
+            {
+                outcome = await controller.UpdatePacksNowAsync();
+            }
+            finally
+            {
+                UpdatePacks.Content = text["Update the packs now"];
+                UpdatePacks.IsEnabled = controller.CanUpdatePacks;
+                UpdatePacksProgress.Visibility = UpdatePacksStatus.Visibility = Visibility.Collapsed;
+            }
+            if (outcome is null || !IsLoaded) return;
+            if (outcome.Result != PackUpdateOutcome.Kind.Failed)
+            {
+                MessageBox.Show(this, outcome.Message(text), outcome.Title(text), MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            var again = MessageBox.Show(this, outcome.Message(text) + "\n\n" + text["Try again"] + "?", outcome.Title(text),
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (again != MessageBoxResult.Yes) return;
+        }
+    }
+
     private async void OnImportPack(object sender, RoutedEventArgs e)
     {
         var text = Localizer.Current;
@@ -563,6 +610,29 @@ public partial class SettingsWindow : Window
     private void OnAskGame(object sender, RoutedEventArgs e) => Update(s => s with { AskGame = AskGame.IsChecked == true });
 
     private void OnSpeakerNames(object sender, RoutedEventArgs e) => Update(s => s with { ShowSpeakerNames = SpeakerNames.IsChecked == true });
+
+    private void OnSpeakerColors(object sender, RoutedEventArgs e) => Update(s => s with { SpeakerColors = SpeakerColors.IsChecked == true });
+
+    private void OnAutoScreenText(object sender, RoutedEventArgs e)
+    {
+        // Türler yalnız ayar açıkken görünür.
+        ScreenTextKindsPanel.Visibility = AutoScreenText.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        Update(s => s with { AutoScreenText = AutoScreenText.IsChecked == true });
+    }
+
+    /// <summary>Otomatik ekran yazısının türleri (bkz. <see cref="ScreenTextKind"/>).</summary>
+    private void OnScreenTextKind(object sender, RoutedEventArgs e) => Update(s => s with
+    {
+        ScreenTextPhone = ScreenTextPhone.IsChecked == true,
+        ScreenTextMission = ScreenTextMission.IsChecked == true,
+        ScreenTextHelp = ScreenTextHelp.IsChecked == true,
+        ScreenTextMenus = ScreenTextMenus.IsChecked == true,
+        ScreenTextOther = ScreenTextOther.IsChecked == true,
+    });
+
+    private void OnSetTextApart(object sender, RoutedEventArgs e) => Update(s => s with { SetTextApart = SetTextApart.IsChecked == true });
+
+    private void OnGameAreaPresets(object sender, RoutedEventArgs e) => Update(s => s with { GameAreaPresets = GameAreaPresets.IsChecked == true });
 
     /// <summary>Seçili motor (ayarlarda ücretsiz ise Free).</summary>
     private TranslationEngine SelectedEngine =>
@@ -700,6 +770,7 @@ public partial class SettingsWindow : Window
             OnlineKeyState.Valid => text.Format("This month: %1$@ of %2$@ characters used.", check.Used.ToString("N0"), check.Limit.ToString("N0")),
             OnlineKeyState.QuotaExceeded => text["This month's DeepL limit is used up. Until it renews, the translation model on this computer translates."],
             OnlineKeyState.Invalid => text["DeepL did not accept this key. Copy it again from your DeepL account page."],
+            OnlineKeyState.KeychainWriteFailed => text["The API key could not be saved to this computer's secure storage."],
             _ => text["DeepL could not be reached. Check your internet connection."],
         }, check.State is not (OnlineKeyState.Valid or OnlineKeyState.QuotaExceeded));
     }
@@ -790,13 +861,14 @@ public partial class SettingsWindow : Window
     {
         var engine = SelectedEngine;
         KeySave.IsEnabled = false;
+        KeyBox.IsEnabled = false;
+        // Deneme sürerken düğme bekleme durumunu gösterir (Mac'teki "Testing…" ile aynı).
+        KeySave.Content = Localizer.Current["Testing…"];
         try
         {
             if (engine == TranslationEngine.Local)
             {
                 CommitLocal();
-                KeySave.IsEnabled = false;
-                KeySave.Content = Localizer.Current["Testing…"];
                 var result = await controller.TestLocalAiAsync(KeyBox.Password);
                 if (controller.HasKey(engine)) KeyBox.Clear();
                 ShowEngine();
@@ -821,7 +893,8 @@ public partial class SettingsWindow : Window
         finally
         {
             KeySave.IsEnabled = engine != TranslationEngine.Local || LocalAiServer.Normalize(LocalAddress.Text) is not null;
-            if (engine == TranslationEngine.Local) KeySave.Content = Localizer.Current["Test connection"];
+            KeyBox.IsEnabled = true;
+            KeySave.Content = Localizer.Current[engine == TranslationEngine.Local ? "Test connection" : "Save and test"];
         }
     }
 

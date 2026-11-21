@@ -44,6 +44,8 @@ public sealed partial class StreamWindow : Window
 
     private long gameVersion = -1;
     private bool rendering;
+    /// <summary>Stilli "Ekranı çevir" kutularının kalkacağı an; yoksa 0 (yeni altyazı onları kaldırmaz, TV'deki gibi).</summary>
+    private double screenRegionUntil;
 
     private double Now => clock.Elapsed.TotalSeconds;
 
@@ -541,12 +543,22 @@ public sealed partial class StreamWindow : Window
                 stack.Show(e.Text, e.DurationMs, e.Paragraphs, Now, e.Replaces);
                 break;
             case SubtitleEventKind.Screen:
+                // Özgün stiliyle gelen çeviriler ekran yazısı gibi stilli kutularda (telefon kartı balonlarıyla);
+                // "Ekran yazılarını altyazıdan ayır" kapalıysa eskisi gibi satır satır.
+                if (ScreenRegions.Styled(e, controller.Settings.SetTextApart) is { } styled)
+                {
+                    regions[ScreenRegions.Id] = new SubtitleEvent(SubtitleEventKind.Region, styled.Text, Id: ScreenRegions.Id, Box: styled.Box, Blocks: styled.Blocks);
+                    screenRegionUntil = Now + e.DurationMs / 1000.0;
+                    break;
+                }
                 stack.Show(e.Text, e.DurationMs, paragraphs: true, Now);
                 screenUntil = Now + e.DurationMs / 1000.0;
                 break;
             case SubtitleEventKind.ScreenClear:
                 if (screenUntil > Now) stack.Hide();
                 screenUntil = 0;
+                regions.Remove(ScreenRegions.Id);
+                screenRegionUntil = 0;
                 break;
             // Ek alan olayı altyazıya dokunmaz: önceden "temizle" sayılıp yayındaki altyazıyı siliyordu ve çeviri hiç
             // görünmüyordu.
@@ -575,6 +587,11 @@ public sealed partial class StreamWindow : Window
     private void Refresh()
     {
         var now = Now;
+        if (screenRegionUntil > 0 && screenRegionUntil <= now)
+        {
+            regions.Remove(ScreenRegions.Id);
+            screenRegionUntil = 0;
+        }
         var lines = stack.Lines(now).ToList();
         // Oyun görüntüsü zemininde çeviri oyunun altyazısının yerine ya da serbest yere konur (StreamWindow.Game.cs).
         UpdateGameLayoutMode(lines.Count);
@@ -589,7 +606,7 @@ public sealed partial class StreamWindow : Window
             // yüksekliğinden, tuş simgeleri çevirinin içinde.
             if (onPicture && region.Blocks is { Count: > 0 } blocks)
             {
-                foreach (var block in blocks) regionLayer.Children.Add(MakeTvRegion(block.Text, block.Box, block.LineHeight, block.Icons, block: true));
+                foreach (var block in blocks) regionLayer.Children.Add(MakeTvRegion(block.Translation, block.Box, block.LineHeight, block.Icons, block: true));
                 continue;
             }
             if (onPicture && area is { } placed)
@@ -597,7 +614,7 @@ public sealed partial class StreamWindow : Window
                 regionLayer.Children.Add(MakeTvRegion(text, placed, region.LineHeight, region.Icons));
                 continue;
             }
-            else regionsPanel.Children.Add(MakeRegionBox(text, area));
+            else regionsPanel.Children.Add(MakeRegionBox(text, area, region.Blocks));
         }
         linesPanel.Children.Clear();
         foreach (var id in boxes.Keys.Except(lines.Select(l => l.Id)).ToList()) boxes.Remove(id);
@@ -621,7 +638,7 @@ public sealed partial class StreamWindow : Window
         if (positioned) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, PositionGameSubtitle);
         else HideCover();
         timer.Stop();
-        if (stack.NextChange(now) is { } next)
+        if (ScreenRegions.NextChange(stack.NextChange(now), screenRegionUntil) is { } next)
         {
             timer.Interval = TimeSpan.FromSeconds(Math.Max(0.01, next - now));
             timer.Start();
@@ -646,7 +663,6 @@ public sealed partial class StreamWindow : Window
         if (boxed) color.A = (byte)Math.Round(dim * 255);
         var text = new TextBlock
         {
-            Text = wrapped.Text,
             FontSize = size,
             FontWeight = style.Bold ? FontWeights.Bold : FontWeights.SemiBold,
             Foreground = new SolidColorBrush(color),
@@ -655,6 +671,8 @@ public sealed partial class StreamWindow : Window
             LineHeight = size * 1.3,
             Effect = boxed ? null : new DropShadowEffect { Color = Colors.Black, ShadowDepth = 2 * scale, BlurRadius = 4 * scale, Opacity = 1, Direction = 270 },
         };
+        // Konuşana göre renk: "Ad: …" satırı o konuşanın renginde (ayar kapalıysa düz metin).
+        SpeakerText.Fill(text, wrapped.Text, line.Text, controller.Settings.SpeakerColors, controller.SpeakerBook, color.A);
         return new Border
         {
             Background = boxed ? Brushes.Black : Brushes.Transparent,
@@ -667,12 +685,17 @@ public sealed partial class StreamWindow : Window
     }
 
     /// <summary>Ek alanın çevirisi: altyazıdan küçük, tam koyu kutu (düz zeminde chroma key bozulmasın); alanın yanına yaslı.</summary>
-    private Border MakeRegionBox(string text, CouchSubs.Core.TextBox? area)
+    private Border MakeRegionBox(string text, CouchSubs.Core.TextBox? area, IReadOnlyList<ScreenTranslation.Item>? blocks)
     {
         if (controller.StreamBackground == StreamBackground.Game) return MakeGameRegionBox(text, area);
         var style = controller.Settings.Style;
         var scale = Scale;
         var size = Math.Max(12, OverlayPlacement.FontSize(style.FontSize) * scale * 0.55);
+        // Otomatik bulunan ekran yazısı: çeviri özgün yazının stilinde.
+        var apart = controller.Settings.SetTextApart;
+        if (apart && StyledRegionBox.Make(blocks, size, scale, translucent: false) is { } styled) return styled;
+        // Ayrık gösterim: stili bilinmeyen ek alan kutusu altyazı kutusuna benzemesin, zeminsiz ve koyu gölgeli.
+        if (apart && StyledRegionBox.Plain(text, size, scale, area) is { } plain) return plain;
         var middle = area is { } box ? (box.Left + box.Right) / 2 : 0.5;
         return new Border
         {

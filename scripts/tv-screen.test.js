@@ -57,6 +57,7 @@ function render(width, height) {
       <div id="regions" class="hidden"></div><div id="screen"></div><pre id="result"></pre><script>
       function $(id) { return document.getElementById(id); }
       var hidden = []; function hideSubtitle(reason) { hidden.push(reason); }
+      var diag = { regions: 0, big: 0 };
       ${app.slice(validStart, validEnd)}
       ${app.slice(start, end)}
       ${app.slice(regionStart, regionEnd)}
@@ -100,8 +101,35 @@ function render(width, height) {
       result.phone = Array.from($('regions').querySelectorAll('.phone')).map(measure);
       showRegion({id:'game-phone', text:''});
       result.afterPhone = $('regions').textContent;
+      // Hatalı okuma ekranın tamamını kaplayan telefon kutusu gönderirse çizilmez (0.9.41-0.9.43'te ekranı opak kapatıyordu).
+      var full = {left:0, top:0, right:1, bottom:1};
+      showRegion({id:'game-phone', text:'Tam ekran', box:full, blocks:[{text:'Tam ekran', box:full}]});
+      result.fullPhone = $('regions').querySelectorAll('.phone').length;
+      showRegion({id:'game-phone', text:''});
+      showRegion({id:'huge', text:'Tam ekran', box:full});
+      result.fullRegion = !!regionBoxes.huge;
+      result.big = diag.big;
       showRegion({id:'q', text:'Yanıt', box:phoneBox, blocks:[reply]});
       result.normalColor = getComputedStyle($('regions').querySelector('.item')).backgroundColor;
+      // Otomatik bulunan ekran yazısı özgün görünüşüyle: açık zemin + koyu kalın dar yazı, sağa yaslı; düz olmayan zemin %85.
+      showRegion({id:'auto-1', text:"VİCKİ'NİN PATRONUNU SOY", box:{left:.05,top:.1,right:.25,bottom:.14}, blocks:[
+        {text:"VİCKİ'NİN PATRONUNU SOY", box:{left:.05,top:.1,right:.25,bottom:.13}, line:.03,
+          surface:{background:'#f0f0f0', foreground:'#101010', flat:true}, style:{bold:true, condensed:true, align:'right', upper:true}},
+        {text:"Vicki patronunu soyup parayı paylaşmak istiyor. Onunla Delights'ta buluş.", box:{left:.05,top:.135,right:.25,bottom:.16}, line:.02,
+          surface:{background:'#1a1c20', foreground:'#ffffff', flat:false}, style:{bold:false, condensed:false, align:'left', upper:false}}]});
+      // Tekerlek menü şeridi: dar kutuda "KAPALI" tek satır, şeride sığar.
+      showRegion({id:'auto-2', text:'KAPALI', box:{left:.40,top:.30,right:.43,bottom:.32}, blocks:[
+        {text:'KAPALI', box:{left:.40,top:.30,right:.43,bottom:.32}, line:.018,
+          surface:{background:'#202020', foreground:'#ffffff', flat:true}, style:{bold:true, condensed:true, align:'center', upper:true}}]});
+      var strip = regionBoxes['auto-2'].firstChild;
+      result.strip = {scroll: strip.scrollWidth, client: strip.clientWidth, height: strip.getBoundingClientRect().height,
+        white: getComputedStyle(strip).whiteSpace};
+      showRegion({id:'auto-2', text:''});
+      result.styled = Array.from($('regions').querySelectorAll('.item')).slice(-2).map(function (el) {
+        var cs = getComputedStyle(el), b = el.getBoundingClientRect();
+        return {background:cs.backgroundColor, color:cs.color, weight:cs.fontWeight, align:cs.textAlign,
+          family:cs.fontFamily, width:b.width, font:parseFloat(cs.fontSize)};
+      });
       var scenarios = ${JSON.stringify(scenarios)};
       for (var key in scenarios) {
         showScreen(scenarios[key], 10000);
@@ -114,6 +142,19 @@ function render(width, height) {
             lead:el.firstChild && el.firstChild.nodeType === 3 ? el.firstChild.textContent : ''};
         });
       }
+      // "Ekranı çevir" öğeleri özgün görünüşüyle: GTA 6 telefon kartı (zemin + balon) ve stilsiz eski öğe (siyah kutu).
+      var flat = {bold:false, condensed:false, align:'left', upper:false};
+      showScreen([
+        {text:'\u00a0', box:{left:.45,top:.30,right:.69,bottom:.92}, line:.025, surface:{background:'#f2f2f7',foreground:'#1c1c1e',flat:true}, style:flat},
+        {text:'Neredesin adamım', box:{left:.462,top:.45,right:.654,bottom:.48}, line:.025,
+          surface:{background:'#ffffff',foreground:'#1c1c1e',flat:true}, style:flat},
+        {text:'Yoldayım', box:{left:.486,top:.55,right:.678,bottom:.58}, line:.025,
+          surface:{background:'#0a84ff',foreground:'#ffffff',flat:true}, style:{bold:false, condensed:false, align:'right', upper:false}},
+        {text:'Arabayı bul', box:{left:.10,top:.10,right:.30,bottom:.13}, line:.03}], 10000);
+      result.card = Array.from($('screen').children).map(function (el) {
+        var cs = getComputedStyle(el), b = el.getBoundingClientRect();
+        return {background:cs.backgroundColor, color:cs.color, top:b.top, bottom:b.bottom, left:b.left, right:b.right, align:cs.textAlign};
+      });
       hideScreen(); result.hidden = $('screen').className; result.count = $('screen').children.length;
       result.viewport = {width:innerWidth,height:innerHeight}; result.hideReasons = hidden;
       $('result').textContent = btoa(unescape(encodeURIComponent(JSON.stringify(result))));
@@ -259,7 +300,37 @@ test('TV ekran çevirisi: ' + width + '×' + height, {skip: !browser && 'Chrome/
     assert.ok(Math.abs(next.width - .032 * width) < 1);
     assert.ok(reply.bottom <= next.top);
     assert.equal(r.afterPhone, 'Ahıra git');
+    assert.equal(r.fullPhone, 0, 'tam ekran telefon kutusu çizilmemeli');
+    assert.equal(r.fullRegion, false, 'tam ekran ek alan kutusu çizilmemeli');
+    assert.equal(r.big, 2);
     assert.equal(r.normalColor, 'rgba(0, 0, 0, 0.97)');
+    assert.equal(r.strip.white, 'nowrap');
+    assert.ok(r.strip.scroll <= r.strip.client + 1, JSON.stringify(r.strip));
+    const [title, body] = r.styled;
+    assert.equal(title.background, 'rgb(240, 240, 240)');
+    assert.equal(title.color, 'rgb(16, 16, 16)');
+    assert.equal(title.weight, '700');
+    assert.equal(title.align, 'right');
+    assert.match(title.family, /Condensed|Narrow/);
+    assert.equal(body.background, 'rgba(26, 28, 32, 0.94)');
+    assert.equal(body.weight, '400');
+    assert.equal(body.align, 'left');
+    // Özgün blok genişliğini aşmaz (en çok iç pay kadar).
+    assert.ok(body.width <= (.25 - .05 + 2 * .004) * r.viewport.width + 1, JSON.stringify(body));
+  });
+  await t.test('ekran çevirisi özgün stilde; telefon kartının zemini telefon boyunda, balonlar üstünde', () => {
+    const [card, incoming, outgoing, plain] = r.card;
+    assert.equal(card.background, 'rgb(242, 242, 247)');
+    assert.ok(card.bottom - card.top >= .6 * r.viewport.height, JSON.stringify(card));
+    assert.equal(incoming.background, 'rgb(255, 255, 255)');
+    assert.equal(incoming.color, 'rgb(28, 28, 30)');
+    assert.equal(outgoing.background, 'rgb(10, 132, 255)');
+    assert.equal(outgoing.align, 'right');
+    assert.ok(incoming.left >= card.left && outgoing.right <= card.right + 1, JSON.stringify(r.card));
+    assert.ok(incoming.bottom <= outgoing.top + 1, JSON.stringify(r.card));
+    // Stil taşımayan öğe (eski bilgisayar) eskisi gibi koyu kutuda.
+    assert.notEqual(plain.background, 'rgb(255, 255, 255)');
+    assert.notEqual(plain.background, 'rgba(0, 0, 0, 0)');
   });
 });
 

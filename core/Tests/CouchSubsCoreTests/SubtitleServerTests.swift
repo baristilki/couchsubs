@@ -45,6 +45,44 @@ final class SubtitleServerTests: XCTestCase {
         XCTAssertTrue(lines.contains { $0.hasPrefix("data:") && $0.contains("\"text\":\"Merhaba dostum\"") && $0.contains("\"replace\":true") })
     }
 
+    /// TV uygulaması gösterdiği HDMI girişini akışa bağlanırken bildirir; bekçi PS tuşunu bununla tanır.
+    func testRemembersTheHdmiInputTheTVAppShows() async throws {
+        let server = SubtitleServer(port: 0)
+        let port = try await server.start()
+        defer { server.stop() }
+        XCTAssertNil(server.consolePort)
+        let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events?hdmi=3")!)
+        try await waitUntil { server.connectedClients == 1 }
+        XCTAssertEqual(server.consolePort, 3)
+        bytes.task.cancel()
+        XCTAssertNil(SubtitleServer.hdmiPort("9"))
+        XCTAssertNil(SubtitleServer.hdmiPort("12"))
+        XCTAssertNil(SubtitleServer.hdmiPort(nil))
+        XCTAssertEqual(SubtitleServer.hdmiPort("4"), 4)
+    }
+
+    /// Konuşana göre renk açıkken adlı satır `speakers` alanını taşır; adsız satırda ve ayar kapalıyken alan yoktur.
+    func testSubtitleCarriesSpeakerColorsWhenEnabled() async throws {
+        let server = SubtitleServer(port: 0)
+        let port = try await server.start()
+        defer { server.stop() }
+        let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events")!)
+        try await waitUntil { server.connectedClients == 1 }
+        server.sendSubtitle("Mattia: Gidelim.", durationMs: 4000)
+        server.speakerColors = true
+        server.sendSubtitle("Mattia: Gidelim.\nLucia: Tamam.", durationMs: 4000)
+        server.sendSubtitle("Adsız satır", durationMs: 4000)
+        server.clear()
+
+        let data = try await readLines(bytes, until: "event: clear").filter { $0.hasPrefix("data:") && $0.contains("\"text\"") }
+        XCTAssertEqual(data.count, 3)
+        XCTAssertFalse(data[0].contains("speakers"))
+        XCTAssertTrue(data[1].contains("\"speakers\":[{"))
+        XCTAssertTrue(data[1].contains("\"name\":\"Mattia\"") && data[1].contains("#90CAF9"))
+        XCTAssertTrue(data[1].contains("\"name\":\"Lucia\"") && data[1].contains("#F06292"))
+        XCTAssertFalse(data[2].contains("speakers"))
+    }
+
     /// Telefon, sunucu düştüyse (iOS arka planda dinleyiciyi kapatır) bunu `isListening` ile anlar ve aynı nesneyi
     /// yeniden başlatır; yeniden başlatılan sunucu yine bağlantı kabul eder.
     func testIsListeningFollowsStartStopAndRestart() async throws {
@@ -57,6 +95,27 @@ final class SubtitleServerTests: XCTestCase {
         let port = try await server.start()
         defer { server.stop() }
         XCTAssertTrue(server.isListening)
+        let (_, response) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/hello")!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
+
+    /// Sabit portta (TV'nin ağda aradığı 8787) kapatılıp hemen yeniden açılan sunucu aynı portu geri alır. Eskiden
+    /// kapanan dinleyici portu henüz bırakmadan yenisi "Address already in use" alıyor, telefon rastgele bir porta
+    /// düşüyor, ağı yalnız 8787'de tarayan TV uygulaması telefonu bir daha bulamıyordu.
+    func testRestartOnFixedPortKeepsThePort() async throws {
+        let probe = SubtitleServer(port: 0)
+        let port = try await probe.start()
+        probe.stop()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let server = SubtitleServer(port: port)
+        defer { server.stop() }
+        for _ in 0..<5 {
+            let started = try await server.start()
+            XCTAssertEqual(started, port)
+            server.stop()
+        }
+        let again = try await server.start()
+        XCTAssertEqual(again, port)
         let (_, response) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/hello")!)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
     }
@@ -309,10 +368,13 @@ final class SubtitleServerTests: XCTestCase {
         let received = LockedEvents()
         server.onEvent = { received.append($0) }
         let box = TextBox(left: 0.1, top: 0.1, right: 0.4, bottom: 0.2)
-        server.sendScreen([ScreenTranslation.Item(source: "Map\nInventory", translation: "Harita\nEnvanter", box: box, lineHeight: 0.03),
-                           ScreenTranslation.Item(source: "Leave", translation: "Ayrıl", box: box, lineHeight: 0.03)], durationMs: 12000)
+        let items = [ScreenTranslation.Item(source: "Map\nInventory", translation: "Harita\nEnvanter", box: box, lineHeight: 0.03),
+                     ScreenTranslation.Item(source: "", translation: ScreenPhoneCard.backdropText, box: box, lineHeight: 0.03),
+                     ScreenTranslation.Item(source: "Leave", translation: "Ayrıl", box: box, lineHeight: 0.03)]
+        server.sendScreen(items, durationMs: 12000)
         server.clearScreen()
-        XCTAssertEqual(received.all, [.screen(text: "Harita\nEnvanter\nAyrıl", durationMs: 12000), .screenClear])
+        // Telefon kartının zemini düz metne girmez; öğeler yerleriyle pencereye de gider.
+        XCTAssertEqual(received.all, [.screen(text: "Harita\nEnvanter\nAyrıl", durationMs: 12000, items: items), .screenClear])
     }
 
     func testHelloIdentifiesTheApp() async throws {
@@ -379,6 +441,24 @@ final class SubtitleServerTests: XCTestCase {
         let decoded = try JSONDecoder().decode(SubtitleStyle.self, from: JSONEncoder().encode(style))
         XCTAssertFalse(decoded.stackPrevious)
         XCTAssertTrue(try JSONDecoder().decode(SubtitleStyle.self, from: Data("{}".utf8)).stackPrevious)
+    }
+
+    /// "Ekran yazılarını altyazıdan ayır": `style` olayı `setApart` alanını taşır (varsayılan açık); eski ayarlar açık gelir.
+    func testStyleCarriesSetApart() async throws {
+        let server = SubtitleServer(port: 0)
+        let port = try await server.start()
+        defer { server.stop() }
+        let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events")!)
+        try await waitUntil { server.connectedClients == 1 }
+        server.sendStyle(SubtitleStyle())
+        server.setApart = false
+        server.sendStyle(SubtitleStyle())
+        server.clear()
+        let styles = try await readLines(bytes, until: "event: clear").filter { $0.hasPrefix("data:") && $0.contains("fontSize") }
+        XCTAssertEqual(styles.count, 2)
+        XCTAssertTrue(styles[0].contains("\"setApart\":true"))
+        XCTAssertTrue(styles[1].contains("\"setApart\":false"))
+        XCTAssertTrue(try JSONDecoder().decode(UserSettings.self, from: Data("{}".utf8)).setTextApart)
     }
 }
 

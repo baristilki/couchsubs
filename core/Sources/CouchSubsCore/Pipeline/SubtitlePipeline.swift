@@ -115,6 +115,13 @@ public final class SubtitlePipeline {
     private var lastOcrReading = Reading.empty
     private var lastPanelReading = Reading.empty
     private var stickyRows = StickyRows()
+    private var mission = MissionLine()
+    /// Görev satırının bölgesi değişti (nil: görev kalktı). Görev altyazıya girmez; bölgesi "auto-mission" ek alanı olarak
+    /// kendi yerinde ve özgün stilinde gösterilir (bkz. `MissionLine`).
+    public var onMissionChanged: ((CropRegion?) -> Void)?
+    /// Altyazının son okunan satırları ve alanı; ekran yazısı okuyucuları bunlarla altyazıyı dışlar (bkz. `SubtitleEcho`).
+    /// Uygulama `SubtitleEcho.shared` verir.
+    public var echo: SubtitleEcho?
     /// Son yazı tanımanın süresi (ms); kare değişmeyip okuma yeniden kullanılınca da o okumanın süresi geçerlidir.
     private var lastReadMs: Int?
     /// İşlenen karenin okunması (satır kararlı olunca isteğe geçer).
@@ -227,7 +234,7 @@ public final class SubtitlePipeline {
             // Okuma kendi sırasında (`ReadQueue`) yapılır, Swift havuzunu tutmaz; takılırsa süre dolunca kare atlanır (#507).
             let result: Result<(ocr: Reading, visible: Reading), Error>
             do {
-                result = .success(try await readQueue.run {
+                result = .success(try await readQueue.run(priority: .subtitle, detail: ReadQueue.detail("altyazı", area, deep: deep)) {
                     let ocr = try reader.readLines(area, deep: deep)
                     return (ocr, watchSubtitleBackground ? SubtitleBackground.filter(ocr, in: area) : ocr)
                 })
@@ -254,7 +261,13 @@ public final class SubtitlePipeline {
         // Konuşma değişirken sabit duran görev/HUD satırı ("Get in the sea plane", GTA 6) altyazı bloğuna katılmaz.
         let rows = stickyRows.filter(visible.withoutButtonPrompts().withoutOcrNoise().joiningRows(), at: now())
         for row in stickyRows.newlySticky { log("sabit satır: \(SubtitleLog.excerpt(row)) görev/HUD yazısı sayıldı, çevrilmiyor") }
+        if mission.observe(stickyRows.removed, area: place, at: now()) {
+            log(mission.region == nil ? "görev satırı kalktı" : "görev satırı kendi yerinde gösteriliyor")
+            onMissionChanged?(mission.region)
+        }
         let reading = rows.subtitleBlock(in: place)
+        // Ekran yazısı okuyucuları altyazıyı ikinci kez çizmesin (bkz. `SubtitleEcho`).
+        echo?.record(reading, region: region)
         currentRead = ReadInfo(capturedAt: captured, ocrMs: lastReadMs, confidence: reading.confidence)
         let box = reading.box?.placed(in: place).centeredOnScreen()
         if !sawText, !reading.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -681,7 +694,9 @@ public final class SubtitlePipeline {
         Task.detached(priority: .utility) {
             let context = CGContext(data: nil, width: 64, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-            if let image = context?.makeImage() { _ = try? await readQueue.run { try reader.read(image) } }
+            if let image = context?.makeImage() {
+                _ = try? await readQueue.run(priority: .background, detail: "ısınma (ilk okuma, model yükleniyor)") { try reader.read(image) }
+            }
         }
         let translator = self.translator
         Task { await translator.warmUp() }
@@ -708,6 +723,8 @@ public final class SubtitlePipeline {
         lastReadMs = nil
         scheduler.reset()
         stickyRows.reset()
+        mission.reset()
+        echo?.reset()
         if stabilizer.reset() == .clear { server.clear() }
     }
 }

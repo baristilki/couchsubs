@@ -19,9 +19,9 @@ final class FrameThrottleTests: XCTestCase {
 }
 
 final class ReconnectPolicyTests: XCTestCase {
-    func testBackoffDoublesUpToThirtySeconds() {
+    func testBackoffDoublesUpToSixtySeconds() {
         var policy = ReconnectPolicy()
-        XCTAssertEqual((0..<7).map { _ in policy.nextDelay() }, [2, 4, 8, 16, 30, 30, 30])
+        XCTAssertEqual((0..<8).map { _ in policy.nextDelay() }, [2, 4, 8, 16, 32, 60, 60, 60])
     }
 
     func testResetStartsOver() {
@@ -42,15 +42,54 @@ final class ReconnectPolicyTests: XCTestCase {
             policy.ended(at: connected.addingTimeInterval(5))
             delays.append(policy.nextDelay())
         }
-        XCTAssertEqual(delays, [2, 4, 8, 16, 30, 30])
+        // Bağlı oturum kopunca PS5 eski oturumu bıraksın diye en az 8 sn.
+        XCTAssertEqual(delays, [8, 16, 32, 60, 60, 60])
+    }
+
+    /// TestFlight (iPad): kablosuz ağ bozulunca oturumlar birer dakika sürüp düşüyordu; 60 sn'lik oturum aralığı
+    /// sıfırladığı için her seferinde 2 sn sonra yeniden bağlanılıyor, "her dakika bağlanıp kopuyor" döngüsü sürüyordu.
+    func testMinuteLongSessionsKeepBackingOff() {
+        var policy = ReconnectPolicy()
+        let start = Date(timeIntervalSince1970: 0)
+        var delays: [Int] = []
+        for round in 0..<4 {
+            let connected = start.addingTimeInterval(Double(round) * 1000)
+            policy.connected(at: connected)
+            policy.ended(at: connected.addingTimeInterval(90))
+            delays.append(policy.nextDelay())
+        }
+        XCTAssertEqual(delays, [8, 16, 32, 60])
+    }
+
+    /// Üç dört dakikada bir kopan ağda bekleme büyümez: eskiden (5 dk kuralı) 8, 16, 32, 60 sn diye büyüyüp 60 sn'de
+    /// kalıyor, her kopma bir dakikadan uzun sürüyordu.
+    func testSessionsOfAFewMinutesRetryAfterEightSeconds() {
+        var policy = ReconnectPolicy()
+        let start = Date(timeIntervalSince1970: 0)
+        var delays: [Int] = []
+        for round in 0..<4 {
+            let connected = start.addingTimeInterval(Double(round) * 1000)
+            policy.connected(at: connected)
+            policy.ended(at: connected.addingTimeInterval(180))
+            delays.append(policy.nextDelay())
+        }
+        XCTAssertEqual(delays, [8, 8, 8, 8])
     }
 
     func testAStableSessionStartsTheBackoffOver() {
         var policy = ReconnectPolicy()
-        _ = policy.nextDelay(); _ = policy.nextDelay(); _ = policy.nextDelay()
+        _ = policy.nextDelay(); _ = policy.nextDelay(); _ = policy.nextDelay(); _ = policy.nextDelay()
         let connected = Date(timeIntervalSince1970: 0)
         policy.connected(at: connected)
         policy.ended(at: connected.addingTimeInterval(ReconnectPolicy.stableAfter + 1))
+        XCTAssertEqual(policy.nextDelay(), 8)
+        // Bağlanamayan (oturumu hiç açılmayan) denemeler en kısadan başlamaz, büyümeye devam eder.
+        XCTAssertEqual(policy.nextDelay(), 16)
+    }
+
+    func testFailedConnectAttemptsStartAtTwoSeconds() {
+        var policy = ReconnectPolicy()
+        policy.ended()
         XCTAssertEqual(policy.nextDelay(), 2)
     }
 
@@ -58,7 +97,7 @@ final class ReconnectPolicyTests: XCTestCase {
         var policy = ReconnectPolicy()
         XCTAssertEqual(policy.nextDelay(inUse: true), 8)
         XCTAssertEqual(policy.nextDelay(inUse: true), 16)
-        XCTAssertEqual(policy.nextDelay(inUse: true), 30)
+        XCTAssertEqual(policy.nextDelay(inUse: true), 32)
     }
 }
 
@@ -96,17 +135,40 @@ final class QualityFallbackTests: XCTestCase {
 }
 
 final class PictureWatchdogTests: XCTestCase {
+    /// Kopma günlüğündeki özet nedeni ayırır: görüntü son ana kadar geldi mi, önce dondu mu, hiç gelmedi mi.
+    func testSummaryTellsHowTheSessionEnded() {
+        var watchdog = PictureWatchdog()
+        let connected = Date(timeIntervalSince1970: 10)
+        XCTAssertNil(watchdog.summary(at: connected))
+        watchdog.connected(at: connected)
+        XCTAssertEqual(watchdog.summary(at: connected.addingTimeInterval(8)), "oturum 8 sn sürdü, hiç görüntü gelmedi")
+        watchdog.picture(at: connected.addingTimeInterval(1))
+        watchdog.picture(at: connected.addingTimeInterval(2))
+        XCTAssertEqual(watchdog.summary(at: connected.addingTimeInterval(17.5)), "oturum 17 sn sürdü, 2 görüntü geldi, sonuncusu 15.5 sn önce")
+        watchdog.ended()
+        XCTAssertNil(watchdog.summary(at: connected.addingTimeInterval(18)))
+    }
+
     private let start = Date(timeIntervalSince1970: 0)
 
     /// Hata: istenen IDR karesi de bozuk gelince libchiaki yeniden istemiyor, bağlantı açık kalıp hiç kare gelmiyordu;
     /// oturum hiç yeniden kurulmuyor, altyazı ancak uygulamayı kapatıp açınca dönüyordu.
-    func testConnectedWithoutPictureForEightSecondsIsStalled() {
+    func testConnectedWithoutPictureForFifteenSecondsIsStalled() {
         var watchdog = PictureWatchdog()
         watchdog.connected(at: start)
         for second in 1...120 { watchdog.picture(at: start.addingTimeInterval(Double(second))) }
         // İki dakika görüntü geldi, sonra kesildi.
-        XCTAssertNil(watchdog.stalled(at: start.addingTimeInterval(127)))
-        XCTAssertEqual(watchdog.stalled(at: start.addingTimeInterval(128)), PictureWatchdog.stallAfter)
+        XCTAssertNil(watchdog.stalled(at: start.addingTimeInterval(134)))
+        XCTAssertEqual(watchdog.stalled(at: start.addingTimeInterval(135)), PictureWatchdog.stallAfter)
+    }
+
+    /// GitHub #593: ağ birkaç saniye bozulunca oturum 8 sn'de kapatılıyordu; libchiaki IDR'yi saniyede bir yeniden
+    /// isterken 8-14 sn'lik boşluk oturumu kapatmaz.
+    func testIDRRetryWindowIsNotAStall() {
+        var watchdog = PictureWatchdog()
+        watchdog.connected(at: start)
+        watchdog.picture(at: start.addingTimeInterval(1))
+        XCTAssertNil(watchdog.stalled(at: start.addingTimeInterval(1 + 14)))
     }
 
     /// Olağan FEC duraklaması (IDR bir saniyeden kısa sürede gelir) oturumu yeniden kurdurmaz.
@@ -122,7 +184,8 @@ final class PictureWatchdogTests: XCTestCase {
     func testNoFirstPictureIsStalled() {
         var watchdog = PictureWatchdog()
         watchdog.connected(at: start)
-        XCTAssertNotNil(watchdog.stalled(at: start.addingTimeInterval(PictureWatchdog.stallAfter)))
+        XCTAssertNil(watchdog.stalled(at: start.addingTimeInterval(PictureWatchdog.firstPictureAfter - 1)))
+        XCTAssertNotNil(watchdog.stalled(at: start.addingTimeInterval(PictureWatchdog.firstPictureAfter)))
     }
 
     /// Hata: hiç görüntü gelmeyen oturum sonsuza dek yeniden kuruluyordu ("Yeniden bağlanılıyor…"). Art arda 3
@@ -448,5 +511,68 @@ final class CrashRetryLimitTests: XCTestCase {
         limit.reset()
         XCTAssertEqual(limit.crashes, 0)
         XCTAssertTrue(limit.crashed())
+    }
+}
+
+final class ConsoleSearchStateTests: XCTestCase {
+    /// Arama yanıtı kaçıp "yine de bağlanılıyor" ile kurulan oturum saatlerce sürse de sonraki kopma eskiden
+    /// "PS5 … adresinde bulunamadı" oluyordu. Bağlanınca PS5'e ulaşıldığı bilinir.
+    func testConnectedSessionDropIsNotLabelledNotFound() {
+        var search = ConsoleSearchState()
+        _ = search.searched(answered: false)
+        XCTAssertEqual(search.classify(.network, host: "192.168.1.70"), .notFound("192.168.1.70"))
+        search.connected()
+        XCTAssertEqual(search.classify(.network, host: "192.168.1.70"), .network)
+        XCTAssertEqual(search.classify(.other(PictureWatchdog.reason), host: "192.168.1.70"), .other(PictureWatchdog.reason))
+    }
+
+    /// Bağlandıktan sonraki aramada da yanıt yoksa (PS5 gerçekten ağdan düştü) yine "bulunamadı".
+    func testUnansweredSearchAfterConnectingIsNotFoundAgain() {
+        var search = ConsoleSearchState()
+        search.connected()
+        _ = search.searched(answered: false)
+        XCTAssertEqual(search.classify(.network, host: "10.0.0.2"), .notFound("10.0.0.2"))
+        XCTAssertEqual(search.classify(.refused, host: "10.0.0.2"), .refused)
+    }
+
+    func testDiagnosisIsWrittenOnFirstAndEveryFifthUnansweredSearch() {
+        var search = ConsoleSearchState()
+        let written = (1...11).map { _ in search.searched(answered: false) }
+        XCTAssertEqual(written, [true, false, false, false, true, false, false, false, false, true, false])
+        XCTAssertEqual(search.unanswered, 11)
+        XCTAssertFalse(search.searched(answered: true))
+        XCTAssertEqual(search.unanswered, 0)
+        XCTAssertTrue(search.searched(answered: false))
+    }
+
+    func testResetForgetsUnansweredSearch() {
+        var search = ConsoleSearchState()
+        _ = search.searched(answered: false)
+        search.reset()
+        XCTAssertTrue(search.answered)
+        XCTAssertEqual(search.unanswered, 0)
+    }
+}
+
+final class DeviceDiagnosticsTests: XCTestCase {
+    func testLineFormat() {
+        XCTAssertEqual(DeviceDiagnostics.describe(openFiles: 37, limit: 256, networks: ["en0 192.168.1.23/24"]),
+                       "açık tanıtıcı 37/256; IPv4 en0 192.168.1.23/24")
+        XCTAssertEqual(DeviceDiagnostics.describe(openFiles: 255, limit: 256, networks: []), "açık tanıtıcı 255/256; IPv4 ağı yok")
+    }
+
+    func testOpenFileCountSeesNewDescriptors() {
+        let before = DeviceDiagnostics.openFileCount()
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(pipe(&fds), 0)
+        defer { close(fds[0]); close(fds[1]) }
+        XCTAssertEqual(DeviceDiagnostics.openFileCount(), before + 2)
+    }
+
+    func testRaiseKeepsLimitAtLeastWanted() {
+        var limit = rlimit()
+        XCTAssertEqual(getrlimit(RLIMIT_NOFILE, &limit), 0)
+        let raised = DeviceDiagnostics.raiseOpenFileLimit()
+        XCTAssertGreaterThanOrEqual(raised, Int(min(limit.rlim_max, DeviceDiagnostics.wantedOpenFiles)))
     }
 }

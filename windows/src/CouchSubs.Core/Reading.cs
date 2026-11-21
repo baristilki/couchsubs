@@ -166,7 +166,7 @@ public sealed class Reading
         foreach (var line in Lines.OrderBy(line => line.Box!.Value.Top))
         {
             var box = line.Box!.Value.PlacedIn(area);
-            var index = blocks.FindLastIndex(block => Belongs(box, block, area));
+            var index = blocks.FindLastIndex(block => Belongs(box, block, area, line.Text));
             if (index >= 0) blocks[index].Add(line);
             else blocks.Add([line]);
         }
@@ -176,19 +176,73 @@ public sealed class Reading
             var box = reading.Box!.Value.PlacedIn(area);
             return Math.Abs(((box.Left + box.Right) / 2) - 0.5) <= 0.12;
         }).ToList();
-        if (centered.Count > 0) return centered.MaxBy(reading => reading.Box!.Value.Bottom)!;
+        // Görev satırı altyazıyla aynı anda belirince ayrı blok olur (aralık ya da yazı boyu farkı): konuşan adı taşıyan
+        // blok altyazıdır ("Lucia: …" görevin üstünde de dursa).
+        if (centered.FirstOrDefault(reading => SpeakerPrefix.Parse(reading.Lines[0].Text) is not null) is { } spoken) return spoken;
+        if (centered.Count > 0)
+        {
+            var lowest = centered.MaxBy(reading => reading.Box!.Value.Bottom)!;
+            return ObjectiveBelow(lowest, centered, area) ?? lowest;
+        }
         return candidates.Where(reading => WordCount(reading.Text) >= 3).MaxBy(reading => reading.Box!.Value.Bottom) ?? Empty;
     }
 
-    /// <summary>Bloğun son satırının hemen altında ve yatayda onunla üst üste binen satır o bloğa aittir.</summary>
-    private static bool Belongs(TextBox box, List<TextLine> block, TextBox area)
+    /// <summary>
+    /// En alttaki blok, hemen üstündeki konuşmanın altına onunla aynı anda gelen görev satırı mı: tek satır ve üstündeki
+    /// ortalanmış bloktan (arada en çok üç satır boyu) belirgin kısa (<see cref="StickyRows.JoinedShare"/>). Öyleyse
+    /// altyazı üstteki bloktur. Kullanıcı bildirimi (X, beta.69, GTA 6): "John'u takip et" konuşmayla birlikte belirince
+    /// en alttaki blok olarak altyazı seçiliyor, konuşma hiç çevrilmiyordu. Görev ekranda kalınca sonraki konuşmalarda
+    /// <see cref="StickyRows"/> onu ayırır.
+    /// </summary>
+    private static Reading? ObjectiveBelow(Reading lowest, List<Reading> centered, TextBox area)
+    {
+        if (lowest.Lines.Count != 1) return null;
+        var box = lowest.Box!.Value.PlacedIn(area);
+        var height = box.Bottom - box.Top;
+        var above = centered.Where(reading => !ReferenceEquals(reading, lowest))
+            .Where(reading => reading.Box!.Value.PlacedIn(area) is var other && other.Bottom <= box.Top + height * 0.25
+                              && box.Top - other.Bottom <= height * 3)
+            .MaxBy(reading => reading.Box!.Value.Bottom);
+        return above is not null && Letters(lowest.Text) <= StickyRows.JoinedShare * Letters(above.Text) ? above : null;
+    }
+
+    private static int Letters(string text) => text.Count(char.IsLetter);
+
+    /// <summary>
+    /// Bloğun son satırının hemen altında ve yatayda onunla üst üste binen satır o bloğa aittir. Aradaki boşluk satır
+    /// yüksekliğinin 0,6'sından büyükse ya da yazı boyları 1,25 kattan çok farklıysa ayrı bloktur (altyazıya bitişik görev
+    /// satırı ayrılır). Yazı boyu yalnız iki satır da en az üç sözcükken karşılaştırılır ve alttaki satır üsttekinin
+    /// devamıysa (<see cref="Continues"/>) hiç karşılaştırılmaz: satır kutusu harflere göre ölçülür, "now." gibi kısa ve
+    /// büyük harfsiz/kuyruksuz satırın kutusu daha alçak çıkıyor, cümlenin devamı ayrı blok sayılıp tek başına
+    /// çevriliyordu (GitHub #715).
+    /// </summary>
+    private static bool Belongs(TextBox box, List<TextLine> block, TextBox area, string text)
     {
         var last = block[^1].Box!.Value.PlacedIn(area);
-        var height = Math.Max(box.Bottom - box.Top, last.Bottom - last.Top);
-        if (box.Top - last.Bottom >= height * 0.8 || box.Top < last.Top) return false;
+        double own = box.Bottom - box.Top, previous = last.Bottom - last.Top;
+        var height = Math.Max(own, previous);
+        if (box.Top - last.Bottom > height * 0.6 || box.Top < last.Top) return false;
+        var comparable = WordCount(text) >= 3 && WordCount(block[^1].Text) >= 3 && !Continues(block[^1].Text, text);
+        if (comparable && Math.Max(own, previous) > 1.25 * Math.Min(own, previous)) return false;
         var overlap = Math.Min(box.Right, last.Right) - Math.Max(box.Left, last.Left);
         var narrower = Math.Min(box.Right - box.Left, last.Right - last.Left);
         return overlap > 0 && overlap >= narrower * 0.5;
+    }
+
+    /// <summary>
+    /// <paramref name="next"/> satırı <paramref name="upper"/>'ın devamı mı: üstteki cümle bitmemiş (nokta, ünlem, soru
+    /// işaretiyle bitmiyor) ve alttaki küçük harfle başlıyor ya da üstteki virgül/tireyle bitiyor ya da alttaki en çok üç
+    /// sözcük. Konuşan adlı alt satır ("Lucia: …") yeni konuşmadır, devam sayılmaz (Mac/Android: aynı kural).
+    /// </summary>
+    internal static bool Continues(string upper, string next)
+    {
+        var top = upper.Trim();
+        var below = next.Trim();
+        if (top.Length == 0 || below.Length == 0 || SubtitleStabilizer.EndsSentence(top)) return false;
+        if (SpeakerPrefix.Parse(below) is not null) return false;
+        var first = below.FirstOrDefault(char.IsLetter);
+        return (first != default && char.IsLower(first)) || top.EndsWith(',') || top.EndsWith('-') || top.EndsWith('—')
+               || WordCount(below) <= 3;
     }
 
     /// <summary>Alt alta kısa ve noktalamasız satırlar ("MAP", "HELP", "SOCIAL CLUB") menüdür, konuşma değil.</summary>
@@ -215,8 +269,9 @@ public sealed class Reading
     /// <see cref="WithButtonIcons()"/>, ayrıca fiilsiz yerlerdeki simgeler (tuş çubuğu, satır başı) <paramref name="frame"/>'den
     /// (okunan görüntü) doğrulanarak işaretlenir (<see cref="ButtonIcons.MarkFree"/>).
     /// </summary>
-    public Reading WithButtonIcons(Frame frame) =>
-        new(ButtonIcons.JoinHints(this).Lines.Select(ButtonIcons.Mark).Select(line => ButtonIcons.MarkFree(line, frame)));
+    /// <param name="monochrome">Yalnız renksiz simgeler (otomatik ekran yazısı; bkz. <see cref="ButtonIcons.MarkFree"/>).</param>
+    public Reading WithButtonIcons(Frame frame, bool monochrome = false) =>
+        new(ButtonIcons.JoinHints(this).Lines.Select(ButtonIcons.Mark).Select(line => ButtonIcons.MarkFree(line, frame, monochrome)));
 }
 
 /// <summary>

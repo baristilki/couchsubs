@@ -177,7 +177,7 @@ public struct Reading: Equatable, Sendable {
         var blocks: [[TextLine]] = []
         for line in lines.sorted(by: { $0.box!.top < $1.box!.top }) {
             let box = line.box!.placed(in: area)
-            if let index = blocks.lastIndex(where: { Self.belongs(box, to: $0, in: area) }) {
+            if let index = blocks.lastIndex(where: { Self.belongs(box, line.text, to: $0, in: area) }) {
                 blocks[index].append(line)
             } else {
                 blocks.append([line])
@@ -188,20 +188,66 @@ public struct Reading: Equatable, Sendable {
             guard let box = reading.box?.placed(in: area) else { return false }
             return abs((box.left + box.right) / 2 - 0.5) <= 0.12
         }
-        if let block = centered.max(by: { $0.box!.bottom < $1.box!.bottom }) { return block }
+        // Görev satırı altyazıyla aynı anda belirince ayrı blok olur (aralık ya da yazı boyu farkı): konuşan adı taşıyan
+        // blok altyazıdır ("Lucia: …" görevin üstünde de dursa).
+        if let spoken = centered.first(where: { SpeakerPrefix.split($0.lines[0].text) != nil }) { return spoken }
+        if let lowest = centered.indices.max(by: { centered[$0].box!.bottom < centered[$1].box!.bottom }) {
+            return Self.objectiveBelow(lowest, centered, in: area) ?? centered[lowest]
+        }
         return candidates.filter { $0.text.split(whereSeparator: \.isWhitespace).count >= 3 }
             .max(by: { $0.box!.bottom < $1.box!.bottom }) ?? .empty
     }
 
-    /// Bloğun son satırının hemen altında (arada bir satır yüksekliğinden az) ve yatayda onunla üst üste binen satır
-    /// o bloğa aittir.
-    private static func belongs(_ box: TextBox, to block: [TextLine], in area: TextBox) -> Bool {
+    /// En alttaki blok, hemen üstündeki konuşmanın altına onunla aynı anda gelen görev satırı mı: tek satır ve üstündeki
+    /// ortalanmış bloktan (arada en çok üç satır boyu) belirgin kısa (`StickyRows.joinedShare`). Öyleyse altyazı üstteki
+    /// bloktur. Kullanıcı bildirimi (X, beta.69, GTA 6): "John'u takip et" konuşmayla birlikte belirince en alttaki blok
+    /// olarak altyazı seçiliyor, konuşma hiç çevrilmiyordu. Görev ekranda kalınca sonraki konuşmalarda `StickyRows` onu
+    /// ayırır (Windows ve Android ile aynı).
+    private static func objectiveBelow(_ index: Int, _ centered: [Reading], in area: TextBox) -> Reading? {
+        let lowest = centered[index]
+        guard lowest.lines.count == 1, let lowestBox = lowest.box else { return nil }
+        let box = lowestBox.placed(in: area)
+        let height = box.bottom - box.top
+        let above = centered.indices.filter { other in
+            guard other != index, let placed = centered[other].box?.placed(in: area) else { return false }
+            return placed.bottom <= box.top + height * 0.25 && box.top - placed.bottom <= height * 3
+        }.map { centered[$0] }.max(by: { $0.box!.bottom < $1.box!.bottom })
+        guard let above else { return nil }
+        return Double(letters(lowest.text)) <= StickyRows.joinedShare * Double(letters(above.text)) ? above : nil
+    }
+
+    private static func letters(_ text: String) -> Int { text.filter(\.isLetter).count }
+
+    /// Bloğun son satırının hemen altında ve yatayda onunla üst üste binen satır o bloğa aittir. Aradaki boşluk satır
+    /// yüksekliğinin 0,6'sından büyükse ya da yazı boyları 1,25 kattan çok farklıysa ayrı bloktur (altyazıya bitişik görev
+    /// satırı ayrılır; Windows ile aynı). Yazı boyu yalnız iki satır da en az üç sözcükken karşılaştırılır ve alttaki satır
+    /// üsttekinin devamıysa (`continues`) hiç karşılaştırılmaz: satır kutusu harflere göre ölçülür, "now." gibi kısa ve
+    /// büyük harfsiz/kuyruksuz satırın kutusu daha alçak çıkıyor, cümlenin devamı ayrı blok sayılıp tek başına
+    /// çevriliyordu (GitHub #715).
+    private static func belongs(_ box: TextBox, _ text: String, to block: [TextLine], in area: TextBox) -> Bool {
         let last = block.last!.box!.placed(in: area)
-        let height = max(box.bottom - box.top, last.bottom - last.top)
-        guard box.top - last.bottom < height * 0.8, box.top >= last.top else { return false }
+        let own = box.bottom - box.top, previous = last.bottom - last.top
+        let height = max(own, previous)
+        guard box.top - last.bottom <= height * 0.6, box.top >= last.top else { return false }
+        let comparable = wordCount(text) >= 3 && wordCount(block.last!.text) >= 3 && !continues(block.last!.text, with: text)
+        guard !comparable || max(own, previous) <= 1.25 * min(own, previous) else { return false }
         let overlap = min(box.right, last.right) - max(box.left, last.left)
         let narrower = min(box.right - box.left, last.right - last.left)
         return overlap > 0 && overlap >= narrower * 0.5
+    }
+
+    private static func wordCount(_ text: String) -> Int { text.split(whereSeparator: \.isWhitespace).count }
+
+    /// `next` satırı `upper`'ın devamı mı: üstteki cümle bitmemiş (nokta, ünlem, soru işaretiyle bitmiyor) ve alttaki
+    /// küçük harfle başlıyor ya da üstteki virgül/tireyle bitiyor ya da alttaki en çok üç sözcük. Konuşan adlı alt satır
+    /// ("Lucia: …") yeni konuşmadır, devam sayılmaz (Windows: Reading.Continues, Android: Reading.continues).
+    static func continues(_ upper: String, with next: String) -> Bool {
+        let top = upper.trimmingCharacters(in: .whitespacesAndNewlines)
+        let below = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !top.isEmpty, !below.isEmpty, !SubtitleStabilizer.endsSentence(top) else { return false }
+        guard SpeakerPrefix.split(below) == nil else { return false }
+        if let first = below.first(where: \.isLetter), first.isLowercase { return true }
+        return top.hasSuffix(",") || top.hasSuffix("-") || top.hasSuffix("—") || wordCount(below) <= 3
     }
 
     /// Alt alta kısa ve noktalamasız satırlar ("MAP", "HELP", "SOCIAL CLUB") menüdür, konuşma değil.
@@ -226,10 +272,11 @@ public struct Reading: Equatable, Sendable {
     }
 
     /// Yazının içindeki kumanda simgeleri `ButtonIcons.marker` ile işaretlenmiş hali (bkz. `ButtonIcons.mark`).
-    public func withButtonIcons(frame: CGImage? = nil) -> Reading {
+    /// `monochrome`: yalnız renksiz simgeler (otomatik ekran yazısı; bkz. `ButtonIcons.markFree`).
+    public func withButtonIcons(frame: CGImage? = nil, monochrome: Bool = false) -> Reading {
         let marked = ButtonIcons.joinHints(self).lines.map(ButtonIcons.mark)
         guard let frame else { return Reading(lines: marked) }
-        return Reading(lines: marked.map { ButtonIcons.markFree($0, frame: frame) })
+        return Reading(lines: marked.map { ButtonIcons.markFree($0, frame: frame, monochrome: monochrome) })
     }
 }
 

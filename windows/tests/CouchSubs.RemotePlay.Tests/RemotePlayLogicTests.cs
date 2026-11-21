@@ -87,10 +87,10 @@ public class WakePolicyTests
 public class ReconnectPolicyTests
 {
     [Fact]
-    public void BackoffDoublesUpToThirtySeconds()
+    public void BackoffDoublesUpToSixtySeconds()
     {
         var policy = new ReconnectPolicy();
-        Assert.Equal([2, 4, 8, 16, 30, 30, 30], Enumerable.Range(0, 7).Select(_ => policy.NextDelay()));
+        Assert.Equal([2, 4, 8, 16, 32, 60, 60], Enumerable.Range(0, 7).Select(_ => policy.NextDelay()));
     }
 
     [Fact]
@@ -112,17 +112,51 @@ public class ReconnectPolicyTests
         Assert.Equal(2, policy.NextDelay());
         policy.Connected(10_000);
         policy.Ended(14_000);
-        Assert.Equal(4, policy.NextDelay());
+        // Bağlı oturum kopunca PS5 eski oturumu bıraksın diye en az 8 sn.
+        Assert.Equal(8, policy.NextDelay());
         policy.Connected(20_000);
         policy.Ended(20_000 + (long)ReconnectPolicy.StableAfter.TotalMilliseconds);
-        Assert.Equal(2, policy.NextDelay());
+        Assert.Equal(8, policy.NextDelay());
+        // Bağlanamayan denemeler büyümeye devam eder.
+        Assert.Equal(16, policy.NextDelay());
+    }
+
+    /// <summary>Birer dakika süren oturumlar aralığı sıfırlıyor, her dakika bağlanıp kopuluyordu (GitHub #593, iPad).</summary>
+    [Fact]
+    public void MinuteLongSessionsKeepBackingOff()
+    {
+        var policy = new ReconnectPolicy();
+        var delays = Enumerable.Range(0, 4).Select(round =>
+        {
+            var connected = round * 1_000_000L;
+            policy.Connected(connected);
+            policy.Ended(connected + 90_000);
+            return policy.NextDelay();
+        }).ToList();
+        Assert.Equal([8, 16, 32, 60], delays);
+    }
+
+    /// <summary>Üç dört dakikada bir kopan ağda bekleme büyümez: eskiden (5 dk kuralı) 8, 16, 32, 60 sn diye büyüyüp
+    /// 60 sn'de kalıyor, her kopma bir dakikadan uzun sürüyordu.</summary>
+    [Fact]
+    public void SessionsOfAFewMinutesRetryAfterEightSeconds()
+    {
+        var policy = new ReconnectPolicy();
+        var delays = Enumerable.Range(0, 4).Select(round =>
+        {
+            var connected = round * 1_000_000L;
+            policy.Connected(connected);
+            policy.Ended(connected + 180_000);
+            return policy.NextDelay();
+        }).ToList();
+        Assert.Equal([8, 8, 8, 8], delays);
     }
 
     [Fact]
     public void InUseWaitsAtLeastEightSeconds()
     {
         var policy = new ReconnectPolicy();
-        Assert.Equal([8, 16, 30], Enumerable.Range(0, 3).Select(_ => policy.NextDelay(inUse: true)));
+        Assert.Equal([8, 16, 32], Enumerable.Range(0, 3).Select(_ => policy.NextDelay(inUse: true)));
     }
 }
 
@@ -166,19 +200,46 @@ public class QualityFallbackTests
 
 public class PictureWatchdogTests
 {
+    /// <summary>Kopma günlüğündeki özet nedeni ayırır: görüntü son ana kadar geldi mi, önce dondu mu, hiç gelmedi mi.</summary>
+    [Fact]
+    public void SummaryTellsHowTheSessionEnded()
+    {
+        var watchdog = new PictureWatchdog();
+        Assert.Null(watchdog.Summary(0));
+        watchdog.Connected(10_000);
+        Assert.Equal("oturum 8 sn sürdü, hiç görüntü gelmedi", watchdog.Summary(18_000));
+        watchdog.Picture(11_000);
+        watchdog.Picture(12_000);
+        var summary = watchdog.Summary(27_500)!;
+        Assert.StartsWith("oturum 17 sn sürdü, 2 görüntü geldi, sonuncusu 15", summary);
+        Assert.EndsWith("5 sn önce", summary);
+        watchdog.Ended();
+        Assert.Null(watchdog.Summary(28_000));
+    }
+
     /// <summary>
     /// Hata: istenen IDR karesi de bozuk gelince libchiaki yeniden istemiyor, bağlantı açık kalıp hiç kare gelmiyordu;
     /// oturum hiç yeniden kurulmuyor, altyazı ancak uygulamayı kapatıp açınca dönüyordu.
     /// </summary>
     [Fact]
-    public void ConnectedWithoutPictureForEightSecondsIsStalled()
+    public void ConnectedWithoutPictureForFifteenSecondsIsStalled()
     {
         var watchdog = new PictureWatchdog();
         watchdog.Connected(0);
         for (var second = 1; second <= 120; second++) watchdog.Picture(second * 1000);
         // İki dakika görüntü geldi, sonra kesildi.
-        Assert.Null(watchdog.Stalled(127_000));
-        Assert.Equal(PictureWatchdog.StallAfter, watchdog.Stalled(128_000));
+        Assert.Null(watchdog.Stalled(134_000));
+        Assert.Equal(PictureWatchdog.StallAfter, watchdog.Stalled(135_000));
+    }
+
+    /// <summary>GitHub #593: libchiaki IDR'yi saniyede bir yeniden isterken 8-14 sn'lik boşluk oturumu kapatmaz.</summary>
+    [Fact]
+    public void IdrRetryWindowIsNotAStall()
+    {
+        var watchdog = new PictureWatchdog();
+        watchdog.Connected(0);
+        watchdog.Picture(1000);
+        Assert.Null(watchdog.Stalled(15_000));
     }
 
     /// <summary>Olağan FEC duraklaması (IDR bir saniyeden kısa sürede gelir) oturumu yeniden kurdurmaz.</summary>
@@ -198,7 +259,8 @@ public class PictureWatchdogTests
     {
         var watchdog = new PictureWatchdog();
         watchdog.Connected(0);
-        Assert.NotNull(watchdog.Stalled((long)PictureWatchdog.StallAfter.TotalMilliseconds));
+        Assert.Null(watchdog.Stalled((long)PictureWatchdog.FirstPictureAfter.TotalMilliseconds - 1));
+        Assert.NotNull(watchdog.Stalled((long)PictureWatchdog.FirstPictureAfter.TotalMilliseconds));
     }
 
     /// <summary>Bağlı değilken görüntü beklenmez; geç gelen eski kare de bekçiyi kurmaz.</summary>
@@ -366,6 +428,58 @@ public class SessionReasonTests
         Assert.Equal(network, StreamSession.Classify(network, true, "192.168.1.70"));
         var inUse = new DisconnectReason(DisconnectKind.InUse);
         Assert.Equal(inUse, StreamSession.Classify(inUse, false, "192.168.1.70"));
+    }
+}
+
+public class ConsoleSearchStateTests
+{
+    /// Arama yanıtı kaçıp "yine de bağlanılıyor" ile kurulan oturum saatlerce sürse de sonraki kopma eskiden
+    /// "PS5 … adresinde bulunamadı" oluyordu. Bağlanınca PS5'e ulaşıldığı bilinir.
+    [Fact]
+    public void ConnectedSessionDropIsNotLabelledNotFound()
+    {
+        var search = new ConsoleSearchState();
+        search.Searched(answered: false);
+        var network = new DisconnectReason(DisconnectKind.Network);
+        Assert.Equal(DisconnectKind.NotFound, search.Classify(network, "192.168.1.70").Kind);
+        search.Connected();
+        Assert.Equal(network, search.Classify(network, "192.168.1.70"));
+        var stall = new DisconnectReason(DisconnectKind.Other, PictureWatchdog.Reason);
+        Assert.Equal(stall, search.Classify(stall, "192.168.1.70"));
+    }
+
+    [Fact]
+    public void UnansweredSearchAfterConnectingIsNotFoundAgain()
+    {
+        var search = new ConsoleSearchState();
+        search.Connected();
+        search.Searched(answered: false);
+        Assert.Equal(new DisconnectReason(DisconnectKind.NotFound, "10.0.0.2"), search.Classify(new DisconnectReason(DisconnectKind.Network), "10.0.0.2"));
+        var refused = new DisconnectReason(DisconnectKind.Refused);
+        Assert.Equal(refused, search.Classify(refused, "10.0.0.2"));
+    }
+
+    [Fact]
+    public void DiagnosisIsWrittenOnFirstAndEveryFifthUnansweredSearch()
+    {
+        var search = new ConsoleSearchState();
+        var written = Enumerable.Range(0, 11).Select(_ => search.Searched(answered: false)).ToArray();
+        Assert.Equal([true, false, false, false, true, false, false, false, false, true, false], written);
+        Assert.Equal(11, search.Unanswered);
+        Assert.False(search.Searched(answered: true));
+        Assert.Equal(0, search.Unanswered);
+        Assert.True(search.Searched(answered: false));
+        search.Reset();
+        Assert.True(search.Answered);
+        Assert.Equal(0, search.Unanswered);
+    }
+
+    [Fact]
+    public void DeviceDiagnosticsLine()
+    {
+        Assert.Equal("açık tanıtıcı 37/-; IPv4 Wi-Fi 192.168.1.23/24", DeviceDiagnostics.Describe(37, null, ["Wi-Fi 192.168.1.23/24"]));
+        Assert.Equal("açık tanıtıcı 255/256; IPv4 ağı yok", DeviceDiagnostics.Describe(255, 256, []));
+        Assert.StartsWith("açık tanıtıcı ", DeviceDiagnostics.Line());
     }
 }
 

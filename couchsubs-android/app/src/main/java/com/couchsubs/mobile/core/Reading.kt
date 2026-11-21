@@ -36,7 +36,13 @@ data class CropRegion(val top: Double = 0.62, val bottom: Double = 0.97, val lef
  * veriyorsa (ML Kit) sözcükler, satırla aynı oranlarda; kumanda simgesini bulmak için ([ButtonIcons]). [icons]: metindeki
  * her [ButtonIcons.MARKER] için, sırasıyla, simgenin yeri ve okunan hali.
  */
-data class TextLine(val text: String, val box: TextBox? = null, val words: List<TextWord>? = null, val icons: List<IconSlot>? = null)
+data class TextLine(
+    val text: String, val box: TextBox? = null, val words: List<TextWord>? = null, val icons: List<IconSlot>? = null,
+    /** Okuyucunun güveni (0–1); bilinmiyorsa null. Otomatik ekran yazısında düşük güvenli satır çevrilmez. */
+    val confidence: Float? = null,
+    /** Oyun telefonunda satırın düzleştirilmiş ekrandaki yeri ([GamePhoneReader]); [box] karedeki gerçek yeridir. */
+    val phoneBox: TextBox? = null,
+)
 
 /** Yazı tanımanın bulduğu bir sözcük ve yeri (okunan alanın kenarlarına oranla). */
 data class TextWord(val text: String, val box: TextBox)
@@ -65,6 +71,21 @@ class Reading(lines: List<TextLine>) {
             gap > lineHeight * 4 && gap > imageWidth * 0.12
 
         private fun wordCount(text: String) = text.split(Regex("\\s+")).count { it.isNotEmpty() }
+
+        /**
+         * [next] satırı [upper]'ın devamı mı: üstteki cümle bitmemiş (nokta, ünlem, soru işaretiyle bitmiyor) ve alttaki
+         * küçük harfle başlıyor ya da üstteki virgül/tireyle bitiyor ya da alttaki en çok üç sözcük. Konuşan adlı alt satır
+         * ("Lucia: …") yeni konuşmadır, devam sayılmaz (Windows: Reading.Continues, Mac: Reading.continues).
+         */
+        fun continues(upper: String, next: String): Boolean {
+            val top = upper.trim()
+            val below = next.trim()
+            if (top.isEmpty() || below.isEmpty() || SubtitleStabilizer.endsSentence(top)) return false
+            if (SpeakerPrefix.split(below) != null) return false
+            val first = below.firstOrNull { it.isLetter() }
+            return (first != null && first.isLowerCase()) || top.endsWith(",") || top.endsWith("-") || top.endsWith("—") ||
+                wordCount(below) <= 3
+        }
     }
 
     val text: String get() = lines.joinToString("\n") { it.text }
@@ -86,7 +107,7 @@ class Reading(lines: List<TextLine>) {
     fun withoutButtonPrompts() = Reading(lines.filter { !it.icons.isNullOrEmpty() || !ButtonPrompts.isPrompt(it.text) })
 
     /** Yazı tanımanın uydurduğu sözcük çöpleri ("ou$3e") ayıklanmış hali. */
-    fun withoutOcrNoise() = Reading(lines.map { it.copy(text = OcrNoise.clean(it.text)) })
+    fun withoutOcrNoise(keepIdentifiers: Boolean = false) = Reading(lines.map { it.copy(text = OcrNoise.clean(it.text, keepIdentifiers)) })
 
     /** Yazının içindeki kumanda simgeleri [ButtonIcons.MARKER] ile işaretlenmiş hali (bkz. [ButtonIcons.mark]). */
     fun withButtonIcons() = Reading(ButtonIcons.joinHints(this).lines.map { ButtonIcons.mark(it) })
@@ -131,7 +152,7 @@ class Reading(lines: List<TextLine>) {
         val blocks = mutableListOf<MutableList<TextLine>>()
         for (line in lines.sortedBy { it.box!!.top }) {
             val placed = line.box!!.placedIn(area)
-            val index = blocks.indexOfLast { belongs(placed, it, area) }
+            val index = blocks.indexOfLast { belongs(placed, line.text, it, area) }
             if (index >= 0) blocks[index].add(line) else blocks.add(mutableListOf(line))
         }
         val candidates = blocks.map { Reading(it) }.filter { !it.isMenu && !it.isActionLabel }
@@ -139,14 +160,54 @@ class Reading(lines: List<TextLine>) {
             val placed = reading.box!!.placedIn(area)
             abs((placed.left + placed.right) / 2 - 0.5) <= 0.12
         }
-        if (centered.isNotEmpty()) return centered.maxBy { it.box!!.bottom }
+        // Görev satırı altyazıyla aynı anda belirince ayrı blok olur (aralık ya da yazı boyu farkı): konuşan adı taşıyan
+        // blok altyazıdır ("Lucia: …" görevin üstünde de dursa).
+        centered.firstOrNull { SpeakerPrefix.split(it.lines[0].text) != null }?.let { return it }
+        if (centered.isNotEmpty()) {
+            val lowest = centered.indices.maxBy { centered[it].box!!.bottom }
+            return objectiveBelow(lowest, centered, area) ?: centered[lowest]
+        }
         return candidates.filter { wordCount(it.text) >= 3 }.maxByOrNull { it.box!!.bottom } ?: Empty
     }
 
-    private fun belongs(box: TextBox, block: List<TextLine>, area: TextBox): Boolean {
+    /**
+     * En alttaki blok, hemen üstündeki konuşmanın altına onunla aynı anda gelen görev satırı mı: tek satır ve üstündeki
+     * ortalanmış bloktan (arada en çok üç satır boyu) belirgin kısa ([StickyRows.JOINED_SHARE]). Öyleyse altyazı üstteki
+     * bloktur. Kullanıcı bildirimi (X, beta.69, GTA 6): "John'u takip et" konuşmayla birlikte belirince en alttaki blok
+     * olarak altyazı seçiliyor, konuşma hiç çevrilmiyordu. Görev ekranda kalınca sonraki konuşmalarda [StickyRows] onu
+     * ayırır (Windows ve Mac ile aynı).
+     */
+    private fun objectiveBelow(index: Int, centered: List<Reading>, area: TextBox): Reading? {
+        val lowest = centered[index]
+        if (lowest.lines.size != 1) return null
+        val box = lowest.box!!.placedIn(area)
+        val height = box.bottom - box.top
+        val above = centered.indices.filter { other ->
+            val placed = centered[other].box!!.placedIn(area)
+            other != index && placed.bottom <= box.top + height * 0.25 && box.top - placed.bottom <= height * 3
+        }.map { centered[it] }.maxByOrNull { it.box!!.bottom } ?: return null
+        return if (letters(lowest.text) <= StickyRows.JOINED_SHARE * letters(above.text)) above else null
+    }
+
+    private fun letters(text: String) = text.count { it.isLetter() }
+
+    /**
+     * Bloğun son satırının hemen altında ve yatayda onunla üst üste binen satır o bloğa aittir. Aradaki boşluk satır
+     * yüksekliğinin 0,6'sından büyükse ya da yazı boyları 1,25 kattan çok farklıysa ayrı bloktur (altyazıya bitişik görev
+     * satırı ayrılır; Windows ve Mac ile aynı). Yazı boyu yalnız iki satır da en az üç sözcükken karşılaştırılır ve alttaki
+     * satır üsttekinin devamıysa ([continues]) hiç karşılaştırılmaz: satır kutusu harflere göre ölçülür, "now." gibi kısa ve
+     * büyük harfsiz/kuyruksuz satırın kutusu daha alçak çıkıyor, cümlenin devamı ayrı blok sayılıp tek başına çevriliyordu
+     * (GitHub #715).
+     */
+    private fun belongs(box: TextBox, text: String, block: List<TextLine>, area: TextBox): Boolean {
         val last = block.last().box!!.placedIn(area)
-        val height = maxOf(box.bottom - box.top, last.bottom - last.top)
-        if (box.top - last.bottom >= height * 0.8 || box.top < last.top) return false
+        val own = box.bottom - box.top
+        val previous = last.bottom - last.top
+        val height = maxOf(own, previous)
+        if (box.top - last.bottom > height * 0.6 || box.top < last.top) return false
+        val upper = block.last().text
+        val comparable = wordCount(text) >= 3 && wordCount(upper) >= 3 && !continues(upper, text)
+        if (comparable && maxOf(own, previous) > 1.25 * minOf(own, previous)) return false
         val overlap = minOf(box.right, last.right) - maxOf(box.left, last.left)
         val narrower = minOf(box.right - box.left, last.right - last.left)
         return overlap > 0 && overlap >= narrower * 0.5

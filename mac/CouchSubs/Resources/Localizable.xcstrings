@@ -1,6 +1,68 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Keep translating in the background (Picture in Picture)": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Keep translating in the background (Picture in Picture)"}},"tr":{"stringUnit":{"state":"translated","value":"Arka planda sürdür (Resim içinde resim)"}}}},
+    "When you leave CouchSubs while translating, the game picture and the live subtitle stay in a small window; reading and sending to the TV continue.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"When you leave CouchSubs while translating, the game picture and the live subtitle stay in a small window; reading and sending to the TV continue."}},"tr":{"stringUnit":{"state":"translated","value":"Çeviri sürerken CouchSubs’tan çıkınca oyun görüntüsü ve canlı altyazı küçük bir pencerede kalır; okuma ve TV’ye gönderim sürer."}}}},
+    "Keep CouchSubs open on the screen while you play, or turn on “Keep translating in the background” in Profile. iOS stops the connection when the app goes to the background; the screen stays on while translating.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Keep CouchSubs open on the screen while you play, or turn on “Keep translating in the background” in Profile. iOS stops the connection when the app goes to the background; the screen stays on while translating."}},"tr":{"stringUnit":{"state":"translated","value":"Oynarken CouchSubs ekranda açık kalsın ya da Profil’de “Arka planda sürdür”ü açın. iOS, arka plana geçen uygulamanın bağlantısını keser; çeviri sürerken ekran kararmaz."}}}},
+    "If you leave CouchSubs, this picture and the live subtitle continue in a small window and translation keeps going. If you close the small window, iOS pauses CouchSubs.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"If you leave CouchSubs, this picture and the live subtitle continue in a small window and translation keeps going. If you close the small window, iOS pauses CouchSubs."}},"tr":{"stringUnit":{"state":"translated","value":"CouchSubs’tan çıkarsanız bu görüntü ve canlı altyazı küçük bir pencerede sürer, çeviri devam eder. Küçük pencereyi kapatırsanız iOS CouchSubs’u duraklatır."}}}},
+    "Open small window": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Open small window"}},"tr":{"stringUnit":{"state":"translated","value":"Küçük pencereyi aç"}}}},
+    "The small Picture in Picture window closed, so iPhone paused CouchSubs. Open CouchSubs to continue; it reconnects by itself.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"The small Picture in Picture window closed, so iPhone paused CouchSubs. Open CouchSubs to continue; it reconnects by itself."}},"tr":{"stringUnit":{"state":"translated","value":"Küçük pencere (Resim içinde resim) kapandığı için iPhone CouchSubs’u duraklattı. Devam etmek için CouchSubs’u açın; bağlantı kendiliğinden yenilenir."}}}},
+    "iPhone pauses CouchSubs in the background. Open CouchSubs to continue; it reconnects by itself. To keep translating in a small window, turn on “Keep translating in the background” in Profile.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"iPhone pauses CouchSubs in the background. Open CouchSubs to continue; it reconnects by itself. To keep translating in a small window, turn on “Keep translating in the background” in Profile."}},"tr":{"stringUnit":{"state":"translated","value":"iPhone, arka plandaki CouchSubs’u duraklatır. Devam etmek için CouchSubs’u açın; bağlantı kendiliğinden yenilenir. Küçük pencerede çevirmeye devam etmek için Profil’de “Arka planda sürdür”ü açın."}}}},
+    "Which on-screen text to translate": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Which on-screen text to translate"}},"tr":{"stringUnit":{"state":"translated","value":"Hangi ekran yazıları çevrilsin"}}}},
+    "Phone (GTA 6 phone)": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Phone (GTA 6 phone)"}},"tr":{"stringUnit":{"state":"translated","value":"Telefon (GTA 6 telefonu)"}}}},
+    "Mission and objective text": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Mission and objective text"}},"tr":{"stringUnit":{"state":"translated","value":"Görev ve hedef yazısı"}}}},
+    "Help boxes and actions (button prompts)": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Help boxes and actions (button prompts)"}},"tr":{"stringUnit":{"state":"translated","value":"Yardım kutuları ve eylemler (tuş ipuçları)"}}}},
+    "Menus (pause, map, settings)": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Menus (pause, map, settings)"}},"tr":{"stringUnit":{"state":"translated","value":"Menüler (duraklatma, harita, ayarlar)"}}}},
+    "Other on-screen text": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Other on-screen text"}},"tr":{"stringUnit":{"state":"translated","value":"Diğer ekran yazıları"}}}},
+    "Translate the screen always translates everything.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Translate the screen always translates everything."}},"tr":{"stringUnit":{"state":"translated","value":"Ekranı çevir her zaman her şeyi çevirir."}}}},
+    "The TV's Key Server is on, but its developer connection is closed. After Dev Mode Status is turned on the TV has to restart: press RESTART in the Developer Mode app (or unplug the TV and plug it back in), then open the app again, turn on Key Server and try again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The TV's Key Server is on, but its developer connection is closed. After Dev Mode Status is turned on the TV has to restart: press RESTART in the Developer Mode app (or unplug the TV and plug it back in), then open the app again, turn on Key Server and try again."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TV'de Key Server açık ama geliştirici bağlantısı kapalı. Dev Mode Status açıldıktan sonra TV yeniden başlamalı: Developer Mode uygulamasında RESTART'a basın (ya da TV'yi fişten çekip takın), sonra uygulamayı yeniden açıp Key Server'ı açın ve tekrar deneyin."
+          }
+        }
+      }
+    },
+    "The TV is on at this address, but developer mode is off. Open the Developer Mode app on the TV: Dev Mode Status must be on (it turns off by itself when its time runs out; turn it on again and the TV restarts). Then turn on Key Server and try again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The TV is on at this address, but developer mode is off. Open the Developer Mode app on the TV: Dev Mode Status must be on (it turns off by itself when its time runs out; turn it on again and the TV restarts). Then turn on Key Server and try again."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TV bu adreste açık ama geliştirici modu kapalı. TV'de Developer Mode uygulamasını açın: Dev Mode Status açık olmalı (süresi dolunca kendiliğinden kapanır; yeniden açın, TV yeniden başlar). Sonra Key Server'ı açıp tekrar deneyin."
+          }
+        }
+      }
+    },
+    "No TV responds at this address. The TV may be off, on another Wi-Fi, or its address may have changed. Turn the TV on, check its IP address in the TV's Settings › Network, and pick the right TV from the list above.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No TV responds at this address. The TV may be off, on another Wi-Fi, or its address may have changed. Turn the TV on, check its IP address in the TV's Settings › Network, and pick the right TV from the list above."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu adreste TV yanıt vermiyor. TV kapalı, başka bir Wi-Fi'da ya da adresi değişmiş olabilir. TV'yi açın, TV'de Ayarlar › Ağ'dan IP adresine bakın ve yukarıdaki listeden doğru TV'yi seçin."
+          }
+        }
+      }
+    },
     "Turn on the game's own subtitles: CouchSubs reads the English subtitles on screen, not the audio.": {
       "localizations": {
         "en": {
@@ -13,6 +75,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Oyunun kendi altyazısını açın: CouchSubs sesi değil, ekrandaki İngilizce altyazıyı okur."
+          }
+        }
+      }
+    },
+    "Use ready areas for known games": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use ready areas for known games"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bilinen oyunlarda hazır alanları kullan"
+          }
+        }
+      }
+    },
+    "When a game with ready areas (such as GTA 6) is being played, its help box and messages are read and translated automatically. Your own extra areas take precedence.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When a game with ready areas (such as GTA 6) is being played, its help box and messages are read and translated automatically. Your own extra areas take precedence."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hazır alanı olan bir oyun (ör. GTA 6) oynanırken yardım kutusu ve mesajlar kendiliğinden okunup çevrilir. Kendi ek alanlarınız varsa onlar kullanılır."
           }
         }
       }
@@ -33,18 +127,18 @@
         }
       }
     },
-    "The TV app has not connected. Open CouchSubs on the TV and keep the phone and the TV on the same Wi-Fi. If it still waits, check that CouchSubs is allowed in Settings › Privacy & Security › Local Network on this iPhone, then stop and start translating again.": {
+    "The TV app has not connected. Open CouchSubs on the TV and keep the phone and the TV on the same Wi-Fi (not a guest network). If the TV shows a 6-digit code, approve it in the window that opens on this phone. If it still waits, check that CouchSubs is allowed in Settings › Privacy & Security › Local Network on this iPhone, then stop and start translating again.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The TV app has not connected. Open CouchSubs on the TV and keep the phone and the TV on the same Wi-Fi. If it still waits, check that CouchSubs is allowed in Settings › Privacy & Security › Local Network on this iPhone, then stop and start translating again."
+            "value": "The TV app has not connected. Open CouchSubs on the TV and keep the phone and the TV on the same Wi-Fi (not a guest network). If the TV shows a 6-digit code, approve it in the window that opens on this phone. If it still waits, check that CouchSubs is allowed in Settings › Privacy & Security › Local Network on this iPhone, then stop and start translating again."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "TV uygulaması bağlanmadı. TV'de CouchSubs'ı açın; telefon ve TV aynı Wi-Fi'da olsun. Yine bekliyorsa bu iPhone'da Ayarlar › Gizlilik ve Güvenlik › Yerel Ağ'da CouchSubs'a izin verildiğini kontrol edin, sonra çeviriyi durdurup yeniden başlatın."
+            "value": "TV uygulaması bağlanmadı. TV'de CouchSubs'ı açın; telefon ve TV aynı Wi-Fi'da olsun (misafir ağı olmasın). TV'de 6 haneli kod çıkarsa bu telefonda açılan pencerede onaylayın. Yine bekliyorsa bu iPhone'da Ayarlar › Gizlilik ve Güvenlik › Yerel Ağ'da CouchSubs'a izin verildiğini kontrol edin, sonra çeviriyi durdurup yeniden başlatın."
           }
         }
       }
@@ -246,6 +340,11 @@
     "Install on the TV at %@": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Install on the TV at %@"}},"tr":{"stringUnit":{"state":"translated","value":"%@ adresindeki TV'ye kur"}}}},
     "If the TV does not accept this address, try one of this computer's other addresses: %@": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"If the TV does not accept this address, try one of this computer's other addresses: %@"}},"tr":{"stringUnit":{"state":"translated","value":"TV bu adresi kabul etmezse bu bilgisayarın diğer adreslerinden birini deneyin: %@"}}}},
     "Reinstall the TV app": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Reinstall the TV app"}},"tr":{"stringUnit":{"state":"translated","value":"TV uygulamasını yeniden kur"}}}},
+    "For LG, Samsung and Android TV / Google TV: CouchSubs asks the TV at this address which kind it is.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"For LG, Samsung and Android TV / Google TV: CouchSubs asks the TV at this address which kind it is."}},"tr":{"stringUnit":{"state":"translated","value":"LG, Samsung ve Android TV / Google TV için: CouchSubs bu adresteki TV'ye türünü sorar."}}}},
+    "No TV at %@ answered as an LG, Samsung or Android TV, so it was added as an LG TV. If it is an Android TV / Google TV, press Select under Android TV / Google TV below.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"No TV at %@ answered as an LG, Samsung or Android TV, so it was added as an LG TV. If it is an Android TV / Google TV, press Select under Android TV / Google TV below."}},"tr":{"stringUnit":{"state":"translated","value":"%@ adresinde LG, Samsung ya da Android TV olarak yanıt veren bir TV yok; bu yüzden LG TV olarak eklendi. Android TV / Google TV ise aşağıda Android TV / Google TV'nin yanındaki Seç'e basın."}}}},
+    "Change TV": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Change TV"}},"tr":{"stringUnit":{"state":"translated","value":"TV'yi değiştir"}}}},
+    "Show the install log": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Show the install log"}},"tr":{"stringUnit":{"state":"translated","value":"Kurulum günlüğünü göster"}}}},
+    "Copy the log": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Copy the log"}},"tr":{"stringUnit":{"state":"translated","value":"Günlüğü kopyala"}}}},
     "The TV's Host PC IP is %1$@, but this computer's address is %2$@. In the TV's Developer Mode window, set Host PC IP to %2$@ and restart the TV fully (hold the power button until the Samsung logo appears, about 5 seconds).": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"The TV's Host PC IP is %1$@, but this computer's address is %2$@. In the TV's Developer Mode window, set Host PC IP to %2$@ and restart the TV fully (hold the power button until the Samsung logo appears, about 5 seconds)."}},"tr":{"stringUnit":{"state":"translated","value":"TV'deki Host PC IP %1$@, bu bilgisayarın adresi %2$@. TV'de Geliştirici modu penceresinde Host PC IP'yi %2$@ yapıp TV'yi tam yeniden başlatın (güç tuşunu Samsung logosu görünene kadar, yaklaşık 5 saniye basılı tutun)."}}}},
     "TV's IP address (on the TV under Settings › Network)": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"TV's IP address (on the TV under Settings › Network)"}},"tr":{"stringUnit":{"state":"translated","value":"TV'nin IP adresi (TV'de Ayarlar › Ağ'da yazar)"}}}},
     "e.g. 192.168.1.100": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"e.g. 192.168.1.100"}},"tr":{"stringUnit":{"state":"translated","value":"örn. 192.168.1.100"}}}},
@@ -343,6 +442,7 @@
     "Open the browser again": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Open the browser again"}}, "tr": {"stringUnit": {"state": "translated", "value": "Tarayıcıyı yeniden aç"}}}},
     "Sony's sign-in page could not reach its server inside the app, so sign-in moved to your browser.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Sony's sign-in page could not reach its server inside the app, so sign-in moved to your browser."}}, "tr": {"stringUnit": {"state": "translated", "value": "Sony'nin giriş sayfası uygulamanın içinde sunucusuna bağlanamadı; giriş tarayıcınıza taşındı."}}}},
     "Sign in with your second account in the browser that opened. When you finish, the browser stays on a remoteplay.dl.playstation.net page that only says redirect. Click the address bar, copy the whole address and come back here. CouchSubs picks up the copied address by itself; if it does not, paste it below and press Save.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Sign in with your second account in the browser that opened. When you finish, the browser stays on a remoteplay.dl.playstation.net page that only says redirect. Click the address bar, copy the whole address and come back here. CouchSubs picks up the copied address by itself; if it does not, paste it below and press Save."}}, "tr": {"stringUnit": {"state": "translated", "value": "Açılan tarayıcıda ikinci hesabınızla giriş yapın. Giriş bitince tarayıcı yalnızca redirect yazan bir remoteplay.dl.playstation.net sayfasında kalır. Adres çubuğuna tıklayın, adresin tamamını kopyalayıp buraya dönün. CouchSubs kopyalanan adresi kendiliğinden alır; almazsa aşağıya yapıştırıp Kaydet'e basın."}}}},
+    "Sign in with your second account in the browser that opened. When you finish, the browser stays on a remoteplay.dl.playstation.net page that only says redirect. Tap the address bar, copy the whole address and come back here. CouchSubs picks up the copied address by itself; if it does not, paste it below and tap Save.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Sign in with your second account in the browser that opened. When you finish, the browser stays on a remoteplay.dl.playstation.net page that only says redirect. Tap the address bar, copy the whole address and come back here. CouchSubs picks up the copied address by itself; if it does not, paste it below and tap Save."}}, "tr": {"stringUnit": {"state": "translated", "value": "Açılan tarayıcıda ikinci hesabınızla giriş yapın. Giriş bitince tarayıcı yalnızca redirect yazan bir remoteplay.dl.playstation.net sayfasında kalır. Adres çubuğuna dokunun, adresin tamamını kopyalayıp buraya dönün. CouchSubs kopyalanan adresi kendiliğinden alır; almazsa aşağıya yapıştırıp Kaydet'e dokunun."}}}},
     "This address has no sign-in code. It should start with https://remoteplay.dl.playstation.net/remoteplay/redirect?code=": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "This address has no sign-in code. It should start with https://remoteplay.dl.playstation.net/remoteplay/redirect?code="}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu adreste giriş kodu yok. Adres https://remoteplay.dl.playstation.net/remoteplay/redirect?code= ile başlamalı."}}}},
     "Subtitle position on TV": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Subtitle position on TV"}}, "tr": {"stringUnit": {"state": "translated", "value": "TV'de altyazının yeri"}}}},
     "Cover": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Cover"}}, "tr": {"stringUnit": {"state": "translated", "value": "Örtsün"}}}},
@@ -362,6 +462,26 @@
         }
       }
     },
+    "A TV wants to pair" : {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TV eşleşmek istiyor"
+          }
+        }
+      }
+    },
+    "Pairing is open for 2 minutes. Open CouchSubs on the TV; if the TV says pairing did not finish, press OK on its remote. When the TV shows a code, approve it in the window that opens on this phone." : {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eşleştirme 2 dakika açık. TV'de CouchSubs'ı açın; TV'de “Eşleştirme tamamlanmadı” yazıyorsa kumandada Tamam'a basın. TV'de kod çıkınca bu telefonda açılan pencerede onaylayın."
+          }
+        }
+      }
+    },
     "Pair this TV?" : {
       "localizations": {
         "tr": {
@@ -372,12 +492,32 @@
         }
       }
     },
-    "TV code: %@. Approve only if this code is shown on your TV." : {
+    "TV code: %@. You don't type this code anywhere: if your TV shows the same code, approve it here." : {
       "localizations": {
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "TV kodu: %@. Yalnız bu kod TV ekranınızda görünüyorsa onaylayın."
+            "value": "TV kodu: %@. Bu kod bir yere yazılmaz: TV ekranınızdaki kod aynıysa burada onaylayın."
+          }
+        }
+      }
+    },
+    "The test subtitle did not reach the TV because the TV app is not connected. Open CouchSubs on the TV. If the TV shows a 6-digit code, don't type it anywhere: approve it in the “Pair this TV?” window that opens on this computer, then test again." : {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deneme yazısı TV'ye gitmedi, çünkü TV uygulaması bağlı değil. TV'de CouchSubs'ı açın. TV'de 6 haneli bir kod çıkarsa onu bir yere yazmayın: bu bilgisayarda açılan “Bu TV eşleşsin mi?” penceresinde onaylayın, sonra yeniden deneyin."
+          }
+        }
+      }
+    },
+    "The test subtitle did not reach the TV because the TV app is not connected. Open CouchSubs on the TV. If the TV shows a 6-digit code, don't type it anywhere: approve it in the “Pair this TV?” window that opens on this phone, then test again." : {
+      "localizations": {
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deneme yazısı TV'ye gitmedi, çünkü TV uygulaması bağlı değil. TV'de CouchSubs'ı açın. TV'de 6 haneli bir kod çıkarsa onu bir yere yazmayın: bu telefonda açılan “Bu TV eşleşsin mi?” penceresinde onaylayın, sonra yeniden deneyin."
           }
         }
       }
@@ -938,6 +1078,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Xbox bağlantısı koptu. Yeniden bağlanılıyor…"
+          }
+        }
+      }
+    },
+    "No picture from the Xbox. Reconnecting…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No picture from the Xbox. Reconnecting…"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xbox'tan görüntü gelmiyor. Yeniden bağlanılıyor…"
           }
         }
       }
@@ -5166,6 +5322,11 @@
         }
       }
     },
+    "CouchSubs closed unexpectedly last time.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "CouchSubs closed unexpectedly last time."}}, "tr": {"stringUnit": {"state": "translated", "value": "CouchSubs geçen sefer beklenmedik biçimde kapandı."}}}},
+    "A crash record was saved on this computer. It stays here and is never sent anywhere on its own; you can add it when you report the problem.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "A crash record was saved on this computer. It stays here and is never sent anywhere on its own; you can add it when you report the problem."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu bilgisayara bir çökme kaydı yazıldı. Kayıt yalnız burada durur, kendiliğinden hiçbir yere gönderilmez; sorunu bildirirken ekleyebilirsiniz."}}}},
+    "macOS saved a crash report on this Mac. CouchSubs does not send it anywhere; you can add it when you report the problem.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "macOS saved a crash report on this Mac. CouchSubs does not send it anywhere; you can add it when you report the problem."}}, "tr": {"stringUnit": {"state": "translated", "value": "macOS bu Mac'e bir çökme raporu yazdı. CouchSubs bunu hiçbir yere göndermez; sorunu bildirirken ekleyebilirsiniz."}}}},
+    "Show crash record": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Show crash record"}}, "tr": {"stringUnit": {"state": "translated", "value": "Çökme kaydını göster"}}}},
+    "Copy summary": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Copy summary"}}, "tr": {"stringUnit": {"state": "translated", "value": "Özeti kopyala"}}}},
     "Update now": {
       "localizations": {
         "en": {
@@ -6750,7 +6911,11 @@
         }
       }
     },
-    "Text reading got stuck. Quit CouchSubs (⌘Q), open it again and start the translation.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Text reading got stuck. Quit CouchSubs (⌘Q), open it again and start the translation."}},"tr":{"stringUnit":{"state":"translated","value":"Yazı okuma takıldı. CouchSubs'tan çıkıp (⌘Q) yeniden açın ve çeviriyi başlatın."}}}},
+    "Text reading got stuck. It usually recovers within a minute or two: macOS prepares its text model after the first launch or an update. Don't quit while waiting. If it doesn't recover, restart CouchSubs.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Text reading got stuck. It usually recovers within a minute or two: macOS prepares its text model after the first launch or an update. Don't quit while waiting. If it doesn't recover, restart CouchSubs."}},"tr":{"stringUnit":{"state":"translated","value":"Yazı okuma takıldı. Çoğunlukla bir iki dakikada kendiliğinden düzelir: macOS, ilk açılışta ya da güncellemeden sonra okuma modelini hazırlar. Beklerken uygulamayı kapatmayın. Düzelmezse CouchSubs'ı yeniden başlatın."}}}},
+    "macOS text reading isn't responding. Subtitles continue with the backup reader.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"macOS text reading isn't responding. Subtitles continue with the backup reader."}},"tr":{"stringUnit":{"state":"translated","value":"macOS'in yazı okuması yanıt vermiyor. Altyazılar yedek okuyucuyla sürüyor."}}}},
+    "This usually clears up within a minute or two: macOS prepares its text model after the first launch or an update. Reading may be a little less accurate until then. If it doesn't clear up, restart CouchSubs.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"This usually clears up within a minute or two: macOS prepares its text model after the first launch or an update. Reading may be a little less accurate until then. If it doesn't clear up, restart CouchSubs."}},"tr":{"stringUnit":{"state":"translated","value":"Çoğunlukla bir iki dakikada kendiliğinden geçer: macOS, ilk açılışta ya da güncellemeden sonra okuma modelini hazırlar. O zamana kadar okuma biraz daha az isabetli olabilir. Geçmezse CouchSubs'ı yeniden başlatın."}}}},
+    "Restart CouchSubs": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Restart CouchSubs"}},"tr":{"stringUnit":{"state":"translated","value":"CouchSubs'ı yeniden başlat"}}}},
+    "Text reading got stuck. It usually recovers within a minute or two: the system prepares its text model after the first launch or an update. Keep CouchSubs open. If it doesn't recover, close CouchSubs and open it again.": {"localizations":{"en":{"stringUnit":{"state":"translated","value":"Text reading got stuck. It usually recovers within a minute or two: the system prepares its text model after the first launch or an update. Keep CouchSubs open. If it doesn't recover, close CouchSubs and open it again."}},"tr":{"stringUnit":{"state":"translated","value":"Yazı okuma takıldı. Çoğunlukla bir iki dakikada kendiliğinden düzelir: sistem, ilk açılışta ya da güncellemeden sonra okuma modelini hazırlar. CouchSubs'ı açık tutun. Düzelmezse CouchSubs'ı kapatıp yeniden açın."}}}},
     "Restart the Mac and start the translation again.": {
       "localizations": {
         "en": {
@@ -7179,6 +7344,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "Çalışıyor."
+          }
+        }
+      }
+    },
+    "The API key could not be saved to the Mac keychain.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The API key could not be saved to the Mac keychain."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API anahtarı Mac'in Anahtar Zinciri'ne kaydedilemedi."
+          }
+        }
+      }
+    },
+    "The API key could not be saved to this iPhone's keychain.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The API key could not be saved to this iPhone's keychain."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API anahtarı iPhone'un Anahtar Zinciri'ne kaydedilemedi."
+          }
+        }
+      }
+    },
+    "The API key could not be saved to this computer's secure storage.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The API key could not be saved to this computer's secure storage."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API anahtarı bu bilgisayarın güvenli deposuna kaydedilemedi."
           }
         }
       }
@@ -8912,22 +9125,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "TV uygulamasını ilk kez kurmak için bir kez bilgisayardaki CouchSubs'ı kullanın. Sonrasında bu telefon yeterli."
-          }
-        }
-      }
-    },
-    "Keep CouchSubs open on the screen while you play. iOS stops the connection when the app goes to the background; the screen stays on while translating.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keep CouchSubs open on the screen while you play. iOS stops the connection when the app goes to the background; the screen stays on while translating."
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Oynarken CouchSubs ekranda açık kalsın. iOS, arka plana geçen uygulamanın bağlantısını keser; çeviri sürerken ekran kararmaz."
           }
         }
       }
@@ -12965,7 +13162,6 @@
       }
     },
     "Subtitles paused": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Subtitles paused"}}, "tr": {"stringUnit": {"state": "translated", "value": "Altyazı duraklatıldı"}}}},
-    "iPhone pauses CouchSubs in the background and when the screen is locked. Open CouchSubs to continue; it reconnects by itself.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "iPhone pauses CouchSubs in the background and when the screen is locked. Open CouchSubs to continue; it reconnects by itself."}}, "tr": {"stringUnit": {"state": "translated", "value": "iPhone, arka plandaki ya da kilitli ekrandaki CouchSubs'u duraklatır. Devam etmek için CouchSubs'u açın; bağlantı kendiliğinden yenilenir."}}}},
     "PS5 connection lost": {
       "localizations": {
         "en": {
@@ -14700,6 +14896,166 @@
         }
       }
     },
+    "Set on-screen text apart from subtitles": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set on-screen text apart from subtitles"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekran yazılarını altyazıdan ayır"
+          }
+        }
+      }
+    },
+    "On-screen text keeps its own colours and place, and never looks like the subtitle box.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On-screen text keeps its own colours and place, and never looks like the subtitle box."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekran yazıları kendi rengini ve yerini korur, altyazı kutusuna benzemez."
+          }
+        }
+      }
+    },
+    "Use ready areas for known games": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use ready areas for known games"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bilinen oyunlarda hazır alanları kullan"
+          }
+        }
+      }
+    },
+    "When a game with ready areas (such as GTA 6) is being played, its help box and messages are read and translated automatically. Your own extra areas take precedence.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When a game with ready areas (such as GTA 6) is being played, its help box and messages are read and translated automatically. Your own extra areas take precedence."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hazır alanı olan bir oyun (ör. GTA 6) oynanırken yardım kutusu ve mesajlar kendiliğinden okunup çevrilir. Kendi ek alanlarınız varsa onlar kullanılır."
+          }
+        }
+      }
+    },
+    "Automatically translate on-screen text": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically translate on-screen text"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekran yazılarını otomatik çevir"
+          }
+        }
+      }
+    },
+    "Automatically translate on-screen text (experimental)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatically translate on-screen text (experimental)"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekran yazılarını otomatik çevir (deneysel)"
+          }
+        }
+      }
+    },
+    "Automatic on-screen text translation is experimental; you can turn it on in Settings.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic on-screen text translation is experimental; you can turn it on in Settings."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekran yazılarını otomatik çevirme deneysel; Ayarlar'dan açabilirsiniz."
+          }
+        }
+      }
+    },
+    "Text boxes that appear on screen (objectives, help, messages) are found and translated in place. Counters, the map and short labels are skipped.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text boxes that appear on screen (objectives, help, messages) are found and translated in place. Counters, the map and short labels are skipped."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekranda beliren yazı kutuları (görev, yardım, mesaj) bulunur ve kendi yerinde çevrilir. Sayaçlar, harita ve kısa etiketler atlanır."
+          }
+        }
+      }
+    },
+    "Color by speaker": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Color by speaker"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Konuşana göre renk"
+          }
+        }
+      }
+    },
+    "Each speaker's name and line keep their own color.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each speaker's name and line keep their own color."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Her konuşanın adı ve satırı kendi renginde görünür."
+          }
+        }
+      }
+    },
     "Ask which game I'm playing": {
       "localizations": {
         "en": {
@@ -15722,7 +16078,14 @@
     "Too many attempts. Wait a few minutes and try again.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Too many attempts. Wait a few minutes and try again."}}, "tr": {"stringUnit": {"state": "translated", "value": "Çok sık denendi. Birkaç dakika bekleyip yeniden deneyin."}}}},
     "The pack server did not respond (HTTP %lld).": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The pack server did not respond (HTTP %lld)."}}, "tr": {"stringUnit": {"state": "translated", "value": "Paket sunucusu yanıt vermedi (HTTP %lld)."}}}},
     "A downloaded pack could not be verified; it may have arrived incomplete.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "A downloaded pack could not be verified; it may have arrived incomplete."}}, "tr": {"stringUnit": {"state": "translated", "value": "İndirilen bir paket doğrulanamadı; eksik inmiş olabilir."}}}},
-    "The response from the pack server could not be read.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The response from the pack server could not be read."}}, "tr": {"stringUnit": {"state": "translated", "value": "Paket sunucusundan gelen yanıt okunamadı."}}}}
+    "The response from the pack server could not be read.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The response from the pack server could not be read."}}, "tr": {"stringUnit": {"state": "translated", "value": "Paket sunucusundan gelen yanıt okunamadı."}}}},
+    "The packs on this computer are still used.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The packs on this computer are still used."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu bilgisayardaki paketler kullanılmaya devam ediyor."}}}},
+    "This month's DeepL limit is used up. Until it renews, the free translation on this phone translates.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "This month's DeepL limit is used up. Until it renews, the free translation on this phone translates."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu ayın DeepL sınırı doldu. Sınır yenilenene kadar bu telefondaki ücretsiz çeviri çevirir."}}}},
+    "On the TV and on this phone": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "On the TV and on this phone"}}, "tr": {"stringUnit": {"state": "translated", "value": "TV'de ve bu telefonda"}}}},
+    "%@ and this phone": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "%@ and this phone"}}, "tr": {"stringUnit": {"state": "translated", "value": "%@ ve bu telefon"}}}},
+    "Share": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Share"}}, "tr": {"stringUnit": {"state": "translated", "value": "Paylaş"}}}},
+    "Have OBS or a game window on this Mac?": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Have OBS or a game window on this Mac?"}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu Mac'te OBS veya oyun penceresi mi kullanıyorsunuz?"}}}},
+    "Open System Settings": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Open System Settings"}}, "tr": {"stringUnit": {"state": "translated", "value": "Sistem Ayarları'nı aç"}}}}
   },
   "version": "1.0"
 }

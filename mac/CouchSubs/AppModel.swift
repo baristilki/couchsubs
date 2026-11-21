@@ -5,6 +5,7 @@ import CouchSubsCore
 import Darwin
 import Combine
 import RemotePlay
+import XboxStream
 
 /// Dış dünyayla (PS5, PSN, TV) konuşan her şey; testlerde sahtesi kullanılır.
 extension AppServices {
@@ -21,10 +22,25 @@ extension AppServices {
     /// Bu Mac'teki Remote Play penceresinden (PS Remote Play ya da chiaki-ng) okuyan görüntü kaynağı (bkz. `RemotePlayWindowStream`).
     func makeWindowStream(app: RemotePlayApp) -> StreamControlling { RemotePlayWindowStream(app: app) }
     func remotePlayInstalled(_ app: RemotePlayApp) -> Bool { RemotePlayWindowStream.isInstalled(app) }
+    /// Kullanıcının seçtiği OBS projektörü ya da oyun penceresini okuyan kaynak; aynı ScreenCaptureKit hattı.
+    func makeCaptureWindowStream(target: WindowCaptureTarget) -> StreamControlling { RemotePlayWindowStream(target: target) }
+    func captureWindows() async -> [WindowCaptureTarget] { await RemotePlayWindowStream.captureWindows() }
+    func screenRecordingAllowed() -> Bool { RemotePlayWindowStream.screenRecordingAllowed }
+    func openScreenRecordingSettings() { RemotePlayWindowStream.openScreenRecordingSettings() }
     /// PS5'te o an çalışan oyun: yalnız bağlı PS5'in adresine keşif sorusu gider (ortak havuz için; bkz. `RunningGame`).
     func runningGame(host: String) async -> RunningGame? {
         guard let info = await Console.discover(timeout: .seconds(2), host: host).first else { return nil }
         return RunningGame(titleId: info.runningAppTitleId, name: info.runningAppName)
+    }
+    /// Xbox (Beta): Microsoft girişi ve jeton zinciri (testlerde sahte HTTP'li bir `XboxAuth` verilir).
+    func makeXboxAuth(userToken: XboxUserToken?, onUserToken: @escaping @Sendable (XboxUserToken?) -> Void) -> XboxAuth {
+        XboxAuth(userToken: userToken, onUserToken: onUserToken)
+    }
+    /// Hesaptaki Xbox'lar (smartglass listesi).
+    func xboxConsoles(auth: XboxAuth) async throws -> [XboxConsole] { try await XboxHome(auth: auth).consoles() }
+    /// Xbox ev yayını oturumu (iPhone'la ortak `XboxStreamSession`); ekran metinleri `XboxText`'ten.
+    func makeXboxStream(auth: XboxAuth, console: XboxConsole, playAudio: Bool) -> StreamControlling {
+        XboxStreamSession(auth: auth, console: console, playAudio: playAudio, describe: XboxText.session, stopped: XboxText.stopped)
     }
     /// Samsung kurulumundan önce: TV'nin 8001 yanıtı ve TV'ye giden yolun bu Mac'teki adresi (#343).
     func checkSamsung(host: String) async -> SamsungPreflight {
@@ -55,11 +71,22 @@ protocol AppServices: AnyObject {
     func makeWindowStream(app: RemotePlayApp) -> StreamControlling
     /// Seçilen Remote Play uygulaması (PS Remote Play ya da chiaki-ng) bu Mac'te kurulu mu.
     func remotePlayInstalled(_ app: RemotePlayApp) -> Bool
+    /// Seçilen pencereden okuma (`UserSettings.captureWindow`): kaynak, seçilebilir pencereler ve ekran kaydı izni
+    /// (varsayılanları yukarıda; testlerde sahtesi).
+    func makeCaptureWindowStream(target: WindowCaptureTarget) -> StreamControlling
+    func captureWindows() async -> [WindowCaptureTarget]
+    func screenRecordingAllowed() -> Bool
+    func openScreenRecordingSettings()
+    /// Xbox (Beta): Microsoft girişi, hesaptaki Xbox'lar ve ev yayını oturumu (varsayılanları yukarıda; testlerde sahtesi).
+    func makeXboxAuth(userToken: XboxUserToken?, onUserToken: @escaping @Sendable (XboxUserToken?) -> Void) -> XboxAuth
+    func xboxConsoles(auth: XboxAuth) async throws -> [XboxConsole]
+    func makeXboxStream(auth: XboxAuth, console: XboxConsole, playAudio: Bool) -> StreamControlling
     /// `onMoved`: TV ağda yeni bir adreste bulununca çağrılır.
     /// `appConnected`: TV uygulaması bilgisayara bağlı mı (Samsung'da bağlıyken TV'ye dokunulmaz).
     /// `onKey`: TV bağlantıda yeni jeton verdi (Samsung); saklanır.
     func makeKeeper(tv: LGTV, key: String?, params: [String: Any], appConnected: @escaping @Sendable () -> Bool,
-                    onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void) -> KeeperControlling
+                    onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void,
+                    consolePort: @escaping @Sendable () -> Int?) -> KeeperControlling
     /// Uygulamayla gelen TV paketinin sürümü (geliştirici derlemesinde paket olmayabilir).
     var bundledTVAppVersion: String? { get }
     func isDevModeOn(host: String) async -> Bool
@@ -150,6 +177,8 @@ protocol KeeperControlling: AnyObject {
 }
 
 extension StreamSession: StreamControlling {}
+/// Xbox ev yayını (Beta): iPhone'la ortak oturum (remoteplay/Sources/XboxStream).
+extension XboxStreamSession: StreamControlling {}
 extension TVKeeper: KeeperControlling {}
 
 /// Deneme modunun "konsolu": uygulamadaki örnek kareleri (`DemoFrameSource`) akış gibi verir; ağ kullanmaz.
@@ -229,13 +258,17 @@ final class LiveServices: AppServices {
     }
 
     func makeKeeper(tv: LGTV, key: String?, params: [String: Any], appConnected: @escaping @Sendable () -> Bool,
-                    onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void) -> KeeperControlling {
+                    onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void,
+                    consolePort: @escaping @Sendable () -> Int?) -> KeeperControlling {
         switch tv.brand {
         case .androidTV:
             return IdleKeeper()
         case .samsung:
             let token = SamsungTokenHolder(token: key, onChange: onKey)
+            let paired = tv.host
             let locator = TVLocator(tv: tv, connect: { tv in
+                // Adresi değişen TV'de kurulu olduğu bilgisi yeni adrese de geçer (yoksa bekçi listeye bakıp açmayabilir).
+                SamsungAppKnowledge.shared.carry(from: paired, to: tv.host)
                 let client = SamsungClient(tv: tv, token: token.current)
                 do {
                     let received = try await client.connect()
@@ -265,7 +298,7 @@ final class LiveServices: AppServices {
             }
             return client
         }, search: { await LGDiscovery.search() }, onMoved: onMoved)
-        return TVKeeper(connect: { try await locator.connect() }, appId: AppIdentity.tvAppId, params: params)
+        return TVKeeper(connect: { try await locator.connect() }, appId: AppIdentity.tvAppId, params: params, consolePort: consolePort)
     }
 
     // MARK: - TV uygulamasını kurma
@@ -346,7 +379,8 @@ final class LiveServices: AppServices {
 
     func installAndroidApp(host: String, app: BundledTVApp, open: Bool, onEvent: @escaping @Sendable (TVInstallEvent) -> Void) async throws -> String {
         let result = try await TVHelper.run(["android-install", "--host", host, "--package", app.url.path, "--version", app.version,
-                                             "--key-dir", TVHelper.dataDirectory.appendingPathComponent("adb").path] + (open ? ["--open"] : []),
+                                             "--key-dir", TVHelper.dataDirectory.appendingPathComponent("adb").path,
+                                             "--log", TVInstallLog.file.path] + (open ? ["--open"] : []),
                                             onEvent: onEvent)
         return result.version ?? app.version
     }
@@ -508,6 +542,13 @@ final class AppModel: ObservableObject {
     }
     @Published var accountId: Data?
     @Published var console: RegisteredConsole?
+    /// Okunan konsol: PlayStation (varsayılan) ya da Xbox (Beta); kurulumun ilk adımında ve Ayarlar'da seçilir.
+    @Published private(set) var platform: ConsolePlatform
+    /// Seçilen Xbox ve Microsoft girişi (jeton Anahtarlık'ta).
+    @Published private(set) var xboxConsole: XboxConsole?
+    @Published private(set) var xboxSignedIn: Bool
+    let xboxAuth: XboxAuth
+    private let xboxTokenSink = XboxTokenSink()
     /// İkinci hesabın PS5 giriş şifresi Anahtarlık'ta kayıtlı.
     @Published private(set) var hasLoginPasscode: Bool
     @Published var tv: LGTV?
@@ -518,6 +559,8 @@ final class AppModel: ObservableObject {
     @Published var devModeHoursLeft: Int?
     /// Son eşleşmede TV uygulaması açılamadı.
     @Published private var tvAppMissing = false
+    /// LG'de "yeniden kur" istendi: TV'deki sürüm güncel olsa da paket yeniden kurulur. İstek bir kerelik.
+    private var lgReinstallRequested = false
     /// TV uygulaması denetimi sürüyor (bekleme ekranı ve çeviri başlangıcı aynı anda çağırabilir).
     @Published private var refreshingTVApp = false
     /// "TV uygulamasını yeniden kur"a basıldı: Android TV'de uygulama kuruluysa da TV'de açılır.
@@ -536,10 +579,18 @@ final class AppModel: ObservableObject {
             if settings.dubbing != oldValue.dubbing { dubbingSettingsChanged(from: oldValue.dubbing) }
             if settings.gamePacks != oldValue.gamePacks, let pipeline { connectPacks(to: pipeline) }
             pipeline?.showSpeakerNames = settings.showSpeakerNames
+            server.speakerColors = settings.speakerColors
+            if settings.setTextApart != oldValue.setTextApart {
+                server.setApart = settings.setTextApart
+                server.sendStyle(settings.style)
+            }
+            if settings.autoScreenText != oldValue.autoScreenText { showsAutoScreenTextNotice = false }
             if settings.appearance != oldValue.appearance { settings.appearance.apply() }
             let windowAppChanged = settings.frameSource == .remotePlayWindow && settings.remotePlayApp != oldValue.remotePlayApp
-            if settings.frameSource != oldValue.frameSource || windowAppChanged, isRunning {
-                // Görüntü kaynağı (ya da okunan Remote Play uygulaması) değişti: çeviri yeni kaynakla yeniden başlar.
+            let xboxAudioChanged = isXbox && settings.xboxAudioOnDevice != oldValue.xboxAudioOnDevice
+            let captureWindowChanged = settings.frameSource == .captureWindow && settings.captureWindow != oldValue.captureWindow
+            if settings.frameSource != oldValue.frameSource || windowAppChanged || captureWindowChanged || xboxAudioChanged, isRunning {
+                // Görüntü kaynağı (ya da okunan Remote Play uygulaması, Xbox'ta ses çıkışı) değişti: çeviri yeniden başlar.
                 // TV uygulaması kapatılmaz; kapanıp yeniden açılsa TV girişi gidip gelirdi.
                 stop(closingTVApp: false)
                 Task { await start() }
@@ -555,7 +606,7 @@ final class AppModel: ObservableObject {
                 || settings.localAIBaseURL != oldValue.localAIBaseURL || settings.localAIModel != oldValue.localAIModel
                 || settings.aiInstruction != oldValue.aiInstruction
             if translationChanged { Task { await refreshTranslatorStatus() } }
-            if settings.autoReadGamePhone != oldValue.autoReadGamePhone { configureGamePhone() }
+            if settings.readsGamePhone != oldValue.readsGamePhone { configureGamePhone() }
             let languageChanged = settings.sourceLanguage != oldValue.sourceLanguage
                 || settings.targetLanguage != oldValue.targetLanguage
             if isRunning, languageChanged || translationChanged || settings.fastSubtitleDetection != oldValue.fastSubtitleDetection
@@ -580,6 +631,9 @@ final class AppModel: ObservableObject {
     /// Görüntü bir dakikadır geliyor ama bu çeviride tek altyazı satırı gösterilmedi: "oyunun kendi altyazısını açın"
     /// ipucu (CouchSubsCore SubtitleOffTip; GitHub #503, #566, #572).
     @Published private(set) var showsSubtitleOffTip = false
+    /// Otomatik ekran yazısı göçle kapatıldı (beta.63'te açıktı): bu oturumda bir kez "deneysel; Ayarlar'dan
+    /// açabilirsiniz" bilgisi görünür. Kullanıcı ayarı değiştirince kalkar.
+    @Published private(set) var showsAutoScreenTextNotice = false
     private var subtitleOffTip = SubtitleOffTip()
     /// Bu ve önceki oturumlarda çevrilen son 200 altyazı (history.json); kaçırılan satır ana pencereden ve "Geçmiş"ten
     /// yeniden okunur.
@@ -598,9 +652,11 @@ final class AppModel: ObservableObject {
     /// Yazı tanıma art arda hata veriyor; değeri diskteki boş yer (GB). macOS, diskte yer kalmayınca okuma modelini
     /// diske yazamaz ve her okumayı hata ile bitirir; altyazı sessizce hiç gelmez.
     @Published var readingFailedFreeGB: Double?
-    /// Yazı tanıma (Vision) art arda takıldı ve takılan okumalar bitmiyor (#507); altyazı gelmez, uygulamayı kapatıp
-    /// açmak gerekir. Çeviriyi durdurup başlatmak artık çalışır, ama Vision'ın kendi kilidi ancak süreç kapanınca çözülür.
+    /// Yazı tanıma (Vision) takıldı ve yedek okuyucu da okuyamıyor (#507, #679); altyazı gelmez. Takılan okuma bitince
+    /// kendiliğinden düzelir (macOS modeli hazırlıyorsa bir iki dakika); düzelmezse uygulama yeniden başlatılır.
     @Published var readingStuck = false
+    /// Yazı tanıma takıldı, altyazılar yedek okuyucudan (ayrı süreç) geliyor.
+    @Published var readingRescued = false
     private var readFailures = 0
     /// Son PS5 karesi (Ayarlar'daki bölge önizlemesi). Her karede değiştiği için modelin kendi yayınına girmez; yalnız
     /// önizlemeyi gösteren görünüm `framePreview`'u izler, öbür ekranlar her karede yeniden çizilmez.
@@ -620,12 +676,14 @@ final class AppModel: ObservableObject {
         showSettings = true
     }
 
-    private let services: AppServices
+    let services: AppServices
     private let store: AppStore
     private let defaults: UserDefaults
     /// Çalışan okuma hattının dilleri.
     @Published private(set) var activeLanguages: (source: String, target: String)?
     private var server = SubtitleServer(port: AppIdentity.serverPort)
+    /// Oturumun konuşan renkleri (TV'ye gidenle aynı; bilgisayar ekranındaki pencereler buradan boyar).
+    var speakerBook: SpeakerColorBook { server.speakerBook }
     private var serverStarted = false
     /// Sunucunun gerçekten dinlediği port (8787 doluysa rastgele bir port).
     @Published private(set) var serverPort: UInt16 = AppIdentity.serverPort
@@ -636,6 +694,11 @@ final class AppModel: ObservableObject {
     /// Ek alanları (görev, telefon, bildirim) okuyup çeviren; çeviri sürerken var.
     private var regionWatcher: RegionWatcher?
     private var gamePhoneTracker: GamePhoneTracker?
+    /// Ekran yazılarını kendiliğinden bulan (ayar açık ve çeviri sürerken var); örnek arka planda, tek uçuşta alınır.
+    private var screenTextDetector: ScreenTextDetector?
+    private var screenTextBusy = false
+    /// Altyazı hattının altyazıdan ayırdığı görev satırının bölgesi (bkz. `MissionLine`); yoksa nil.
+    private var missionRegion: CropRegion?
     /// Oyundaki altyazının son görüldüğü yer; deneme altyazısı TV'de oraya yerleşir.
     private var lastSubtitleBox: TextBox?
     /// Hatta aynı anda tek kare girer. Durdurma ve yeni hat kapıyı sıfırlar; takılan okuma hattı yeniden kurdurur.
@@ -676,6 +739,12 @@ final class AppModel: ObservableObject {
     /// Penceredeki ek alan çevirileri (yukarıdan aşağı).
     @Published var overlayRegions: [OverlayRegion] = []
     @Published var overlayPhoneItems: [ScreenTranslation.Item] = []
+    /// "Ekranı çevir" çevirileri yerleri ve özgün stilleriyle: yayın penceresi onları kendi yerlerinde çizer ve yığındaki
+    /// düz listeyi (`overlayScreenText` satırı) göstermez; saydam pencere listeyi gösterir (oyunun üstünde değil).
+    @Published var overlayScreenItems: [ScreenTranslation.Item] = []
+    var overlayScreenText = ""
+    /// Yerindeki "Ekranı çevir" çevirilerini süresi dolunca kaldırır (TV'deki gibi yeni altyazı onları kaldırmaz).
+    var overlayScreenExpiry: Task<Void, Never>?
     /// Pencerenin yeri ve genişliği ayarlanıyor: örnek yazı görünür, tıklamalar geçmez.
     @Published var overlayAdjusting = false
     var overlayStack = SubtitleStack()
@@ -706,16 +775,34 @@ final class AppModel: ObservableObject {
         let tvKeySaved = store.load(String.self, for: StoreKey.tvKey) != nil
         let paired = tv != nil && tvKeySaved
         let loaded = defaults.data(forKey: StoreKey.settings).flatMap { try? JSONDecoder().decode(UserSettings.self, from: $0) } ?? UserSettings()
-        let ready = Self.setupIsComplete(store: store, accountId: accountId, console: console, paired: paired,
-                                         readsWindow: loaded.frameSource == .remotePlayWindow)
+        // Xbox (Beta): konsol türü, Microsoft jetonu ve seçilen Xbox.
+        let platform = defaults.string(forKey: XboxStoreKey.platform).flatMap(ConsolePlatform.init(rawValue:)) ?? .playstation
+        self.platform = platform
+        let xboxConsole = store.load(XboxConsole.self, for: XboxStoreKey.console)
+        let xboxToken = XboxUserToken.parse(store.load(String.self, for: XboxStoreKey.userToken))
+        self.xboxConsole = xboxConsole
+        xboxSignedIn = xboxToken != nil
+        let sink = xboxTokenSink
+        xboxAuth = services.makeXboxAuth(userToken: xboxToken, onUserToken: { token in sink.handler?(token) })
+        let xboxLinked = xboxToken != nil && xboxConsole != nil
+        // Xbox'ta kurulum yalnız sihirbazın sonuna gelindiyse bitmiştir (iPhone'daki kural).
+        let ready = platform == .xbox
+            ? xboxLinked && store.load(Bool.self, for: StoreKey.setupComplete) == true
+            : Self.setupIsComplete(store: store, accountId: accountId, console: console, paired: paired,
+                                   readsWindow: loaded.frameSource != .ps5)
         self.tvKeySaved = tvKeySaved
         hasLoginPasscode = LoginPasscode.normalized(store.load(String.self, for: StoreKey.loginPasscode)) != nil
         self.accountId = accountId
         self.console = console
         self.tv = tv
         // Uygulama oturum sürerken kapandıysa oyunun profili açık kalmış olabilir: genel alanlar geri gelir.
-        let curated = GameAreas.restored(loaded.withCuratedModels())
+        var curated = GameAreas.restored(loaded.withCuratedModels())
+        // beta.63'te varsayılan açık gelen otomatik ekran yazısı bir kez kapatılır; açık olanlara bir kez söylenir.
+        let autoScreenTextNotice = curated.migratingAutoScreenText()
+        // Otomatik ekran yazısı kapalıyken hazır alanlar ve GTA 6 telefonu da bir kez kapatılır (altyazı dışında çeviri yok).
+        curated.migratingScreenTextExtras()
         settings = curated
+        showsAutoScreenTextNotice = autoScreenTextNotice
         streamBackground = StreamBackground(stored: defaults.string(forKey: StoreKey.streamBackground))
         // Pencereler açılmadan önce: açılışta açık temanın bir an görünmesi olmaz.
         curated.appearance.apply()
@@ -743,7 +830,8 @@ final class AppModel: ObservableObject {
         // Listede olmayan model varsayılana döndüyse ayar hemen kaydedilir.
         if curated != loaded, let data = try? JSONEncoder().encode(curated) { defaults.set(data, forKey: StoreKey.settings) }
         // Yarım kalan kurulum (ör. TV uygulaması kurulurken kapatıldı) PS5 kayıtlıysa TV adımından sürer.
-        step = ready ? .done : (accountId != nil && console != nil ? .tv : .welcome)
+        let linked = platform == .xbox ? xboxLinked : accountId != nil && console != nil
+        step = ready ? .done : (linked ? .tv : .welcome)
         savedKeys = Set(TranslationEngine.allCases.filter { engine in
             engine.storeKey.flatMap { store.load(String.self, for: $0) }?.isEmpty == false
         })
@@ -762,6 +850,14 @@ final class AppModel: ObservableObject {
             if game != nil { self?.packsForGame() }
         }
         gameChoice.onPublish = { [weak self] game, source in self?.gameAreas.follow(game: game, source: source) }
+        // Jeton yenilenince (ya da çıkış yapılınca) Anahtarlık güncellenir.
+        xboxTokenSink.handler = { [weak self] token in
+            Task { @MainActor in
+                guard let self else { return }
+                if let token { self.store.save(token.serialize(), for: XboxStoreKey.userToken) } else { self.store.remove(XboxStoreKey.userToken) }
+                self.xboxSignedIn = token != nil
+            }
+        }
         gameChoice.packTitles = { [weak self] in GameCatalog.packGames(self?.installedPacks ?? []) }
         // Elle seçilen oyunda satırlar yalnız o oyunun paketinde aranır, paketi yoksa hiç aranmaz (#218).
         gameChoice.packs = packs
@@ -810,6 +906,35 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Paket sunucusu yapılandırılmış ("Paketleri şimdi güncelle" düğmesi açık).
+    var canUpdatePacks: Bool { packUpdater != nil }
+
+    /// Elle güncelleme (Ayarlar > Oyun paketleri; iPhone'daki `updatePacksNow` ile aynı): süresine bakmadan listeyi
+    /// sunucudan alır, değişen paketleri indirir ve neyin geldiğini özetler. Paket sunucusu yapılandırılmamışsa nil.
+    func updatePacksNow() async -> PackUpdateOutcome? {
+        guard let updater = packUpdater else { return nil }
+        let packs = self.packs
+        let (result, before, after, titles) = await Task.detached(priority: .userInitiated) { [weak self] in
+            let before = packs.packs
+            let result = await updater.refresh(force: true)
+            await Self.applyPackRefresh(result, packs: packs, model: self)
+            let titles = Dictionary(await updater.installed.map { ($0.id, $0.title) }, uniquingKeysWith: { _, last in last })
+            return (result, before, packs.packs, titles)
+        }.value
+        let downloaded = result.downloaded.map { id in
+            let pack = after.last { $0.id == id }
+            return PackUpdateSummary.Downloaded(id: id, title: pack?.title ?? titles[id] ?? id, lines: pack?.entries ?? 0)
+        }
+        let summary = PackUpdateSummary(before: before.map { (id: $0.id, lines: $0.entries) }, downloaded: downloaded)
+        if result.failed {
+            return .failed(String(localized: "No internet connection, or the pack server could not be reached."), summary)
+        }
+        if result.incomplete {
+            return .failed(String(localized: "A downloaded pack could not be verified; it may have arrived incomplete."), summary)
+        }
+        return summary.isEmpty ? .upToDate : .updated(summary)
+    }
+
     private nonisolated static func applyPackRefresh(_ result: PackUpdater.Refresh, packs: GamePackLibrary, model: AppModel?) async {
         guard result.changed else { return }
         packs.reload()
@@ -821,7 +946,8 @@ final class AppModel: ObservableObject {
     /// PS5'e bağlanınca çalışan oyun okunmaya başlar, bağlantı gidince bırakılır (havuz satırı oyunsuz gider).
     private func updateGameProbe(connected: Bool) {
         guard probesGame else { return }
-        guard connected, let host = console?.host else {
+        // Xbox'ta çalışan oyun sorulmaz (PS5 keşif sorusu); kayıtlı bir PS5 olsa da.
+        guard connected, !isXbox, let host = console?.host else {
             gameProbe?.cancel()
             gameProbe = nil
             gameChoice.consoleReported(nil)
@@ -866,7 +992,8 @@ final class AppModel: ObservableObject {
     @Published var tvPairingRequest: SubtitlePairing.Ticket?
     func resolveTVPairing(_ ticket: SubtitlePairing.Ticket, accept: Bool) {
         server.pairing.resolve(ticket.id, accept: accept)
-        tvPairingRequest = nil
+        // Onaylanan istek artık geçerli değilse (süresi doldu, TV yeniden denedi) bekleyen yeni istek gösterilir.
+        tvPairingRequest = server.pairing.pending
     }
     func openTVPairing() async {
         do { try await startServer(); server.pairing.open() }
@@ -887,8 +1014,8 @@ final class AppModel: ObservableObject {
     private func attachServer() {
         server.onPairingRequest = { [weak self] ticket in
             Task { @MainActor [weak self] in
-                guard let self, self.server.pairing.poll(ticket.id) == "pending" else { return }
-                self.tvPairingRequest = ticket
+                guard let self, let pending = self.server.pairing.pending else { return }
+                self.tvPairingRequest = pending
             }
         }
         server.onLegacyClient = { [weak self] in
@@ -900,8 +1027,16 @@ final class AppModel: ObservableObject {
             }
         }
 
-        server.onClientsChanged = { [weak self] count in self?.tvClients = count }
+        server.onClientsChanged = { [weak self] count in
+            self?.tvClients = count
+            // TV uygulaması bağlandı: bu Samsung TV'de kurulu olduğu artık biliniyor (bekçi listeye bakmadan açar).
+            if count > 0, let tv = self?.tv, tv.brand == .samsung { SamsungAppKnowledge.shared.mark(host: tv.host) }
+        }
+        // Bu Mac'in daha önce kurduğu Samsung uygulaması da bilinen sayılır.
+        if let tv, tv.brand == .samsung, installedAppVersion != nil { SamsungAppKnowledge.shared.mark(host: tv.host) }
         server.sendsToTV = settings.output.showsOnTV
+        server.speakerColors = settings.speakerColors
+        server.setApart = settings.setTextApart
         server.onEvent = { [weak self] event in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.overlayReceive(event) } }
         }
@@ -971,8 +1106,8 @@ final class AppModel: ObservableObject {
     var canAdvance: Bool {
         switch step {
         case .welcome, .secondAccount, .test, .betterTranslation: true
-        case .psnLogin: accountId != nil
-        case .console: console != nil
+        case .psnLogin: isXbox ? xboxSignedIn : accountId != nil
+        case .console: isXbox ? xboxConsole != nil : console != nil
         case .tv: hasTV || settings.output == .computer
         case .done: false
         }
@@ -980,12 +1115,106 @@ final class AppModel: ObservableObject {
 
     func advance() {
         guard canAdvance, let next = Step(rawValue: step.rawValue + 1) else { return }
-        step = next
+        // Xbox'ta "İkinci hesap" adımı yoktur: karşılamadan Microsoft girişine geçilir.
+        step = next == .secondAccount && isXbox ? .psnLogin : next
     }
 
     func back() {
         guard let previous = Step(rawValue: step.rawValue - 1) else { return }
-        step = previous
+        step = previous == .secondAccount && isXbox ? .welcome : previous
+    }
+
+    // MARK: - Xbox (Beta)
+
+    var isXbox: Bool { platform == .xbox }
+
+    /// Sihirbazda gösterilen adımlar: Xbox'ta "İkinci hesap" yoktur.
+    var wizardSteps: [Step] { Step.allCases.filter { $0 != .done && !(isXbox && $0 == .secondAccount) } }
+
+    /// Konsol türünü seçer (karşılama adımı ve Ayarlar › Konsol). Çeviri sürüyorsa yeni konsolla yeniden başlar.
+    func choosePlatform(_ value: ConsolePlatform) {
+        guard value != platform else { return }
+        let wasRunning = isRunning && !demoMode
+        if wasRunning { stop(closingTVApp: false) }
+        platform = value
+        defaults.set(value.rawValue, forKey: XboxStoreKey.platform)
+        RemotePlayLog.write("Konsol türü: \(value == .xbox ? "Xbox (Beta)" : "PlayStation 5")")
+        if wasRunning { Task { await start() } }
+    }
+
+    /// Microsoft cihaz kodu ister (kullanıcı kodu microsoft.com/link'te yazar).
+    func beginXboxLogin() async throws -> XboxDeviceCode {
+        do {
+            let code = try await xboxAuth.startDeviceCode()
+            RemotePlayLog.write("Xbox: Microsoft cihaz kodu alındı")
+            return code
+        } catch let error as XboxError {
+            RemotePlayLog.write("Xbox: cihaz kodu alınamadı (\(error.kind.rawValue)): \(XboxStop.shorten(error.message, limit: 300))")
+            throw error
+        }
+    }
+
+    /// Kullanıcı kodu onaylayana kadar bekler; jeton Anahtarlık'a yazılır.
+    func completeXboxLogin(_ code: XboxDeviceCode) async throws {
+        do {
+            let token = try await xboxAuth.pollDeviceCode(code)
+            store.save(token.serialize(), for: XboxStoreKey.userToken)
+            xboxSignedIn = true
+            RemotePlayLog.write("Xbox: Microsoft girişi tamam")
+        } catch let error as XboxError {
+            RemotePlayLog.write("Xbox: Microsoft girişi başarısız (\(error.kind.rawValue)): \(XboxStop.shorten(error.message, limit: 300))")
+            throw error
+        }
+    }
+
+    /// Hesaptaki Xbox'lar. Kayıtlı Xbox'ın adı listedekiyle tazelenir.
+    func discoverXboxConsoles() async throws -> [XboxConsole] {
+        do {
+            let found = try await services.xboxConsoles(auth: xboxAuth)
+            let names = found.map { "\($0.name.isEmpty ? $0.model : $0.name)\($0.streamingEnabled ? "" : " (uzaktan oynatma kapalı)")" }
+            RemotePlayLog.write("Xbox araması: \(names.isEmpty ? "bulunamadı" : names.joined(separator: ", "))")
+            if let saved = xboxConsole, let current = found.first(where: { $0.id == saved.id }), current != saved { chooseXbox(current) }
+            return found
+        } catch let error as XboxError {
+            RemotePlayLog.write("Xbox araması başarısız (\(error.kind.rawValue)): \(XboxStop.shorten(error.message, limit: 300))")
+            throw error
+        }
+    }
+
+    func chooseXbox(_ console: XboxConsole) {
+        xboxConsole = console
+        store.save(console, for: XboxStoreKey.console)
+    }
+
+    /// Microsoft hesabından çıkar (jeton silinir); seçilen Xbox kalır.
+    func signOutXbox() {
+        if isXbox, isRunning, !demoMode { stop() }
+        let auth = xboxAuth
+        Task { await auth.signOut() }
+        store.remove(XboxStoreKey.userToken)
+        xboxSignedIn = false
+    }
+
+    /// Konsol Xbox ama Microsoft girişi ya da Xbox seçimi eksik: Ayarlar'da "Xbox'ı bağla" görünür.
+    var needsXboxLink: Bool { isXbox && (!xboxSignedIn || xboxConsole == nil) }
+
+    /// Ayarlar › Konsol › "Xbox'ı bağla": sihirbaz Microsoft girişinden (giriş varsa Xbox seçiminden) açılır.
+    func linkXbox() { step = xboxSignedIn ? .console : .psnLogin }
+
+    /// Ana ekrandaki Xbox durumu (Windows'taki XboxStatusText ile aynı kurallar). Oturum, kullanıcıya gösterilecek metni
+    /// `.other(detail)` içinde verir (`XboxText`).
+    static func xboxStatusText(_ state: SessionState, running: Bool, console: XboxConsole?, signedIn: Bool) -> String {
+        switch state {
+        case .streaming: return String(localized: "Connected")
+        case .connecting: return String(localized: "Connecting…")
+        case .disconnected(let reason):
+            guard running else {
+                guard let console, signedIn else { return String(localized: "Not connected") }
+                return String(format: String(localized: "%@ is ready. It connects when you start translating."), console.name.isEmpty ? "Xbox" : console.name)
+            }
+            if case .other(let detail) = reason, !detail.isEmpty { return detail }
+            return String(localized: "Retrying the Xbox connection…")
+        }
     }
 
     /// Ücretsiz Gemini anahtarı kayıtlı ve çeviri Gemini ile yapılıyor ("Daha iyi çeviri" adımı tamam).
@@ -1094,7 +1323,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Görüntü PS5'ten (ikinci hesap) alınacak ama hesap ya da PS5 eşleşmesi yok: Ayarlar'da "Hesabı bağla" görünür.
-    var needsPS5Link: Bool { settings.frameSource == .ps5 && (accountId == nil || console == nil) }
+    var needsPS5Link: Bool { !isXbox && settings.frameSource == .ps5 && (accountId == nil || console == nil) }
 
     /// Ayarlar › Görüntü kaynağı › "Hesabı bağla": sihirbaz ikinci hesap adımından açılır (PSN girişi, PS5 eşleştirmesi).
     func linkPS5Account() { step = .secondAccount }
@@ -1103,7 +1332,7 @@ final class AppModel: ObservableObject {
     func remotePlayInstalled(_ app: RemotePlayApp) -> Bool { services.remotePlayInstalled(app) }
 
     /// Görüntü Remote Play penceresinden okunacak ama seçilen uygulama kurulu değil: ana ekran nereden indirileceğini söyler.
-    var remotePlayMissing: Bool { settings.frameSource == .remotePlayWindow && !services.remotePlayInstalled(settings.remotePlayApp) }
+    var remotePlayMissing: Bool { !isXbox && settings.frameSource == .remotePlayWindow && !services.remotePlayInstalled(settings.remotePlayApp) }
 
     /// "PS Remote Play'i indir" / "chiaki-ng'yi indir": resmi indirme sayfası tarayıcıda açılır.
     func openDownload(for app: RemotePlayApp) {
@@ -1205,6 +1434,7 @@ final class AppModel: ObservableObject {
                 Task { @MainActor in self?.installEvent(event) }
             }
             store.save(result.version, for: StoreKey.tvAppVersion)
+            SamsungAppKnowledge.shared.mark(host: tv.host)
             tvApp = .upToDate(result.version)
             if result.installed { await openTVAppAfterInstall(tv) }
         } catch let failure as DevModeFailure where remembered && failure.error == .unreachable {
@@ -1309,21 +1539,55 @@ final class AppModel: ObservableObject {
         await refreshTVApp()
     }
 
-    /// Samsung ve Android TV'de TV uygulaması bağlı değilken "TV uygulamasını yeniden kur" görünür (ana ekran ve TV kartı).
-    /// TV'den kaldırılan uygulama bu Mac'in kaydında "kurulu" kalıyordu (#352, #389).
+    /// TV uygulaması bağlı değilken üç markada da "TV uygulamasını yeniden kur" görünür (ana ekran ve TV kartı). TV'den
+    /// kaldırılan uygulama bu Mac'in kaydında "kurulu" kalıyordu (#352, #389). LG'de önceden yoktu: kayıtlı anahtar varsa
+    /// Passphrase sorulmadan, yoksa Passphrase adımıyla yeniden kurulur.
     var canReinstallTVApp: Bool {
-        guard let tv, tv.brand == .samsung || tv.brand == .androidTV else { return false }
+        guard tv != nil else { return false }
         return canInstallTVApp && tvClients == 0
     }
+
+    /// TV eşleşmiş ama TV uygulaması bağlı değilken (LG dahil) ana ekranda "TV'ye bağlan" görünür: TV adımı açılır, başka
+    /// TV seçilebilir ya da LG kurulum adımları (Developer Mode, Passphrase) yeniden izlenir. Önceden kurulum bittikten
+    /// sonra LG'de TV adımına dönmenin görünür bir yolu yoktu (yalnız Hakkında › Yeniden kur).
+    var canReconnectTV: Bool { hasTV && !canReinstallTVApp && tvClients == 0 }
+
+    /// TV eşleşmişken (TV uygulaması bağlı olsa da) ana ekranda "TV'yi değiştir" görünür: yalnız TV adımı açılır, başka TV
+    /// seçilir; "Yeniden kur…" ile bütün kurulumu baştan yapmak gerekmez. "TV'ye bağlan" aynı yere gittiği için ikisi
+    /// birden çıkmaz.
+    var canChangeTV: Bool { hasTV && !canReconnectTV }
 
     /// Kurulan sürüm kaydını unutur ve TV'ye yeniden bakar: uygulama TV'de yoksa kurulur, Android TV'de varsa açılır.
     /// TV'ye ulaşılamazsa kart geliştirici modu / hata ayıklama adımlarını gösterir.
     func reinstallTVApp() async {
-        guard tv != nil else { return }
+        guard let tv else { return }
+        if tv.brand == .lg {
+            await reinstallLGApp(tv)
+            return
+        }
         store.remove(StoreKey.tvAppVersion)
         openTVAppAfterCheck = true
         tvApp = .unknown
         await refreshTVApp()
+    }
+
+    /// LG'de TV uygulamasını yeniden kurar: kayıtlı anahtar varsa Passphrase sorulmadan paket yeniden kurulur ve açılır;
+    /// anahtar yoksa (ya da TV reddederse) Passphrase adımı, geliştirici modu kapalıysa adımları görünür.
+    private func reinstallLGApp(_ tv: LGTV) async {
+        guard let bundled = services.bundledTVAppVersion else { return }
+        lgReinstallRequested = true
+        // Kurulum adımları görünsün: TV uygulaması bağlı değil, kullanıcı yeniden kurmak istiyor.
+        tvAppMissing = true
+        tvApp = .working
+        guard await services.isDevModeOn(host: tv.host) else {
+            tvApp = .devModeOff
+            return
+        }
+        guard let devKey = store.load(String.self, for: StoreKey.tvDevKey) else {
+            tvApp = .needsPassphrase(error: nil)
+            return
+        }
+        await install(tv: tv, devKey: devKey, bundled: bundled)
     }
 
     /// Seçili TV'ye uygulamayı CouchSubs kurabilir mi (paket uygulamayla geldi mi)?
@@ -1360,37 +1624,53 @@ final class AppModel: ObservableObject {
         guard let tv, let bundled = services.bundledTVAppVersion else { return }
         tvApp = .working
         do {
+            TVInstallLog.lgKeyRequest(host: tv.host)
             let devKey = try await services.fetchDevKey(host: tv.host, passphrase: passphrase.trimmingCharacters(in: .whitespacesAndNewlines))
+            TVInstallLog.write("Key Server'dan anahtar alındı.")
             store.save(devKey, for: StoreKey.tvDevKey)
             await install(tv: tv, devKey: devKey, bundled: bundled)
         } catch {
-            tvApp = .needsPassphrase(error: error as? DevModeError ?? .installFailed)
+            TVInstallLog.failure(error)
+            tvApp = .needsPassphrase(error: (error as? DevModeFailure)?.error ?? error as? DevModeError ?? .installFailed)
         }
     }
 
     private func install(tv: LGTV, devKey: String, bundled: String) async {
         tvApp = .working
+        // LG kurulumunun adımları da kurulum günlüğüne yazılır (telefonlardaki satırlar); önceden yalnız Samsung ve
+        // Android TV kurulumu günlük tutuyordu, LG hatasında gönderilecek bir şey yoktu.
+        TVInstallLog.lgStart(host: tv.host, package: bundled)
         do {
             let installed = try await services.installedTVAppVersion(host: tv.host, devKey: devKey)
-            if let installed, !DevModeInstaller.isNewer(bundled, than: installed) {
+            TVInstallLog.write("TV'deki CouchSubs: \(installed ?? "yok")")
+            // "Yeniden kur": TV'deki sürüm güncel görünse de paket yeniden kurulur (anahtar reddedilirse istek sürer,
+            // Passphrase yazılınca kurulur).
+            let force = lgReinstallRequested
+            lgReinstallRequested = false
+            if force { TVInstallLog.write("Yeniden kurulum istendi; TV'deki sürüme bakılmadan kuruluyor.") }
+            if !force, let installed, !DevModeInstaller.isNewer(bundled, than: installed) {
                 tvApp = .upToDate(installed)
                 await renewDevSessionIfDue(tv: tv, devKey: devKey)
                 return
             }
             try await services.installTVApp(host: tv.host, devKey: devKey)
+            TVInstallLog.write("Kurulum tamam.")
             tvApp = .upToDate(bundled)
             tvAppMissing = false
             await renewDevSessionIfDue(tv: tv, devKey: devKey)
             await openTVAppAfterInstall(tv)
         } catch DevModeError.keyRefused {
             // Geliştirici modu yeniden açılınca TV yeni anahtar üretir; eskisi işe yaramaz.
+            TVInstallLog.write("Kayıtlı anahtar reddedildi; bırakıldı.")
             store.remove(StoreKey.tvDevKey)
             tvApp = .needsPassphrase(error: nil)
         } catch let failure as DevModeFailure {
+            TVInstallLog.failure(failure)
             // Genel mesaj tek başına sorunu bulmaya yetmiyordu; TV'nin verdiği sebep de gösterilir.
             let reason = failure.detail.trimmingCharacters(in: .whitespacesAndNewlines)
             tvApp = .failed(failure.error, reason: reason.isEmpty ? nil : reason)
         } catch {
+            TVInstallLog.failure(error)
             tvApp = .failed(error as? DevModeError ?? .installFailed)
         }
     }
@@ -1436,8 +1716,14 @@ final class AppModel: ObservableObject {
             }
             openingTVAppForTest = false
         }
+        // Beklemeden sonra da TV bağlı değilse deneme yazısı TV'ye gitmez: TV'deki 6 haneli kodun nereye yazılacağı
+        // aranıyordu (kod yazılmaz, bu bilgisayarda açılan pencerede onaylanır). Ana ekran bunu söyler.
+        testTVNotConnected = settings.output.showsOnTV && hasTV && server.connectedClients == 0
         sendTestSubtitle()
     }
+
+    /// Son "TV'de test et"te TV uygulaması bağlanmadı (ana ekran eşleştirme yönergesini gösterir; TV bağlanınca kalkar).
+    @Published private(set) var testTVNotConnected = false
 
     /// "TV'de test et"te TV uygulamasının açılıp bağlanması için en çok bu kadar beklenir.
     var testTVWait: Duration = .seconds(20)
@@ -1459,7 +1745,7 @@ final class AppModel: ObservableObject {
                 Task { @MainActor in self?.tvMoved(to: moved) }
             }, onKey: { [weak self] key in
                 Task { @MainActor in self?.store.save(key, for: StoreKey.tvKey) }
-            })
+            }, consolePort: { server.consolePort })
             made.start(interval: .seconds(5))
             temporary = made
         }
@@ -1488,6 +1774,11 @@ final class AppModel: ObservableObject {
         hasLoginPasscode = false
         accountId = nil
         console = nil
+        store.remove(XboxStoreKey.console)
+        xboxConsole = nil
+        signOutXbox()
+        defaults.removeObject(forKey: XboxStoreKey.platform)
+        platform = .playstation
         tv = nil
         tvKeySaved = false
         tvApp = .unknown
@@ -1518,8 +1809,11 @@ final class AppModel: ObservableObject {
         // Düğmeye iki kez basılması ya da beklerken tekrar çağrılması ikinci bir oturum açmaz.
         guard !isRunning, !isStarting, canStart || demoMode else { return }
         // PS5'e bağlanmak için eşleşmiş PS5 ve ikinci hesap gerekir; PS Remote Play penceresinden okumak için gerekmez.
-        let readsWindow = settings.frameSource == .remotePlayWindow && !demoMode
-        guard demoMode || readsWindow || (console != nil && accountId != nil) else { return }
+        // Xbox (Beta) için Microsoft girişi ve seçilmiş Xbox gerekir; görüntü kaynağı ayarı Xbox'ta geçerli değildir.
+        let xbox = isXbox && !demoMode && xboxSignedIn ? xboxConsole : nil
+        let readsWindow = !isXbox && settings.frameSource == .remotePlayWindow && !demoMode
+        let captureTarget = readsCaptureWindow && !demoMode ? settings.captureWindow : nil
+        guard demoMode || readsWindow || captureTarget != nil || (isXbox ? xbox != nil : console != nil && accountId != nil) else { return }
         isStarting = true
         defer { isStarting = false }
 
@@ -1529,13 +1823,16 @@ final class AppModel: ObservableObject {
 
         makePipeline()
         sessionStartedAt = Date()
+        // Konuşan renkleri oturum başına: yeni oturumda kişiler yeniden sıralanır.
+        server.speakerBook.reset()
         lastMetrics = nil
         subtitleOffTip.reset()
         updateSubtitleOffTip()
         if settings.dubbing.enabled, dubbingModelReady { makeDubber().prepare() }
         SubtitleLog.write("oturum başladı: CouchSubs \(AppIdentity.version), \(settings.sourceLanguage)→\(settings.targetLanguage), "
-            + "motor: \(onlineTranslationActive ? settings.onlineEngine.rawValue : "ücretsiz"), paketler: \(settings.gamePacks ? "açık" : "kapalı"), "
-            + "görüntü: \(demoMode ? "deneme modu" : readsWindow ? "PS Remote Play penceresi" : "PS5")")
+            + "motor: \(onlineTranslationActive ? settings.onlineEngine.rawValue : "ücretsiz"), "
+            + "seçilen motor: \(settings.translationEngine.rawValue), paketler: \(settings.gamePacks ? "açık" : "kapalı"), "
+            + "görüntü: \(demoMode ? "deneme modu" : xbox != nil ? "Xbox (Beta)" : readsWindow ? "PS Remote Play penceresi" : captureTarget != nil ? "seçilen pencere" : "PS5")")
 
         let session: StreamControlling
         if demoMode {
@@ -1544,6 +1841,12 @@ final class AppModel: ObservableObject {
         } else if readsWindow {
             RemotePlayLog.write("Çeviri başladı; görüntü bu Mac'teki Remote Play penceresinden (\(settings.remotePlayApp.rawValue))")
             session = services.makeWindowStream(app: settings.remotePlayApp)
+        } else if let captureTarget {
+            RemotePlayLog.write("Çeviri başladı; seçilen pencere: \(captureTarget.processName) / \(captureTarget.title)")
+            session = services.makeCaptureWindowStream(target: captureTarget)
+        } else if let xbox {
+            RemotePlayLog.write("Çeviri başladı; Xbox'a bağlanılıyor (Beta): \(xbox.name)")
+            session = services.makeXboxStream(auth: xboxAuth, console: xbox, playAudio: settings.xboxAudioOnDevice)
         } else if let console, let accountId {
             RemotePlayLog.write("Çeviri başladı; PS5'e bağlanılıyor: \(console.name) \(console.host)")
             session = services.makeStream(console: console, accountId: accountId,
@@ -1566,7 +1869,8 @@ final class AppModel: ObservableObject {
         if !demoMode {
             gameAreas.start()
             // Remote Play penceresinden okurken PS5 eşleşmesi olmayabilir; son oyun o zaman PS5 adı olmadan hatırlanır.
-            gameChoice.start(console: console.map { $0.name.isEmpty ? $0.host : $0.name }) { [weak self] in
+            let consoleName = xbox.map { $0.name.isEmpty ? "Xbox" : $0.name } ?? console.map { $0.name.isEmpty ? $0.host : $0.name }
+            gameChoice.start(console: consoleName) { [weak self] in
                 guard let self else { return false }
                 return self.settings.askGame && self.settings.sharePool
             }
@@ -1590,8 +1894,7 @@ final class AppModel: ObservableObject {
     /// Çeviri başlatılabilir mi: görüntü kaynağı hazır (PS5 kurulu ya da PS Remote Play penceresi seçili) ve altyazının
     /// gideceği bir yer var (TV eşleşmiş ya da bilgisayar ekranı seçili).
     var canStart: Bool {
-        (settings.frameSource == .remotePlayWindow || (console != nil && accountId != nil))
-            && (settings.output.showsOnComputer || hasTV)
+        (isXbox ? xboxSignedIn && xboxConsole != nil : pictureSourceReady) && (settings.output.showsOnComputer || hasTV)
     }
 
     /// TV uygulamasını başlatır ve açık tutar; TV kapalıysa açıldığında bağlanır. Altyazı TV'ye gitmiyorsa ya da TV
@@ -1604,7 +1907,7 @@ final class AppModel: ObservableObject {
             Task { @MainActor in self?.tvMoved(to: moved) }
         }, onKey: { [weak self] key in
             Task { @MainActor in self?.store.save(key, for: StoreKey.tvKey) }
-        })
+        }, consolePort: { server.consolePort })
         keeper.start(interval: .seconds(5))
         self.keeper = keeper
         Task { await refreshTVApp() }
@@ -1615,7 +1918,7 @@ final class AppModel: ObservableObject {
     /// TV'de oynayıp Mac'e dokunmayınca ekran kendi ayarıyla (prizdeyken çoğu zaman 10 dakika) kapanıyor, altyazı
     /// kesiliyordu. PS5'ten doğrudan okunup yalnız TV'ye gönderiliyorsa ekran kendi ayarıyla kapanabilir.
     var keepsDisplayOn: Bool {
-        settings.frameSource == .remotePlayWindow || settings.output.showsOnComputer
+        (!isXbox && settings.frameSource != .ps5) || settings.output.showsOnComputer
     }
 
     /// Mac'in boşta uyuması (ve gerekiyorsa ekranın kapanması) engellenir; çeviri sürerken ayar değişince yeniden kurulur.
@@ -1655,11 +1958,14 @@ final class AppModel: ObservableObject {
     var clickThroughHotkey: GlobalHotkey?
     /// Süren "ekranı çevir" işi; yeniden basılınca iptal edilir.
     private var screenTask: Task<Void, Never>?
-    /// TV'deki ekran çevirilerinin kalkacağı an; bu andan önce yeniden basmak onları kaldırır.
+    /// TV'deki ekran çevirilerinin kalkacağı an; bu andan önce yeniden basınca ekran değişmediyse onlar kalkar.
     private var screenShownUntil = Date.distantPast
+    /// Ekrandaki çevirilerin okunduğu karenin yazı izi (`ScreenTranslation.fingerprint`).
+    private var screenFingerprint = ""
 
     /// ⌥⌘T: oyunun şu anki karesinin tamamını bir kez okur, her yazı grubunu ayrı çevirip TV'de kendi yerine koyar.
-    /// Çeviriler hazırlandıkça TV'ye gider. Çeviri sürerken ya da çeviriler TV'deyken yeniden basmak onları kaldırır.
+    /// Çeviriler hazırlandıkça TV'ye gider. Çeviri sürerken yeniden basmak onu durdurur. Çeviriler ekrandayken yeniden
+    /// basınca kare yine okunur: ekran değiştiyse (telefonda başka sohbet) yenisi çevrilir, değişmediyse çeviriler kalkar.
     func translateScreen() {
         guard isRunning else { return }
         guard let frame = lastFrame else {
@@ -1673,20 +1979,35 @@ final class AppModel: ObservableObject {
             hideScreen()
             return
         }
-        if Date() < screenShownUntil {
-            hideScreen()
-            return
-        }
+        let wasShown = Date() < screenShownUntil
+        let previous = screenFingerprint
         server.sendStyle(settings.style)
-        server.sendSubtitle(String(localized: "Translating the screen…"), durationMs: 2500)
+        if !wasShown { server.sendSubtitle(String(localized: "Translating the screen…"), durationMs: 2500) }
         let reader = VisionReader(language: settings.sourceLanguage)
         let translator = makeTranslator()
         let server = self.server
         screenTask = Task { [weak self] in
             do {
-                let reading = try await ReadQueue.shared.run { try reader.readLines(frame, deep: false) }
+                let read = try await ReadQueue.shared.run(priority: .background, detail: ReadQueue.detail("ekranı çevir", frame)) {
+                    try reader.readLines(frame, deep: false)
+                }
+                // Altyazı zaten kendi yerinde çevriliyor: ekran çevirisinde ikinci kez çizilmez (bkz. SubtitleEcho).
+                let echo = SubtitleEcho.shared
+                let reading = echo.filter(read, geometry: echo.hasRecent)
+                let fingerprint = ScreenTranslation.fingerprint(reading)
+                if wasShown {
+                    guard !Task.isCancelled else { return }
+                    if ScreenTranslation.isSameScreen(fingerprint, previous) {
+                        self?.screenTask = nil
+                        self?.hideScreen()
+                        return
+                    }
+                    server.sendSubtitle(String(localized: "Translating the screen…"), durationMs: 2500)
+                }
+                self?.screenFingerprint = fingerprint
                 // Yapay zekâda ekranın bütün yazıları tek istekte gider (bkz. AITranslationCore.translateAll). Yazının
-                // içindeki kumanda simgeleri okunan kareden kesilip TV'de çevirinin içine konur (ButtonIcons).
+                // içindeki kumanda simgeleri okunan kareden kesilip TV'de çevirinin içine konur (ButtonIcons). Çeviriler
+                // özgün yazının stilinde kendi yerlerine çizilir; GTA 6 telefonunun yazıları yanında mesaj kartında.
                 let items = try await ScreenTranslation.translate(reading, using: translator, frame: frame) { shown in
                     guard !Task.isCancelled else { return }
                     let milliseconds = ScreenTranslation.displayMilliseconds(shown)
@@ -1694,7 +2015,11 @@ final class AppModel: ObservableObject {
                     self?.screenShownUntil = Date().addingTimeInterval(Double(milliseconds) / 1000)
                 }
                 server.clear()
-                if items.isEmpty { server.sendSubtitle(String(localized: "No text found on the screen."), durationMs: 2500) }
+                if items.isEmpty {
+                    // Yeni karede yazı yok: önceki ekranın çevirileri de kalkar.
+                    if wasShown { self?.hideScreen() }
+                    server.sendSubtitle(String(localized: "No text found on the screen."), durationMs: 2500)
+                }
             } catch is CancellationError {
                 return
             } catch let error as TranslatorError {
@@ -1733,11 +2058,13 @@ final class AppModel: ObservableObject {
 
     private func hideScreen() {
         screenShownUntil = .distantPast
+        screenFingerprint = ""
         server.clearScreen()
         server.clear()
     }
 
     func tvMoved(to moved: LGTV) {
+        if moved.brand == .samsung { SamsungAppKnowledge.shared.carry(from: tv?.host, to: moved.host) }
         tv = moved
         store.save(moved, for: StoreKey.tv)
     }
@@ -1753,6 +2080,11 @@ final class AppModel: ObservableObject {
                                         translator: makeTranslator(),
                                         server: server, scheduler: scheduler)
         pipeline.showSpeakerNames = settings.showSpeakerNames
+        pipeline.echo = .shared
+        // Görev satırı altyazıya girmez; otomatik ekran yazısı açıksa "auto-mission" ek alanı olarak kendi yerinde ve özgün
+        // stilinde gösterilir (Windows ile aynı). Kapalıysa ayrıca gösterilmez.
+        missionRegion = nil
+        pipeline.onMissionChanged = { [weak self] region in self?.missionRegion = region }
         pipeline.skipsTurkish = settings.targetLanguage == "tr"
         pipeline.watchSubtitleBackground = settings.watchSubtitleBackground
         pipeline.onPair = { [weak self, weak pipeline] source, translation in
@@ -1772,15 +2104,14 @@ final class AppModel: ObservableObject {
         pipeline.onReadResult = { [weak self] error in self?.noteRead(error) }
         pipeline.onSpeech = { [weak self] lines in self?.speak(lines) }
         pipeline.onLog = { SubtitleLog.write($0) }
-        ReadQueue.shared.onRebuild = { stuck in
-            SubtitleLog.write("okuma takıldı; okuyucu yeniden kuruldu (bitmeyen okuma: \(stuck))")
-        }
+        watchReadQueue()
         onlineIssue = nil
         pipeline.warmUp()
         self.pipeline = pipeline
         // Ek alan okuyucusu yeni dil ve motorla, ilk ek alan karesinde yeniden kurulur.
         regionWatcher?.reset()
         regionWatcher = nil
+        screenTextDetector?.reset()
         configureGamePhone()
         connectPacks(to: pipeline)
         activeLanguages = (settings.sourceLanguage, settings.targetLanguage)
@@ -1788,7 +2119,7 @@ final class AppModel: ObservableObject {
 
     private func configureGamePhone() {
         regionWatcher?.closePhone()
-        if pipeline != nil, settings.autoReadGamePhone, let name = gameChoice.game?.name, GameName.key(name) == "gta 6" {
+        if pipeline != nil, settings.readsGamePhone, let name = gameChoice.game?.name, GameName.key(name) == "gta 6" {
             gamePhoneTracker = GamePhoneTracker()
         } else {
             gamePhoneTracker = nil
@@ -1799,10 +2130,15 @@ final class AppModel: ObservableObject {
     private func makeRegionWatcher(packLookup: ((String) -> PackMatch?)?) -> RegionWatcher {
         let watcher = RegionWatcher(reader: VisionReader(language: settings.sourceLanguage), translator: makeTranslator(), server: server)
         watcher.packLookup = packLookup
+        watcher.subtitleEcho = .shared
+        // Ayarlar'daki ekran yazısı türleri (telefon, görev, yardım/eylemler, menüler, diğer).
+        watcher.allows = { [weak self] kind in self?.settings.screenTextAllows(kind) ?? true }
         watcher.skipsTurkish = settings.targetLanguage == "tr"
         watcher.translatesUiCommands = settings.sourceLanguage == "en" && settings.targetLanguage == "tr"
         watcher.englishPhoneMessages = settings.sourceLanguage == "en"
         watcher.onLog = { SubtitleLog.write($0) }
+        // Okunup yazısız ya da gürültülü çıkan otomatik alan dedektöre bildirilir (o görüntüde yeniden önerilmez).
+        watcher.onAutoRejected = { [weak self] id in self?.screenTextDetector?.reject(id) }
         return watcher
     }
 
@@ -1891,7 +2227,9 @@ final class AppModel: ObservableObject {
     func setDeepLKey(_ key: String) async -> OnlineKeyCheck {
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         let check = await services.checkOnlineKey(key)
-        if check.state == .valid || check.state == .quotaExceeded { saveKey(key, for: .deepL) }
+        if check.state == .valid || check.state == .quotaExceeded {
+            guard saveKey(key, for: .deepL) else { return OnlineKeyCheck(state: .keychainWriteFailed) }
+        }
         return check
     }
 
@@ -1907,9 +2245,14 @@ final class AppModel: ObservableObject {
     /// da) Anahtarlık'a yazılır ve bu motor seçilir.
     func setAIKey(_ key: String, for provider: AIProvider) async -> Result<String, AIFailure> {
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        SubtitleLog.write("API anahtarı testi başladı: \(provider.rawValue)")
         let result = await services.testAIKey(provider: provider, key: key, model: settings.model(for: provider))
+        if case .failure(let error) = result {
+            SubtitleLog.write("API anahtarı testi sonucu: \(provider.rawValue) \(error)")
+        }
         switch result {
-        case .success, .failure(.quotaExceeded), .failure(.modelRejected), .failure(.busy): saveKey(key, for: TranslationEngine(provider))
+        case .success, .failure(.quotaExceeded), .failure(.modelRejected), .failure(.busy):
+            guard saveKey(key, for: TranslationEngine(provider)) else { return .failure(.keychainWriteFailed) }
         case .failure: break
         }
         return result
@@ -1933,7 +2276,8 @@ final class AppModel: ObservableObject {
         let result = await services.testLocalAI(server: server, key: key)
         if !typed.isEmpty {
             switch result {
-            case .success, .failure(.quotaExceeded), .failure(.modelRejected), .failure(.busy): saveKey(typed, for: .local)
+            case .success, .failure(.quotaExceeded), .failure(.modelRejected), .failure(.busy):
+                guard saveKey(typed, for: .local) else { return .failure(.keychainWriteFailed) }
             case .failure: break
             }
         }
@@ -1956,9 +2300,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func saveKey(_ key: String, for engine: TranslationEngine) {
-        guard let storeKey = engine.storeKey else { return }
+    private func saveKey(_ key: String, for engine: TranslationEngine) -> Bool {
+        guard let storeKey = engine.storeKey else { return false }
         store.save(key, for: storeKey)
+        guard store.load(String.self, for: storeKey) == key else {
+            SubtitleLog.write("API anahtarı Anahtar Zinciri'ne kaydedilemedi: \(engine.rawValue)")
+            return false
+        }
         savedKeys.insert(engine)
         if settings.translationEngine == engine {
             // Motor zaten seçiliydi, anahtar yeni geldi: hat yeni anahtarla kurulsun.
@@ -1967,6 +2315,7 @@ final class AppModel: ObservableObject {
         } else {
             settings.translationEngine = engine
         }
+        return true
     }
 
     // MARK: - PS5 giriş şifresi
@@ -2003,6 +2352,7 @@ final class AppModel: ObservableObject {
         pipeline = nil
         regionWatcher?.reset()
         regionWatcher = nil
+        screenTextDetector?.reset()
         gamePhoneTracker = nil
         // Yeni "Başlat" eski oturumdan kalan (belki takılmış) okumayı beklemeden temiz başlar.
         frameGate.reset()
@@ -2036,9 +2386,9 @@ final class AppModel: ObservableObject {
         // yazılmıyordu; yalnız altyazi.log gönderen kullanıcının kopmaları teşhis edilemiyordu (GitHub #456).
         if state != sessionState {
             switch state {
-            case .connecting: SubtitleLog.write("PS5: bağlanıyor")
-            case .streaming: SubtitleLog.write("PS5: bağlandı")
-            case .disconnected(let reason): SubtitleLog.write("PS5: bağlantı yok (\(reason.logName))")
+            case .connecting: SubtitleLog.write("\(isXbox ? "Xbox" : "PS5"): bağlanıyor")
+            case .streaming: SubtitleLog.write("\(isXbox ? "Xbox" : "PS5"): bağlandı")
+            case .disconnected(let reason): SubtitleLog.write("\(isXbox ? "Xbox" : "PS5"): bağlantı yok (\(reason.logName))")
             }
             // PS5'in kendi tarafındaki çökme ayrıca yazılır: kullanıcının günlüğünde nedeni görünsün (GitHub #519).
             if state == .disconnected(.consoleRemotePlayCrashed) {
@@ -2054,16 +2404,57 @@ final class AppModel: ObservableObject {
             pipeline?.reset()
             regionWatcher?.reset()
             gamePhoneTracker?.reset()
+            screenTextDetector?.reset()
             server.clear()
             dubber?.stop()
         }
     }
 
-    private func noteRead(_ error: Error?) {
-        if case ReadQueueError.stuck? = error {
-            if !readingStuck { readingStuck = true }
-            return
+    /// Okuma sırasının olayları günlüğe yazılır; takılınca okumalar yedek okuyucuya (uygulamanın `--ocr-helper` ile
+    /// açılan ikinci süreci) geçer. Süreç boyunca bir kez kurulur.
+    private func watchReadQueue() {
+        let queue = ReadQueue.shared
+        if queue.rescuer == nil, let executable = Bundle.main.executableURL {
+            let rescuer = OcrHelperRescuer(executable: executable)
+            rescuer.onLog = { SubtitleLog.write($0) }
+            queue.rescuer = rescuer
         }
+        queue.onEvent = { [weak self] event in
+            switch event {
+            case .stalled(let stall, let rescued):
+                SubtitleLog.write("okuma takıldı: \(stall.logText); \(rescued ? "okumalar yedek okuyucuya geçti" : "yedek okuyucu yok, takılan okuma bekleniyor")")
+            case .recovered(let ms):
+                SubtitleLog.write("okuma düzeldi: takılan okuma \(ms) ms sonra bitti; asıl okuyucuya dönüldü")
+            case .rescueFailed(let stall, let failures):
+                SubtitleLog.write("yedek okuyucu da takıldı (\(failures). kez): \(stall.logText); yeniden kuruluyor")
+            case .degraded(let stalls):
+                SubtitleLog.write("okuma \(stalls) kez takıldı; bu oturumda hızlı düzeyde okunacak (Neural Engine yolu bırakıldı)")
+            }
+            Task { @MainActor in self?.readQueueChanged() }
+        }
+    }
+
+    private func readQueueChanged() {
+        let rescued = ReadQueue.shared.isRescuing
+        if readingRescued != rescued { readingRescued = rescued }
+        if ReadQueue.shared.stalledMs == nil, readingStuck { readingStuck = false }
+    }
+
+    /// Uygulamayı kapatıp yeniden açar (okuma düzelmediğinde tek tuşla).
+    func relaunch() {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, _ in
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+    }
+
+    private func noteRead(_ error: Error?) {
+        let rescued = ReadQueue.shared.isRescuing
+        if readingRescued != rescued { readingRescued = rescued }
+        // Yedek okuyucunun kapanması da takılmadır; disk uyarısına sayılmaz.
+        if case ReadQueueError.stuck? = error { if !readingStuck { readingStuck = true }; return }
+        if error is OcrHelper.Failure { if !readingStuck { readingStuck = true }; return }
         if readingStuck { readingStuck = false }
         guard error != nil else {
             readFailures = 0
@@ -2102,8 +2493,12 @@ final class AppModel: ObservableObject {
     /// Ana ekrandaki PS5 durumu (eşleşmiş PS5'in adıyla).
     var ps5StatusText: String {
         if demoMode { return String(localized: "Sample pictures") }
+        if isXbox { return Self.xboxStatusText(sessionState, running: isRunning, console: xboxConsole, signedIn: xboxSignedIn) }
         if settings.frameSource == .remotePlayWindow {
             return Self.windowStatusText(sessionState, running: isRunning, installed: !remotePlayMissing)
+        }
+        if settings.frameSource == .captureWindow {
+            return Self.captureWindowStatusText(sessionState, running: isRunning, target: settings.captureWindow)
         }
         return Self.statusText(sessionState, running: isRunning, pairedName: console.map { $0.name.isEmpty ? "PS5" : $0.name })
     }
@@ -2192,12 +2587,19 @@ final class AppModel: ObservableObject {
         updateSubtitleOffTip()
         guard pipeline != nil else { return }
         // Ek alanlar altyazıyla aynı OCR kuyruğunu kullanır; saniyede bir tur yeterlidir.
-        let areas = settings.activeExtraAreas
+        // Kullanıcının ek alanı yoksa bilinen oyunun hazır alanları (GameAreaPresets; ör. GTA 6 yardım kutusu ve mesajlar).
         let pose = gamePhoneTracker?.sample(frame, now: capturedAt).pose
+        var areas = settings.watchedExtraAreas(game: gameChoice.game?.name, phoneOpen: pose != nil)
+        if settings.autoScreenText, let missionRegion {
+            areas.append(ExtraArea(id: MissionLine.areaId, name: "Mission", region: missionRegion, auto: true))
+        }
+        areas += screenTextAreas(frame, capturedAt: capturedAt, watched: areas, phoneOpen: pose != nil)
         if regionWatcher == nil, !areas.isEmpty || pose != nil, let pipeline {
             regionWatcher = makeRegionWatcher(packLookup: pipeline.packLookup)
         }
         regionWatcher?.offer(frame, areas: areas, phone: pose)
+        // Ekranda menü açık (otomatik ekran yazısı menü durumunda): menü satırları altyazıya karışmasın, altyazı okunmaz.
+        if screenTextDetector?.inMenu == true { return }
         // Önceki kare hâlâ işleniyorsa bu kare atlanır; okuma kareleri biriktirmez.
         var entry = frameGate.enter(now: SubtitleStabilizer.uptimeMs())
         if case .stuck(let ms) = entry {
@@ -2209,6 +2611,27 @@ final class AppModel: ObservableObject {
         guard case .enter(let token) = entry, let pipeline else { return }
         await pipeline.process(frame, region: settings.region, capturedAt: capturedAt)
         frameGate.leave(token)
+    }
+
+    /// Kendiliğinden bulunan ekran yazıları (ayar açıkken, Tam ekran dışında; oyun telefonu açıkken değil). Karo örneği
+    /// kare akışını tutmaz: arka planda tek uçuşta alınır, sonuç sonraki karelerde kullanılır. Altyazı alanı ve okunan
+    /// ek alanlar (hazır alanlar dahil) dışlanır.
+    private func screenTextAreas(_ frame: CGImage, capturedAt: Int, watched: [ExtraArea], phoneOpen: Bool) -> [ExtraArea] {
+        guard settings.autoScreenText, !settings.extraAreasPausedByFullScreen, !phoneOpen else {
+            screenTextDetector = nil
+            return []
+        }
+        let detector = screenTextDetector ?? ScreenTextDetector()
+        screenTextDetector = detector
+        if !screenTextBusy, detector.due(capturedAt) {
+            screenTextBusy = true
+            let excluded = [settings.region] + watched.map(\.region)
+            Task.detached(priority: .utility) { [weak self] in
+                detector.sample(frame, now: capturedAt, excluded: excluded)
+                await MainActor.run { self?.screenTextBusy = false }
+            }
+        }
+        return detector.areas
     }
 
     // MARK: - Geçmiş
@@ -2242,7 +2665,7 @@ final class AppModel: ObservableObject {
             serverPort = try await server.start()
         } catch {
             // 8787 başka bir uygulamada; TV'ye zaten adres bildirildiği için herhangi bir boş port olur.
-            server = SubtitleServer(port: 0, key: server.accessKey)
+            server = SubtitleServer(port: 0, key: server.accessKey, pairing: server.pairing)
             attachServer()
             serverPort = try await server.start()
         }

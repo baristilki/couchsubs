@@ -23,22 +23,33 @@ struct FrameThrottle {
     }
 }
 
-/// Bağlantı koptuğunda yeniden deneme aralıkları: 2, 4, 8, 16, en çok 30 sn.
+/// Bağlantı koptuğunda yeniden deneme aralıkları: 2, 4, 8, 16, 32, en çok 60 sn (Android ve Windows'taki
+/// ReconnectPolicy ile aynı kural).
 ///
 /// Aralık bağlanınca hemen değil, oturum `stableAfter` kadar sürdükten sonra kapanınca baştan başlar. Eskiden her
 /// bağlanışta sıfırlanıyordu: PS5 oturumu açılıp birkaç saniyede düşürünce (ör. aynı ikinci hesapla bağlı başka bir
 /// cihaz) telefon 2 sn sonra yeniden bağlanıyor, PS5'te ikinci hesap durmadan girip çıkıyordu.
+///
+/// Akış sürerken kopan oturumdan sonra en az 8 sn beklenir; aralık 2 dk süren oturumdan sonra baştan başlar.
+/// Eskiden 60 sn yetiyordu ve en çok 30 sn beklenirdi: kablosuz ağ bozulunca oturumlar birer dakika sürüp düşüyor, her
+/// seferinde 2 sn sonra yeniden deneniyor, "her dakika bağlanıp kopuyor" döngüsü uzun süre sürüyordu (TestFlight, iPad).
+/// Yeni oturum istekleri PS5'in eski oturumu bırakmasını beklemeden geldikçe PS5 30 sn ile birkaç dakika yanıt
+/// vermiyordu (GitHub #593). Bir ara 5 dk'ydı: üç dört dakikada bir kopan ağda bekleme 8, 16, 32, 60 sn diye büyüyüp
+/// 60 sn'de kalıyor, her kopma bir dakikadan uzun sürüyordu ("sürekli kopuyor").
 struct ReconnectPolicy {
-    static let stableAfter: TimeInterval = 60
+    static let stableAfter: TimeInterval = 2 * 60
+    static let maxDelay = 60
+    /// Akış sürerken kopan oturumdan sonraki en kısa bekleme: `2 << afterDropAttempt` = 8 sn.
+    static let afterDropAttempt = 2
     private var attempt = 0
     private var connectedAt: Date?
 
-    /// `inUse`: Uzaktan Oynatma başka cihazda; sık denemek boşuna, en az 8 sn beklenir (8, 16, 30). Hemen en uzuna
+    /// `inUse`: Uzaktan Oynatma başka cihazda; sık denemek boşuna, en az 8 sn beklenir (8, 16, 32). Hemen en uzuna
     /// atlanmaz: telefonun kendi eski oturumu PS5'te birkaç saniye daha açık görünebilir.
     mutating func nextDelay(inUse: Bool = false) -> Int {
         if inUse { attempt = max(attempt, 2) }
         defer { attempt = min(attempt + 1, 5) }
-        return min(30, 2 << attempt)
+        return min(Self.maxDelay, 2 << attempt)
     }
 
     mutating func reset() {
@@ -48,9 +59,13 @@ struct ReconnectPolicy {
 
     mutating func connected(at now: Date = Date()) { connectedAt = now }
 
-    /// Oturum kapandı: uzun sürdüyse aralık baştan başlar, kısa sürdüyse büyümeye devam eder.
+    /// Oturum kapandı: uzun sürdüyse aralık baştan başlar, kısa sürdüyse büyümeye devam eder. Bağlı oturum kapandıysa
+    /// PS5 eski oturumu bıraksın diye en az 8 sn beklenir.
     mutating func ended(at now: Date = Date()) {
-        if let connectedAt, now.timeIntervalSince(connectedAt) >= Self.stableAfter { attempt = 0 }
+        if let connectedAt {
+            if now.timeIntervalSince(connectedAt) >= Self.stableAfter { attempt = 0 }
+            attempt = max(attempt, Self.afterDropAttempt)
+        }
         connectedAt = nil
     }
 }
@@ -141,14 +156,17 @@ struct QualityFallback {
 
 /// Bağlı oturumda PS5'ten görüntü gelmiyor mu (Windows'taki PictureWatchdog ve Android'deki eşi ile aynı kural).
 ///
-/// libchiaki bir karenin FEC onarımı tutmayınca PS5'ten bir kez yeni anahtar kare (IDR) ister ve o gelene kadar bütün
-/// kareleri atlar (`enable_idr_on_fec_failure`). İstenen IDR karesinin kendisi de bozuk gelirse yeniden istemez
-/// ("Video FEC failure, already waiting for requested IDR"): bağlantı açık kalır, ama bir daha hiç kare gelmez. Kablosuz
-/// ağda bu birkaç dakikada bir olur; altyazı duruyor, TV bağlı görünüyor ve ancak uygulamayı kapatıp açmak düzeltiyordu.
-/// Bağlıyken `stallAfter` boyunca hiç görüntü gelmezse oturum yeniden kurulur; yeni oturum anahtar kareyle başlar.
+/// libchiaki bir karenin FEC onarımı tutmayınca PS5'ten yeni anahtar kare (IDR) ister ve o gelene kadar bütün kareleri
+/// atlar (`enable_idr_on_fec_failure`). İstek ya da IDR karesi kaybolursa eskiden bir daha istenmiyordu: bağlantı açık
+/// kalıyor, ama bir daha hiç kare gelmiyordu. chiaki-stream-recovery.patch ile istek saniyede bir yinelenir. Bağlıyken
+/// görüntü `stallAfter` (oturumda henüz görüntü gelmediyse `firstPictureAfter`) boyunca gelmezse oturum yine yeniden
+/// kurulur; yeni oturum anahtar kareyle başlar. `stallAfter` eskiden 8 sn'ydi: ağ birkaç saniye bozulunca IDR yinelenmeden
+/// oturum kapatılıyor, PS5 ardından 30 sn ile birkaç dakika yanıt vermiyordu (GitHub #593).
 struct PictureWatchdog {
-    /// IDR ile olağan toparlanma bir saniyeden kısa sürer; bundan uzun boşluk takılmadır.
-    static let stallAfter: TimeInterval = 8
+    /// Saniyede bir yinelenen IDR isteğine ve libchiaki'nin 5 sn'lik yeniden gönderme süresine yer kalır.
+    static let stallAfter: TimeInterval = 15
+    /// Bağlandıktan sonra ilk görüntü bu sürede gelmezse takılma sayılır.
+    static let firstPictureAfter: TimeInterval = 8
     /// Yeniden bağlanırken ana ekranda "Yeniden bağlanılıyor… (…)" içinde görünen neden.
     static let reason = "no picture from the PS5"
     /// Art arda bu kadar oturumda hiç görüntü gelmezse yeniden bağlanma bırakılır (Android'deki eşi ile aynı).
@@ -166,6 +184,9 @@ struct PictureWatchdog {
     private var since: Date?
     /// Bu oturumda görüntü geldi mi.
     private var hasPicture = false
+    /// Oturumun bağlandığı an ve o andan beri gelen görüntü sayısı: kopma günlüğü için.
+    private var connectedAt = Date()
+    private var pictures = 0
     /// Art arda hiç görüntü gelmeyen oturum sayısı; görüntü gelince sıfırlanır.
     private(set) var noPictureSessions = 0
 
@@ -180,6 +201,8 @@ struct PictureWatchdog {
     mutating func connected(at now: Date = Date()) {
         since = now
         hasPicture = false
+        connectedAt = now
+        pictures = 0
     }
 
     /// Görüntü geldi.
@@ -187,7 +210,18 @@ struct PictureWatchdog {
         guard since != nil else { return }
         since = now
         hasPicture = true
+        pictures += 1
         noPictureSessions = 0
+    }
+
+    /// Kopma günlüğüne eklenen özet: oturum kaç saniye sürdü, kaç görüntü geldi, son görüntü kaç saniye önceydi. Bağlı
+    /// değilken nil. Kopmanın nedenini ayırır: görüntü son ana kadar geliyorsa bağlantıyı PS5 ya da ağ kesmiştir;
+    /// saniyelerdir gelmiyorsa akış önce donmuştur.
+    func summary(at now: Date = Date()) -> String? {
+        guard let since else { return nil }
+        let lasted = Int(now.timeIntervalSince(connectedAt))
+        guard hasPicture else { return "oturum \(lasted) sn sürdü, hiç görüntü gelmedi" }
+        return "oturum \(lasted) sn sürdü, \(pictures) görüntü geldi, sonuncusu \(String(format: "%.1f", now.timeIntervalSince(since))) sn önce"
     }
 
     /// `stalled` boşluk bildirdi; oturum kapatılırken ne yapılacağı.
@@ -200,11 +234,57 @@ struct PictureWatchdog {
     /// Oturum kapandı ya da yeniden kuruluyor.
     mutating func ended() { since = nil }
 
-    /// Bağlıyken `stallAfter`'dan uzun süredir görüntü yoksa boşluğun süresi (sn); yoksa nil.
+    /// Bağlıyken `stallAfter`'dan (oturumda henüz görüntü yoksa `firstPictureAfter`'dan) uzun süredir görüntü yoksa
+    /// boşluğun süresi (sn); yoksa nil.
     func stalled(at now: Date = Date()) -> TimeInterval? {
         guard let since else { return nil }
         let gap = now.timeIntervalSince(since)
-        return gap >= Self.stallAfter ? gap : nil
+        return gap >= (hasPicture ? Self.stallAfter : Self.firstPictureAfter) ? gap : nil
+    }
+}
+
+/// Son PS5 aramasının sonucu ve "bulunamadı" etiketi (Windows ve Android'deki ConsoleSearchState ile aynı kural).
+///
+/// Oturum ağ hatasıyla düşer ve PS5 son aramada da yanıt vermediyse neden `.notFound`'dur. Eskiden aramanın sonucu PS5'e
+/// bağlanınca unutulmuyordu: arama yanıtı kaçıp "yine de bağlanılıyor" ile kurulan oturum saatlerce sürse de sonraki her
+/// kopma (görüntü bekçisininki dahil) "PS5 … adresinde bulunamadı" diye gösteriliyordu (X'te bildirim, iPad, 60-70 dk
+/// kesintisiz çeviriden sonra). Bağlanınca PS5'e ulaşıldığı bilinir.
+///
+/// Art arda yanıtsız aramalarda bu cihazın ağ durumu (açık dosya tanıtıcısı ve sınırı, IPv4 ağları) günlüğe yazılır:
+/// "PS5 ağdan düştü" ile "bu cihaz soket açamıyor ya da ağı değişti" bir sonraki bildirimde günlükten ayrılsın.
+struct ConsoleSearchState {
+    /// İlk yanıtsız aramada ve sonra her bu kadar yanıtsız aramada bir tanı satırı yazılır.
+    static let diagnoseEvery = 5
+    /// Son aramada PS5 yanıt verdi mi (ya da o aramadan sonra PS5'e bağlanıldı mı).
+    private(set) var answered = true
+    /// Art arda yanıtsız arama sayısı.
+    private(set) var unanswered = 0
+
+    /// Kullanıcı başlattı.
+    mutating func reset() {
+        answered = true
+        unanswered = 0
+    }
+
+    /// Arama bitti. Tanı satırı yazılacaksa true.
+    mutating func searched(answered: Bool) -> Bool {
+        self.answered = answered
+        guard !answered else {
+            unanswered = 0
+            return false
+        }
+        unanswered += 1
+        return unanswered == 1 || unanswered % Self.diagnoseEvery == 0
+    }
+
+    /// Oturum bağlandı: PS5'e ulaşılıyor, sonraki kopma "bulunamadı" sayılmaz.
+    mutating func connected() {
+        answered = true
+        unanswered = 0
+    }
+
+    func classify(_ reason: DisconnectReason, host: String) -> DisconnectReason {
+        DisconnectReason.classify(reason, searchAnswered: answered, host: host)
     }
 }
 
@@ -457,8 +537,8 @@ public final class StreamSession: @unchecked Sendable {
 
     /// Yalnız `queue` üzerinde değişir (PS5'in adresi değişirse; Windows'taki gibi).
     private var console: RegisteredConsole
-    /// Son aramada PS5 yanıt verdi mi (yalnız `queue`).
-    private var searchAnswered = true
+    /// Son aramanın sonucu ve "bulunamadı" etiketi (yalnız `queue`).
+    private var search = ConsoleSearchState()
     /// Tüm ağı taramak pahalı; PS5 kapalıyken her yeniden denemede yapılmaz.
     private var nextRelocate = Date.distantPast
     private let accountId: Data
@@ -501,11 +581,13 @@ public final class StreamSession: @unchecked Sendable {
     }
 
     public func start() {
+        DeviceDiagnostics.raiseOpenFileLimitOnce()
         let current = bump(running: true)
         queue.async { [weak self] in
             self?.policy.reset()
             self?.wakePolicy.reset()
             self?.crashLimit.reset()
+            self?.search.reset()
             self?.watch { $0.reset() }
             self?.connect(current)
         }
@@ -572,7 +654,9 @@ public final class StreamSession: @unchecked Sendable {
             }
             info = relocate() ?? atHost
         }
-        searchAnswered = info != nil
+        if search.searched(answered: info != nil) {
+            RemotePlayLog.write("PS5 aranıyor: art arda \(search.unanswered). yanıtsız arama; bu cihaz: \(DeviceDiagnostics.line())")
+        }
         let action = wakePolicy.action(awake: info?.isAwake)
         if let info {
             let detail = info.isAwake ? "uyanık" : action == .wake ? "dinlenmede, uyandırılıyor" : "dinlenmede, açılması bekleniyor"
@@ -688,6 +772,7 @@ public final class StreamSession: @unchecked Sendable {
                 self.policy.connected()
                 self.wakePolicy.streamed()
                 self.crashLimit.reset()
+                self.search.connected()
                 self.streaming = true
                 self.watch { $0.connected() }
                 self.emit(.streaming)
@@ -717,6 +802,10 @@ public final class StreamSession: @unchecked Sendable {
                 // Eski bir oturumun (ör. reconnectNow ile kapatılanın) kapanma olayı yeni oturumu etkilemez.
                 guard let self, self.box?.generation == eventGeneration else { return }
                 let wasStreaming = self.streaming
+                // Bekçi değil libchiaki kapattı (PS5 ya da ağ); görüntünün son ana kadar gelip gelmediği nedeni ayırır.
+                if let summary = self.watch({ $0.summary() }) {
+                    RemotePlayLog.write("PS5 oturumunu libchiaki kapattı (\(reason)); \(summary)")
+                }
                 self.closeBox()
                 self.policy.ended()
                 if wasStreaming, QualityFallback.countsAsDrop(reason) { self.noteDrop() }
@@ -759,7 +848,9 @@ public final class StreamSession: @unchecked Sendable {
             guard let gap = self.watch({ $0.stalled() }) else { return self.scheduleWatch(boxGeneration) }
             let next = self.watch { $0.afterStall() }
             let streak = self.watch { $0.noPictureSessions }
-            RemotePlayLog.write("PS5'ten \(Int(gap)) sn'dir görüntü gelmiyor (bağlantı açık, art arda görüntüsüz oturum \(streak)): \(next)")
+            let summary = self.watch { $0.summary() } ?? ""
+            RemotePlayLog.write("PS5'ten \(Int(gap)) sn'dir görüntü gelmiyor (bağlantı açık, art arda görüntüsüz oturum \(streak)); "
+                + "oturumu görüntü bekçisi kapatıyor: \(next); \(summary)")
             self.closeBox()
             self.policy.ended()
             self.noteDrop()
@@ -782,9 +873,10 @@ public final class StreamSession: @unchecked Sendable {
     private func scheduleReconnect(_ current: Int, reason: DisconnectReason, initialized: Bool = true, box failed: ChiakiSessionBox? = nil) {
         // Başlatılamamış kutunun join edilecek iş parçacığı yok; yalnız belleği bırakılır.
         if let failed, !initialized { failed.markUnused() }
-        emit(.disconnected(DisconnectReason.classify(reason, searchAnswered: searchAnswered, host: console.host)))
+        emit(.disconnected(search.classify(reason, host: console.host)))
         guard isCurrent(current) else { return }
         let delay = policy.nextDelay(inUse: reason == .inUse)
+        RemotePlayLog.write("PS5 oturumu: \(delay) sn sonra yeniden denenecek")
         queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self] in self?.connect(current) }
     }
 

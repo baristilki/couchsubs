@@ -899,6 +899,11 @@ public interface IAppServices
     /// çağrılır: model 24 saat yüklü kalacak şekilde açıldığından ~8 GB ekran kartı belleğini boşuna tutuyordu.
     /// </summary>
     Task UnloadLocalAiAsync(LocalAiServer server) => Task.CompletedTask;
+    /// <summary>
+    /// Fork: yayın penceresi yazı tipinin dosyaları (Windows'un yazı tipi klasöründen); TV ve OBS aynı yazıyla çizsin
+    /// diye sunucudan verilir. Bulunamazsa boş: TV ve OBS kendi yazısına döner.
+    /// </summary>
+    IReadOnlyList<SubtitleFontFile> SubtitleFontFiles(string family) => [];
     /// <summary>Yerel model sunucusunu örnek bir satırı çevirerek dener ("Bağlantıyı dene").</summary>
     Task<AiTestResult> TestLocalAiAsync(LocalAiServer server, string key) => Task.FromResult(new AiTestResult(OnlineKeyState.Unreachable));
     /// <summary>Türkçe dublaj modeli; bu derlemede yoksa null.</summary>

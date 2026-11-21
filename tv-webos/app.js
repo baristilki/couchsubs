@@ -736,10 +736,12 @@
       speakers: data.speakers && typeof data.speakers === 'object' ? data.speakers : {},
       cover: data.cover === 'dark' || data.cover === 'blur' || data.cover === 'none' ? data.cover : null
     };
+    // Fork: yazı tipinin dosyaları bilgisayardan gelir; TV de bilgisayar ve OBS ile aynı yazıyla çizer.
+    var family = loadSubtitleFont(data.fontFiles);
     var ids = ['subtitle-text', 'subtitle-prev-text', 'subtitle-prev2-text'];
     for (var i = 0; i < ids.length; i++) {
-      // Windows yazı tipi TV'de yoksa TV'nin sade yazısı kullanılır.
-      $(ids[i]).style.fontFamily = look.font ? '"' + look.font.replace(/"/g, '') + '", sans-serif' : '';
+      // Windows yazı tipi TV'de yoksa (dosyası da gelmediyse) TV'nin sade yazısı kullanılır.
+      $(ids[i]).style.fontFamily = look.font ? (family ? '"' + family + '", ' : '') + '"' + look.font.replace(/"/g, '') + '", sans-serif' : '';
       var color = look.textColor || styleTextColor;
       if (color) $(ids[i]).style.color = color;
     }
@@ -748,6 +750,34 @@
       setLineText('subtitle-text', shown, !!shownParagraphs, fontBase);
       layout();
     }
+  }
+
+  // Fork: bilgisayarın gönderdiği yazı tipi dosyaları (url, weight) @font-face olarak yüklenir; aynı dosyalar yeniden
+  // yüklenmez. Dönen ad CSS'te kullanılır; dosya yoksa null.
+  var subtitleFontKey = '';
+  function loadSubtitleFont(files) {
+    if (!server || !files || !files.length) return null;
+    var key = files.map(function (f) { return f.url + ' ' + f.weight; }).join('|');
+    var family = 'CouchSubsAltyazi';
+    if (key === subtitleFontKey) return family;
+    var rules = '';
+    for (var i = 0; i < files.length; i++) {
+      var file = files[i];
+      if (!file || typeof file.url !== 'string' || file.url.charAt(0) !== '/' || file.url.charAt(1) === '/') continue;
+      var weight = /^[0-9]{3}( [0-9]{3})?$/.test(file.weight || '') ? file.weight : '400';
+      rules += '@font-face{font-family:"' + family + '";src:url("' + authenticatedUrl(server, file.url) +
+        '") format("truetype");font-weight:' + weight + ';font-style:normal;font-display:block;}';
+    }
+    if (!rules) return null;
+    var tag = document.getElementById('subtitle-font');
+    if (!tag) {
+      tag = document.createElement('style');
+      tag.id = 'subtitle-font';
+      document.head.appendChild(tag);
+    }
+    tag.textContent = rules;
+    subtitleFontKey = key;
+    return family;
   }
 
   // "Miles: ..." biçiminde baştaki konuşan adı: en çok 3 sözcük, her sözcük büyük harfle başlar; iki nokta yoksa daha
@@ -1638,9 +1668,10 @@
     save('stackPrevious', stackPrevious ? '1' : '0');
     if (!stackPrevious) hidePrevious();
     if (typeof style.bold === 'boolean') {
-      $('subtitle-text').style.fontWeight = style.bold ? '700' : '400';
-      $('subtitle-prev-text').style.fontWeight = style.bold ? '700' : '400';
-      $('subtitle-prev2-text').style.fontWeight = style.bold ? '700' : '400';
+      // Fork: kalın değilken bilgisayardaki yayın penceresi ve OBS gibi yarı kalın (600); TV 400 çiziyordu.
+      $('subtitle-text').style.fontWeight = style.bold ? '700' : '600';
+      $('subtitle-prev-text').style.fontWeight = style.bold ? '700' : '600';
+      $('subtitle-prev2-text').style.fontWeight = style.bold ? '700' : '600';
     }
     if (TEXT_COLORS[style.textColor]) {
       styleTextColor = TEXT_COLORS[style.textColor];

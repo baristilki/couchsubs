@@ -649,6 +649,15 @@ public sealed partial class StreamWindow : Window
     /// TV'deki altyazı kutusu; düz zeminde yarı saydamlık zeminle karışıp chroma key'i bozacağından kutu tam koyudur
     /// (ya da hiç yoktur) ve üst satırlar yazı renginden soldurulur.
     /// </summary>
+    private static readonly SolidColorBrush TvBlack = MakeTvBlack();
+
+    private static SolidColorBrush MakeTvBlack()
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(0x0C, 0x0E, 0x12));
+        brush.Freeze();
+        return brush;
+    }
+
     private Border MakeBox(SubtitleStack.Line line)
     {
         if (controller.StreamBackground == StreamBackground.Game) return MakeGameBox(line);
@@ -663,6 +672,8 @@ public sealed partial class StreamWindow : Window
         if (boxed) color.A = (byte)Math.Round(dim * 255);
         var text = new TextBlock
         {
+            // Fork: TV ve OBS ile aynı yazı tipi (dosyası onlara sunucudan gider).
+            FontFamily = new FontFamily(controller.StreamFont),
             FontSize = size,
             FontWeight = style.Bold ? FontWeights.Bold : FontWeights.SemiBold,
             Foreground = new SolidColorBrush(color),
@@ -675,7 +686,8 @@ public sealed partial class StreamWindow : Window
         SpeakerText.Fill(text, wrapped.Text, line.Text, controller.Settings.SpeakerColors, controller.SpeakerBook, color.A);
         return new Border
         {
-            Background = boxed ? Brushes.Black : Brushes.Transparent,
+            // Fork: TV ve OBS ile aynı hafif mavimsi siyah (#0c0e12).
+            Background = boxed ? TvBlack : Brushes.Transparent,
             CornerRadius = new CornerRadius(10 * scale),
             Padding = current ? new Thickness(26 * scale, 10 * scale, 26 * scale, 10 * scale) : new Thickness(20 * scale, 6 * scale, 20 * scale, 6 * scale),
             Margin = new Thickness(0, 14 * scale, 0, 0),

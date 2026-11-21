@@ -62,6 +62,10 @@
   .phone .icon { height: 1.1em; vertical-align: -0.2em; }
   /* Otomatik bulunan ekran yazısı: özgün yazının zemini, rengi, kalınlığı ve hizasıyla kendi yerinde (TV ile aynı). */
   .phone-blocks .phone.auto { padding: 1px 4px; border-radius: 3px; font-weight: 500; text-align: center; }
+  /* Fork: TV ile aynı: zemin saydamsa yazıya sert kontur (tv-webos/style.css, body.thin-bg); oyun görünümünde (örtü
+     bulanık ya da yok) zemin yok, yumuşak gölge (body.game-look). */
+  body.thin-bg #line { text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 4px #000, 0 2px 4px #000; }
+  body.game-look #line { background: transparent !important; text-shadow: 0 0 2px #000, 0 1px 3px #000, 0 2px 6px rgba(0, 0, 0, 0.9); }
 </style>
 </head>
 <body>
@@ -87,6 +91,7 @@
   // Son altyazının yerleşimi: 'fixed' (sabit yükseklik), 'cover', 'above' ya da 'below'.
   var shownMode = 'fixed';
   var lastStyle = {};
+  var accessKey = null;
   var TEXT_COLORS = { white: '#FFFFFF', yellow: '#FFE135' };
   var turkish = (navigator.language || 'tr').toLowerCase().indexOf('tr') === 0;
   var TEXTS = turkish
@@ -118,6 +123,9 @@
   // Mac, Windows, Android ve TV (SubtitleWrap / tv-webos/app.js) aynı kuralları uygular.
   var WRAP_MAX_CHARS = 42, WRAP_MAX_LINES = 3, WRAP_MIN_SCALE = 0.75;
   var baseSize = 48, textScale = 1;
+  // Fork: bilgisayarın "look" olayı (TV ile aynı): yazı tipi ve dosyaları, oyunun yazı rengi, boy uydurma, örtü.
+  var look = { font: null, textColor: null, matchSize: false, cover: null };
+  var gameHeights = [], gameLineHeight = 0, regionFont = '';
 
   function wrapTokens(text) {
     var words = text.split(/\s+/).filter(function (w) { return w; });
@@ -221,7 +229,69 @@
   function boxColor(percent) {
     var alpha = Math.max(0, Math.min(100, percent)) / 100;
     if (pageColor) alpha = alpha > 0 ? 1 : 0;
-    return 'rgba(0, 0, 0, ' + alpha + ')';
+    // Fork: TV ile aynı hafif mavimsi siyah (#0c0e12).
+    return 'rgba(12, 14, 18, ' + alpha + ')';
+  }
+
+  // Fork: oyunun altyazı satırı yüksekliği (TV'deki learnGameLine ile aynı): tek satırlık okumaların ortancası.
+  function gameSize(box) {
+    if (!look.matchSize) { gameHeights = []; gameLineHeight = 0; return baseSize; }
+    if (box) {
+      var height = box.bottom - box.top;
+      if (height > 0.005 && height <= 0.4) {
+        gameHeights.push(height);
+        if (gameHeights.length > 15) gameHeights.shift();
+        var lowest = Math.min.apply(null, gameHeights);
+        var singles = gameHeights.filter(function (h) { return h <= lowest * 1.35; }).sort(function (a, b) { return a - b; });
+        var middle = singles[Math.floor(singles.length / 2)];
+        if (!gameLineHeight || Math.abs(middle - gameLineHeight) > gameLineHeight * 0.1) gameLineHeight = middle;
+      }
+    }
+    if (!gameLineHeight) return baseSize;
+    // Boy 1080 satırlık ekrana göredir (pixels() sayfaya ölçekler); uç değerler ayarın yarısı ile iki katı.
+    var size = gameLineHeight * 1080 * 0.92;
+    return Math.max(baseSize * 0.5, Math.min(baseSize * 2, size));
+  }
+
+  // Fork: yazı tipi dosyaları @font-face olarak bir kez yüklenir; aynı dosyalar yeniden yüklenmez.
+  var fontKey = '';
+  function loadFont(files) {
+    if (!files || !files.length) return null;
+    var keyText = files.map(function (f) { return f.url + ' ' + f.weight; }).join('|');
+    var family = 'CouchSubsAltyazi';
+    if (keyText === fontKey) return family;
+    var rules = '';
+    files.forEach(function (file) {
+      if (!file || typeof file.url !== 'string' || file.url.charAt(0) !== '/' || file.url.charAt(1) === '/') return;
+      var weight = /^[0-9]{3}( [0-9]{3})?$/.test(file.weight || '') ? file.weight : '400';
+      var url = file.url + (accessKey !== null ? '?k=' + encodeURIComponent(accessKey) : '');
+      rules += '@font-face{font-family:"' + family + '";src:url("' + url + '") format("truetype");font-weight:' + weight +
+        ';font-style:normal;font-display:block;}';
+    });
+    if (!rules) return null;
+    var tag = document.getElementById('subtitle-font');
+    if (!tag) { tag = document.createElement('style'); tag.id = 'subtitle-font'; document.head.appendChild(tag); }
+    tag.textContent = rules;
+    fontKey = keyText;
+    return family;
+  }
+
+  function applyLook(data) {
+    data = data || {};
+    look = {
+      font: typeof data.font === 'string' && data.font ? data.font : null,
+      textColor: /^#[0-9A-Fa-f]{6}$/.test(data.textColor || '') ? data.textColor : null,
+      matchSize: data.matchSize === true,
+      cover: data.cover === 'dark' || data.cover === 'blur' || data.cover === 'none' ? data.cover : null
+    };
+    var family = loadFont(data.fontFiles);
+    var stack = look.font ? (family ? '"' + family + '", ' : '') + '"' + look.font.replace(/"/g, '') + '", ' : '';
+    regionFont = stack ? stack + '-apple-system, "Segoe UI", system-ui, sans-serif' : '';
+    line.style.fontFamily = regionFont;
+    for (var id in regions) regions[id].style.fontFamily = regionFont;
+    // Örtü bulanık ya da yoksa TV'deki gibi zemin yok, gölge var.
+    document.body.classList.toggle('game-look', !pageColor && (look.cover === 'blur' || look.cover === 'none'));
+    apply(lastStyle);
   }
 
   function apply(style) {
@@ -242,7 +312,10 @@
     if (typeof bg === 'number' && !isNaN(bg)) line.style.background = boxColor(bg);
     else if (pageColor) line.style.background = boxColor(60);
     if (typeof style.bold === 'boolean') line.style.fontWeight = style.bold ? '700' : '600';
-    if (TEXT_COLORS[style.textColor]) line.style.color = TEXT_COLORS[style.textColor];
+    if (look.textColor || TEXT_COLORS[style.textColor]) line.style.color = look.textColor || TEXT_COLORS[style.textColor];
+    // Fork: TV'deki gibi saydama yakın zeminde yazıya kontur.
+    var alpha = typeof bg === 'number' && !isNaN(bg) ? bg : 60;
+    document.body.classList.toggle('thin-bg', alpha < 50 && !pageColor);
     if (style.placement) placement = style.placement;
     for (var id in regions) styleRegion(regions[id]);
   }
@@ -253,6 +326,7 @@
     var box = node.box;
     delete node.dataset.baseTransform;
     node.style.fontSize = pixels(Math.max(12, baseSize * 0.55));
+    if (regionFont) node.style.fontFamily = regionFont;
     node.style.color = line.style.color || '#fff';
     if (pageColor) node.style.background = '#000';
     if (box) {
@@ -470,7 +544,7 @@
     textScale = wrapped.scale;
     line.textContent = wrapped.text;
     paintSpeakers(line, wrapped.text, speakerMap(speakers));
-    line.style.fontSize = pixels(baseSize * textScale);
+    line.style.fontSize = pixels(gameSize(box) * textScale);
     // Çevirinin yeri TV ile aynı: İngilizce satırı örterek (cover), üstünde (above) ya da altında (below);
     // ekranın kenarında yer yoksa öbür yana geçer. Satırın yeri bilinmiyorsa ya da ?bottom verildiyse sabit yükseklik.
     var mode = box && !fixed.bottom ? placement : 'fixed';
@@ -550,11 +624,13 @@
   // "obs" parametresi uygulamaya bunun TV olmadığını söyler; "TV bağlı" sayısına katılmaz.
   // Sayfa herkese açık bir kabuktur; anahtar yalnız kullanıcının verdiği URL'den gelir.
   var key = new URLSearchParams(window.location.search).get('k');
+  accessKey = key;
   var events = new EventSource('/events?viewer=obs' + (key !== null ? '&k=' + encodeURIComponent(key) : ''));
   var everOpen = false;
   events.onopen = function () { everOpen = true; };
   events.onerror = function () { if (!everOpen) showHint(TEXTS.offline, 12); };
   events.addEventListener('style', function (e) { try { apply(JSON.parse(e.data)); } catch (err) {} });
+  events.addEventListener('look', function (e) { try { applyLook(JSON.parse(e.data)); } catch (err) {} });
   events.addEventListener('subtitle', function (e) {
     try { var d = JSON.parse(e.data); show(d.text, d.duration, d.box, d.speakers); } catch (err) {}
   });

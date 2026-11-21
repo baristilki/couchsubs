@@ -1918,12 +1918,15 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
     /// <summary>TV'ye oyuna uyan görünümü gönderir (yayın penceresi aynı ayarları ve renkleri kendisi okur).</summary>
     private void SendLook()
     {
-        // Oyuna uyan görünüm (renk, boy, yazı tipi, örtü) yalnız yayın penceresi PS5 oyun görüntüsüyleyken TV'ye gider;
-        // yoksa TV kendi altyazı ayarlarıyla görünür (eskiden yeşil zeminli yayın penceresi kullananların ya da hiç
-        // kullanmayanların TV'si de bulanık örtü ve oyun yazı tipine geçiyordu).
+        // Oyuna uyan görünüm (renk, boy, örtü) yalnız yayın penceresi PS5 oyun görüntüsüyleyken TV'ye gider; yoksa TV
+        // kendi altyazı ayarlarıyla görünür (eskiden yeşil zeminli yayın penceresi kullananların ya da hiç kullanmayanların
+        // TV'si de bulanık örtüye geçiyordu). Yazı tipi ise her durumda aynıdır.
+        // Fork: yazı tipi her zaman gider (dosyalarıyla): bilgisayardaki yayın penceresi, OBS ve TV aynı yazıyla çizer.
+        var files = PublishSubtitleFont(StreamFont);
         if (StreamBackground != StreamBackground.Game)
         {
-            server.SendLook(SubtitleLook.Create(oneLine: false, matchSize: false, font: null, textColor: null, speakers: new Dictionary<string, string>()));
+            server.SendLook(SubtitleLook.Create(oneLine: false, matchSize: false, font: StreamFont, textColor: null, speakers: new Dictionary<string, string>())
+                with { FontFiles = files });
             return;
         }
         var matchColor = StreamMatchGameColor && settings.Style.TextColor == SubtitleTextColor.White;
@@ -1934,7 +1937,32 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
             textColor: matchColor ? GameTextColor.Hex(GameColors.Text) : null,
             speakers: StreamMatchGameColor ? GameColors.SpeakerHexes() : new Dictionary<string, string>())
             // Örtü seçimi iki tarafta aynı: bulanık TV'de yumuşak kenarlı gölge olur (HDMI pikselleri bulanıklaştırılamaz).
-            with { Cover = StreamCover.ToString().ToLowerInvariant() });
+            with { Cover = StreamCover.ToString().ToLowerInvariant(), FontFiles = files });
+    }
+
+    private string? publishedFont;
+    private IReadOnlyList<SubtitleFontRef>? publishedFontFiles;
+    private int fontGeneration;
+
+    /// <summary>
+    /// Fork: yazı tipinin dosyalarını sunucuya koyar (<c>/font/&lt;n&gt;-&lt;i&gt;.ttf</c>; yazı tipi değişince yeni adres,
+    /// TV eskisini önbellekten kullanmasın). Aynı yazı tipinde aynı liste döner. Dosya bulunamazsa null.
+    /// </summary>
+    private IReadOnlyList<SubtitleFontRef>? PublishSubtitleFont(string font)
+    {
+        if (font == publishedFont) return publishedFontFiles;
+        publishedFont = font;
+        var files = services.SubtitleFontFiles(font);
+        if (files.Count == 0) return publishedFontFiles = null;
+        fontGeneration++;
+        var refs = new List<SubtitleFontRef>(files.Count);
+        for (var i = 0; i < files.Count; i++)
+        {
+            var url = $"/font/{fontGeneration}-{i}.ttf";
+            server.Publish(files[i].Data, url, files[i].Type);
+            refs.Add(new SubtitleFontRef(url, files[i].Weight));
+        }
+        return publishedFontFiles = refs;
     }
 
     // --- Yayın penceresi (yayın programlarının pencere yakalamayla aldığı düz zeminli altyazı) ---

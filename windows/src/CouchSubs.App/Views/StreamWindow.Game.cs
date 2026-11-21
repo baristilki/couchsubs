@@ -273,7 +273,8 @@ public sealed partial class StreamWindow
         {
             FontFamily = new FontFamily(controller.StreamFont),
             FontSize = size,
-            FontWeight = style.Bold ? FontWeights.Bold : FontWeights.Medium,
+            // Fork: kalın değilken TV ve OBS gibi yarı kalın (600).
+            FontWeight = style.Bold ? FontWeights.Bold : FontWeights.SemiBold,
             Foreground = new SolidColorBrush(GameTextBrushColor(style)),
             TextWrapping = TextWrapping.Wrap,
             TextAlignment = line.Paragraphs ? TextAlignment.Left : TextAlignment.Center,

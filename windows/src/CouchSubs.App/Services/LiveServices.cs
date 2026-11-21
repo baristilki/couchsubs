@@ -62,6 +62,40 @@ public sealed class LiveServices : IAppServices
         }
     }
 
+    /// <summary>
+    /// Fork: yayın penceresinin seçilebilen yazı tiplerinin (StreamLayout.Fonts) Windows dosyaları. Değişken yazı tipleri
+    /// (Segoe UI Variable, Bahnschrift) tek dosyadır, bütün kalınlıkları kapsar; ötekilerde normal, yarı kalın (varsa) ve
+    /// kalın dosyası ayrı verilir: tarayıcı istenen kalınlığa en yakın dosyayı DirectWrite'ın seçtiği gibi seçer.
+    /// </summary>
+    private static readonly Dictionary<string, (string File, string Weight)[]> FontFiles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Segoe UI Variable Text"] = [("SegUIVar.ttf", "100 900")],
+        ["Segoe UI"] = [("segoeui.ttf", "400"), ("seguisb.ttf", "600"), ("segoeuib.ttf", "700")],
+        ["Arial"] = [("arial.ttf", "400"), ("arialbd.ttf", "700")],
+        ["Bahnschrift"] = [("bahnschrift.ttf", "100 900")],
+        ["Calibri"] = [("calibri.ttf", "400"), ("calibrib.ttf", "700")],
+        ["Trebuchet MS"] = [("trebuc.ttf", "400"), ("trebucbd.ttf", "700")],
+        ["Verdana"] = [("verdana.ttf", "400"), ("verdanab.ttf", "700")],
+        ["Tahoma"] = [("tahoma.ttf", "400"), ("tahomabd.ttf", "700")],
+    };
+
+    public IReadOnlyList<SubtitleFontFile> SubtitleFontFiles(string family)
+    {
+        if (!FontFiles.TryGetValue(family, out var files)) return [];
+        var folder = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
+        var result = new List<SubtitleFontFile>();
+        foreach (var (file, weight) in files)
+        {
+            try
+            {
+                var path = Path.Combine(folder, file);
+                if (File.Exists(path)) result.Add(new SubtitleFontFile(File.ReadAllBytes(path), weight));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+        return result;
+    }
+
     public Task<AiTestResult> TestLocalAiAsync(LocalAiServer server, string key) =>
         AiTranslator.TestAsync(AiProvider.Local, key, server.Model, server: server);
     public IDubbingModel? Dubbing { get; } = PocketDubbingModel.EngineBundled ? new PocketDubbingModel() : null;

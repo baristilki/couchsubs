@@ -101,6 +101,13 @@ public sealed record SubtitleLook(bool OneLine, bool MatchSize, string? Font, st
     /// kendi yerleşim ayarı.</summary>
     public string? Cover { get; init; }
 
+    /// <summary>
+    /// Fork: <see cref="Font"/>'un bilgisayardan verilen dosyaları (<c>fontFiles</c>). TV'de ve OBS'te Windows yazı tipi
+    /// yoktu; TV kendi yazısıyla, OBS Segoe UI ile çiziyordu. Dosyalar sunucudan verilince üçü de aynı yazıyla çizer.
+    /// Aynı liste nesnesi yeniden kullanılır (kayıt eşitliği; aynı görünüm yeniden gönderilmez).
+    /// </summary>
+    public IReadOnlyList<SubtitleFontRef>? FontFiles { get; init; }
+
     /// <summary>Değer eşitliği olan konuşan-renk listesi (aynı renkler yeniden gönderilmesin).</summary>
     public sealed class Speakers(IEnumerable<KeyValuePair<string, string>> pairs) : IEnumerable<KeyValuePair<string, string>>
     {
@@ -114,6 +121,12 @@ public sealed record SubtitleLook(bool OneLine, bool MatchSize, string? Font, st
     public static SubtitleLook Create(bool oneLine, bool matchSize, string? font, string? textColor, IReadOnlyDictionary<string, string> speakers) =>
         new(oneLine, matchSize, font, textColor, new Speakers(speakers));
 }
+
+/// <summary>Fork: altyazı yazı tipinin bir dosyası (TTF/OTF baytları) ve CSS kalınlığı ("400", "700", değişken: "100 900").</summary>
+public sealed record SubtitleFontFile(byte[] Data, string Weight, string Type = "font/ttf");
+
+/// <summary>Fork: <c>look</c> olayında yazı tipi dosyasının sunucudaki adresi ve CSS kalınlığı.</summary>
+public sealed record SubtitleFontRef(string Url, string Weight);
 
 /// <summary>Sunucudan geçen ve bilgisayar ekranındaki altyazı penceresinin de gösterdiği olay.</summary>
 /// <param name="Replaces">Satır öncekinin uzamış ya da düzelmiş okumasıdır; öncekinin üstüne yığılmaz, yerine geçer.</param>
@@ -567,6 +580,8 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
         };
         if (look.TextColor is { } color) json["textColor"] = color;
         if (look.Font is { } font) json["font"] = font;
+        if (look.FontFiles is { Count: > 0 } files)
+            json["fontFiles"] = files.Select(file => new SortedDictionary<string, string> { ["url"] = file.Url, ["weight"] = file.Weight }).ToList();
         if (look.Cover is { } cover) json["cover"] = cover;
         return Frame("look", json);
     }

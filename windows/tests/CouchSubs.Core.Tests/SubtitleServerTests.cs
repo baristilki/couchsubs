@@ -153,6 +153,20 @@ public class SubtitleServerTests
         Assert.Equal(look, SubtitleLook.Create(true, true, "Segoe UI", "#F7F7F5", new Dictionary<string, string> { ["MJ"] = "#FFFFFF", ["Spider-Man"] = "#59F9FF" }));
     }
 
+    /// <summary>Fork: yazı tipi dosyaları look'ta gider; TV ve OBS bilgisayarla aynı yazıyla çizer.</summary>
+    [Fact]
+    public void LookCarriesFontFiles()
+    {
+        var look = SubtitleLook.Create(false, false, "Segoe UI", null, new Dictionary<string, string>());
+        Assert.DoesNotContain("fontFiles", SubtitleServer.LookFrame(look));
+        IReadOnlyList<SubtitleFontRef> files = [new("/font/1-0.ttf", "400"), new("/font/1-1.ttf", "700")];
+        var frame = SubtitleServer.LookFrame(look with { FontFiles = files });
+        Assert.Contains("\"fontFiles\":[{\"url\":\"/font/1-0.ttf\",\"weight\":\"400\"},{\"url\":\"/font/1-1.ttf\",\"weight\":\"700\"}]", frame);
+        Assert.Contains("\"font\":\"Segoe UI\"", frame);
+        // Aynı liste nesnesiyle görünüm eşittir: yeniden gönderilmez.
+        Assert.Equal(look with { FontFiles = files }, look with { FontFiles = files });
+    }
+
     /// <summary>Yayın penceresi çeviriyi İngilizce satırın üstüne koyabilsin diye satırın yeri olayla birlikte gelir.</summary>
     [Fact]
     public void SubtitleEventCarriesTheEnglishLineBox()

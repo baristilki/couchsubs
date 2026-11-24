@@ -64,9 +64,15 @@ internal sealed class FakeStream : IStreamSession, IGameVideoSource
     public void Stop() => Started = false;
     public int Reconnects { get; private set; }
     public void ReconnectNow() => Reconnects++;
+    /// <summary>Oturum yeniden denemeyi bıraktı (PS5'te Uzaktan Oynatma çöktü, Xbox denemeleri bitti).</summary>
+    public bool GaveUp { get; set; }
+    public bool HasGivenUp => GaveUp;
     public void Dispose() { }
     public void Emit(SessionState state) => StateChanged?.Invoke(state);
     public void Emit(Frame frame) => FrameReceived?.Invoke(frame);
+    /// <summary>Çeviri sürerken verilen ses ayarları (Xbox).</summary>
+    public List<bool> PlayAudioChanges { get; } = [];
+    public void SetPlayAudio(bool enabled) => PlayAudioChanges.Add(enabled);
 }
 
 internal sealed class FakeGameAudio : IGameAudioOutput
@@ -157,11 +163,15 @@ internal sealed class FakeServices : IAppServices
     public string? LaunchedServer { get; private set; }
     public List<FakeStream> Streams { get; } = [];
     public List<FakeKeeper> Keepers { get; } = [];
+    /// <summary>Her bekçinin kurulduğu TV kaydı (adres değişince yeni bekçi yeni adrese gider).</summary>
+    public List<LgTv> KeeperTvs { get; } = [];
     public List<string> ReaderLanguages { get; } = [];
     /// <summary>Okuyucunun her karede bulduğu satırlar (verilmezse karede yazı yoktur).</summary>
     public Reading? ReaderLines { get; set; }
     /// <summary>Verilirse geçmiş bu dosyaya yazılır (geçici klasörde).</summary>
     public string? HistoryFile { get; set; }
+    /// <summary>Verilirse kullanım verisi buraya gider (sahte HTTP katmanıyla).</summary>
+    public UsageStats? Usage { get; set; }
     public bool HasOcr { get; set; } = true;
     public bool HasOcrPack { get; set; } = true;
     public bool HasOcrLanguage(string language) => HasOcrPack;
@@ -171,6 +181,7 @@ internal sealed class FakeServices : IAppServices
     public PackMatch? FindInPacks(string text) => GamePacks?.Find(text) is { } found ? new PackMatch(found, []) : null;
     public FakeTranslation Translation { get; } = new();
     public IFirewall? Firewall { get; set; }
+    public IUpdater? Updater { get; set; }
     ITranslationModel IAppServices.Translation => Translation;
     public OnlineKeyCheck KeyCheck { get; set; } = new(OnlineKeyState.Valid, 10, 500_000);
     public List<string> CheckedKeys { get; } = [];
@@ -252,8 +263,12 @@ internal sealed class FakeServices : IAppServices
     }
     /// <summary>TV'nin eşleşmede döndüğü jeton (Samsung jetonla gelen bağlantıda boş dönebilir).</summary>
     public string PairKey { get; set; } = "tv-key";
+    /// <summary>Eşleşme isteği gönderen TV'nin adresinden yoklanan TV (null: tanınmadı).</summary>
+    public Func<string, LgTv?> Identify { get; set; } = host => new LgTv("Samsung TV", host, TvBrand.Samsung);
+    public Task<LgTv?> IdentifyTvAsync(string host) => Task.FromResult(Identify(host));
     /// <summary>Son bekçiye verilen "yeni jeton" geri çağrısı.</summary>
     public Action<string>? OnKey { get; private set; }
+    public Action<TvOpenProblem?>? OnOpenResult { get; private set; }
     /// <summary>Her oturuma verilen PS5 giriş şifresi.</summary>
     public List<string?> StreamPasscodes { get; } = [];
     public IStreamSession MakeStream(RegisteredConsole console, byte[] accountId, string? loginPasscode)
@@ -282,12 +297,15 @@ internal sealed class FakeServices : IAppServices
         return stream;
     }
     public IKeeper MakeKeeper(LgTv tv, string? key, IReadOnlyDictionary<string, string> parameters, Func<bool> appConnected, Action<LgTv> onMoved,
-                              Action<string> onKey, Func<int?>? consolePort = null)
+                              Action<string> onKey, Func<int?>? consolePort = null,
+                              Action<TvOpenProblem?>? onOpenResult = null)
     {
         TvCalls++;
         OnKey = onKey;
+        OnOpenResult = onOpenResult;
         var keeper = new FakeKeeper();
         Keepers.Add(keeper);
+        KeeperTvs.Add(tv);
         return keeper;
     }
     public string? AppOnTv { get; set; } = "0.6.1";
@@ -297,13 +315,26 @@ internal sealed class FakeServices : IAppServices
     public int Installs { get; private set; }
     public int PairCount { get; private set; }
     public string? BundledTvAppVersion { get; set; } = "0.6.1";
+    public List<string> InstallLog { get; } = [];
+    public void WriteTvInstallLog(string line) => InstallLog.Add(line);
     public Task<bool> IsDevModeOnAsync(string host)
     {
         TvCalls++;
-        return Task.FromResult(DevMode);
+        return Task.FromResult(DevMode && !SilentHosts.Contains(host));
     }
+    /// <summary>Hiçbir kapısı yanıt vermeyen adresler (TV'nin eski adresi; TvReach.RespondsAsync hayır der).</summary>
+    public HashSet<string> SilentHosts { get; } = [];
+    public List<string> RespondsAsked { get; } = [];
+    public Task<bool> TvRespondsAsync(string host, TvBrand brand)
+    {
+        RespondsAsked.Add(host);
+        return Task.FromResult(!SilentHosts.Contains(host));
+    }
+    /// <summary>Kurulumun gittiği adresler.</summary>
+    public List<string> InstallHosts { get; } = [];
     public Task<string> FetchDevKeyAsync(string host, string passphrase)
     {
+        if (SilentHosts.Contains(host)) throw new DevModeException(DevModeError.KeyServerOff, "zaman aşımı");
         if (!KeyServer) throw new DevModeException(DevModeError.KeyServerOff);
         if (passphrase != "ABC123") throw new DevModeException(DevModeError.WrongPassphrase);
         return Task.FromResult("dev-key");
@@ -312,12 +343,22 @@ internal sealed class FakeServices : IAppServices
     {
         TvCalls++;
         if (RefuseKey) throw new DevModeException(DevModeError.KeyRefused);
+        if (ForeignOnTv) throw new DevModeException(DevModeError.ForeignApp, "\"Başka Uygulama\" 9.0.0");
         return Task.FromResult(AppOnTv);
     }
+    public Exception? LgInstallError { get; set; }
     public Task InstallTvAppAsync(string host, string devKey)
     {
         Installs++;
+        InstallHosts.Add(host);
+        if (LgInstallError is { } error) throw error;
         AppOnTv = BundledTvAppVersion;
+        return Task.CompletedTask;
+    }
+    public int Closes { get; private set; }
+    public Task CloseTvAppAsync(string host, string devKey)
+    {
+        Closes++;
         return Task.CompletedTask;
     }
     public int? RenewedHours { get; set; } = 999;
@@ -376,6 +417,34 @@ internal sealed class FakeServices : IAppServices
     {
         AndroidLaunchParams.Add(launchParams);
         return InstallAndroidAppAsync(host, app, openIfInstalled, onEvent);
+    }
+    /// <summary>TV'de CouchSubs'ın kimliğiyle başka bir uygulama var (üç marka); "Kaldırıp Kur" onayıyla gider.</summary>
+    public bool ForeignOnTv { get; set; }
+    /// <summary>Her kurulumda "başka uygulamayı kaldır" istendi mi.</summary>
+    public List<bool> ReplaceRequests { get; } = [];
+    private void Foreign(bool replace)
+    {
+        ReplaceRequests.Add(replace);
+        if (!ForeignOnTv) return;
+        if (!replace) throw new DevModeException(DevModeError.ForeignApp, "\"Başka Uygulama\" 9.0.0");
+        ForeignOnTv = false;
+    }
+    public Task InstallTvAppAsync(string host, string devKey, bool replaceForeign)
+    {
+        Foreign(replaceForeign);
+        return InstallTvAppAsync(host, devKey);
+    }
+    public Task<(string Version, bool Installed)> InstallSamsungAppAsync(string host, BundledTvApp app, bool openIfInstalled, bool replaceForeign,
+        Action<TvInstallEvent> onEvent)
+    {
+        Foreign(replaceForeign);
+        return InstallSamsungAppAsync(host, app, openIfInstalled, onEvent);
+    }
+    public Task<string> InstallAndroidAppAsync(string host, BundledTvApp app, bool openIfInstalled, string? launchParams, bool replaceForeign,
+                                               Action<TvInstallEvent> onEvent)
+    {
+        Foreign(replaceForeign);
+        return InstallAndroidAppAsync(host, app, openIfInstalled, launchParams, onEvent);
     }
     public Task<string> InstallAndroidAppAsync(string host, BundledTvApp app, bool openIfInstalled, Action<TvInstallEvent> onEvent)
     {
@@ -533,10 +602,12 @@ public class AppControllerTests
         var store = StoreUpToTv();
         var controller = Make(store: store);
         await controller.PairAsync(new LgTv("Samsung", "192.168.1.20", TvBrand.Samsung));
-        controller.Advance(); // TV -> çeviri modeli
-        controller.Advance(); // çeviri modeli -> deneme
-        controller.Advance(); // deneme -> daha iyi çeviri
-        controller.Advance(); // daha iyi çeviri -> bitti
+        controller.Advance(); // TV -> TV girişi
+        controller.TryHdmiInput(1, confirmed: true);
+        controller.Advance(); // TV girişi -> çeviri modeli
+        controller.Advance(); // çeviri modeli -> daha iyi çeviri
+        controller.Advance(); // daha iyi çeviri -> deneme
+        controller.Advance(); // deneme -> bitti
         Assert.Equal(OnboardingStep.Done, controller.Step);
         Assert.Equal(OnboardingStep.Done, Make(store: store).Step);
     }
@@ -605,6 +676,43 @@ public class AppControllerTests
         }
     }
 
+    /// Ayarlar › Konsol (Mac ile aynı): kurulumdan sonra da PS5 ↔ Xbox geçilir; Microsoft'tan çıkış jetonu siler, Xbox
+    /// bağlama kurulumun Xbox adımlarını açar ve Xbox seçilince ana ekrana döner.
+    [Fact]
+    public void ConsoleKindChangesAfterSetupAndXboxCanBeLinkedAndSignedOut()
+    {
+        var store = new MemoryStore();
+        store.Save(StoreKeys.SetupComplete, true);
+        store.Save(StoreKeys.ConsoleKindLocked, true);
+        store.Save(StoreKeys.XboxToken, "{}");
+        var controller = new AppController(new FakeServices { Xbox = new FakeXbox([]) }, store, new MemorySettings(), new FakeSleep(),
+            Localizer.ForLanguage("tr"), action => action());
+        Assert.False(controller.IsXbox);
+        controller.ChangeConsoleKind(GameConsoleKind.Xbox);
+        Assert.True(controller.IsXbox);
+        Assert.Equal(GameConsoleKind.Xbox, store.Load<GameConsoleKind?>(StoreKeys.ConsoleKind));
+        Assert.True(controller.NeedsXboxLink);
+
+        controller.LinkXbox();
+        Assert.Equal(OnboardingStep.Console, controller.Step);
+        controller.SelectXboxConsole(new XboxConsole("F4", "Salon Xbox", "XboxSeriesX", true));
+        Assert.False(controller.NeedsXboxLink);
+        controller.Advance();
+        Assert.Equal(OnboardingStep.Done, controller.Step);
+
+        controller.SignOutXbox();
+        Assert.False(controller.HasXboxAccount);
+        Assert.Null(store.Load<string>(StoreKeys.XboxToken));
+        Assert.True(controller.NeedsXboxLink);
+        Assert.Equal("Salon Xbox", controller.SelectedXboxConsole?.Name);
+        controller.LinkXbox();
+        Assert.Equal(OnboardingStep.PsnLogin, controller.Step);
+
+        controller.ChangeConsoleKind(GameConsoleKind.PlayStation);
+        Assert.False(controller.IsXbox);
+        Assert.False(controller.NeedsXboxLink);
+    }
+
     /// Eski sürüm Xbox adını bozuk kaydettiyse (#223) liste sorulunca kayıtlı ad düzelir; konsol yeniden seçilmez.
     [Fact]
     public async Task XboxDiscoveryRepairsSavedConsoleName()
@@ -655,6 +763,32 @@ public class AppControllerTests
             await controller.StartAsync();
             Assert.Equal([legacyFrameRate], xbox.LegacyFrameRateRequests);
             Assert.Equal(legacyFrameRate, savedSettings.Load().XboxLegacyFrameRate);
+        }
+        finally { controller.Dispose(); }
+    }
+
+    /// <summary>#871: ses ayarı çeviri sürerken değişince akış yeniden kurulmaz (Xbox yeni oturumda hizmetini başlatamıyordu).</summary>
+    [Fact]
+    public async Task XboxAudioSettingChangesSoundWithoutNewSession()
+    {
+        var store = new MemoryStore();
+        store.Save(StoreKeys.ConsoleKind, GameConsoleKind.Xbox);
+        store.Save(StoreKeys.XboxToken, "{}");
+        store.Save(StoreKeys.XboxConsole, new XboxConsole("F4", "Xbox", "XboxSeriesX", true));
+        var savedSettings = new MemorySettings();
+        savedSettings.Save(new UserSettings { Output = SubtitleOutput.Computer });
+        var xbox = new FakeXbox([]);
+        var controller = Make(new FakeServices { Xbox = xbox }, store, savedSettings);
+        try
+        {
+            await controller.StartAsync();
+            Assert.Single(xbox.Streams);
+            Assert.True(xbox.Streams[0].PlayAudio);
+            controller.Settings = controller.Settings with { XboxAudioOnComputer = false };
+            await Task.Delay(50);
+            Assert.Single(xbox.Streams);
+            Assert.True(xbox.Streams[0].Stream.Started);
+            Assert.Equal([false], xbox.Streams[0].Stream.PlayAudioChanges);
         }
         finally { controller.Dispose(); }
     }
@@ -868,6 +1002,51 @@ public class AppControllerTests
         controller.Dispose();
     }
 
+    /// PR #870 incelemesi: TV'nin başlattığı eşleşme onaylanınca TV kaydedilmiyordu (bekçi ve TV kartı çalışmıyordu). Onaylanan
+    /// TV elle seçilmiş gibi eşlenir; kullanıcının seçtiği izinli TV değiştirilmez, türü tanınmayan TV kaydedilmez.
+    [Fact]
+    public async Task ApprovedTvRequestSavesTheTv()
+    {
+        var services = new FakeServices();
+        var store = new MemoryStore();
+        var controller = Make(services, store);
+        Assert.False(controller.HasTv);
+        await controller.AdoptPairedTvAsync("192.168.1.40");
+        Assert.True(controller.HasTv);
+        Assert.Equal(new LgTv("Samsung TV", "192.168.1.40", TvBrand.Samsung), controller.Tv);
+        Assert.Equal(new LgTv("Samsung TV", "192.168.1.40", TvBrand.Samsung), store.Load<LgTv>(StoreKeys.Tv));
+        Assert.Equal(1, services.PairCount);
+        // Kayıtlı, izinli TV varken başka TV'nin isteği onu değiştirmez.
+        await controller.AdoptPairedTvAsync("192.168.1.41");
+        Assert.Equal("192.168.1.40", controller.Tv?.Host);
+        Assert.Equal(1, services.PairCount);
+        controller.Dispose();
+
+        var unknown = new FakeServices { Identify = _ => null };
+        var other = Make(unknown, new MemoryStore());
+        await other.AdoptPairedTvAsync("192.168.1.40");
+        Assert.False(other.HasTv);
+        Assert.Equal(0, unknown.PairCount);
+        other.Dispose();
+    }
+
+    [Fact]
+    public void PairedTvRuleAndPeerAddress()
+    {
+        var lg = new LgTv("LG", "192.168.1.30");
+        Assert.True(PairedTv.ShouldAdopt("192.168.1.40", null, false));
+        Assert.True(PairedTv.ShouldAdopt("192.168.1.40", lg, false));
+        Assert.True(PairedTv.ShouldAdopt("192.168.1.40", new LgTv("Android TV", "", TvBrand.AndroidTv), true));
+        Assert.False(PairedTv.ShouldAdopt("192.168.1.40", lg, true));
+        Assert.False(PairedTv.ShouldAdopt("", null, false));
+        Assert.Equal("192.168.1.40", SubtitleAccess.TvHost(System.Net.IPAddress.Parse("::ffff:192.168.1.40")));
+        Assert.Equal("192.168.1.40", SubtitleAccess.TvHost(System.Net.IPAddress.Parse("192.168.1.40")));
+        Assert.Equal("fe80::1", SubtitleAccess.TvHost(System.Net.IPAddress.Parse("fe80::1%3")));
+        Assert.Equal("", SubtitleAccess.TvHost(System.Net.IPAddress.Loopback));
+        Assert.Equal("", SubtitleAccess.TvHost(System.Net.IPAddress.IPv6Loopback));
+        Assert.Equal("", SubtitleAccess.TvHost(System.Net.IPAddress.Parse("8.8.8.8")));
+    }
+
     /// #40: Samsung jetonla gelen bağlantıda jeton göndermeyince saklı jeton silinmemeli (yoksa TV her seferinde izin sorar).
     [Fact]
     public async Task PairingWithoutNewTokenKeepsSavedToken()
@@ -925,11 +1104,19 @@ public class AppControllerTests
         await controller.RegisterAsync("192.168.1.253", "12345678"); controller.Advance();
         Assert.Equal(OnboardingStep.Tv, controller.Step);
         await controller.PairAsync(new LgTv("LG TV", "192.168.1.153")); controller.Advance();
+        // TV Girişi: giriş onaylanmadan geçilmez; onaylanınca altyazı biçimine kaydedilir.
+        Assert.Equal(OnboardingStep.Hdmi, controller.Step);
+        Assert.False(controller.CanAdvance);
+        controller.TryHdmiInput(2, confirmed: false);
+        Assert.False(controller.CanAdvance);
+        controller.TryHdmiInput(2, confirmed: true);
+        Assert.Equal(2, controller.Settings.Style.HdmiInput);
+        controller.Advance();
         Assert.Equal(OnboardingStep.Translation, controller.Step); controller.Advance();
-        Assert.Equal(OnboardingStep.Test, controller.Step); controller.Advance();
         Assert.Equal(OnboardingStep.BetterTranslation, controller.Step);
         Assert.True(controller.CanAdvance);
         controller.Advance();
+        Assert.Equal(OnboardingStep.Test, controller.Step); controller.Advance();
         Assert.Equal(OnboardingStep.Done, controller.Step);
         controller.Dispose();
     }
@@ -943,12 +1130,12 @@ public class AppControllerTests
         Assert.False(controller.UsesFreeGemini);
         Assert.True(controller.CanAdvance);
         controller.Advance();
-        Assert.Equal(OnboardingStep.Done, controller.Step);
+        Assert.Equal(OnboardingStep.Test, controller.Step);
         Assert.Equal(TranslationEngine.Free, controller.Settings.Engine);
         controller.Back();
         Assert.Equal(OnboardingStep.BetterTranslation, controller.Step);
         controller.Back();
-        Assert.Equal(OnboardingStep.Test, controller.Step);
+        Assert.Equal(OnboardingStep.Translation, controller.Step);
     }
 
     [Fact]
@@ -970,6 +1157,8 @@ public class AppControllerTests
         Assert.True(controller.UsesFreeGemini);
         // Alttaki düğme "Şimdilik geç"ten "Devam"a döner.
         Assert.Contains(nameof(AppController.UsesFreeGemini), changed);
+        controller.Advance();
+        Assert.Equal(OnboardingStep.Test, controller.Step);
         controller.Advance();
         Assert.Equal(OnboardingStep.Done, controller.Step);
     }
@@ -1290,7 +1479,7 @@ public class AppControllerRunTests
     }
 
     /// DM'de bildirildi: "Görüntü kaynağı" ayarı bulunamıyordu. Ana ekrandaki satır seçili kaynağı gösterir (Ayarlar'daki
-    /// seçeneklerle aynı ad); Xbox'ta seçim olmadığından satır yoktur.
+    /// seçeneklerle aynı ad); Xbox'ta da (#853) seçim olduğundan satır vardır.
     [Fact]
     public void PictureSourceTitleFollowsTheSelectedSource()
     {
@@ -1385,6 +1574,63 @@ public class AppControllerRunTests
         controller.Dispose();
     }
 
+    /// #853: Xbox seçiliyken OBS/oyun penceresi (Xbox uygulaması, play.xbox.com, capture card) seçilirse CouchSubs Xbox'a
+    /// hiç bağlanmaz (Xbox tek bağlantıya izin verir, kullanıcının oturumu düşerdi); Microsoft girişi ve Xbox seçimi gerekmez.
+    [Fact]
+    public async Task XboxWithSelectedWindowReadsOnlyTheWindowAndNeverConnectsToTheXbox()
+    {
+        var target = new WindowCaptureTarget("msedge", "Xbox Cloud Gaming");
+        var store = new MemoryStore();
+        store.Save(StoreKeys.ConsoleKind, GameConsoleKind.Xbox);
+        var settings = new MemorySettings();
+        settings.Save(new UserSettings { XboxFrameSource = XboxFrameSource.CaptureWindow, CaptureWindow = target, Output = SubtitleOutput.Computer });
+        var xbox = new FakeXbox([]);
+        var services = new FakeServices { Xbox = xbox };
+        var controller = AppControllerTests.Make(services, store, settings);
+        try
+        {
+            Assert.True(controller.IsXbox);
+            Assert.True(controller.XboxReadsWindow);
+            Assert.False(controller.NeedsXboxLink);
+            Assert.True(controller.CanStart);
+            Assert.Equal(OnboardingStep.Done, controller.Step);
+            Assert.Equal("OBS projector or game window", controller.PictureSourceTitle);
+
+            await controller.StartAsync();
+            Assert.True(controller.IsRunning);
+            Assert.Equal([target], services.CaptureWindowStreams);
+            Assert.Empty(xbox.LegacyFrameRateRequests);
+
+            // Xbox bağlantısına dönülünce giriş ve Xbox seçimi yine gerekir.
+            controller.Settings = controller.Settings with { XboxFrameSource = XboxFrameSource.Xbox };
+            Assert.False(controller.XboxReadsWindow);
+            Assert.True(controller.NeedsXboxLink);
+            Assert.False(controller.CanStart);
+            Assert.Equal("Xbox (this app connects)", controller.PictureSourceTitle);
+        }
+        finally { controller.Dispose(); }
+    }
+
+    /// #853: sihirbazın Xbox girişi adımındaki "Bilgisayarda Xbox uygulaması/play.xbox.com ile mi oynuyorsunuz?" kurulumu
+    /// bitirir; Microsoft girişi istenmez, TV yoksa altyazı bilgisayar ekranında.
+    [Fact]
+    public void XboxWizardWindowChoiceFinishesSetupWithoutSignIn()
+    {
+        var controller = AppControllerTests.Make(new FakeServices { Xbox = new FakeXbox([]) });
+        controller.SelectConsoleKind(GameConsoleKind.Xbox);
+        controller.Advance();
+        Assert.Equal(OnboardingStep.PsnLogin, controller.Step);
+        controller.UseXboxWindow();
+        Assert.Equal(OnboardingStep.Done, controller.Step);
+        Assert.Equal(XboxFrameSource.CaptureWindow, controller.Settings.XboxFrameSource);
+        Assert.Equal(SubtitleOutput.Computer, controller.Settings.Output);
+        Assert.False(controller.NeedsXboxLink);
+        Assert.False(controller.CanStart);
+        controller.Settings = controller.Settings with { CaptureWindow = new WindowCaptureTarget("XboxPcApp", "Xbox") };
+        Assert.True(controller.CanStart);
+        controller.Dispose();
+    }
+
     /// Remote Play penceresinden okurken PS5 kaydı gerekmez: sihirbaz açılmaz, kurulum kaydı değişmez, çeviri pencere
     /// kaynağıyla (PS5'e bağlanmadan) başlar.
     [Fact]
@@ -1421,6 +1667,44 @@ public class AppControllerRunTests
         controller.Dispose();
     }
 
+    /// <summary>
+    /// Android TV DHCP'den yeni adres aldı (#985): kurulum TV'yi yeni adreste bulup kaydı güncelliyordu ama çalışan bekçi
+    /// eski adresi tutuyor, TV uygulaması hep eski adreste açılmaya çalışılıyordu. Bekçi yeni adresle yeniden kurulur;
+    /// eski bekçinin geç gelen açma sonucu yok sayılır.
+    /// </summary>
+    [Fact]
+    public async Task AndroidTvKeeperFollowsTheNewAddressAfterInstall()
+    {
+        var services = new FakeServices();
+        services.Bundled[TvBrand.AndroidTv] = new BundledTvApp("couchsubs-androidtv_0.7.0.apk", "0.7.0");
+        var store = new MemoryStore();
+        store.Save(StoreKeys.AccountId, Enumerable.Repeat((byte)1, 8).ToArray());
+        store.Save(StoreKeys.Console, new RegisteredConsole("192.168.1.253", "PS5", Enumerable.Repeat((byte)0x31, 16).ToArray(), Enumerable.Repeat((byte)2, 16).ToArray()));
+        store.Save(StoreKeys.Tv, new LgTv("Android TV", "192.168.1.40", TvBrand.AndroidTv));
+        store.Save(StoreKeys.TvKey, "tv-key");
+        var controller = AppControllerTests.Make(services, store);
+        await controller.StartAsync();
+        for (var i = 0; i < 200 && controller.TvApp.Kind == TvAppKind.Working; i++) await Task.Delay(10);
+        var old = Assert.Single(services.Keepers);
+        var staleResult = services.OnOpenResult!;
+        Assert.Equal("192.168.1.40", services.KeeperTvs[0].Host);
+
+        services.AndroidHosts.Add("192.168.1.41");
+        await controller.RefreshTvAppAsync();
+        Assert.Equal("192.168.1.41", controller.Tv?.Host);
+        Assert.Equal(2, services.Keepers.Count);
+        Assert.False(old.Running);
+        Assert.True(services.Keepers[1].Running);
+        Assert.Equal("192.168.1.41", services.KeeperTvs[1].Host);
+        staleResult(TvOpenProblem.Unreachable);
+        Assert.False(controller.HasTvOpenReason);
+
+        // Adres değişmeyen denetim bekçiyi yenilemez.
+        await controller.RefreshTvAppAsync();
+        Assert.Equal(2, services.Keepers.Count);
+        controller.Dispose();
+    }
+
     [Fact]
     public async Task DoubleStartCreatesOneSession()
     {
@@ -1444,6 +1728,48 @@ public class AppControllerRunTests
         var controller = AppControllerTests.Make(services, store);
         controller.TestTvWait = TimeSpan.FromMilliseconds(300);
         return (controller, services);
+    }
+
+    /// Mobil sürümü deneyen kullanıcı (21 Kas): "ilk başta olmadı, TV'den de uygulamayı açmak lazımmış". TV uygulaması
+    /// bağlı değilken ana ekran CouchSubs'ın TV'de nerede olduğunu, otomatik açmanın neden olmadığını ve
+    /// "Otomatik açmayı dene"yi gösterir.
+    [Fact]
+    public async Task HomeSaysWhereToOpenTheTvAppAndWhyAutoOpenFailed()
+    {
+        var (controller, services) = SamsungReady();
+        Assert.False(controller.ShowTvOpenHint);
+        await controller.StartAsync();
+        var keeper = Assert.Single(services.Keepers);
+        Assert.True(controller.ShowTvOpenHint);
+        Assert.Contains("app list", controller.TvOpenHintText);
+        Assert.False(controller.HasTvOpenReason);
+        services.OnOpenResult!(TvOpenProblem.Unreachable);
+        Assert.True(controller.HasTvOpenReason);
+        Assert.Contains("didn't answer", controller.TvOpenReasonText);
+        controller.RetryTvOpen();
+        Assert.False(controller.HasTvOpenReason);
+        Assert.Equal(1, keeper.Reconnects);
+        services.OnOpenResult!(TvOpenProblem.Unreachable);
+        controller.Stop();
+        Assert.False(controller.ShowTvOpenHint);
+        Assert.False(controller.HasTvOpenReason);
+        controller.Dispose();
+    }
+
+    [Fact]
+    public void OpenProblemDependsOnTheSavedKey()
+    {
+        Assert.Equal(TvOpenProblem.NotPaired, TvOpenText.Shown(TvOpenProblem.Unreachable, TvBrand.Lg, hasKey: false));
+        Assert.Equal(TvOpenProblem.Unreachable, TvOpenText.Shown(TvOpenProblem.Unreachable, TvBrand.Samsung, hasKey: true));
+        Assert.Equal(TvOpenProblem.DebugOff, TvOpenText.Shown(TvOpenProblem.DebugOff, TvBrand.AndroidTv, hasKey: false));
+        Assert.Null(TvOpenText.Shown(null, TvBrand.Lg, hasKey: false));
+        Assert.Contains("Apps", TvOpenText.OpenOnTv(TvBrand.AndroidTv));
+        foreach (var problem in Enum.GetValues<TvOpenProblem>())
+            Assert.Equal(TvOpenText.Reason(problem), Localizer.ForLanguage("en")[TvOpenText.Reason(problem)!]);
+        var turkish = Localizer.ForLanguage("tr");
+        Assert.Equal("Otomatik açmayı dene", turkish[TvOpenText.TryButton]);
+        Assert.StartsWith("Her oyunda", turkish[TvOpenText.WizardNote]);
+        Assert.StartsWith("CouchSubs TV'de", turkish[TvOpenText.OpenOnTv(TvBrand.Lg)]);
     }
 
     [Fact]
@@ -1629,6 +1955,38 @@ public class AppControllerRunTests
         await reading.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    /// Çeviri sürerken TV bağlantısı düşünce TV durumu "Yeniden bağlanılıyor…" der; TV bağlanınca ya da 60 sn sonra kalkar.
+    [Fact]
+    public async Task LostTvShowsReconnectingUntilItReturnsOrTimesOut()
+    {
+        var (controller, _, _) = Ready();
+        var now = DateTime.UtcNow;
+        controller.Clock = () => now;
+        await controller.StartAsync();
+        using var http = new HttpClient();
+        var first = await http.GetAsync($"http://127.0.0.1:{controller.ServerPort}/events", HttpCompletionOption.ResponseHeadersRead);
+        for (var i = 0; i < 200 && controller.TvClients == 0; i++) await Task.Delay(10);
+        Assert.Equal(1, controller.TvClients);
+        Assert.False(controller.TvReconnecting);
+
+        first.Dispose();
+        for (var i = 0; i < 300 && controller.TvClients > 0; i++) await Task.Delay(10);
+        Assert.True(controller.TvReconnecting);
+        if (controller.HasTv) Assert.Equal("Reconnecting…", controller.TvStatusText);
+
+        using var second = await http.GetAsync($"http://127.0.0.1:{controller.ServerPort}/events", HttpCompletionOption.ResponseHeadersRead);
+        for (var i = 0; i < 200 && controller.TvClients == 0; i++) await Task.Delay(10);
+        Assert.False(controller.TvReconnecting);
+        second.Dispose();
+        for (var i = 0; i < 300 && controller.TvClients > 0; i++) await Task.Delay(10);
+        Assert.True(controller.TvReconnecting);
+
+        now += TimeSpan.FromSeconds(61);
+        await controller.CheckConnectionsAsync();
+        Assert.False(controller.TvReconnecting);
+        controller.Dispose();
+    }
+
     /// #268: uygulama kapanırken çıkış mesajı sunucu kapanmadan TV'ye yazılır.
     [Fact]
     public async Task DisposeSendsTvExitBeforeServerCloses()
@@ -1805,6 +2163,20 @@ public class AppControllerRunTests
         Assert.Equal(["wrong"], services.CheckedKeys);
         Assert.False(controller.HasDeepLKey);
         Assert.False(controller.Settings.OnlineTranslation);
+        controller.Dispose();
+    }
+
+    /// DeepL 429 (çok sık istek) anahtarı reddetmez: anahtar kaydedilir (Mac, iPhone ve Android ile aynı); görünmez
+    /// karakterler denemeden önce silinir.
+    [Fact]
+    public async Task RateLimitedDeepLKeyIsSavedAndCleaned()
+    {
+        var services = new FakeServices { KeyCheck = new OnlineKeyCheck(OnlineKeyState.Busy, Reason: OnlineKeyReason.RateLimited, Code: 429) };
+        var (controller, _, _) = Ready(services);
+        var check = await controller.SetDeepLKeyAsync("ab c​:fx\n");
+        Assert.Equal(OnlineKeyState.Busy, check.State);
+        Assert.Equal(["abc:fx"], services.CheckedKeys);
+        Assert.True(controller.HasDeepLKey);
         controller.Dispose();
     }
 
@@ -2023,12 +2395,24 @@ public class AppControllerRunTests
             AppController.StatusText(SessionState.Disconnected(DisconnectKind.Rejected, ApplicationReasons.RemotePlayDisabled), true, Localizer.ForLanguage("tr")));
         Assert.Equal("The PS5 didn't accept this pairing. Pair the PS5 again with the second account in Settings.",
             AppController.StatusText(SessionState.Disconnected(DisconnectKind.RegistrationInvalid), true, text));
+        // X, 21 Kas: PS5 akışı kendisi kapatınca (oyun sırasında kullanıcı değişti) "kabloyla bağlayın" denmez.
+        Assert.Equal("The PS5 ended Remote Play. This usually happens when the user is switched on the PS5 during the game. Reconnecting…",
+            AppController.StatusText(SessionState.Disconnected(DisconnectKind.ConsoleClosed, "x"), true, text));
+        Assert.Equal("PS5 Uzaktan Oynatma'yı kapattı. Bu çoğunlukla oyun sırasında PS5'te kullanıcı değiştirilince olur. Yeniden bağlanılıyor…",
+            AppController.StatusText(SessionState.Disconnected(DisconnectKind.ConsoleClosed, "x"), true, Localizer.ForLanguage("tr")));
+        // GitHub #353: PS5 yeniden bağlanmadan sonra da kapatınca durulur; ana hesapla oynaması söylenir.
+        Assert.Equal("PS5 uzaktan oynatmayı kapattı. Oynarken PS5'te kendi ana hesabınızı seçin; CouchSubs'ın kullandığı ikinci hesapla oynamayın.",
+            AppController.StatusText(SessionState.Disconnected(DisconnectKind.ConsoleClosedRepeatedly), true, Localizer.ForLanguage("tr")));
+        Assert.Equal("The PS5 ended Remote Play. While playing, choose your own main account on the PS5; don't play with the second account CouchSubs uses.",
+            AppController.StatusText(SessionState.Disconnected(DisconnectKind.ConsoleClosedRepeatedly), true, text));
+        Assert.Equal("PS5 bağlantısı art arda koptu, yeniden bağlanma durduruldu. PS5'in açık ve aynı ağda olduğundan emin olun, sonra Yeniden bağlan'a basın.",
+            AppController.StatusText(SessionState.Disconnected(DisconnectKind.ReconnectGaveUp), true, Localizer.ForLanguage("tr")));
         // GitHub #519: İngilizce "Remote Play on Console has crashed" yerine yerelleştirilmiş yönlendirme.
         Assert.Equal("Remote Play on the PS5 has crashed. Turn the PS5 off completely (not rest mode) and back on, then connect again.",
             AppController.StatusText(SessionState.Disconnected(DisconnectKind.ConsoleRemotePlayCrashed), true, text));
         Assert.Equal("PS5'teki Uzaktan Oynatma çöktü. PS5'i tamamen kapatıp (bekleme modu değil) açın, sonra yeniden bağlanın.",
             AppController.StatusText(SessionState.Disconnected(DisconnectKind.ConsoleRemotePlayCrashed), true, Localizer.ForLanguage("tr")));
-        Assert.Equal("PS5 not found at 192.168.1.70. Make sure it is on and on the same network. Reconnecting…",
+        Assert.Equal("PS5 not found at 192.168.1.70. Searching the network for it. Make sure it is on and on the same network; if its address changed, use Enter IP Address in Settings > Console. Reconnecting…",
             AppController.StatusText(SessionState.Disconnected(DisconnectKind.NotFound, "192.168.1.70"), true, text));
         Assert.Equal("Reconnecting… (Session Request RP Version Mismatch)",
             AppController.StatusText(SessionState.Disconnected(DisconnectKind.Other, "Session Request RP Version Mismatch"), true, text));
@@ -2131,6 +2515,166 @@ public class TvAppInstallTests
         await controller.InstallTvAppAsync("ABC123");
         Assert.Equal(DevModeError.KeyServerOff, controller.TvApp.Error);
         Assert.Equal(0, services.Installs);
+    }
+
+    // MARK: TV'nin ağ adresi değişti (beta.89, Mac: 192.168.1.238 → .156; eski adrese gidilip "Key Server kapalı" deniyordu)
+
+    [Fact]
+    public async Task SilentAddressFindsTheSameTvAndInstallsThere()
+    {
+        var services = new FakeServices { AppOnTv = null, DevMode = true };
+        var store = new MemoryStore();
+        var controller = Make(services, store);
+        await controller.PairAsync(Tv);
+        services.SilentHosts.Add(Tv.Host);
+        services.Tvs.Clear();
+        services.Tvs.Add(new LgTv("LG TV", "192.168.1.156"));
+        await controller.InstallTvAppAsync("ABC123");
+        Assert.Equal("192.168.1.156", controller.Tv?.Host);
+        Assert.Equal("192.168.1.156", store.Load<LgTv>(StoreKeys.Tv)?.Host);
+        Assert.Contains("TV'nin adresi değişmiş: 192.168.1.153 → 192.168.1.156", services.InstallLog);
+        Assert.Equal(["192.168.1.156"], services.InstallHosts);
+        Assert.Equal(new TvAppState(TvAppKind.UpToDate, "0.6.1"), controller.TvApp);
+        Assert.False(controller.TvNotResponding);
+    }
+
+    [Fact]
+    public async Task SilentAddressAndNoTvOnTheNetworkSaysNotRespondingNotKeyServerOff()
+    {
+        var services = new FakeServices { AppOnTv = null, DevMode = true };
+        var controller = Make(services);
+        await controller.PairAsync(Tv);
+        services.SilentHosts.Add(Tv.Host);
+        services.Tvs.Clear();
+        await controller.InstallTvAppAsync("ABC123");
+        Assert.Equal(DevModeError.TvNotResponding, controller.TvApp.Error);
+        Assert.True(controller.TvNotResponding);
+        Assert.Equal("Not responding — searching again…", controller.TvStatusText);
+        Assert.Contains(services.InstallLog, line => line.StartsWith(TvReach.NotRespondingLine));
+        Assert.Equal(0, services.Installs);
+    }
+
+    [Fact]
+    public async Task RespondingTvWithClosedKeyServerStillSaysKeyServerOff()
+    {
+        var services = new FakeServices { AppOnTv = null, DevMode = true, KeyServer = false };
+        var controller = Make(services);
+        await controller.PairAsync(Tv);
+        await controller.InstallTvAppAsync("ABC123");
+        Assert.Equal(DevModeError.KeyServerOff, controller.TvApp.Error);
+        Assert.Equal(Tv.Host, controller.Tv?.Host);
+        Assert.False(controller.TvNotResponding);
+    }
+
+    /// <summary>"Ana ekrandan TV uygulamasını güncelle" (yeniden kurma) da önce TV'yi ağda yeniden arar.</summary>
+    [Fact]
+    public async Task ReinstallFollowsTheTvToItsNewAddress()
+    {
+        var services = new FakeServices { AppOnTv = "0.4.0", DevMode = true };
+        var store = new MemoryStore();
+        store.Save(StoreKeys.TvDevKey, "dev-key");
+        var controller = Make(services, store);
+        await controller.PairAsync(Tv);
+        services.SilentHosts.Add(Tv.Host);
+        services.Tvs.Clear();
+        services.Tvs.Add(new LgTv("LG TV", "192.168.1.156"));
+        await controller.ReinstallTvAppAsync();
+        Assert.Equal("192.168.1.156", controller.Tv?.Host);
+        Assert.Contains("192.168.1.156", services.InstallHosts);
+        Assert.Contains("TV'nin adresi değişmiş: 192.168.1.153 → 192.168.1.156", services.InstallLog);
+    }
+
+    [Fact]
+    public async Task ReinstallWithSilentTvNotFoundSaysNotResponding()
+    {
+        var services = new FakeServices { AppOnTv = "0.4.0", DevMode = true };
+        var store = new MemoryStore();
+        store.Save(StoreKeys.TvDevKey, "dev-key");
+        var controller = Make(services, store);
+        await controller.PairAsync(Tv);
+        var installsBefore = services.InstallHosts.Count;
+        services.SilentHosts.Add(Tv.Host);
+        services.Tvs.Clear();
+        await controller.ReinstallTvAppAsync();
+        Assert.Equal(new TvAppState(TvAppKind.Failed, Error: DevModeError.TvNotResponding), controller.TvApp);
+        Assert.Equal(installsBefore, services.InstallHosts.Count);
+    }
+
+    // MARK: Eşli TV kartı: yanıt vermeyen TV, yeniden arama, IP adresi, TV'yi değiştir, eşleşmeyi kaldır
+
+    [Fact]
+    public async Task PairButtonShowsAnExplicitErrorWhenTheTvIsSilent()
+    {
+        var services = new FakeServices { DevMode = true };
+        var controller = Make(services);
+        await controller.PairAsync(Tv);
+        services.SilentHosts.Add(Tv.Host);
+        services.Tvs.Clear();
+        await controller.OpenTvPairingAsync();
+        Assert.True(controller.HasTvUnreachableProblem);
+        Assert.Equal("The TV isn't responding at 192.168.1.153. Its address may have changed.", controller.TvUnreachableProblem);
+
+        // "TV'yi Yeniden Ara": TV ağda yeni adreste bulunur, kart yeni adresi gösterir ve hata kalkar.
+        services.Tvs.Add(new LgTv("LG TV", "192.168.1.156"));
+        Assert.True(await controller.SearchTvAgainAsync());
+        Assert.Equal("192.168.1.156", controller.Tv?.Host);
+        Assert.False(controller.HasTvUnreachableProblem);
+    }
+
+    [Fact]
+    public async Task EnteredIpAddressMovesThePairedTv()
+    {
+        var services = new FakeServices { DevMode = true, Identify = host => new LgTv("LG TV", host) };
+        var store = new MemoryStore();
+        var controller = Make(services, store);
+        await controller.PairAsync(Tv);
+        store.Save(StoreKeys.TvKey, "lg-key");
+        Assert.False(await controller.UseTvAddressAsync("http://"));
+        Assert.True(await controller.UseTvAddressAsync("192.168.1.156"));
+        Assert.Equal("192.168.1.156", controller.Tv?.Host);
+        Assert.Equal("lg-key", store.Load<string>(StoreKeys.TvKey));
+        Assert.Contains("TV'nin adresi değişmiş: 192.168.1.153 → 192.168.1.156", services.InstallLog);
+    }
+
+    [Fact]
+    public async Task CardCheckFindsTheTvAtItsNewAddressAndSearchesAtMostEvery30Seconds()
+    {
+        var services = new FakeServices { DevMode = true };
+        var controller = Make(services);
+        var now = new DateTime(2026, 11, 23, 12, 0, 0, DateTimeKind.Utc);
+        controller.Clock = () => now;
+        await controller.PairAsync(Tv);
+        services.SilentHosts.Add(Tv.Host);
+        services.Tvs.Clear();
+        await controller.CheckTvReachableAsync();
+        Assert.True(controller.TvNotResponding);
+        Assert.Equal("Not responding — searching again…", controller.TvStatusText);
+        services.Tvs.Add(new LgTv("LG TV", "192.168.1.156"));
+        now = now.AddSeconds(10);
+        await controller.CheckTvReachableAsync();
+        Assert.Equal(Tv.Host, controller.Tv?.Host);   // 30 sn dolmadı: ağ yeniden aranmaz
+        now = now.AddSeconds(25);
+        await controller.CheckTvReachableAsync();
+        Assert.Equal("192.168.1.156", controller.Tv?.Host);
+        Assert.False(controller.TvNotResponding);
+    }
+
+    [Fact]
+    public async Task RemovePairingForgetsTheTv()
+    {
+        var services = new FakeServices { DevMode = true };
+        var store = new MemoryStore();
+        var controller = Make(services, store);
+        await controller.PairAsync(Tv);
+        store.Save(StoreKeys.TvDevKey, "dev-key");
+        controller.RemoveTvPairing();
+        Assert.Null(controller.Tv);
+        Assert.False(controller.HasTv);
+        Assert.Null(store.Load<LgTv>(StoreKeys.Tv));
+        Assert.Null(store.Load<string>(StoreKeys.TvKey));
+        Assert.Null(store.Load<string>(StoreKeys.TvDevKey));
+        controller.ChangeTv();
+        Assert.Equal(OnboardingStep.Tv, controller.Step);
     }
 
     [Fact]
@@ -2318,6 +2862,43 @@ public class TvAppInstallTests
         Assert.DoesNotContain("192.168.1.34", TvAppMessages.Problem(state, TvBrand.Lg, Localizer.ForLanguage("tr"), "x.log", "192.168.1.34"));
     }
 
+    /// <summary>"IP hatası" (#1158): metin menüyü, iki ayarı ve bu cihazın adresini tek satırda söyler (Türkçesi de var).</summary>
+    [Fact]
+    public void SamsungUnreachableGivesHostPcStepsWithThisAddress()
+    {
+        var state = new TvAppState(TvAppKind.Failed, Error: DevModeError.Unreachable);
+        var tr = Localizer.ForLanguage("tr");
+        Assert.NotEqual(TvAppMessages.HostPcStepsLine, tr[TvAppMessages.HostPcStepsLine]);
+        Assert.Contains(tr.Format(TvAppMessages.HostPcStepsLine, "192.168.1.34"), TvAppMessages.Problem(state, TvBrand.Samsung, tr, "x.log", "192.168.1.34"));
+        Assert.Contains(tr.Format(TvAppMessages.HostPcStepsLine, "?"), TvAppMessages.Problem(state, TvBrand.Samsung, tr, "x.log"));
+        Assert.Contains("1 2 3 4 5", tr.Format(TvAppMessages.HostPcStepsLine, "192.168.1.34"));
+    }
+
+    /// <summary>
+    /// TV'nin listesi CouchSubs'ın silindiğini söyleyince (#1158) bu bilgisayarın kurduğu sürümün ve "bağlandı" kaydı
+    /// silinir: kart "güncel" göstermez, geliştirici modu kapalıysa kurulum adımları çıkar. Başka TV'nin bildirimi silmez.
+    /// </summary>
+    [Fact]
+    public async Task SamsungAppMissingOnTheTvForgetsTheInstalledVersion()
+    {
+        var services = new FakeServices();
+        services.Bundled[TvBrand.Samsung] = SamsungApp;
+        var store = new MemoryStore();
+        var controller = Make(services, store);
+        await controller.PairAsync(Samsung);
+        store.Save(StoreKeys.TvAppVersion, "0.7.0");
+        store.Save(StoreKeys.TvAppSeen, Samsung.Host);
+        await controller.RefreshTvAppAsync();
+        Assert.Equal(new TvAppState(TvAppKind.UpToDate, "0.7.0"), controller.TvApp);
+        controller.SamsungAppMissing("192.168.1.99");
+        Assert.Equal("0.7.0", store.Load<string>(StoreKeys.TvAppVersion));
+        controller.SamsungAppMissing(" " + Samsung.Host + " ");
+        Assert.Null(store.Load<string>(StoreKeys.TvAppVersion));
+        Assert.Null(store.Load<string>(StoreKeys.TvAppSeen));
+        await controller.RefreshTvAppAsync();
+        Assert.Equal(TvAppKind.DevModeOff, controller.TvApp.Kind);
+    }
+
     [Fact]
     public async Task SamsungFailureIsShown()
     {
@@ -2369,6 +2950,22 @@ public class TvAppInstallTests
         var key = TvAppMessages.Key(error, TvBrand.Samsung);
         Assert.NotEqual(TvAppMessages.Key(DevModeError.InstallFailed, TvBrand.Samsung), key);
         Assert.NotEqual(key, Localizer.ForLanguage("tr")[key]);
+    }
+
+    /// #200, #1116: LG'de Key Server yanıt veriyor ama 9922 reddediyor; genel "TV yanıt vermedi" yerine yeniden başlatma
+    /// ve webOS Hub uyarısı (Mac, iPhone ve Android'dekiyle aynı katalog metni) ve TV'nin sebebi gösterilir.
+    [Fact]
+    public void LgClosedDeveloperConnectionSaysToRestartAndMentionsWebOsHub()
+    {
+        var text = Localizer.ForLanguage("tr");
+        var state = new TvAppState(TvAppKind.Failed, Error: DevModeError.DevConnectionClosed, Reason: "Connection refused");
+        var problem = TvAppMessages.Problem(state, TvBrand.Lg, text, "x.log");
+        Assert.StartsWith(text[TvAppMessages.DevConnectionClosedMessage], problem);
+        Assert.NotEqual(TvAppMessages.DevConnectionClosedMessage, text[TvAppMessages.DevConnectionClosedMessage]);
+        Assert.Contains("fişten çekin", problem);
+        Assert.Contains("webOS Hub", problem);
+        Assert.Contains("Connection refused", problem);
+        Assert.DoesNotContain(text["The TV did not respond. Make sure it is on and on the same network."], problem);
     }
 
     [Fact]
@@ -2447,6 +3044,60 @@ public class TvAppInstallTests
         // LG'de Samsung'a özgü ipucu çıkmaz.
         var lg = TvAppMessages.Problem(new TvAppState(TvAppKind.Failed, Error: DevModeError.Unreachable), TvBrand.Lg, text, "x.log");
         Assert.DoesNotContain("Samsung logosu", lg);
+    }
+
+    /// <summary>
+    /// TV'de CouchSubs'ın kimliğiyle başka uygulama: onaysız hiçbir şey silinmez, kart soruyu gösterir; "Kaldırıp Kur"
+    /// bir kerelik olarak kaldırıp kurar (Mac, iPhone ve Android ile aynı).
+    /// </summary>
+    [Fact]
+    public async Task ForeignAppOnAndroidTvIsReplacedOnlyAfterConsent()
+    {
+        var services = new FakeServices { ForeignOnTv = true };
+        services.Bundled[TvBrand.AndroidTv] = new BundledTvApp("couchsubs-androidtv_0.7.0.apk", "0.7.0");
+        services.AndroidHosts.Add("192.168.1.40");
+        var controller = Make(services, new MemoryStore());
+        await controller.PairAsync(new LgTv("Android TV", "192.168.1.40", TvBrand.AndroidTv));
+        await controller.RefreshTvAppAsync();
+        Assert.Equal(TvAppKind.Failed, controller.TvApp.Kind);
+        Assert.Equal(DevModeError.ForeignApp, controller.TvApp.Error);
+        Assert.True(services.ForeignOnTv);
+        Assert.Empty(services.BrandInstalls);
+        var text = Localizer.ForLanguage("tr");
+        Assert.Equal("Bu TV'de CouchSubs kimliğini kullanan başka bir uygulama kurulu. Kaldırıp CouchSubs'ı kuralım mı?",
+            TvAppMessages.Problem(controller.TvApp, TvBrand.AndroidTv, text, "x.log"));
+        Assert.Equal("Kaldırıp Kur", text[TvAppMessages.ForeignAppConfirm]);
+        Assert.Equal("Vazgeç", text[TvAppMessages.ForeignAppCancel]);
+        Assert.Equal("Başka Bir Uygulama Kurulu", text[TvAppMessages.ForeignAppTitle]);
+
+        await controller.ReplaceForeignTvAppAsync();
+        Assert.Equal(new TvAppState(TvAppKind.UpToDate, "0.7.0"), controller.TvApp);
+        Assert.False(services.ForeignOnTv);
+        Assert.True(services.ReplaceRequests[^1]);
+        Assert.DoesNotContain(true, services.ReplaceRequests[..^1]);
+        // Onay bir kerelik: sonraki denetimler yine onaysız.
+        await controller.RefreshTvAppAsync();
+        Assert.False(services.ReplaceRequests[^1]);
+    }
+
+    [Fact]
+    public async Task ForeignAppOnLgIsReplacedOnlyAfterConsent()
+    {
+        var services = new FakeServices { DevMode = true, ForeignOnTv = true };
+        var store = new MemoryStore();
+        store.Save(StoreKeys.TvDevKey, "dev-key");
+        var controller = Make(services, store);
+        await controller.PairAsync(new LgTv("LG", "192.168.1.30", TvBrand.Lg));
+        await controller.RefreshTvAppAsync();
+        Assert.Equal(DevModeError.ForeignApp, controller.TvApp.Error);
+        Assert.Equal(0, services.Installs);
+
+        await controller.ReplaceForeignTvAppAsync();
+        Assert.Equal(TvAppKind.UpToDate, controller.TvApp.Kind);
+        Assert.Equal(1, services.Installs);
+        Assert.True(services.ReplaceRequests[^1]);
+        Assert.DoesNotContain(true, services.ReplaceRequests[..^1]);
+        Assert.False(services.ForeignOnTv);
     }
 
     [Fact]
@@ -2754,6 +3405,224 @@ public class TvAppInstallTests
         Assert.Equal(TvAppKind.Unknown, controller.TvApp.Kind);
     }
 
+    /// <summary>#884, #891: anahtar bu bilgisayarda yokken TV'deki LG uygulaması eski kalıyor, hiç uyarı çıkmıyordu. TV
+    /// sürümünü altyazı akışıyla bildirir (bildirmeyen eski sayılır); ana ekran "TV uygulamasını güncelle" der.</summary>
+    [Fact]
+    public async Task OldLgAppReportedOnTheStreamAsksForAnUpdate()
+    {
+        var services = new FakeServices { DevMode = true };
+        var controller = Make(services);
+        await controller.PairAsync(Tv);
+        Assert.Equal(TvAppKind.Unknown, controller.TvApp.Kind);
+        controller.TvAppReported("");
+        await Task.Yield();
+        Assert.Equal(new TvAppOutdated(TvAppOutdated.Unreported, "0.6.1"), controller.TvAppOutdated);
+        Assert.True(controller.ShowTvAppUpdate);
+        Assert.Equal(StatusTone.Warning, controller.TvTone);
+        Assert.Equal("TV app is out of date (< 0.9.69 → 0.6.1)", controller.TvStatusText);
+        controller.TvAppReported("0.5.0");
+        Assert.Equal(new TvAppOutdated("0.5.0", "0.6.1"), controller.TvAppOutdated);
+        var step = controller.Step;
+        await controller.UpdateTvAppAsync();
+        Assert.Equal(step, controller.Step);
+        Assert.True(controller.TvAppUpdating);
+        Assert.Equal(TvAppKind.NeedsPassphrase, controller.TvApp.Kind);
+        await controller.InstallTvAppAsync("ABC123");
+        Assert.Equal(1, services.Installs);
+        Assert.Null(controller.TvAppOutdated);
+        controller.TvAppReported("0.6.1");
+        Assert.Null(controller.TvAppOutdated);
+        Assert.False(controller.ShowTvAppUpdate);
+    }
+
+    /// <summary>Eski TV uygulaması bağlı (eksik değil) ve geliştirici modu kapalı: TV adımında Developer Mode adımları
+    /// görünür. Önceden kart boş kalıyor, "TV uygulamasını güncelle" yalnız eşleştirme/test gösteriyordu (Mac ile aynı).</summary>
+    [Fact]
+    public async Task OldLgAppWithDevModeOffShowsTheDevModeSteps()
+    {
+        var services = new FakeServices();
+        var controller = Make(services);
+        await controller.PairAsync(Tv);
+        Assert.Equal(TvAppKind.Unknown, controller.TvApp.Kind);
+        controller.TvAppReported("");
+        await controller.RefreshTvAppAsync();
+        Assert.Equal(TvAppKind.DevModeOff, controller.TvApp.Kind);
+        var step = controller.Step;
+        await controller.UpdateTvAppAsync();
+        Assert.Equal(step, controller.Step);
+        Assert.True(controller.TvAppUpdating);
+        Assert.Equal(TvAppKind.DevModeOff, controller.TvApp.Kind);
+        await controller.RefreshTvAppAsync();
+        Assert.Equal(TvAppKind.DevModeOff, controller.TvApp.Kind);
+        services.DevMode = true;
+        await controller.RefreshTvAppAsync();
+        Assert.Equal(TvAppKind.NeedsPassphrase, controller.TvApp.Kind);
+    }
+
+    /// <summary>Eski TV uygulaması bağlı, geliştirici modu açık, anahtar bu bilgisayarda yok: Passphrase kartı görünür.</summary>
+    [Fact]
+    public async Task OldLgAppWithoutKeyShowsThePassphraseCard()
+    {
+        var controller = Make(new FakeServices { DevMode = true });
+        await controller.PairAsync(Tv);
+        Assert.Equal(TvAppKind.Unknown, controller.TvApp.Kind);
+        controller.TvAppReported("0.5.0");
+        await controller.RefreshTvAppAsync();
+        Assert.Equal(TvAppKind.NeedsPassphrase, controller.TvApp.Kind);
+    }
+
+    /// <summary>TV'den silinen uygulama için "Yeniden kur": geliştirici modu açık, anahtar yok → Passphrase kartı; neden
+    /// kurulum günlüğüne yazılır (önceden tvinstall.log'a hiç satır düşmüyordu).</summary>
+    [Fact]
+    public async Task ReinstallForADeletedLgAppAsksThePassphraseAndLogsWhy()
+    {
+        var services = new FakeServices { DevMode = true };
+        var controller = Make(services);
+        await controller.PairAsync(Tv);
+        Assert.Equal(TvAppKind.Unknown, controller.TvApp.Kind);
+        await controller.ReinstallTvAppAsync();
+        Assert.Equal(TvAppKind.NeedsPassphrase, controller.TvApp.Kind);
+        Assert.Contains(services.InstallLog, line => line.Contains("yeniden kurma/güncelleme istendi"));
+        Assert.Contains(services.InstallLog, line => line.Contains("Passphrase isteniyor"));
+    }
+
+    // "TV uygulamasını güncelle" senaryoları: ana ekranda (TV adımına gidilmez), her adım tvinstall.log'da (Mac ile aynı).
+
+    private static async Task<AppController> UpdateScenario(FakeServices services, bool key)
+    {
+        var store = new MemoryStore();
+        if (key) store.Save(StoreKeys.TvDevKey, "dev-key");
+        var controller = Make(services, store);
+        var dev = services.DevMode;
+        var app = services.AppOnTv;
+        services.DevMode = false;
+        await controller.PairAsync(Tv);
+        services.DevMode = dev;
+        services.AppOnTv = app;
+        services.InstallLog.Clear();
+        return controller;
+    }
+
+    /// <summary>
+    /// beta.89 (LG): kurulumdan sonra açılan uygulama hâlâ eski sürümü bildiriyor. Bir kez daha kapatılıp açılır, yine eskiyse
+    /// ana ekran "TV'de CouchSubs'ı kapatıp yeniden açın" der; yeni sürüm bağlanınca kalkar (Mac ile aynı).
+    /// </summary>
+    [Fact]
+    public async Task OldRunningAppAfterInstallIsRestartedOnceThenReported()
+    {
+        var services = new FakeServices { DevMode = true, AppOnTv = "0.5.0" };
+        var controller = await UpdateScenario(services, key: true);
+        await controller.UpdateTvAppAsync();
+        Assert.Equal(1, services.Installs);
+        controller.TvAppReported("0.5.0");
+        Assert.Equal(1, services.Closes);
+        Assert.False(controller.TvAppStaleRunning);
+        controller.TvAppReported("0.5.0");
+        Assert.True(controller.TvAppStaleRunning);
+        Assert.Equal(new TvAppOutdated("0.5.0", "0.6.1"), controller.TvAppOutdated);
+        Assert.Equal(1, services.Closes);
+        Assert.Equal(1, services.Installs);
+        controller.TvAppReported("0.6.1");
+        Assert.False(controller.TvAppStaleRunning);
+        Assert.Null(controller.TvAppOutdated);
+    }
+
+    [Fact]
+    public async Task FreshInstallRunningTheNewVersionIsNotRestarted()
+    {
+        var services = new FakeServices { DevMode = true, AppOnTv = "0.5.0" };
+        var controller = await UpdateScenario(services, key: true);
+        await controller.UpdateTvAppAsync();
+        controller.TvAppReported("0.6.1");
+        Assert.Equal(0, services.Closes);
+        Assert.False(controller.TvAppStaleRunning);
+        Assert.Null(controller.TvAppOutdated);
+    }
+
+    [Fact]
+    public async Task UpdateWithEverythingReadyInstallsAtOnce()
+    {
+        var services = new FakeServices { DevMode = true, AppOnTv = "0.5.0" };
+        var controller = await UpdateScenario(services, key: true);
+        await controller.UpdateTvAppAsync();
+        Assert.NotEqual(OnboardingStep.Tv, controller.Step);
+        Assert.Equal(1, services.Installs);
+        Assert.Equal(new TvAppState(TvAppKind.UpToDate, "0.6.1"), controller.TvApp);
+        Assert.True(controller.ShowTvAppUpdateDone);
+        Assert.Contains(services.InstallLog, line => line.Contains("Ana ekrandan"));
+        controller.DismissTvAppUpdate();
+        Assert.False(controller.TvAppUpdating);
+    }
+
+    [Fact]
+    public async Task UpdateWithDevModeOffContinuesByItselfOnceItIsOn()
+    {
+        var services = new FakeServices { AppOnTv = "0.5.0" };
+        var controller = await UpdateScenario(services, key: true);
+        await controller.UpdateTvAppAsync();
+        Assert.Equal(TvAppKind.DevModeOff, controller.TvApp.Kind);
+        Assert.Contains(services.InstallLog, line => line.Contains("geliştirici modu kapalı"));
+        services.DevMode = true;
+        // Kartın 3 sn'lik bekleme döngüsü.
+        await controller.RefreshTvAppAsync();
+        Assert.Equal(1, services.Installs);
+        Assert.Equal(new TvAppState(TvAppKind.UpToDate, "0.6.1"), controller.TvApp);
+    }
+
+    [Fact]
+    public async Task UpdateWithoutAKeyAsksThePassphraseThenInstalls()
+    {
+        var services = new FakeServices { DevMode = true, AppOnTv = "0.5.0" };
+        var controller = await UpdateScenario(services, key: false);
+        await controller.UpdateTvAppAsync();
+        Assert.Equal(TvAppKind.NeedsPassphrase, controller.TvApp.Kind);
+        Assert.Contains(services.InstallLog, line => line.Contains("Passphrase isteniyor"));
+        await controller.InstallTvAppAsync("ABC123");
+        Assert.Equal(1, services.Installs);
+        Assert.Equal(new TvAppState(TvAppKind.UpToDate, "0.6.1"), controller.TvApp);
+    }
+
+    [Fact]
+    public async Task ReinstallingADeletedAppFromHomeInstallsIt()
+    {
+        var services = new FakeServices { DevMode = true, AppOnTv = null };
+        var controller = await UpdateScenario(services, key: true);
+        Assert.Null(controller.TvAppOutdated);
+        await controller.UpdateTvAppAsync();
+        Assert.NotEqual(OnboardingStep.Tv, controller.Step);
+        Assert.Equal(1, services.Installs);
+        Assert.Equal(new TvAppState(TvAppKind.UpToDate, "0.6.1"), controller.TvApp);
+    }
+
+    [Fact]
+    public async Task FailedUpdateShowsWhyAndRetrySucceeds()
+    {
+        var services = new FakeServices { DevMode = true, AppOnTv = "0.5.0", LgInstallError = new DevModeException(DevModeError.InstallFailed, "disk dolu") };
+        var controller = await UpdateScenario(services, key: true);
+        await controller.UpdateTvAppAsync();
+        Assert.Equal(TvAppKind.Failed, controller.TvApp.Kind);
+        Assert.Equal("disk dolu", controller.TvApp.Reason);
+        services.LgInstallError = null;
+        await controller.RefreshTvAppAsync();
+        Assert.Equal(new TvAppState(TvAppKind.UpToDate, "0.6.1"), controller.TvApp);
+    }
+
+    [Fact]
+    public async Task OldLgAppReportedOnTheStreamIsUpdatedWithTheSavedKey()
+    {
+        var services = new FakeServices { DevMode = true, AppOnTv = "0.5.0" };
+        var store = new MemoryStore();
+        store.Save(StoreKeys.TvDevKey, "dev-key");
+        var controller = Make(services, store);
+        await controller.PairAsync(Tv);
+        Assert.Equal(1, services.Installs);
+        services.AppOnTv = "0.6.1";
+        controller.TvAppReported("");
+        for (var i = 0; i < 200 && controller.TvApp.Kind == TvAppKind.Working; i++) await Task.Delay(10);
+        Assert.Equal(new TvAppState(TvAppKind.UpToDate, "0.6.1"), controller.TvApp);
+        Assert.Null(controller.TvAppOutdated);
+    }
+
     [Fact]
     public async Task OtherBrandsAreNotInstalledThroughLgDeveloperMode()
     {
@@ -2820,10 +3689,13 @@ internal sealed class FakeXbox(IReadOnlyList<XboxConsole> consoles) : IXboxServi
     public Task<XboxLoginChallenge> BeginLoginAsync() => throw new NotSupportedException();
     public Task<string> CompleteLoginAsync() => throw new NotSupportedException();
     public Task<IReadOnlyList<XboxConsole>> DiscoverAsync(string token) => Task.FromResult(consoles);
+    public List<(bool PlayAudio, FakeStream Stream)> Streams { get; } = [];
     public IStreamSession MakeStream(XboxConsole console, string token, bool legacyFrameRate, bool playAudio)
     {
         LegacyFrameRateRequests.Add(legacyFrameRate);
-        return new FakeStream();
+        var stream = new FakeStream();
+        Streams.Add((playAudio, stream));
+        return stream;
     }
 }
 

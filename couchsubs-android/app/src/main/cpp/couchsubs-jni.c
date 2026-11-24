@@ -158,12 +158,14 @@ static void cs_discovery_cb(ChiakiDiscoveryHost *host, void *user)
 	cs_discover_ctx *ctx = user;
 	if(!host || !host->host_addr || !chiaki_discovery_host_is_ps5(host))
 		return;
-	/* Sona PS5'te çalışan uygulamanın kimliği ve adı eklenir (yoksa boş): ortak havuz satırı oyunla gider. */
+	/* Sona PS5'te çalışan uygulamanın kimliği ve adı (ortak havuz satırı oyunla gider) ve PS5'in değişmeyen kimliği
+	 * (host-id, yani MAC; adresi değişen PS5 bununla tanınır) eklenir; yoksa boş. */
 	char line[512];
-	snprintf(line, sizeof(line), "%s\t%s\t%d\t%s\t%s", host->host_addr, host->host_name ? host->host_name : "PS5",
+	snprintf(line, sizeof(line), "%s\t%s\t%d\t%s\t%s\t%s", host->host_addr, host->host_name ? host->host_name : "PS5",
 			host->state == CHIAKI_DISCOVERY_HOST_STATE_READY ? 1 : 0,
 			host->running_app_titleid ? host->running_app_titleid : "",
-			host->running_app_name ? host->running_app_name : "");
+			host->running_app_name ? host->running_app_name : "",
+			host->host_id ? host->host_id : "");
 	for(char *c = line; *c; c++)
 		if(*c == '\n' || *c == '\r') *c = ' ';
 	for(char *c = line; *c; c++)
@@ -387,6 +389,7 @@ JNIEXPORT void JNICALL JNI_FCN(register)(JNIEnv *env, jclass cls, jstring host_s
 			set_object(env, outcome, "nickname", "Ljava/lang/String;", (*env)->NewStringUTF(env, nickname));
 			set_object(env, outcome, "registKey", "[B", byte_array(env, ctx.host.rp_regist_key, sizeof(ctx.host.rp_regist_key)));
 			set_object(env, outcome, "morning", "[B", byte_array(env, ctx.host.rp_key, sizeof(ctx.host.rp_key)));
+			set_object(env, outcome, "serverMac", "[B", byte_array(env, ctx.host.server_mac, sizeof(ctx.host.server_mac)));
 			result = 0;
 		}
 		else if(ctx.type == CHIAKI_REGIST_EVENT_TYPE_FINISHED_CANCELED)
@@ -414,8 +417,10 @@ enum { CS_EVENT_CONNECTED = 1, CS_EVENT_LOGIN_PIN = 2, CS_EVENT_QUIT = 3 };
 /* CS_QUIT_RP_CRASHED: PS5'teki Uzaktan Oynatma çöktü (CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_CRASH, GitHub #519). */
 /* CS_QUIT_REFUSED yalnız TCP reddidir (oturum isteği ya da ctrl: PS5 yeni uyanıyor, adres başka cihaza geçmiş); eşleme
  * sorunu değildir. PSN eşlemesinin reddi ayrı (CS_QUIT_PSN_REGIST_FAILED): yalnız o yeniden eşleme ister. */
+/* CS_QUIT_CONSOLE_CLOSED: PS5 akışı kendisi kapattı (Takion "disconnect"; ör. oyun sırasında PS5'te kullanıcı değişti). Metin
+ * PS5'in nedenidir. */
 enum { CS_QUIT_STOPPED = 1, CS_QUIT_IN_USE = 2, CS_QUIT_REFUSED = 3, CS_QUIT_NETWORK = 4, CS_QUIT_OTHER = 5, CS_QUIT_RP_CRASHED = 6,
-	CS_QUIT_PSN_REGIST_FAILED = 7 };
+	CS_QUIT_PSN_REGIST_FAILED = 7, CS_QUIT_CONSOLE_CLOSED = 8 };
 
 typedef struct {
 	ChiakiSession session;
@@ -439,8 +444,10 @@ static int cs_quit_reason(ChiakiQuitReason reason)
 			return CS_QUIT_REFUSED;
 		case CHIAKI_QUIT_REASON_PSN_REGIST_FAILED:
 			return CS_QUIT_PSN_REGIST_FAILED;
+		/* PS5 Takion "disconnect" iletisi gönderdi: ağ kopması değil (Mac/iPhone .consoleClosed). */
 		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED:
 		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN:
+			return CS_QUIT_CONSOLE_CLOSED;
 		case CHIAKI_QUIT_REASON_CTRL_CONNECT_FAILED:
 		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN:
 			return CS_QUIT_NETWORK;

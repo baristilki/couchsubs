@@ -47,6 +47,36 @@ class AndroidTvInstaller(
 
         fun versionFromDumpsys(output: String): String? = versionName.find(output)?.groupValues?.get(1)
 
+        /**
+         * Bizim TV imza sertifikamızın (CN=CouchSubs TV, O=Enmera; SHA-256 5FFE122E…D0D5FB) dumpsys'te görünen özeti:
+         * Android Signature.hashCode() (sertifikanın DER baytları üzerinde Arrays.hashCode) Integer.toHexString ile. Play'in
+         * uygulama imza anahtarı da aynı anahtardır (tv-android/app/build.gradle).
+         */
+        const val SIGNATURE_HASH = "32d37cf9"
+
+        /**
+         * dumpsys'teki imza özetleri: `signatures=PackageSignatures{…` satırındaki ilk `[...]`. Yeni biçim
+         * `PackageSignatures{a1b2c3 version:2, signatures:[32d37cf9], past signatures:[]}`, eski biçim
+         * `PackageSignatures{41ab21 [32d37cf9]}`. Satır yoksa boş liste.
+         */
+        fun signatureHashes(output: String): List<String> {
+            val line = output.lineSequence().firstOrNull { it.contains("signatures=PackageSignatures{") } ?: return emptyList()
+            val open = line.indexOf('[')
+            val close = if (open < 0) -1 else line.indexOf(']', open)
+            if (close < 0) return emptyList()
+            return line.substring(open + 1, close).split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        }
+
+        /** TV'deki kopya bizim anahtarımızla imzalı mı (özet okunabildi ve bizimki). */
+        fun isOurs(output: String): Boolean = signatureHashes(output).any { it.equals(SIGNATURE_HASH, ignoreCase = true) }
+
+        /**
+         * TV'de bu kimlikle başka bir uygulama mı kurulu: sürüm var, imza özeti okunabildi ve bizimki değil. Okunamazsa
+         * bizim sayılır (Windows, Mac ve iPhone ile aynı kural); o zaman TV'nin imza hatası aynı onaya götürür.
+         */
+        fun isForeign(output: String): Boolean =
+            versionFromDumpsys(output) != null && signatureHashes(output).let { it.isNotEmpty() && it.none { hash -> hash.equals(SIGNATURE_HASH, ignoreCase = true) } }
+
         private val userInstalled = Regex("""^\s*User (\d+):.*?\binstalled=(true|false)\b""", RegexOption.MULTILINE)
 
         /** dumpsys'teki kullanıcı satırları: kullanıcı numarası -> kurulu mu. */
@@ -135,6 +165,33 @@ class AndroidTvInstaller(
         }
 
         /**
+         * TV'de çalışan CouchSubs'a adresi bildiren yayın (TV uygulamasındaki AddressReceiver): ekranı öne çekmez, görüntü
+         * modunu değiştirmez. Parametre yoksa ya da kabukta güvenle gönderilemiyorsa null (Windows'taki AddressCommand ile aynı).
+         */
+        fun addressCommand(launchParams: String?): String? {
+            if (launchParams.isNullOrEmpty() || launchParams.any { it == '\'' || it == '\n' || it == '\r' || it == '\u0000' }) return null
+            return "shell:am broadcast -a $PACKAGE_NAME.action.ADDRESS -n $PACKAGE_NAME/.AddressReceiver --es params '$launchParams'"
+        }
+
+        /**
+         * CouchSubs TV çalışıyor mu: etkinlik yığınlarındaki kayıtlar (ekran arka planda olsa da yığındadır) ve paketin
+         * servisleri (katman). Windows'taki RunningCommand ve Mac/iPhone'daki AndroidTVApp.runningCommand ile aynı.
+         */
+        const val RUNNING_COMMAND = "shell:dumpsys activity activities | grep Hist; dumpsys activity services $PACKAGE_NAME | grep ServiceRecord"
+
+        /** Uygulama zaten açıkken [open]'ın döndürdüğü sonuç (`am start` gönderilmedi). */
+        const val ALREADY_RUNNING = "zaten açık"
+
+        /**
+         * [RUNNING_COMMAND] çıktısında CouchSubs TV'nin ekranı ya da katman servisi var mı. Boş ya da tanınmayan çıktı (çok
+         * eski TV'de `grep` yok) çalışmıyor sayılır: eski yol, bekçinin açma sınırı yine geçerli.
+         */
+        fun isRunning(output: String): Boolean = output.lineSequence().any { line ->
+            ((line.contains("Hist") && line.contains("ActivityRecord{")) || line.contains("ServiceRecord{")) &&
+                line.contains("$PACKAGE_NAME/")
+        }
+
+        /**
          * Yalnız sunucu adresi gider; erişim anahtarı gitmez (Android TV kullanıcı onaylı eşleştirmeyle bağlanır). Adres
          * tırnak ya da ters bölü içeriyorsa null.
          */
@@ -165,7 +222,8 @@ class AndroidTvInstaller(
 
     /**
      * Uygulama eksikse ya da eskiyse kurar ve açar; hepsi tek bağlantıda yapılır, TV onayı en çok bir kez sorulur.
-     * @param allowReplace TV'deki kopya başka imzalıysa kaldırılıp kurulsun mu (kullanıcı onayıyla).
+     * @param allowReplace TV'deki kopya başka imzalıysa ya da bu kimlikle başka bir uygulama kuruluysa kaldırılıp kurulsun
+     *   mu (yalnız kullanıcı onayıyla; masaüstündeki replaceForeign).
      */
     fun ensureInstalled(apk: () -> ByteArray, version: String?, allowReplace: Boolean = false): Result {
         log.write("--- Android TV kurulumu (telefon) başlıyor: TV $host:$port, paket $version${if (pairing != null) ", eşleme portu ${pairing.port}" else ""}")
@@ -189,18 +247,28 @@ class AndroidTvInstaller(
     fun installedVersion(): String? {
         val key = adbKey()
         return connector(key) { throw AndroidInstallException(AndroidInstallError.NOT_APPROVED, "denetimde onay beklenmez") }.use { adb ->
-            installedVersionFromDumpsys(adb.run("shell:dumpsys package $PACKAGE_NAME"))
+            // Bu kimlikle başka bir uygulama kuruluysa CouchSubs yok sayılır (denetim hiçbir şeyi kaldırmaz).
+            adb.run("shell:dumpsys package $PACKAGE_NAME").let { if (isForeign(it)) null else installedVersionFromDumpsys(it) }
         }
     }
 
     /**
      * Kurulu uygulamayı telefonun adresiyle açar (kurmadan, sessizce): TV telefonu ağda aramadan bağlanır. TV bu telefonu
-     * onaylamamışsa onay beklenmez, NOT_APPROVED ile vazgeçilir.
+     * onaylamamışsa onay beklenmez, NOT_APPROVED ile vazgeçilir. Uygulama TV'de zaten çalışıyorsa (ekranı önde ya da
+     * arkada, ya da katmanı) `am start` gönderilmez, [ALREADY_RUNNING] döner: `am start` çalışan uygulamayı öne çekiyor,
+     * TV uygulaması da parametreli açılışta katmana dönüp ekranı kapatıyordu (X, Android TV 8, beta.74; Windows ve iPhone'la
+     * aynı).
      */
     fun open(params: String? = launchParams): String {
         val key = adbKey()
         return connector(key) { throw AndroidInstallException(AndroidInstallError.NOT_APPROVED, "açılışta onay beklenmez") }.use { adb ->
-            adb.run(startCommand(params)).trim()
+            val running = try { adb.run(RUNNING_COMMAND) } catch (_: IOException) { "" }
+            if (isRunning(running)) {
+                // Çalışan uygulama telefona bağlı değil (bekçi yalnız o zaman açar): kayıtlı eski bir adrese bağlı kalmış
+                // olabilir. Adres ekranı öne çekmeden bildirilir (TV 0.9.63+; eski TV uygulaması yok sayar).
+                addressCommand(params)?.let { command -> try { adb.run(command) } catch (_: IOException) { } }
+                ALREADY_RUNNING
+            } else adb.run(startCommand(params)).trim()
         }
     }
 
@@ -219,6 +287,14 @@ class AndroidTvInstaller(
             log.write("ADB bağlantısı kuruldu (${if (adb.secure) "TLS" else "düz"}, en çok ${adb.maxData} bayt).")
             progress(InstallStep.READING)
             var dumpsys = adb.run("shell:dumpsys package $PACKAGE_NAME")
+            // Bu kimlikle başka imzalı bir uygulama: sürüme bakılmadan, Play'e ve kalıntı temizliğine geçilmeden önce sorulur.
+            if (isForeign(dumpsys)) {
+                log.write("TV'de CouchSubs kimliğiyle başka bir uygulama kurulu (sürüm ${versionFromDumpsys(dumpsys)}, imza ${signatureHashes(dumpsys).joinToString()}).")
+                if (!allowReplace) throw AndroidInstallException(AndroidInstallError.FOREIGN_APP, "imza ${signatureHashes(dumpsys).joinToString()}")
+                progress(InstallStep.UNINSTALLING)
+                log.write("Diğer uygulama kaldırılıyor (kullanıcı onayladı): ${adb.run("shell:pm uninstall $PACKAGE_NAME").trim()}")
+                dumpsys = adb.run("shell:dumpsys package $PACKAGE_NAME")
+            }
             if (canInstallExisting(dumpsys)) {
                 // TV uygulamayı yalnız ana kullanıcıdan kaldırmış, başka profilde duruyor: APK göndermeden geri getirilir (#528).
                 val existing = runCatching { adb.run(INSTALL_EXISTING_COMMAND) }.getOrDefault("")
@@ -227,9 +303,11 @@ class AndroidTvInstaller(
             }
             val installed = installedVersionFromDumpsys(dumpsys)
             val fromPlay = installedFromPlay(dumpsys)
+            val ours = isOurs(dumpsys)
             if (isLeftover(dumpsys)) log.write("TV'de CouchSubs'ın kaydı kalmış ama uygulama kurulu değil; yeniden kuruluyor.")
             log.write("TV'deki CouchSubs: ${installed ?: "yok"}${if (fromPlay) " (Google Play'den)" else ""}")
-            if (installed != null && version != null && !SamsungDiagnostics.isNewer(version, installed)) {
+            // Unknown signatures must not make another app with this package name appear up to date.
+            if (installed != null && ours && version != null && !SamsungDiagnostics.isNewer(version, installed)) {
                 grantOverlay(adb, log)
                 launch(adb)
                 return Result(installed, false)
@@ -243,7 +321,13 @@ class AndroidTvInstaller(
             val bytes = apk()
             var output = install(adb, bytes)
             if (needsReplace(output)) {
-                if (!allowReplace) throw AndroidInstallException(AndroidInstallError.REPLACE_NEEDED, output.trim(), fromPlay)
+                // İmza tutmuyor (ya da imzası doğrulanamayan kopya daha yeni): başka bir uygulama olabilir, aynı onay sorulur.
+                // Yalnız imzası bizim olduğu bilinen kopyanın sürüm düşürmesinde eski "kopyayı kaldırıp kur" önerisi kalır.
+                if (!allowReplace) {
+                    val error = if (ours && !output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")) AndroidInstallError.REPLACE_NEEDED
+                    else AndroidInstallError.FOREIGN_APP
+                    throw AndroidInstallException(error, output.trim(), fromPlay)
+                }
                 progress(InstallStep.UNINSTALLING)
                 log.write("Eski kopya kaldırılıyor (kullanıcı onayladı): ${adb.run("shell:pm uninstall $PACKAGE_NAME").trim()}")
                 progress(InstallStep.INSTALLING)

@@ -18,17 +18,32 @@ class MissionLine {
         /** Bu kadar görülmeyen satır ekrandan kalkmış sayılır. */
         const val FORGET_MS = 1500L
 
+        /**
+         * Satır (kutusu karede) görev olabilir mi. Görev satırı ortadadır ve sözcüklerden oluşur; ekranın bir yanındaki HUD
+         * yazısı ([ScreenNotices.isNotice]: GTA 6'da arama kartının yanındaki küçük yazı) ya da okuma kırıntısı
+         * ([OcrNoise.isCrumb]) görev sayılıp kendi yerinde çevrilmez. Kullanıcı bildirimi (GitHub #882, GTA 6): telefon
+         * araması sürerken arama kartının yanında "kulaklı ar." diye küçük bir çeviri kutusu çıkıyordu.
+         */
+        fun isCandidate(text: String, box: TextBox) = !ScreenNotices.isNotice(box) && !OcrNoise.isCrumb(text)
+
         private fun within(a: CropRegion, b: CropRegion, tolerance: Double) =
             abs(a.top - b.top) <= tolerance && abs(a.bottom - b.bottom) <= tolerance &&
                 abs(a.left - b.left) <= tolerance * 2 && abs(a.right - b.right) <= tolerance * 2
     }
 
-    private class Track(val text: String, val since: Long, var lastSeen: Long, var box: TextBox)
+    private class Track(val text: String, val source: String, val since: Long, var lastSeen: Long, var box: TextBox)
 
     private val tracks = mutableListOf<Track>()
 
     /** Görevin karedeki bölgesi; görev yoksa null. */
     var region: CropRegion? = null
+        private set
+
+    /**
+     * Son [observe]'da görev sayılmadan ([SETTLE_MS] dolmadan) ekrandan kalkan satırlar, özgün metinleriyle: altyazıdan da
+     * çıkarıldıkları için hiç çevrilmediler; altyazı günlüğüne bir kez yazılır (Mac/iPhone ve Windows aynı).
+     */
+    var dropped: List<String> = emptyList()
         private set
 
     /** Altyazı bloğundan çıkarılan satırlar (yeri [area]'ya oranla). Görev bölgesi değiştiyse true. */
@@ -39,14 +54,16 @@ class MissionLine {
             val text = TextMatch.normalize(line.text)
             if (text.length < 3) continue
             val placed = box.placedIn(area)
+            if (!isCandidate(line.text, placed)) continue
             val track = tracks.firstOrNull { TextMatch.isSimilar(it.text, text) }
             if (track != null) {
                 track.lastSeen = time
                 track.box = placed
             } else {
-                tracks.add(Track(text, time, time, placed))
+                tracks.add(Track(text, line.text, time, time, placed))
             }
         }
+        dropped = tracks.filter { time - it.lastSeen > FORGET_MS && it.lastSeen - it.since < SETTLE_MS }.map { it.source }
         tracks.removeAll { time - it.lastSeen > FORGET_MS }
         val settled = tracks.filter { time - it.since >= SETTLE_MS }
         var next: CropRegion? = null
@@ -68,6 +85,7 @@ class MissionLine {
 
     fun reset() {
         tracks.clear()
+        dropped = emptyList()
         region = null
     }
 }

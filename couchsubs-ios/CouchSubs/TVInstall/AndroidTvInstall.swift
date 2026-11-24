@@ -17,6 +17,9 @@ enum AndroidInstallError: Equatable, Sendable {
     /// TV'deki kopya başka anahtarla imzalı (ör. Google Play'den); kullanıcı onaylarsa kaldırılır.
     case replaceNeeded
     case notEnoughSpace, installFailed, connectionLost, packageMissing
+    /// TV'de com.couchsubs.tv adıyla başka bir uygulama kurulu (imza sertifikası bizim değil); kullanıcı onaylamadan
+    /// kaldırılmaz.
+    case foreignApp
 }
 
 struct AndroidInstallFailure: Error, CustomStringConvertible {
@@ -311,6 +314,31 @@ final class AndroidTvInstaller {
     static func looksFailed(_ output: String) -> Bool {
         ["Error", "Exception", "Unknown", "not allowed"].contains { output.range(of: $0, options: .caseInsensitive) != nil }
     }
+    /// CouchSubs TV'nin imza sertifikasının (CN=CouchSubs TV, O=Enmera; SHA-256 5FFE122E…CBAD0D5FB) dumpsys'te görünen
+    /// özeti: Android `Signature.hashCode()` (sertifikanın DER baytlarının `Arrays.hashCode`'u) onaltılık. Play'in uygulama
+    /// imza anahtarı da budur, Play'den kurulan kopyada da aynıdır.
+    static let ownSignature = "32d37cf9"
+
+    /// dumpsys'teki imza özetleri: `signatures=PackageSignatures{…}` satırındaki ilk `[…]` (yeni biçim
+    /// "version:2, signatures:[32d37cf9], past signatures:[]", eski biçim "{41ab21 [32d37cf9]}"). Okunamazsa boş.
+    static func signatureHashes(_ output: String) -> [String] {
+        guard let line = output.deviceLines.first(where: { $0.contains("signatures=PackageSignatures{") }),
+              let open = line.firstIndex(of: "["), let close = line[open...].firstIndex(of: "]") else { return [] }
+        return line[line.index(after: open)..<close].split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
+    }
+
+    /// TV'deki com.couchsubs.tv'nin imzası bizim mi (özet okunduysa ve bizimkiyse).
+    static func signatureIsOurs(_ output: String) -> Bool { signatureHashes(output).contains(ownSignature) }
+
+    /// TV'de com.couchsubs.tv var ama imzası bizim değil: aynı paket adını kullanan başka bir uygulama. İmza okunamazsa
+    /// bilinmiyor sayılır (başka uygulama değil); o zaman TV kurulumda INSTALL_FAILED_UPDATE_INCOMPATIBLE der.
+    /// Mac, Windows ve Android'deki denetimle aynı.
+    static func isForeign(_ output: String) -> Bool {
+        let hashes = signatureHashes(output)
+        return versionFromDumpsys(output) != nil && !hashes.isEmpty && !hashes.contains(ownSignature)
+    }
+
     static func needsReplace(_ output: String) -> Bool {
         output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") || output.contains("INSTALL_FAILED_VERSION_DOWNGRADE")
     }
@@ -345,12 +373,14 @@ final class AndroidTvInstaller {
         return Self.installedVersionFromDumpsys(try adb.run("shell:dumpsys package \(Self.packageName)"))
     }
 
-    /// Uygulama eksikse ya da eskiyse kurar ve açar. `allowReplace`: TV'deki başka imzalı kopya kaldırılsın mı.
-    func ensureInstalled(apk: () throws -> [UInt8], version: String?, allowReplace: Bool = false) throws -> Result {
+    /// Uygulama eksikse ya da eskiyse kurar ve açar. `allowReplace`: TV'deki bizim imzalı ama kurulamayan (daha yeni) kopya
+    /// kaldırılsın mı. `replaceForeign`: TV'de com.couchsubs.tv adıyla başka bir uygulama varsa kullanıcı onayladı; o
+    /// kaldırılıp CouchSubs kurulur.
+    func ensureInstalled(apk: () throws -> [UInt8], version: String?, allowReplace: Bool = false, replaceForeign: Bool = false) throws -> Result {
         log.write("--- Android TV kurulumu (iPhone) başlıyor: TV \(host):\(port), paket \(version ?? "?")"
             + (pairing.map { ", eşleme portu \($0.port)" } ?? ""))
         do {
-            let result = try installCore(apk: apk, version: version, allowReplace: allowReplace)
+            let result = try installCore(apk: apk, version: version, allowReplace: allowReplace, replaceForeign: replaceForeign)
             log.write(result.installed ? "Kurulum tamam." : "TV'de \(result.version) sürümü var; kurulum gerekmedi.")
             return result
         } catch let failure as AndroidInstallFailure {
@@ -362,7 +392,7 @@ final class AndroidTvInstaller {
         }
     }
 
-    private func installCore(apk: () throws -> [UInt8], version: String?, allowReplace: Bool) throws -> Result {
+    private func installCore(apk: () throws -> [UInt8], version: String?, allowReplace: Bool, replaceForeign: Bool) throws -> Result {
         let key = try adbKey()
         if let pairing {
             progress(.pairing)
@@ -378,6 +408,15 @@ final class AndroidTvInstaller {
         log.write("ADB bağlantısı kuruldu (\(adb.secure ? "TLS" : "düz"), en çok \(adb.maxData) bayt).")
         progress(.reading)
         var dumpsys = try adb.run("shell:dumpsys package \(Self.packageName)")
+        if Self.isForeign(dumpsys) {
+            // Aynı paket adıyla başka bir uygulama (kalıntısı dahil): onaysız hiçbir şey silinmez, geri de getirilmez.
+            let other = "imza \(Self.signatureHashes(dumpsys).joined(separator: ",")), sürüm \(Self.versionFromDumpsys(dumpsys) ?? "?")"
+            guard replaceForeign else { throw AndroidInstallFailure(error: .foreignApp, detail: "TV'de aynı paket adıyla başka bir uygulama var: \(other)") }
+            progress(.uninstalling)
+            log.write("TV'deki başka uygulama kaldırılıyor (kullanıcı onayladı; \(other)): \((try? adb.run("shell:pm uninstall \(Self.packageName)")) ?? "?")")
+            dumpsys = try adb.run("shell:dumpsys package \(Self.packageName)")
+        }
+        let oursConfirmed = Self.signatureIsOurs(dumpsys)
         if Self.canInstallExisting(dumpsys) {
             // TV uygulamayı yalnız ana kullanıcıdan kaldırmış, başka profilde duruyor: APK göndermeden geri getirilir (#528).
             let existing = (try? adb.run(Self.installExistingCommand)) ?? ""
@@ -388,7 +427,8 @@ final class AndroidTvInstaller {
         let fromPlay = Self.installedFromPlay(dumpsys)
         if Self.isLeftover(dumpsys) { log.write("TV'de CouchSubs'ın kaydı kalmış ama uygulama kurulu değil; yeniden kuruluyor.") }
         log.write("TV'deki CouchSubs: \(installed ?? "yok")\(fromPlay ? " (Google Play'den)" : "")")
-        if let installed, let version, !Versions.isNewer(version, than: installed) {
+        // İmzası CouchSubs olduğu doğrulanmayan aynı paket adlı uygulama "güncel" sayılıp açılmaz (Windows/Android ile aynı).
+        if let installed, Self.signatureIsOurs(dumpsys), let version, !Versions.isNewer(version, than: installed) {
             grantOverlay(adb)
             launch(adb)
             return Result(version: installed, installed: false)
@@ -399,7 +439,17 @@ final class AndroidTvInstaller {
         progress(.installing)
         let bytes = try apk()
         var output = try install(adb, bytes)
-        if Self.needsReplace(output) {
+        // İmza tutmuyor (ya da imzası bizim olduğu doğrulanmamış kopya daha yeni): TV'deki uygulama bizim olmayabilir; sessizce
+        // kaldırılmaz, aynı "başka uygulama" sorusu sorulur.
+        if Self.needsReplace(output), output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") || !oursConfirmed {
+            guard replaceForeign else {
+                throw AndroidInstallFailure(error: .foreignApp, detail: output.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            progress(.uninstalling)
+            log.write("TV'deki başka imzalı kopya kaldırılıyor (kullanıcı onayladı): \((try? adb.run("shell:pm uninstall \(Self.packageName)")) ?? "?")")
+            progress(.installing)
+            output = try install(adb, bytes)
+        } else if Self.needsReplace(output) {
             guard allowReplace else {
                 throw AndroidInstallFailure(error: .replaceNeeded, detail: output.trimmingCharacters(in: .whitespacesAndNewlines), installedFromPlay: fromPlay)
             }
@@ -487,23 +537,42 @@ final class AndroidTvInstaller {
         return "\(command) --es params '\(launchParams)'"
     }
 
+    /// TV'de çalışan CouchSubs'a adresi bildiren yayın (TV uygulamasındaki AddressReceiver): ekranı öne çekmez, görüntü
+    /// modunu değiştirmez. Parametre yoksa ya da kabukta güvenle gönderilemiyorsa nil (Windows'taki AddressCommand ile aynı).
+    static func addressCommand(_ launchParams: String?) -> String? {
+        guard let launchParams, !launchParams.isEmpty,
+              !launchParams.contains(where: { $0 == "'" || $0.isNewline || $0 == "\0" }) else { return nil }
+        return "shell:am broadcast -a \(packageName).action.ADDRESS -n \(packageName)/.AddressReceiver --es params '\(launchParams)'"
+    }
+
     /// Yalnız sunucu adresi gider; erişim anahtarı gitmez (Android TV kullanıcı onaylı eşleştirmeyle bağlanır).
     static func launchParams(server: String) -> String? {
         guard let data = try? JSONSerialization.data(withJSONObject: ["server": server], options: [.withoutEscapingSlashes]) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    /// Kurulu uygulamayı telefonun adresiyle açar (kurmadan, sessizce): TV onay sorarsa vazgeçilir. Bloklar.
+    /// Kurulu uygulamayı telefonun adresiyle açar (kurmadan, sessizce): TV onay sorarsa vazgeçilir. Bloklar. Uygulama TV'de
+    /// zaten çalışıyorsa (ekranı önde ya da arkada, ya da katmanı) `am start` gönderilmez, `AndroidTVApp.alreadyRunning`
+    /// döner: `am start` çalışan uygulamayı öne çekiyor, TV uygulaması da parametreli açılışta katmana dönüp ekranı
+    /// kapatıyordu (X, Android TV 8, beta.74; Windows ve Android telefonla aynı).
     func open(launchParams: String?, connectTimeout: TimeInterval = 3) throws -> String {
         let adb = try AdbConnection.connect(host: host, port: port, key: try adbKey(),
                                             onApprovalNeeded: { throw AndroidInstallFailure(error: .notApproved, detail: "onay gerekiyor") },
                                             connectTimeout: connectTimeout)
         defer { adb.close() }
+        if AndroidTVApp.isRunning((try? adb.run(AndroidTVApp.runningCommand)) ?? "") {
+            // Çalışan uygulama telefona bağlı değil (bekçi yalnız o zaman açar): kayıtlı eski bir adrese bağlı kalmış olabilir.
+            // Adres ekranı öne çekmeden bildirilir (TV 0.9.63+; eski TV uygulaması yok sayar). Windows/Mac ve Android'le aynı.
+            if let address = Self.addressCommand(launchParams) { _ = try? adb.run(address) }
+            return AndroidTVApp.alreadyRunning
+        }
         return try adb.run(Self.startCommand(launchParams)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
-/// Android TV'de CouchSubs TV'yi telefonun adresiyle açar ve bağlı değilken arada bir yeniden açar (ADB açıksa).
+/// Android TV'de CouchSubs TV'yi telefonun adresiyle açar (ADB açıksa). Ne zaman açılacağı `AndroidTVOpenRule`'dadır: bu
+/// çeviride bağlanmış uygulama bir daha açılmaz, hiç bağlanmadıysa en çok üç kez, 30 sn arayla; TV'de zaten çalışıyorsa
+/// `am start` gönderilmez (Mac, Windows ve Android telefonla aynı kural).
 ///
 /// Eskiden telefon Android TV'ye hiç dokunmuyor, TV uygulaması telefonu ağı (yalnız 8787 portunu) tarayarak bulmak
 /// zorunda kalıyordu: TV başka alt ağdaysa, tarama telefonu kaçırırsa ya da telefonun portu değiştiyse "Ağda CouchSubs
@@ -514,42 +583,68 @@ final class AndroidTVKeeper: KeeperControlling, @unchecked Sendable {
     private let port: UInt16
     private let launchParams: String?
     private let appConnected: @Sendable () -> Bool
-    private let relaunchInterval: TimeInterval
     private let open: @Sendable (String, UInt16, String?) throws -> String
     private let log: @Sendable (String) -> Void
+    /// Her açma denemesinin sonucu (ana ekrandaki satır): açıldıysa nil.
+    private let onOpenResult: @Sendable (TVOpenProblem?) -> Void
     private let lock = NSLock()
     private var loop: Task<Void, Never>?
-    private var lastLaunch: Date?
+    private var rule: AndroidTVOpenRule
     private var lastResult: String?
 
-    init(host: String, port: UInt16, server: String, appConnected: @escaping @Sendable () -> Bool, relaunchInterval: TimeInterval = 30,
+    init(host: String, port: UInt16, server: String, appConnected: @escaping @Sendable () -> Bool,
+         relaunchInterval: TimeInterval = AndroidTVOpenRule.defaultInterval, maxOpens: Int = AndroidTVOpenRule.defaultMaxOpens,
          open: @escaping @Sendable (String, UInt16, String?) throws -> String = { host, port, params in
              try AndroidTvInstaller(host: host, port: port).open(launchParams: params)
-         }, log: @escaping @Sendable (String) -> Void = { InstallLog.shared.write($0) }) {
+         }, log: @escaping @Sendable (String) -> Void = { InstallLog.shared.write($0) },
+         onOpenResult: @escaping @Sendable (TVOpenProblem?) -> Void = { _ in }) {
         self.host = host
+        self.onOpenResult = onOpenResult
         self.port = port
         launchParams = AndroidTvInstaller.launchParams(server: server)
         self.appConnected = appConnected
-        self.relaunchInterval = relaunchInterval
+        rule = AndroidTVOpenRule(maxOpens: maxOpens, interval: relaunchInterval)
         self.open = open
         self.log = log
     }
 
-    /// Bir kontrol: TV uygulaması bağlı değilse ve son açılıştan `relaunchInterval` geçtiyse açar. Bloklar.
+    /// Bir kontrol: `AndroidTVOpenRule` izin verirse açmayı dener. Bloklar.
     func tick(now: Date = Date()) {
-        guard !host.isEmpty, !appConnected() else { return }
+        guard !host.isEmpty else { return }
+        let connected = appConnected()
         lock.lock()
-        if let lastLaunch, now.timeIntervalSince(lastLaunch) < relaunchInterval { lock.unlock(); return }
-        lastLaunch = now
+        let due = rule.shouldTry(connected: connected, now: now.timeIntervalSinceReferenceDate)
         lock.unlock()
+        guard due else { return }
         let result: String
-        do { result = "açıldı: \(try open(host, port, launchParams))" } catch { result = "açılamadı: \(error)" }
+        do {
+            let output = try open(host, port, launchParams)
+            // Uygulama TV'de çalışırken bulunduysa `am start` gönderilmedi: açılış sayılmaz.
+            if output != AndroidTVApp.alreadyRunning {
+                lock.lock()
+                rule.opened()
+                lock.unlock()
+            }
+            result = "açıldı: \(output)"
+            onOpenResult(nil)
+        } catch {
+            result = "açılamadı: \(error)"
+            onOpenResult(Self.problem(error))
+        }
         // Aynı sonuç her denemede yeniden yazılmaz.
         lock.lock()
         let changed = lastResult != result
         lastResult = result
         lock.unlock()
         if changed { log("Android TV (\(host):\(port)) telefonun adresiyle \(result)") }
+    }
+
+    /// Açılamamanın nedeni: TV hata ayıklama iznini onaylamadıysa (ADB eşleşmesi yok) ayrı, gerisi "ulaşılamıyor".
+    static func problem(_ error: Error) -> TVOpenProblem {
+        switch (error as? AndroidInstallFailure)?.error {
+        case .notApproved, .notPaired: .debugNotApproved
+        default: .debugOff
+        }
     }
 
     func start(interval: Duration) {
@@ -567,9 +662,11 @@ final class AndroidTVKeeper: KeeperControlling, @unchecked Sendable {
         loop = nil
     }
 
+    /// "Otomatik açmayı dene" ya da öne dönüş: sayaç sıfırlanır, sonraki kontrol beklemeden dener (uygulama bağlıysa ya da
+    /// TV'de çalışıyorsa yine açılmaz).
     func reconnect() {
         lock.lock()
-        lastLaunch = nil
+        rule.reset()
         lock.unlock()
     }
 

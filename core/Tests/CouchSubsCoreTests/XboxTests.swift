@@ -213,6 +213,45 @@ final class XboxHomeTests: XCTestCase {
         XCTAssertNil(list[3].sdpLine)
     }
 
+    /// Wi-Fi'daki Xbox SDP/ICE yanıtını geç verince 7,5 sn'de bırakılıyordu; artık 30 sn beklenir.
+    func testExchangeWaitsThirtySeconds() {
+        let total = (0..<XboxHome.exchangeAttempts).map { XboxHome.exchangeDelayMs(attempt: $0) }.reduce(0, +)
+        XCTAssertEqual(total, 30_000)
+        XCTAssertEqual(XboxHome.exchangeDelayMs(attempt: 0), 250)
+        XCTAssertEqual(XboxHome.exchangeDelayMs(attempt: XboxHome.exchangeAttempts - 1), 1000)
+    }
+
+    /// Hizmet jetonu süresinden önce reddedilince bir kez yenilenip istek yinelenir; yeniden giriş istenmez.
+    func testUnauthorizedRefreshesTokenOnce() async throws {
+        let logins = Counter()
+        let keepalives = Counter()
+        let http = FakeHTTP { _, url, _ in
+            if url.contains("/v2/login/user") { _ = logins.next() }
+            if let t = self.tokens(url) { return t }
+            return keepalives.next() == 1 ? status(401) : status(204)
+        }
+        try await XboxHome(auth: try auth(http), http: http, sleep: { _ in }).keepalive("S")
+        XCTAssertEqual(logins.next(), 3)
+    }
+
+    /// Kapatma isteği bir kez başarısız olunca oturum Xbox'ta açık kalıyordu; yinelenir, 404 kapanmış sayılır.
+    func testCloseRetriesAndTreatsMissingAsClosed() async throws {
+        let deletes = Counter()
+        let flaky = FakeHTTP { method, url, _ in
+            if let t = self.tokens(url) { return t }
+            return method == "DELETE" && deletes.next() < 3 ? status(500) : status(204)
+        }
+        let closed = await XboxHome(auth: try auth(flaky), http: flaky, sleep: { _ in }).close("S")
+        XCTAssertTrue(closed.closed)
+        let gone = FakeHTTP { _, url, _ in self.tokens(url) ?? status(404) }
+        let missing = await XboxHome(auth: try auth(gone), http: gone, sleep: { _ in }).close("S")
+        XCTAssertTrue(missing.closed)
+        let down = FakeHTTP { _, url, _ in self.tokens(url) ?? status(503) }
+        let failed = await XboxHome(auth: try auth(down), http: down, sleep: { _ in }).close("S")
+        XCTAssertFalse(failed.closed)
+        XCTAssertEqual(down.calls.filter { $0.method == "DELETE" }.count, XboxSessionClose.delaysMs.count)
+    }
+
     func testBusyClassified() {
         XCTAssertEqual(XboxHome.serviceError(status(400, #"{"code":"ServerInUse"}"#)).kind, .busy)
         XCTAssertEqual(XboxHome.serviceError(status(401)).kind, .signInRequired)
@@ -304,25 +343,143 @@ final class XboxSessionMachineTests: XCTestCase {
         XCTAssertEqual(m.status("Provisioning", errorDetails: #"{"code":"Conflict","message":"x"}"#), .retry(delayMs: nil))
     }
 
-    func testRetriesBackOffThenStop() {
-        var m = XboxSessionMachine()
+    /// Oynanan (görüntü gelmiş) yayın koparsa kullanıcıya sormadan en çok üç kez, geri çekilerek (5, 15, 30 sn) yeniden
+    /// bağlanılır; üçü de kısa sürede koparsa durulur. Eskiden tek deneme vardı: ilk deneme tutmayınca kullanıcı birkaç
+    /// dakikada bir "Yeniden bağlan"a basmak zorunda kalıyordu (#1185, #1190). Görüntü hiç gelmediyse yine tek deneme.
+    /// Android'deki realDropReconnectsSilentlyUpToThreeTimes ve Windows'taki aynı adlı testle aynı.
+    func testRealDropReconnectsSilentlyUpToThreeTimes() {
+        let now = FakeClock()
+        var m = XboxSessionMachine(clock: { now.value })
+        _ = m.start(); _ = m.played(); _ = m.status("Provisioned", errorDetails: nil); _ = m.streaming()
+        now.value += 120_000
+        XCTAssertEqual(m.maxRetries, 3)
         XCTAssertEqual(m.fail(.network, "kopma"), .retry(delayMs: 5000))
-        XCTAssertEqual(m.fail(.network, "kopma"), .retry(delayMs: 15000))
-        XCTAssertEqual(m.fail(.network, "kopma"), .retry(delayMs: 45000))
-        XCTAssertEqual(m.fail(.network, "kopma"), .retry(delayMs: nil))
+        XCTAssertEqual(m.phase, .failed(.network, message: "kopma", willRetry: true, attempt: 1))
+        // Yeniden bağlanmalar da kısa sürede koptu: 15 ve 30 sn sonra yine denenir, dördüncü kopmada durulur.
+        for (attempt, delay) in [(2, 15_000), (3, 30_000)] {
+            _ = m.start(); _ = m.played(); _ = m.status("Provisioned", errorDetails: nil); _ = m.streaming()
+            now.value += 10_000
+            XCTAssertEqual(m.fail(.serverClosed, "Xbox görüntü kanalını kapattı"), .retry(delayMs: delay))
+            XCTAssertEqual(m.phase, .failed(.serverClosed, message: "Xbox görüntü kanalını kapattı", willRetry: true, attempt: attempt))
+        }
+        _ = m.start(); _ = m.played(); _ = m.status("Provisioned", errorDetails: nil); _ = m.streaming()
+        now.value += 10_000
+        XCTAssertEqual(m.fail(.serverClosed, "Xbox görüntü kanalını kapattı"), .retry(delayMs: nil))
+        // Bağlanırken hata (görüntü hiç gelmedi): eskisi gibi en çok bir deneme.
+        var fresh = XboxSessionMachine()
+        XCTAssertEqual(fresh.maxRetries, 1)
+        XCTAssertEqual(fresh.fail(.network, "kopma"), .retry(delayMs: 5000))
+        XCTAssertEqual(fresh.fail(.network, "kopma"), .retry(delayMs: nil))
+    }
+
+    func testRetryLine() {
+        XCTAssertEqual(XboxEndCause.retryLine(attempt: 2, of: 3, delayMs: 15_000), "sessiz yeniden bağlanma 2/3: 15 sn sonra")
+        XCTAssertEqual(XboxEndCause.retryLine(attempt: 4, of: 3, delayMs: 15_000), "sessiz yeniden bağlanma ek deneme: 15 sn sonra")
     }
 
     func testHealthyStreamResetsRetries() {
         let now = FakeClock()
         var m = XboxSessionMachine(clock: { now.value })
-        _ = m.fail(.network, "kopma"); _ = m.fail(.network, "kopma")
+        _ = m.fail(.network, "kopma")
         _ = m.start(); _ = m.played(); _ = m.status("Provisioned", errorDetails: nil); _ = m.streaming()
         now.value += 60_000
         XCTAssertEqual(m.fail(.network, "kopma"), .retry(delayMs: 5000))
-        // Kısa süren yayın sayacı sıfırlamaz.
+        // Kısa süren yayın sayacı sıfırlamaz: ikinci deneme daha uzun bekler.
         _ = m.start(); _ = m.played(); _ = m.status("Provisioned", errorDetails: nil); _ = m.streaming()
         now.value += 1_000
-        XCTAssertEqual(m.fail(.network, "kopma"), .retry(delayMs: 15000))
+        XCTAssertEqual(m.fail(.network, "kopma"), .retry(delayMs: 15_000))
+    }
+
+    /// Görüntü akarken başarısız canlı tutma (404 dahil) yayını kapatmaz; görüntü durmuşsa eskisi gibi kapatır.
+    func testKeepaliveFailureDoesNotEndAFlowingStream() {
+        XCTAssertFalse(XboxKeepalive.shouldEnd(gone: true, exhausted: false, pictureFlowing: true))
+        XCTAssertFalse(XboxKeepalive.shouldEnd(gone: false, exhausted: true, pictureFlowing: true))
+        XCTAssertTrue(XboxKeepalive.shouldEnd(gone: true, exhausted: false, pictureFlowing: false))
+        XCTAssertTrue(XboxKeepalive.shouldEnd(gone: false, exhausted: true, pictureFlowing: false))
+        XCTAssertFalse(XboxKeepalive.shouldEnd(gone: false, exhausted: false, pictureFlowing: false))
+    }
+
+    /// Eskiden görüntüsüz her bağlantı ~60 sn sürüp dört kez açılıp kapanıyordu (Xbox'ta "uzaktan oynatma başlatıldı / durduruldu").
+    func testConnectionsWithoutPictureStopAfterTwoAttempts() {
+        var m = XboxSessionMachine()
+        XCTAssertEqual(m.fail(.noFirstFrame, "görüntü yok"), .retry(delayMs: 5000))
+        XCTAssertEqual(m.fail(.noFirstFrame, "görüntü yok"), .retry(delayMs: nil))
+        if case let .failed(kind, _, willRetry, _) = m.phase { XCTAssertEqual(kind, .noFirstFrame); XCTAssertFalse(willRetry) } else { XCTFail() }
+        XCTAssertEqual(XboxStop.classify("Xbox WebRTC bağlantısı kesildi", kind: .noFirstFrame), .noPicture)
+    }
+
+    /// #871: Xbox kartında Xbox'ın JSON hata nesnesi olduğu gibi görünüyordu.
+    static let cloudServiceTimeout = #"{"message":"Agent : -2147019873 : Timed out waiting for Cloud Streaming Service to be ready. at xbox\\streaming\\manager"}"#
+
+    func testCloudStreamingServiceTimeoutIsReadableAndNotRetried() {
+        let reason = Self.cloudServiceTimeout
+        XCTAssertEqual(XboxStop.errorCode(reason), "0x8007139F")
+        XCTAssertEqual(XboxStop.errorCode(reason), XboxStop.serviceNotReadyCode)
+        XCTAssertEqual(XboxStop.classify(reason, kind: .consoleUnavailable), .serviceNotReady)
+        XCTAssertEqual(XboxStop.classify("Xbox service HTTP 500: " + reason), .serviceNotReady)
+        XCTAssertTrue(XboxStop.errorMessage(reason)!.hasPrefix(#"Agent : -2147019873 : Timed out waiting for Cloud Streaming Service to be ready. at xbox\streaming"#))
+        // errorDetails olarak da HTTP hatası olarak da gelse yeniden denenmez.
+        var fromState = XboxSessionMachine()
+        _ = fromState.start(); _ = fromState.played()
+        XCTAssertEqual(fromState.status("Provisioning", errorDetails: reason), .retry(delayMs: nil))
+        var fromHTTP = XboxSessionMachine()
+        XCTAssertEqual(fromHTTP.fail(.service, "Xbox service HTTP 500: " + reason), .retry(delayMs: nil))
+        if case let .failed(_, _, willRetry, _) = fromHTTP.phase { XCTAssertFalse(willRetry) } else { XCTFail() }
+    }
+
+    func testUnknownXboxErrorShowsOnlyTheCode() {
+        let reason = #"{"message":"Agent : -2147024891 : Access is denied."}"#
+        XCTAssertEqual(XboxStop.classify(reason), .startFailed)
+        XCTAssertEqual(XboxStop.displayReason(reason, .startFailed), "0x80070005")
+        XCTAssertEqual(XboxStop.displayReason(#"{"code":"Conflict","message":"x"}"#, .startFailed), "Conflict")
+        XCTAssertEqual(XboxStop.errorCode("hr 0x8007139f"), "0x8007139F")
+        XCTAssertEqual(XboxStop.errorCode(#"{"code":null,"message":"x"}"#), nil)
+        XCTAssertEqual(XboxStop.classify(#"{"message":"something odd"}"#), .other)
+        XCTAssertEqual(XboxStop.displayReason(#"{"message":"something odd"}"#, .other), "something odd")
+        XCTAssertEqual(XboxStop.displayReason(#"Xbox service HTTP 500: {"x":1}"#, .other), "Xbox service HTTP 500")
+        XCTAssertEqual(XboxStop.displayReason("Xbox WebRTC bağlantısı kesildi", .other), "Xbox WebRTC bağlantısı kesildi")
+        // Bilinmeyen hata yeniden deneme kuralını değiştirmez.
+        var m = XboxSessionMachine()
+        XCTAssertEqual(m.fail(.service, reason), .retry(delayMs: 5000))
+    }
+
+    func testPictureResetsTheNoPictureStreak() {
+        let now = FakeClock()
+        var m = XboxSessionMachine(clock: { now.value })
+        XCTAssertEqual(m.fail(.noFirstFrame, "görüntü yok"), .retry(delayMs: 5000))
+        _ = m.start(); _ = m.played(); _ = m.status("Provisioned", errorDetails: nil); _ = m.streaming()
+        now.value += 60_000
+        // Görüntü geldi: görüntüsüz bağlantı dizisi baştan sayılır, bu görüntüsüz bağlantı durdurmaz.
+        XCTAssertEqual(m.fail(.noFirstFrame, "görüntü yok"), .retry(delayMs: 5000))
+    }
+
+    /// "Bir kez kopunca tekrar bağlanmıyor": görüntü gelmiş yayın koptuktan sonra Xbox eski oturumu bırakmadan yenisini
+    /// reddedebiliyor. Bu ret bir kez, uzun beklenip denenir; ikinci ret yayını durdurur.
+    func testRefusalAfterDropIsRetriedOnce() {
+        var m = XboxSessionMachine()
+        _ = m.start(); _ = m.played(); _ = m.status("Provisioned", errorDetails: nil); _ = m.streaming()
+        XCTAssertEqual(m.fail(.network, "kopma"), .retry(delayMs: 5000))
+        _ = m.start(); _ = m.played()
+        XCTAssertEqual(m.status("Failed", errorDetails: XboxSessionMachineTests.cloudServiceTimeout), .retry(delayMs: XboxSessionMachine.reconnectGraceMs))
+        _ = m.start(); _ = m.played()
+        XCTAssertEqual(m.status("Failed", errorDetails: #"{"code":"Conflict"}"#), .retry(delayMs: nil))
+        // Görüntü hiç gelmeden gelen ret eskisi gibi denenmez.
+        var fresh = XboxSessionMachine()
+        _ = fresh.start(); _ = fresh.played()
+        XCTAssertEqual(fresh.status("Failed", errorDetails: #"{"code":"Conflict"}"#), .retry(delayMs: nil))
+    }
+
+    func testEndCauseAndSummary() {
+        XCTAssertEqual(XboxEndCause.of(.serverClosed), .server)
+        XCTAssertEqual(XboxEndCause.of(.timeout), .timeout)
+        XCTAssertEqual(XboxEndCause.of(.noFirstFrame), .timeout)
+        XCTAssertEqual(XboxEndCause.of(.network), .network)
+        XCTAssertEqual(XboxEndCause.of(.noPicture), .network)
+        XCTAssertEqual(XboxEndCause.line(.serverClosed, "Xbox görüntü kanalını kapattı"), "kapanma nedeni: sunucu kapattı (Xbox görüntü kanalını kapattı)")
+        XCTAssertEqual(XboxStop.summary(reason: "x", frames: 3, acks: 2, secondsSinceFirstFrame: 1, cause: .network),
+                       "bağlantı bitti (ağ): x; kare 3, onay 2, ilk kareden sonra 1 sn")
+        XCTAssertTrue(XboxKeepalive.sessionGone("Xbox service HTTP 404: "))
+        XCTAssertFalse(XboxKeepalive.sessionGone("Xbox service HTTP 500: "))
     }
 
     func testOutOfOrderIgnored() {

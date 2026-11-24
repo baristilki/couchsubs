@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.couchsubs.mobile.ui
 
+import com.couchsubs.mobile.core.PhoneSubtitleLayout
 import com.couchsubs.mobile.core.SpeakerColors
 import com.couchsubs.mobile.core.SubtitleWrap
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -27,6 +35,8 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -60,9 +70,9 @@ import com.couchsubs.mobile.service.LiveState
  */
 class PhoneSubtitleActivity : ComponentActivity() {
     companion object {
-        /** Bölünmüş [display] metni; [enabled] ise konuşanların parçaları kendi renginde ([source]: bölünmemiş metin). */
-        fun speakerText(display: String, source: String, enabled: Boolean): AnnotatedString {
-            val segments = if (enabled) SpeakerColors.segments(display, source) else emptyList()
+        /** Bölünmüş [display] metni; [enabled] ise yalnız konuşan adları kendi renginde ([source]: bölünmemiş metin). */
+        fun speakerText(display: String, source: String, enabled: Boolean, wholeLine: Boolean = false): AnnotatedString {
+            val segments = if (enabled) SpeakerColors.segments(display, source, wholeLine = wholeLine) else emptyList()
             if (segments.none { it.color != null }) return AnnotatedString(display)
             return buildAnnotatedString {
                 append(display)
@@ -73,6 +83,9 @@ class PhoneSubtitleActivity : ComponentActivity() {
             }
         }
 
+
+        /** "#RRGGBB" → renk; geçersizse beyaz. */
+        fun color(hex: String): Color = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(Color.White)
 
         /** "Ekranı döndür": yataysa dike, değilse yataya (sensör yönüne göre iki yan da olur). */
         fun nextOrientation(current: Int): Int =
@@ -86,15 +99,19 @@ class PhoneSubtitleActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val settings = Services.settings
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val color = if (settings.textColor == SubtitleTextColor.YELLOW) Tokens.Color.accentText else Tokens.Color.text
+        // Altyazı Görünümü › Yazı Rengi ve Kalın yazı (TV'deki gibi; Mac ve iPhone ile aynı).
+        val color = PhoneSubtitleActivity.color(com.couchsubs.mobile.core.SubtitlePalette.textHex(settings.style))
+        val weight = if (settings.bold) androidx.compose.ui.text.font.FontWeight.Bold else null
         val scale = settings.subtitleScale / 100f
         // "Hızlı konuşmada önceki satırları üstte tut" kapalıysa soluk önceki satır gösterilmez (TV ve Windows ile aynı).
         val stackPrevious = settings.stackPrevious
-        // "Konuşana göre renk": konuşan adlı satır o konuşanın renginde (TV ile aynı palet; bkz. SpeakerColors).
+        // "Konuşan adını renklendir": yalnız ad o konuşanın renginde, cümle "Yazı rengi"nde (TV ile aynı; bkz. SpeakerColors).
         val speakerColors = settings.speakerColors
+        val wholeLine = settings.nameColorMode == com.couchsubs.mobile.core.NameColorMode.LINE
         val setApart = settings.setTextApart
         setContent {
-            CouchSubsTheme {
+            // Siyah zeminli ekran: Görünüm Açık seçilse de koyu renkler.
+            CouchSubsTheme(forceDark = true) {
                 val status by LiveState.status.collectAsState()
                 // "Arka planda sürdür": çeviri sürerken bu ekrandan çıkınca küçük pencere (iPhone ile aynı).
                 LaunchedEffect(status.running) { BackgroundPip.update(this@PhoneSubtitleActivity, BackgroundPip.wanted(this@PhoneSubtitleActivity, status)) }
@@ -102,12 +119,37 @@ class PhoneSubtitleActivity : ComponentActivity() {
                     PipSubtitleView(status)
                     return@CouchSubsTheme
                 }
-                Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().padding(Tokens.Space.screen)) {
+                // Parmakla yukarı-aşağı taşıma ve iki parmakla yazı boyu: kalıcı, TV'ye dokunmaz (iPhone ile aynı sınırlar).
+                var phoneScale by remember { mutableFloatStateOf(settings.phoneSubtitleScale) }
+                var phoneOffset by remember { mutableFloatStateOf(settings.phoneSubtitleOffset) }
+                var areaHeight by remember { mutableIntStateOf(0) }
+                Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().padding(Tokens.Space.screen)
+                    .onSizeChanged { areaHeight = it.height }
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            phoneOffset = PhoneSubtitleLayout.offset(phoneOffset, pan.y, size.height.toFloat())
+                            phoneScale = PhoneSubtitleLayout.scale(phoneScale, zoom)
+                            settings.phoneSubtitleOffset = phoneOffset
+                            settings.phoneSubtitleScale = phoneScale
+                        }
+                    }) {
                     Row(Modifier.fillMaxWidth().align(Alignment.TopCenter), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(Tokens.Space.gap)) {
                         val connected = status.running && status.streaming
                         StatusLabel(stringResource(if (connected) R.string.subtitle_connected else R.string.subtitle_waiting), ok = connected, live = connected)
                         status.packInUse?.let { Pill(stringResource(R.string.running_pack, it), pro = true) }
+                        // Bağlantı gidince bu ekrandan da yeniden bağlanılır (iPhone altyazı ekranı ve ana ekranla aynı
+                        // kural: ReconnectOffer).
+                        var now by remember { mutableStateOf(System.currentTimeMillis()) }
+                        LaunchedEffect(Unit) {
+                            while (true) {
+                                kotlinx.coroutines.delay(1000)
+                                now = System.currentTimeMillis()
+                            }
+                        }
+                        if (status.running && !status.demo && !status.streaming &&
+                            com.couchsubs.mobile.remoteplay.ReconnectOffer.shows(status.notLiveSince, status.gaveUp, now))
+                            GhostButton(stringResource(R.string.reconnect)) { TranslationService.reconnect() }
                         Spacer(Modifier.weight(1f))
                         IconAction(Icons.Filled.Refresh, stringResource(R.string.screen_rotate)) {
                             requestedOrientation = nextOrientation(requestedOrientation)
@@ -118,29 +160,38 @@ class PhoneSubtitleActivity : ComponentActivity() {
                         ) { TranslationService.translateScreen() }
                         IconAction(Icons.Filled.Close, stringResource(R.string.close)) { finish() }
                     }
-                    Column(Modifier.align(Alignment.Center).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                    Column(Modifier.align(Alignment.Center).fillMaxWidth()
+                        .offset { androidx.compose.ui.unit.IntOffset(0, (phoneOffset * areaHeight).roundToInt()) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(Tokens.Space.gap)) {
-                        val style = Tokens.Type.subtitleLandscape
+                        val style = Tokens.Type.subtitleLandscape.let { base -> weight?.let { base.copy(fontWeight = it) } ?: base }
+                        val scale = scale * phoneScale
                         val previous = status.previous
                         // Uzun çeviri en çok 3 satıra dengeli bölünür; sığmazsa yazı biraz küçülür (bkz. SubtitleWrap).
                         if (stackPrevious && previous.isNotEmpty() && status.current.isNotEmpty() && previous != status.current) {
                             val wrapped = SubtitleWrap.fit(previous)
-                            Text(speakerText(wrapped.text, previous, speakerColors),
+                            Text(speakerText(wrapped.text, previous, speakerColors, wholeLine),
                                 style = style.copy(fontSize = style.fontSize * scale * 0.8f * wrapped.scale, lineHeight = style.lineHeight * scale * 0.8f * wrapped.scale),
                                 color = color.copy(alpha = 0.4f), textAlign = TextAlign.Center)
                         }
                         val currentText = status.current.ifEmpty { if (status.running) "" else "CouchSubs" }
                         val current = SubtitleWrap.fit(currentText)
-                        Text(speakerText(current.text, currentText, speakerColors),
+                        Text(speakerText(current.text, currentText, speakerColors, wholeLine),
                             style = style.copy(fontSize = style.fontSize * scale * current.scale, lineHeight = style.lineHeight * scale * current.scale),
                             color = color, textAlign = TextAlign.Center)
                     }
-                    Text(stringResource(R.string.subtitle_screen_note), style = Tokens.Type.caption, color = Tokens.Color.secondary,
-                        modifier = Modifier.align(Alignment.BottomCenter))
+                    Column(Modifier.align(Alignment.BottomCenter), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(stringResource(R.string.subtitle_screen_gesture_hint), style = Tokens.Type.caption, color = Tokens.Color.secondary,
+                            textAlign = TextAlign.Center)
+                        Text(stringResource(R.string.subtitle_screen_note), style = Tokens.Type.caption, color = Tokens.Color.secondary)
+                    }
                     // "Ekranı çevir" sonuçları: her çeviri kendi yazısının yerinde, aynı boyda ve özgün yazının stilinde
                     // (TV'deki gibi); GTA 6 telefonunun yazıları yanında mesaj kartı olarak gelir.
                     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
-                        status.screen.forEach { item ->
+                        // GTA 6 telefonunun sohbet paneli akışla çizilir (PhonePanel; Mac, iPhone, Windows, TV ile aynı).
+                        val screenPanel = com.couchsubs.mobile.core.ScreenPhoneCard.panel(status.screen)
+                        screenPanel?.let { PhonePanelInFrame(it, maxWidth, maxHeight) }
+                        (screenPanel?.outside ?: status.screen).forEach { item ->
                             if (item.surface != null) {
                                 StyledBlock(item, maxWidth, maxHeight, fill = com.couchsubs.mobile.core.ScreenPhoneCard.isBackdrop(item))
                                 return@forEach
@@ -160,8 +211,21 @@ class PhoneSubtitleActivity : ComponentActivity() {
                     // Ek alanların (görev, telefon, bildirim) çevirisi oyundaki yerinde küçük kutuda (TV ve iPhone'daki gibi).
                     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
                         status.regions.forEach { region ->
+                            // Yanda Panel: GTA 6 telefonunun mesajları telefonun yanındaki sohbet panelinde (Mac, iPhone,
+                            // Windows, TV ile aynı); "Ekranı çevir"in paneli ekrandayken o çizilir. Panel dışındaki yazılar yerinde.
+                            val regionPanel = region.blocks?.let { com.couchsubs.mobile.core.ScreenPhoneCard.panel(it) }
+                            if (regionPanel != null) {
+                                if (status.screen.none { it.panel == com.couchsubs.mobile.core.ScreenPhoneCard.PanelPart.CARD })
+                                    PhonePanelInFrame(regionPanel, maxWidth, maxHeight)
+                                com.couchsubs.mobile.core.ScreenTranslation.uncovered(regionPanel.outside.filter { it.surface != null }, status.screen)
+                                    .forEach { item -> StyledBlock(item, maxWidth, maxHeight) }
+                                return@forEach
+                            }
                             // Ekran yazısı blokları özgün yerinde ve stilinde (zemin, yazı rengi, kalınlık, hizalama; TV'deki gibi).
+                            // "Ekranı çevir" ekrandayken onun yazılarının yerindeki bloklar çizilmez (#827).
                             val styled = region.blocks?.filter { it.surface != null }
+                                ?.let { com.couchsubs.mobile.core.ScreenTranslation.uncovered(it, status.screen) }
+                            if (region.blocks?.any { it.surface != null } == true && styled.isNullOrEmpty()) return@forEach
                             if (!styled.isNullOrEmpty()) {
                                 styled.forEach { item -> StyledBlock(item, maxWidth, maxHeight) }
                                 return@forEach
@@ -209,9 +273,11 @@ class PhoneSubtitleActivity : ComponentActivity() {
 }
 
 /**
- * Otomatik ekran yazısının bir bloğu, özgün yazının yerinde ve stilinde: zemin rengi (düz zeminde tam, değilse %85
- * opak), yazı rengi, kalınlık, dar aile, hizalama. Yazı boyu özgün satır yüksekliğinden; Türkçe uzunsa en çok %40
- * küçülür (TV ile aynı kural).
+ * Otomatik ekran yazısının ve "Ekranı çevir"in bir bloğu, özgün yazının yerinde ve stilinde: zemin rengi (her zeminde tam
+ * opak; özgün yazı arasından görünmez, #827), yazı rengi, kalınlık, dar aile, hizalama. Yerleşim TV, Mac ve iPhone ile aynı
+ * ([ScreenFit.lines]): yazı boyu özgün satır yüksekliğinden; kutu özgün yazının genişliğinde kalır, yana hiç genişlemez.
+ * Türkçe uzunsa yatayda biraz sıkışır, sonra küçülür, sonra satır kırılıp kutu aşağı uzar: yandaki tuş simgesi görünür
+ * kalır (#1203).
  */
 @androidx.compose.runtime.Composable
 private fun StyledBlock(
@@ -223,23 +289,46 @@ private fun StyledBlock(
     val look = item.look
     fun color(hex: String, alpha: Float = 1f) = runCatching { Color(android.graphics.Color.parseColor(hex)).copy(alpha = alpha) }.getOrDefault(Color.Black)
     val box = item.box
-    val boxWidth = width * (box.right - box.left).toFloat()
-    val line = (height.value * item.lineHeight * 0.8).coerceIn(8.0, 40.0).toFloat()
-    val longest = item.translation.split('\n').maxOfOrNull { it.length } ?: 1
-    val original = item.source.split('\n').maxOfOrNull { it.length } ?: 1
-    val shrink = (original.toFloat() / longest).coerceIn(0.6f, 1f)
-    Text(item.translation,
-        style = Tokens.Type.caption.copy(
-            fontSize = (line * shrink).sp, lineHeight = (line * shrink * 1.15f).sp,
-            fontWeight = if (look?.bold == true) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal,
-            fontFamily = if (look?.condensed == true) androidx.compose.ui.text.font.FontFamily(android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.NORMAL)) else null,
-        ),
-        color = color(surface.foreground),
-        textAlign = when (look?.align) { "right" -> TextAlign.End; "center" -> TextAlign.Center; else -> TextAlign.Start },
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val widthPx = with(density) { width.toPx() }.toDouble()
+    val heightPx = with(density) { height.toPx() }.toDouble()
+    val basePx = (heightPx * item.lineHeight * 0.95).coerceAtLeast(8.0)
+    val bold = look?.bold == true
+    val paint = android.graphics.Paint().apply {
+        textSize = basePx.toFloat()
+        typeface = android.graphics.Typeface.create(
+            if (look?.condensed == true) "sans-serif-condensed" else "sans-serif",
+            if (bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+    }
+    val leftPx = box.left * widthPx
+    val boxWidthPx = (box.right - box.left) * widthPx
+    val fit = com.couchsubs.mobile.core.ScreenFit.lines(item.translation, boxWidthPx, item.rows,
+        com.couchsubs.mobile.core.ScreenFit.floor(basePx, heightPx)) { paint.measureText(it).toDouble() }
+    val fontPx = basePx * fit.scale
+    val boxHeightPx = (box.bottom - box.top) * heightPx
+    val pitchPx = maxOf(boxHeightPx / maxOf(1, fit.lines.size), fontPx * 1.05)
+    val toDp = { px: Double -> with(density) { px.toFloat().toDp() } }
+    Column(
         modifier = Modifier
-            .offset(x = width * box.left.toFloat(), y = height * box.top.toFloat())
-            .width(boxWidth)
+            .offset(x = toDp(leftPx), y = height * box.top.toFloat())
+            .width(toDp(boxWidthPx))
             .then(if (fill) Modifier.height(height * (box.bottom - box.top).toFloat()) else Modifier)
-            .background(color(surface.background, if (surface.flat) 1f else 0.85f))
-            .padding(horizontal = 2.dp))
+            .background(color(surface.background)),
+    ) {
+        for (text in fit.lines) {
+            Text(text, maxLines = 1, softWrap = false,
+                style = Tokens.Type.caption.copy(
+                    fontSize = with(density) { fontPx.toFloat().toSp() }, lineHeight = with(density) { pitchPx.toFloat().toSp() },
+                    fontWeight = if (bold) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal,
+                    fontFamily = if (look?.condensed == true) androidx.compose.ui.text.font.FontFamily(android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.NORMAL)) else null,
+                ),
+                color = color(surface.foreground),
+                textAlign = when (look?.align) { "right" -> TextAlign.End; "center" -> TextAlign.Center; else -> TextAlign.Start },
+                modifier = Modifier
+                    // Satır sıkıştırılmadan önceki genişliğinde, yazının alanına ortalı; ortasından yatayda ölçeklenince alanın
+                    // tamamını kaplar (hiza satırın içinde korunur).
+                    .requiredWidth(toDp(boxWidthPx / fit.squeeze))
+                    .graphicsLayer { scaleX = fit.squeeze.toFloat() })
+        }
+    }
 }

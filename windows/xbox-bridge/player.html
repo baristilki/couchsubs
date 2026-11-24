@@ -17,6 +17,8 @@
   // Uygulama önceki kareyi bitirmeden yenisi gönderilmez:
   // kareler ileti kuyruğunda birikip eski kare okunmasın (en çok FRAME_WAIT_MS beklenir, yanıt kaybolursa akış durmasın).
   let frameMs = 66;
+  // Uygulamanın istediği kare aralığı (FrameCadence: en çok 10 kare/sn, işlemci doluysa ve okuma yavaşsa daha seyrek).
+  let cadenceMs = 100;
   const FRAME_WAIT_MS = 1000;
   let frameSentAt = 0;
   let frameWaiting = false;
@@ -29,7 +31,8 @@
   let capturedCallbacks = -1;
   let firstFrameSent = false;
   let keyframeReadySent = false;
-  const STAT_TYPES = ['inbound-rtp', 'candidate-pair', 'local-candidate', 'remote-candidate', 'transport'];
+  // 'codec': anlaşılan görüntü kodeği tanı satırına girer (Xbox görüntü göndermeyince kodek mi, ayrılsın).
+  const STAT_TYPES = ['inbound-rtp', 'candidate-pair', 'local-candidate', 'remote-candidate', 'transport', 'codec'];
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d', { willReadFrequently: true });
   function send(message) { window.chrome.webview.postMessage(message); }
@@ -82,7 +85,7 @@
   function capture(video) {
     if (!video || !video.videoWidth || !video.videoHeight) return;
     const now = performance.now();
-    if (now - lastFrame < frameMs) return;
+    if (now - lastFrame < Math.max(frameMs, cadenceMs)) return;
     if (frameWaiting && now - frameSentAt < FRAME_WAIT_MS) return;
     // Kare sayılabiliyorsa yalnız yeni kare okunur.
     if (firstFrameSent && frameCallbacks === capturedCallbacks) return;
@@ -105,6 +108,29 @@
     player.bind();
     player.setControllerRumble(false);
     player.getDataChannel('control')?.addEventListener('open', notifyKeyframeReady);
+    // Veri kanallarının açılışı ve message kanalının el sıkışması günlüğe girer (telefonlardaki "kanal …" satırları gibi):
+    // HandshakeAck gelmezse oynatıcı kontrol kanalında yetki isteğini göndermez, Xbox da görüntü göndermez.
+    for (const name of ['input', 'control', 'message', 'chat']) {
+      const channel = player.getDataChannel(name);
+      channel?.addEventListener('open', () => log('kanal ' + name + ': open'));
+      channel?.addEventListener('close', () => log('kanal ' + name + ': closed'));
+    }
+    // Xbox'ın metin iletileri (kapatma bildirimi gibi) telefonlardaki "kanal …" satırları gibi günlüğe girer; kapanmanın
+    // nedeni Xbox'tan geliyorsa burada görünür.
+    for (const name of ['message', 'control']) {
+      player.getDataChannel(name)?.addEventListener('message', event => {
+        if (typeof event.data !== 'string') return;
+        log(event.data.includes('"HandshakeAck"') ? 'kanal message: HandshakeAck' : 'kanal ' + name + ': ' + event.data.slice(0, 300));
+      });
+    }
+    // xCloudPlayer'ın 'connectionstate' olayı görüntü kanalının (input) durumudur; ICE ve WebRTC bağlantısının asıl
+    // durumu ayrıca bildirilir (eskiden ICE kurulamazsa ya da koparsa Windows bunu hiç görmüyordu).
+    const peer = player._webrtcClient;
+    peer?.addEventListener('iceconnectionstatechange', () => send({ kind: 'ice', state: peer.iceConnectionState }));
+    peer?.addEventListener('connectionstatechange', () => {
+      if (peer.connectionState === 'failed') sendStats();
+      send({ kind: 'peer', state: peer.connectionState });
+    });
     player.setSdpHandler(async (_, offer) => {
       try {
         const answer = await rpc('chatSdp', { sdp: offer.sdp });
@@ -166,6 +192,8 @@
         sdpMid: candidate.sdpMid,
       }));
       player.setIceCandidates(await rpc('ice', { candidates }));
+      // Uygulama bu andan bağlantının kurulma süresini sayar (XboxConnectWatch).
+      send({ kind: 'negotiated' });
     } catch (error) { fail(error); }
   }
   function stop() {
@@ -185,7 +213,10 @@
       if (!item) return;
       pending.delete(message.id);
       if (message.error) item.reject(new Error(message.error)); else item.resolve(message.value);
-    } else if (message.kind === 'frameDone') frameWaiting = false;
+    } else if (message.kind === 'frameDone') {
+      frameWaiting = false;
+      if (Number.isFinite(message.nextMs)) cadenceMs = Math.min(Math.max(message.nextMs, 0), 1000);
+    }
     else if (message.kind === 'keyframe') {
       if (controlOpen()) player.getChannelProcessor('control')?.requestKeyframeRequest();
     }
@@ -194,6 +225,15 @@
       frameMs = message.legacyFrameRate ? 200 : 66;
       playAudio = message.playAudio !== false;
       start().catch(fail);
+    }
+    else if (message.kind === 'audio') {
+      // Çeviri sürerken ses ayarı değişti: yalnız ses öğesi açılır/kısılır, oturum yeniden kurulmaz (#871).
+      playAudio = message.playAudio !== false;
+      const audio = player?._audioComponent?._audioRender;
+      if (audio) {
+        audio.muted = !playAudio;
+        if (playAudio && audio.paused) audio.play().catch(error => log('ses çalınamadı: ' + error));
+      }
     }
     else if (message.kind === 'stop') stop();
   });

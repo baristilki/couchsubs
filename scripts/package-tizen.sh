@@ -15,19 +15,28 @@ cp tv-webos/icon.png "$OUT/panel-icon.png"
 cp tv-tizen/platform.js tv-tizen/config.xml tv-tizen/icon.png "$OUT/"
 # Panel başlığındaki küçük simge webOS'taki gibi icon.png adını kullanamaz: Tizen'in simgesi büyüktür.
 # Samsung'un ürün API'leri (ekran koruyucuyu kapatmak için webapis.appcommon) platform.js'ten önce yüklenir.
-# Görünüm "width=device-width" olur: Samsung, 21:9 ekranda uygulama yüzeyini base_screen_resolution (config.xml) ile
-# birlikte ancak bu görünümde genişletir; sabit "width=1920" uygulamayı 16:9 kutuda bırakır (#304). Görünüm genişliğini
-# sonra platform.js verir (16:9 TV'de yine 1920).
+# Görünüm ortak sayfadaki gibi sabit "width=1920" kalır: Samsung UHD TV'de web uygulamasının standart çözünürlüğü
+# (0.9.55; config.xml'deki açıklama). Geniş yüzeyde görünümü platform.js genişletir.
 sed -e 's/src="icon.png"/src="panel-icon.png"/' \
-    -e 's|<meta name="viewport" content="width=1920">|<meta name="viewport" content="width=device-width">|' \
     -e 's|  <script src="platform.js"></script>|  <script src="$WEBAPIS/webapis/webapis.js"></script>\n  <script src="platform.js"></script>|' \
     tv-webos/index.html > "$OUT/index.html"
 # Masaüstü uygulamalarına gömülen imzasız paket: CouchSubs kurarken TV'ye özel sertifikayla imzalar.
-VERSION=$(sed -n 's/.* version="\([0-9.]*\)" viewmodes.*/\1/p' tv-tizen/config.xml | head -1)
-mkdir -p "$DIST/tv-app"
-rm -f "$DIST"/tv-app/couchsubs-samsung_*.wgt
+# XML attributes are unordered. Read the widget's version rather than assuming
+# it is immediately followed by the viewmodes attribute.
 PY=$(command -v python3 || command -v python)
-"$PY" - "$OUT" "$DIST/tv-app/couchsubs-samsung_$VERSION.wgt" <<'PYEOF'
+VERSION=$("$PY" - tv-tizen/config.xml <<'PYEOF'
+import sys
+import xml.etree.ElementTree as ET
+print(ET.parse(sys.argv[1]).getroot().attrib["version"])
+PYEOF
+)
+mkdir -p "$DIST/tv-app"
+TARGET="$DIST/tv-app/couchsubs-samsung_$VERSION.wgt"
+# Building directly into the release directory after deleting its old WGT
+# can destroy the last usable installer on a zip/write failure.
+STAGED=$(mktemp "$DIST/tv-app/.couchsubs-samsung-XXXXXX")
+trap 'rm -f "$STAGED"' EXIT
+"$PY" - "$OUT" "$STAGED" <<'PYEOF'
 import os, sys, zipfile
 src, dst = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as z:
@@ -36,7 +45,12 @@ with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as z:
             path = os.path.join(root, name)
             z.write(path, os.path.relpath(path, src).replace(os.sep, '/'))
 PYEOF
-echo "İmzasız paket: $DIST/tv-app/couchsubs-samsung_$VERSION.wgt"
+mv -f "$STAGED" "$TARGET"
+trap - EXIT
+for old in "$DIST"/tv-app/couchsubs-samsung_*.wgt; do
+  [ "$old" = "$TARGET" ] || rm -f "$old"
+done
+echo "İmzasız paket: $TARGET"
 if [ -n "$TIZEN_PROFILE" ]; then
   tizen package -t wgt -s "$TIZEN_PROFILE" -o "$DIST/tv-tizen" -- "$OUT"
   ls "$DIST"/tv-tizen/*.wgt

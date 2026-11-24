@@ -22,6 +22,9 @@ enum LGInstallError: Equatable {
     /// TV anahtarı reddetti (geliştirici modu yeniden açılınca TV yeni anahtar üretir).
     case keyRefused
     case notEnoughSpace, installFailed, connectionLost, packageMissing
+    /// TV'de com.couchsubs.tv kimliğiyle başka bir uygulama kurulu (appinfo.json'daki ad ya da yapımcı bizim değil);
+    /// kullanıcı onaylamadan kaldırılmaz.
+    case foreignApp
 }
 
 struct LGInstallFailure: Error, CustomStringConvertible {
@@ -228,6 +231,29 @@ struct LGInstaller {
         return text[found].split(separator: "\"").last.map(String.init)
     }
 
+    /// appinfo.json'daki bir metin alanı ("title", "vendor"); yoksa nil.
+    static func fieldFromAppInfo(_ text: String, _ key: String) -> String? {
+        // cat çıktısının başında/sonunda kabuk yazısı olabilir: yalnız { … } arası okunur.
+        guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end,
+              let object = (try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8))) as? [String: Any] else { return nil }
+        return object[key] as? String
+    }
+
+    /// TV'deki com.couchsubs.tv bizim uygulamamız değil mi: appinfo.json'da ad CouchSubs değil ya da yapımcı Enmera değil.
+    /// Alan yoksa (okunamadıysa) bizim sayılır. Mac, Windows ve Android'deki denetimle aynı.
+    static func isForeignAppInfo(_ text: String) -> Bool {
+        if let title = fieldFromAppInfo(text, "title")?.trimmingCharacters(in: .whitespaces),
+           title.caseInsensitiveCompare("CouchSubs") != .orderedSame { return true }
+        if let vendor = fieldFromAppInfo(text, "vendor")?.trimmingCharacters(in: .whitespaces),
+           vendor.caseInsensitiveCompare("Enmera") != .orderedSame { return true }
+        return false
+    }
+
+    /// Geliştirici modunda kurulu uygulamayı kaldıran komut (ares-install --remove gibi); appinfo.json silinene kadar
+    /// (en çok 20 sn) bekler.
+    static let removeCommand = "/usr/bin/luna-send-pub -n 1 'luna://com.webos.appInstallService/dev/remove' '{\"id\":\"\(appId)\",\"subscribe\":false}'; "
+        + "i=0; while [ -f \(appInfo) ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done"
+
     /// Geliştirici modu açık mı (9922 yanıt veriyor mu)?
     static func isDevModeOn(_ host: String, timeout: TimeInterval = 1.5) -> Bool { PosixSocket.isOpen(host: host, port: port, timeout: timeout) }
 
@@ -281,6 +307,11 @@ struct LGInstaller {
     }
 
     static func launchCommand() -> String { "/usr/bin/luna-send-pub -n 1 'luna://com.webos.applicationManager/launch' '{\"id\":\"\(appId)\"}'" }
+
+    /// Açık uygulamayı kapatır (ares-launch --close gibi) ve webOS'un süreci bırakması için bekler. beta.89 (LG): kurulumdan
+    /// sonra açık uygulama kapatılmıyordu; açma komutu onu yalnız öne getiriyor, TV eski sürümü çalıştırmayı sürdürüyordu.
+    /// Masaüstündeki DevModeInstaller.closeCommand ile aynı.
+    static let closeCommand = "/usr/bin/luna-send-pub -n 1 'luna://com.webos.applicationManager/closeByAppId' '{\"id\":\"\(appId)\"}'; sleep 2"
 
     struct InstallOutcome: Equatable {
         var installed = false
@@ -355,13 +386,31 @@ struct LGInstaller {
     func installedVersion() throws -> String? { Self.versionFromAppInfo(try shell.run("cat \(Self.appInfo)", input: nil).output) }
 
     /// TV'deki CouchSubs `version`'dan eskiyse ya da yoksa `ipk`'yı kurar, sonra uygulamayı açar.
-    func ensureInstalled(ipk: [UInt8], packageName: String, version: String) throws -> Result {
+    /// `replaceForeign`: TV'de bizim kimliğimizle başka bir uygulama varsa kullanıcı onayladı; o kaldırılıp CouchSubs kurulur.
+    /// `runningVersion`: TV'de açık uygulamanın bildirdiği sürüm (bağlı değilse nil). Paket güncel ama açık uygulama eskiyse
+    /// uygulama kapatılıp açılır (beta.89).
+    func ensureInstalled(ipk: [UInt8], packageName: String, version: String, replaceForeign: Bool = false,
+                         runningVersion: String? = nil) throws -> Result {
         log.write("--- LG kurulumu (iPhone) başlıyor: paket \(packageName)")
         do {
             progress(.connecting)
-            let onTV = try installedVersion()
+            let appInfo = try shell.run("cat \(Self.appInfo)", input: nil).output
+            var onTV = Self.versionFromAppInfo(appInfo)
             log.write("TV'deki CouchSubs: \(onTV ?? "yok")")
+            if onTV != nil, Self.isForeignAppInfo(appInfo) {
+                let other = "\(Self.fieldFromAppInfo(appInfo, "title") ?? "?") (\(Self.fieldFromAppInfo(appInfo, "vendor") ?? "?")) \(onTV ?? "")"
+                // Onaysız hiçbir şey silinmez; ekran kullanıcıya sorar.
+                guard replaceForeign else { throw LGInstallFailure(error: .foreignApp, detail: "TV'de aynı kimlikle başka bir uygulama var: \(other)") }
+                progress(.uninstalling)
+                let removed = try shell.run(Self.removeCommand, input: nil).output
+                log.write("TV'deki başka uygulama kaldırıldı (kullanıcı onayladı): \(other): \(removed.trimmingCharacters(in: .whitespacesAndNewlines))")
+                onTV = nil
+            }
             if let onTV, !Versions.isNewer(version, than: onTV) {
+                if let runningVersion, TVAppRunningCheck.isStale(running: runningVersion, installed: onTV) {
+                    log.write("TV'deki paket \(onTV), çalışan CouchSubs \(runningVersion.isEmpty ? SubtitleServer.unreportedTVAppVersion : runningVersion); uygulama kapatılıp yeniden açılıyor.")
+                    close()
+                }
                 launch()
                 return Result(version: onTV, installed: false)
             }
@@ -402,6 +451,8 @@ struct LGInstaller {
         while true {
             if try installedVersion() == version {
                 remove(remote)
+                // Açık (eski) uygulama kapatılır; sonra açılan uygulama yeni sürümü diskten yükler (bkz. closeCommand).
+                close()
                 return
             }
             if Date().timeIntervalSince(started) >= limit { break }
@@ -410,6 +461,21 @@ struct LGInstaller {
         // Sonuç gelmediyse paket silinmez: kurulum TV'de sürüyor olabilir; bir sonraki deneme onu temizler.
         if outcome.installed { remove(remote) }
         throw LGInstallFailure(error: .installFailed, detail: "TV'de \(version) sürümü görünmedi; kurulum yanıtı (\(response.status)): \(Self.short(response.output))")
+    }
+
+    /// Açık uygulamayı kapatır; açık değilse ya da TV reddederse kurulum yine başarılıdır.
+    func close() {
+        do {
+            log.write("TV'deki CouchSubs kapatıldı: \(try shell.run(Self.closeCommand, input: nil).output.trimmingCharacters(in: .whitespacesAndNewlines))")
+        } catch {
+            log.write("TV'deki CouchSubs kapatılamadı: \(error)")
+        }
+    }
+
+    /// Kapatır ve yeniden açar (çalışan sürüm kurulu sürümden eskiyse).
+    func restart() {
+        close()
+        launch()
     }
 
     /// Uygulamayı açar (ares-launch gibi); açılmasa da kurulum başarılıdır.
@@ -476,6 +542,14 @@ enum LGPhoneInstall {
         return version
     }
 
+    /// TV'deki CouchSubs'ı kapatıp yeniden açar (kayıtlı anahtar ve açık geliştirici modu gerekir). Bloklayan. Kapatılamadıysa
+    /// (anahtar yok, geliştirici modu kapalı) false.
+    static func restartApp(host: String) -> Bool {
+        guard let key = LGKeys.load(host), LGInstaller.isDevModeOn(host) else { return false }
+        LGInstaller(shell: SshShell(host: host, key: key), log: InstallLog.shared).restart()
+        return true
+    }
+
     /// LG geliştirici modunun 1000 saatlik süresini günde en çok bir kez baştan başlatır (masaüstü ve Android gibi).
     static func renewSessionIfDue(_ installer: LGInstaller, host: String) {
         let defaults = UserDefaults.standard
@@ -531,6 +605,7 @@ struct LGInstallSection: View {
     @State private var passphrase = ""
     @State private var phase = TVInstallPhase.idle
     @State private var started = false
+    @State private var foreignApp = false
 
     private var hasKey: Bool {
         let target = host.trimmingCharacters(in: .whitespaces)
@@ -539,9 +614,9 @@ struct LGInstallSection: View {
 
     var body: some View {
         InstallIntro(body1: TVText.lgBody, note: TVText.lgSupported)
-        Text(verbatim: TVText.lgTvs).font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
+        InstallListTitle(text: TVText.lgTvs, searching: candidates == nil)
         if let candidates {
-            if candidates.isEmpty { MobileNote(text: TVText.lgNone, tone: Mobile.Palette.secondary) }
+            if candidates.isEmpty { MobileNote(text: TVText.lgNone) }
             ForEach(candidates, id: \.host) { item in
                 Button { if !phase.isWorking { host = item.host } } label: {
                     InstallCandidateRow(name: item.name, detail: item.host,
@@ -550,7 +625,7 @@ struct LGInstallSection: View {
                 .buttonStyle(.plain)
             }
         } else {
-            ProgressView().tint(Mobile.Palette.accent)
+            InstallSearching()
         }
         if addressError {
             MobileNote(text: String(localized: "This is not a valid IP address. Type it like 192.168.1.20, without http:// or a port number."))
@@ -566,7 +641,7 @@ struct LGInstallSection: View {
             get: { passphrase }, set: { passphrase = $0.trimmingCharacters(in: .whitespaces).uppercased() }))
             .textFieldStyle(MobileFieldStyle()).keyboardType(.asciiCapable).autocorrectionDisabled().textInputAutocapitalization(.characters)
         InstallSteps(title: TVText.lgStepsTitle, steps: [TVText.lgStep1, TVText.lgStep2, TVText.lgStep3, TVText.lgStep4])
-        Text(verbatim: TVText.lgSessionNote).font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary).fixedSize(horizontal: false, vertical: true)
+        InfoBox(text: TVText.lgSessionNote, tone: Mobile.Palette.secondary)
         InstallResult(phase: phase)
         // Kurulum bitince ana düğme ana ekrana götürür; kurulumda kullanıcı 3. adımda kalıyordu (#113).
         Group {
@@ -579,6 +654,7 @@ struct LGInstallSection: View {
             }
         }
             .task { await search() }
+            .foreignAppAlert(isPresented: $foreignApp) { install(replaceForeign: true) }
     }
 
     private func search() async {
@@ -608,14 +684,16 @@ struct LGInstallSection: View {
         if list.isEmpty { manual = true }
     }
 
-    private func install() {
+    private func install(replaceForeign: Bool = false) {
         // Elle yazılan adres temizlenir ("192.168.1.5:3000", "http://…", virgüllü yazım); adres değilse söylenir.
-        guard let target = ManualAddress.normalize(host) else {
+        guard let typedTarget = ManualAddress.normalize(host) else {
             addressError = true
             return
         }
         addressError = false
         let typed = passphrase.trimmingCharacters(in: .whitespaces)
+        // TV'de açık uygulamanın bildirdiği sürüm: paket güncel ama bu eskiyse uygulama kapatılıp açılır (beta.89).
+        let running = model.runningTVAppVersion
         phase = .working(.connecting)
         working = true
         UIApplication.shared.isIdleTimerDisabled = true
@@ -624,6 +702,16 @@ struct LGInstallSection: View {
                 working = false
                 UIApplication.shared.isIdleTimerDisabled = false
             }
+            // Kayıtlı TV'nin adresi hiç yanıt vermiyorsa TV ağda yeniden aranır (beta.89: modem TV'ye yeni adres vermişti,
+            // eski adrese gidilip "Key Server kapalı" deniyordu). Bulunursa kurulum yeni adresle sürer.
+            guard let target = await model.relocateForInstall(host: typedTarget, brand: .lg) else {
+                phase = .failed(text: TVText.lgErrTvNotFound)
+                candidates = nil
+                manual = false
+                await search()
+                return
+            }
+            if target != typedTarget { host = target }
             do {
                 let result = try await runInstall({ progress in
                     let package = try LGPhoneInstall.package()
@@ -638,7 +726,8 @@ struct LGInstallSection: View {
                     }
                     func attempt(_ key: [UInt8]) throws -> LGInstaller.Result {
                         let installer = LGInstaller(shell: SshShell(host: target, key: key), progress: progress, log: log)
-                        let result = try installer.ensureInstalled(ipk: package.ipk, packageName: package.name, version: package.version)
+                        let result = try installer.ensureInstalled(ipk: package.ipk, packageName: package.name, version: package.version,
+                                                                  replaceForeign: replaceForeign, runningVersion: running)
                         // Masaüstündeki gibi: geliştirici modunun süresi günde bir uzatılır, kullanıcı TV'den uzatmaz.
                         LGPhoneInstall.renewSessionIfDue(installer, host: target)
                         return result
@@ -655,6 +744,9 @@ struct LGInstallSection: View {
                 }, progress: { step in if phase.isWorking { phase = .working(step) } })
                 phase = .done(version: result.version, installed: result.installed)
                 await model.tvAppInstalled(brand: .lg, host: target, port: nil, version: result.version)
+            } catch let failure as LGInstallFailure where failure.error == .foreignApp {
+                phase = .failed(text: TVText.foreignMessage)
+                foreignApp = true
             } catch let failure as LGInstallFailure {
                 // 9922 yanıt vermediyse neden: TV bu adreste mi, geliştirici modu mu kapalı (diğer portlara bakılır).
                 var reason: LGUnreachableReason?
@@ -693,8 +785,9 @@ struct LGInstallSection: View {
         case .connectionLost: TVText.errConnection
         case .packageMissing: TVText.errPackageMissing
         case .installFailed: TVText.errFailed
+        case .foreignApp: TVText.foreignMessage
         }
-        guard failure.error != .wrongPassphrase, let detail = failure.detail, !detail.isEmpty else { return advice }
+        guard failure.error != .wrongPassphrase, failure.error != .foreignApp, let detail = failure.detail, !detail.isEmpty else { return advice }
         return advice + "\n\n" + TVText.lgTvSays(detail)
     }
 }

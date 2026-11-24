@@ -21,6 +21,10 @@ settings:
     PACKS_API_BASE_URL: "https://couchsubs-packs.enmera.workers.dev"
     # Yedek adres: workers.dev'e ulaşılamazsa (ağ hatası/zaman aşımı/5xx) denenir (#583); aynı Worker.
     PACKS_API_FALLBACK_URL: "https://couchsubs-packs.enmeraapps.com"
+    # Kullanım verisi (GA4 Measurement Protocol): sır değerler depoda değil; scripts/package-mac.sh CI sırlarından
+    # (GA_MEASUREMENT_ID, GA_API_SECRET) verir. Boşsa ölçüm kapalı. Mac App Store hedefi bunları hiç almaz (APP_STORE).
+    GA_MEASUREMENT_ID: ""
+    GA_API_SECRET: ""
   configs:
     Debug:
       ONLY_ACTIVE_ARCH: YES
@@ -41,6 +45,18 @@ targets:
       - CouchSubs
       # Tasarım değerleri: Windows sürümüyle ortak tek kaynak.
       - path: ../design/tokens.json
+        buildPhase: resources
+      # Yeni arayüzün tasarım değerleri (design/yeni-arayuz; Windows da aynı dosyayı okur).
+      - path: ../design/yeni-arayuz/tasarim.json
+        buildPhase: resources
+      # Alt reklam bandının reklamları ve uygulama simgeleri (Windows da aynı dosyaları okur).
+      - path: ../design/yeni-arayuz/reklamlar.json
+        buildPhase: resources
+      - path: ../design/yeni-arayuz/reklam
+        type: folder
+        buildPhase: resources
+      # Uygulama içindeki Sürüm Notları penceresi bu dosyanın "Bu sürümde yeni" bölümünü gösterir.
+      - path: ../docs/surum-notlari.md
         buildPhase: resources
       # TV uygulaması paketi (scripts/package-tv.sh üretir; yoksa kurulum özelliği gizlenir).
       - path: ../dist/tv-app
@@ -89,6 +105,11 @@ targets:
         # Paket sunucusu (server/packs); derleme ayarı PACKS_API_BASE_URL boşsa paket indirme kapalı (PackUpdater).
         CSPacksBaseURL: $(PACKS_API_BASE_URL)
         CSPacksFallbackURL: $(PACKS_API_FALLBACK_URL)
+        # İstek imzası (PackSigning); depoda değil, derlemede PACKS_APP_SECRET=… ile verilir. Boşsa paket indirme kapalı.
+        CSPacksAppSecret: $(PACKS_APP_SECRET)
+        # Kullanım verisi (UsageMeasurement); boşsa kapalı.
+        CSGAMeasurementID: $(GA_MEASUREMENT_ID)
+        CSGAApiSecret: $(GA_API_SECRET)
     entitlements:
       path: CouchSubs/CouchSubs.entitlements
       properties:
@@ -111,6 +132,15 @@ targets:
       - path: AppStore
         buildPhase: none
       - path: ../design/tokens.json
+        buildPhase: resources
+      - path: ../design/yeni-arayuz/tasarim.json
+        buildPhase: resources
+      - path: ../design/yeni-arayuz/reklamlar.json
+        buildPhase: resources
+      - path: ../design/yeni-arayuz/reklam
+        type: folder
+        buildPhase: resources
+      - path: ../docs/surum-notlari.md
         buildPhase: resources
       # TV uygulaması paketleri: TV kurulumu sandbox'ta da çalışıyor (ssh, ssh-keygen ve yardımcı uygulamanın
       # sandbox'ını miras alır; CouchSubsAppStoreTests/SandboxTests sınar).
@@ -164,6 +194,8 @@ targets:
         NSHumanReadableCopyright: AGPL-3.0. Uses chiaki-ng (AGPL-3.0).
         CSPacksBaseURL: $(PACKS_API_BASE_URL)
         CSPacksFallbackURL: $(PACKS_API_FALLBACK_URL)
+        # İstek imzası (PackSigning); depoda değil, derlemede PACKS_APP_SECRET=… ile verilir. Boşsa paket indirme kapalı.
+        CSPacksAppSecret: $(PACKS_APP_SECRET)
     entitlements:
       path: AppStore/CouchSubs.entitlements
       properties:

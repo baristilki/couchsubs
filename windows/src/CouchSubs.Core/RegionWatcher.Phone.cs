@@ -28,13 +28,15 @@ public sealed partial class RegionWatcher
             if (area.PanelLifetime is { IsCancellationRequested: true }) return;
             if (!map.TryGetValue(area.Id, out state!)) map[area.Id] = state = new State();
         }
+        state.PhoneAspect = frame.Width / (double)Math.Max(1, frame.Height);
         var moved = state.ReadRegion is { } region && !area.Region.IsClose(region, 0.01);
         var changed = moved || state.Signature is not { } previous || ReadScheduler.Changed(previous, signature, ReadScheduler.ChangeThreshold)
             || state.ReadPhonePage?.Changed(frame, area.Region) == true;
         state.Signature = signature;
         if (!changed)
         {
-            // İz bir tur değişmedi: okunan yazı kararlıdır.
+            // İz bir tur değişmedi: okunan yazı kararlıdır, kaydırma bitti.
+            state.PhoneScrolling = false;
             if (state.Candidate is { } stable)
             {
                 state.Candidate = null;
@@ -44,8 +46,9 @@ public sealed partial class RegionWatcher
         }
         Candidate candidate;
         try { candidate = ReadPhoneCandidate(frame, area, crop, state); }
-        catch
+        catch (Exception error)
         {
+            PhoneNote("PhoneSession", $"okunamadı ({error.Message})", "");
             // OCR hatası boş alan değildir. Eski kutuyu koru; aynı kareyi sonraki normal turda yeniden oku.
             // Başarısız kare, önceki adayın kararlılığını da doğrulayamaz.
             state.Signature = null;
@@ -54,24 +57,44 @@ public sealed partial class RegionWatcher
             return;
         }
         if (Volatile.Read(ref session) != started || area.PanelLifetime is { IsCancellationRequested: true }) return;
+        // Sohbet kaydırılıyorsa (balonların hepsi dikeyde aynı yöne kaydı) bekletme ve konum sabitleme atlanır, görünen yeni
+        // balonların hepsi tek istekte çevrilir (#1202, #1197, #1193, #1170: "kaydırınca yenilenmiyor").
+        var bubbles = PhoneBubbles(candidate, area.Region);
+        state.PhoneScrolling = bubbles is { } now && state.PhoneLastBubbles is { } before
+            && PhoneSteady.Scrolled(before, now.Bubbles, now.LineHeight);
+        if (bubbles is not null) state.PhoneLastBubbles = bubbles.Value.Bubbles;
+        if (state.PhoneScrolling)
+            PhoneNote("PhoneSteady", "kaydırma algılandı, bekletme ve konum sabitleme atlandı", string.Join(' ', candidate.Paragraphs));
         // Yerinde duran iki komşu arasından düşen balon veya uzun mesajdaki birkaç bozuk harf tek okumada silinmesin.
         // Sonraki olağan tur mutlaka yeniden okur; aynı görünen gerçek bir değişiklik de bu turda ilerler.
-        if (state.Held is null && !moved && state.RenderedKey == state.Shown && state.Shown != candidate.Key
+        if (!state.PhoneScrolling && state.Holds < PhoneSteady.HoldTurns && !moved && state.RenderedKey == state.Shown && state.Shown != candidate.Key
             && !string.IsNullOrEmpty(state.RenderedText)
             && (MissingInteriorPhoneBubble(state, candidate)
                 || (SamePhoneLayout(state, candidate, frame) && GamePhoneText.HasAdjacentOcrEdits(state.Shown, candidate.Key))))
         {
+            if (state.Holds == 0)
+            {
+                var why = MissingInteriorPhoneBubble(state, candidate) ? "balon düştü" : "harf oynaması";
+                PhoneNote("PhoneSteady", $"okuma {PhoneSteady.HoldTurns} tura dek bekletildi ({why})", string.Join(' ', candidate.Paragraphs));
+            }
             state.Held = candidate.Key;
+            state.Holds++;
             state.Signature = null;
             return;
         }
-        state.Held = null;
+        (state.Held, state.Holds) = (null, 0);
         state.ReadRegion = area.Region;
         state.ReadPhonePage = candidate.PhonePage;
         // Telefonun açılışı iki geometri örneğiyle doğrulandı. Okunan sayfayı çevirmeye hemen başla;
         // yavaş motorun yanıtı gösterilmeden önce beklerken gelen son kare ayrıca doğrulanır.
-        if (state.LastRead == candidate.Key || candidate.Key.Length > 0)
+        // Ekranda çeviri varsa PhoneSteady.MissTurns tur boş kalmadan silinmez: telefonun ekranı kısa süre okunamayınca panel
+        // kaybolup geri geliyordu (X, 22 Kas; Mac ile aynı).
+        var empties = candidate.Key.Length == 0 ? ++state.PhoneEmpties : 0;
+        if (candidate.Key.Length > 0 || (state.LastRead == candidate.Key
+            && (string.IsNullOrEmpty(state.RenderedText) || empties >= PhoneSteady.MissTurns)))
         {
+            if (candidate.Key.Length == 0 && !string.IsNullOrEmpty(state.RenderedText))
+                PhoneNote("PhoneSteady", $"{PhoneSteady.MissTurns} tur boş okundu, çeviri silindi", state.Shown);
             state.LastRead = candidate.Key;
             state.Candidate = null;
             await CommitPhoneAsync(candidate, area, state, started, frame).ConfigureAwait(false);
@@ -83,7 +106,28 @@ public sealed partial class RegionWatcher
             // Boş sonuç bir kez daha OCR ile doğrulanır; aynı pikseller ilk okumada kaçan mesajı gizlememeli.
             state.Signature = null;
         }
+        if (candidate.Key.Length > 0) state.PhoneEmpties = 0;
     }
+
+    /// <summary>
+    /// Okumanın balonları telefon bölgesine oranlı (yazı, üst kenar) ve satır yüksekliklerinin ortancası; balon yoksa null.
+    /// </summary>
+    private static ((string Text, double Top)[] Bubbles, double LineHeight)? PhoneBubbles(Candidate candidate, CropRegion region)
+    {
+        double height = region.Bottom - region.Top;
+        if (candidate.Blocks is not { Count: > 0 } blocks || height <= 0) return null;
+        var bubbles = blocks.Select(block => (string.Join('\n', candidate.Paragraphs.Skip(block.Start).Take(block.Count)),
+                                              (block.Box.Top - region.Top) / height)).ToArray();
+        var heights = blocks.Select(block => block.LineHeight / height).Order().ToArray();
+        return (bubbles, heights[heights.Length / 2]);
+    }
+
+    /// <summary>
+    /// Telefon mesajının düşürülme ya da bekletilme nedeni (<see cref="DropLog"/>: aynı neden + metin yinelenmez, dakikada
+    /// sınırlı). Mac/iPhone ve Android PhoneRegionSession ile aynı satırlar.
+    /// </summary>
+    private void PhoneNote(string component, string reason, string text) =>
+        drops.Note(component, reason, IconText.Plain(text), Log);
 
     private Candidate ReadPhoneCandidate(Frame frame, WatchedArea area, Frame crop, State state)
     {
@@ -104,7 +148,7 @@ public sealed partial class RegionWatcher
     // değiştiyse balonun tamamı özgün dilinde kalır; başka bir balonun çevirisini engellemez.
     private static string?[]? MatchingPhoneBlocks(Candidate fresh, Dictionary<string, string> translations)
     {
-        var matched = fresh.Paragraphs.Select(translations.GetValueOrDefault).ToArray();
+        var matched = fresh.Paragraphs.Select(paragraph => PhoneSteady.Translation(paragraph, translations)).ToArray();
         if (matched.Length == 0) return null;
         if (Array.IndexOf(matched, null) < 0) return matched;
         if (fresh.Blocks is null) return null;
@@ -161,7 +205,8 @@ public sealed partial class RegionWatcher
                 || Math.Abs(block.Box.Right - prior.Box.Right) > 0.012 || Math.Abs(block.Box.Top - prior.Box.Top) > 0.012
                 || Math.Abs(block.Box.Bottom - prior.Box.Bottom) > 0.012) return false;
         }
-        return missing;
+        // Kalanlar yerinde, yalnız en alttaki balon düştü: yeni mesaj eklenir, silinmez; bu da bir OCR atlamasıdır.
+        return missing || state.RenderedBlocks?.Any(b => b.Group == previous.Count - 1) == true;
     }
 
     private static bool SamePhoneLayout(State state, Candidate candidate, Frame frame)
@@ -241,7 +286,11 @@ public sealed partial class RegionWatcher
         var fromPack = result.Count(text => text is not null);
         if (state.PhoneTranslations is { } known)
             for (var i = 0; i < result.Length; i++)
-                if (result[i] is null && known.TryGetValue(candidate.Paragraphs[i], out var cached)) result[i] = cached;
+                if (result[i] is null && PhoneSteady.Translation(candidate.Paragraphs[i], known) is { } cached) result[i] = cached;
+        // Kişinin adı (sohbet başlığı) çevrilmez: "Rose" "Gül" olmasın; panelin başlığında aslıyla görünür (Mac ile aynı).
+        foreach (var block in candidate.Blocks ?? [])
+            if (block.Phone?.Role.KeepsText() == true)
+                for (var i = block.Start; i < block.Start + block.Count && i < result.Length; i++) result[i] = candidate.Paragraphs[i];
         // Zaten Türkçe olan parça çevrilmez: aslı kalır, tümü öyleyse kutu gösterilmez.
         for (var i = 0; i < result.Length; i++)
             if (result[i] is null && SkipsTurkish && TurkishText.IsSure(candidate.Paragraphs[i])) result[i] = candidate.Paragraphs[i];
@@ -277,7 +326,8 @@ public sealed partial class RegionWatcher
                     }
                 }
                 bool showFirstBubble = false;
-                if (!translator.TranslatesTogether && state.RenderedKey != candidate.Key
+                // Kaydırılırken görünen yeni balonların hepsi tek istekte çevrilir.
+                if (!translator.TranslatesTogether && !state.PhoneScrolling && state.RenderedKey != candidate.Key
                     && missing.Count > 1 && candidate.Blocks is { } phoneBlocks)
                 {
                     // Yerel motor satırları sırayla üretir. Yeni sohbet kısa sürede kapanabilir:
@@ -299,16 +349,27 @@ public sealed partial class RegionWatcher
                     ? GamePhoneText.EnglishModelInput(prepared[i].Text) : prepared[i].Text).ToList();
                 var translations = await translator.TranslateAllAsync(texts, area.PanelLifetime ?? default).ConfigureAwait(false);
                 if (translations.Count == missing.Count)
-                    for (var i = 0; i < missing.Count && i < translations.Count; i++) result[missing[i]] = translations[i];
+                {
+                    for (var i = 0; i < missing.Count && i < translations.Count; i++)
+                    {
+                        result[missing[i]] = translations[i];
+                        if (string.IsNullOrWhiteSpace(translations[i]))
+                            PhoneNote("PhoneSession", "motor boş çeviri döndü, gösterilmedi", candidate.Paragraphs[missing[i]]);
+                    }
+                }
+                else
+                    PhoneNote("PhoneSession", $"çevrilemedi (motor {translations.Count}/{missing.Count} yanıt)",
+                        string.Join(' ', missing.Select(i => candidate.Paragraphs[i])));
                 if (area.PanelLifetime is { IsCancellationRequested: true }) return;
                 for (var i = 0; i < result.Length; i++)
                     if (!string.IsNullOrWhiteSpace(result[i])) state.RememberPhoneTranslation(candidate.Paragraphs[i], result[i]!);
                 var latestFrame = LatestPhone(area);
                 if (latestFrame is { } observed && PhoneMissing(observed.Frame, observed.Area))
                 {
-                    if (!string.IsNullOrEmpty(state.RenderedText)) SendCurrent(area, state, started, "", null);
-                    state.RenderedText = null;
-                    state.Shown = "";
+                    // Telefon son karede bulunamadı: tek karelik ıska olabilir. Ekrandaki çeviri silinmez (önceden silinip
+                    // sonraki turda geri geliyordu); çeviriler hafızada, sonraki tur yeniden dener. Telefon gerçekten
+                    // kapanınca izleyici paneli kaldırır (GamePhoneTracker.MissGrace).
+                    state.Shown = previousShown;
                     state.Candidate = null;
                     state.Signature = null;
                     return;
@@ -321,8 +382,13 @@ public sealed partial class RegionWatcher
                     try { fresh = ReadPhoneCandidate(latest.Frame, latest.Area, crop, state); }
                     catch { /* Okunamayan yeni kare eski çeviriyi doğrulayamaz. */ }
                     if (Volatile.Read(ref session) != started || area.PanelLifetime is { IsCancellationRequested: true }) return;
+                    // Bu okuma sürerken gelen kare okumayı yalnız telefon kaybolduysa geçersiz kılar. GTA 6'nın telefonu elde
+                    // durur, her karede birkaç piksel sallanır; yazı pikselleri ardışık iki karede hiç aynı kalmıyordu (gerçek
+                    // kayıtta 100 ms arayla %2, 300 ms arayla hiç). Önceden okuma "doğrulanamadı" sayılıyor, çeviri o turda
+                    // gösterilmiyordu (#1202, #1197, #1193, #1170). Sayfa gerçekten değiştiyse sonraki tur yeniden okur
+                    // (Mac/iPhone ve Android ile aynı).
                     if (LatestPhone(area) is { } newer && !ReferenceEquals(newer.Frame, latest.Frame)
-                        && (PhoneMissing(newer.Frame, newer.Area) || fresh?.PhonePage?.Changed(newer.Frame, newer.Area.Region) == true)) fresh = null;
+                        && PhoneMissing(newer.Frame, newer.Area)) fresh = null;
                     state.ReadRegion = latest.Area.Region;
                     state.ReadPhonePage = fresh?.PhonePage;
                     state.Signature = fresh is { Key.Length: > 0 } ? RegionCropper.Signature(crop) : null;
@@ -330,7 +396,14 @@ public sealed partial class RegionWatcher
                     {
                         state.LastRead = fresh?.Key;
                         state.Candidate = fresh;
-                        if (fresh is null || state.PhoneTranslations is not { } confirmed || MatchingPhoneBlocks(fresh, confirmed) is not { } matched)
+                        if (fresh is null)
+                        {
+                            // Yeni kare okunamadı: eski çeviriyi ne doğrular ne yalanlar. Ekran kalır, sonraki tur yeniden okur.
+                            state.Shown = previousShown;
+                            state.Signature = null;
+                            return;
+                        }
+                        if (state.PhoneTranslations is not { } confirmed || MatchingPhoneBlocks(fresh, confirmed) is not { } matched)
                         {
                             if (!string.IsNullOrEmpty(state.RenderedText)) SendCurrent(area, state, started, "", null);
                             state.Shown = "";

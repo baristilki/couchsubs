@@ -22,6 +22,19 @@ public static class SubtitleAccess
             || b[0] == 169 && b[1] == 254 || b[0] == 100 && b[1] >= 64 && b[1] <= 127;
     }
 
+    /// <summary>
+    /// Eşleştirme isteği gönderen TV'nin geri bağlanılacak adresi: IPv4'e eşlenmiş IPv6 düz IPv4 olur, bağlantı arayüzü
+    /// atılır. Bu cihazın kendisi (loopback; ikinci ekran sayfası) ve yerel olmayan adres TV sayılmaz: boş döner
+    /// (Mac/iPhone <c>SubtitleAccess.tvHost</c>, Android ile aynı kural).
+    /// </summary>
+    public static string TvHost(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        if (IPAddress.IsLoopback(address) || !IsLocalPeer(address)) return "";
+        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && address.ScopeId != 0) address = new IPAddress(address.GetAddressBytes());
+        return address.ToString();
+    }
+
     public sealed record Request(string Method, string Target, string? Origin, string Host)
     {
         public string Path => Target.Split('?')[0];
@@ -93,11 +106,16 @@ public static class SubtitleAccess
         if (!OriginAllowed(request)) return 403;
         if (request.Path is "/hello" or "/obs" or "/pair") return 200;
         var supplied = request.Parameter("k");
-        if (supplied is null && allowLegacy && (request.Origin is null || PackagedOrigin(request.Origin)))
+        // İkinci ekran (sayfası ve akışı) eski TV'lere tanınan anahtarsız geçişten yararlanmaz: aynı ağdaki herkes açamaz.
+        if (supplied is null && allowLegacy && !IsSecondScreen(request) && (request.Origin is null || PackagedOrigin(request.Origin)))
         {
             legacy = true;
             return 200;
         }
         return supplied is not null && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(supplied)) ? 200 : 401;
     }
+
+    /// <summary>Başka bir cihazın tarayıcısında açılan altyazı sayfası (<c>/view</c>) ya da onun akışı (<c>/events?viewer=second</c>).</summary>
+    public static bool IsSecondScreen(Request request) =>
+        request.Path == SecondScreen.Path || request.Path == "/events" && request.Parameter("viewer") == SecondScreen.Viewer;
 }

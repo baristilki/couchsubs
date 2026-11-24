@@ -21,10 +21,24 @@ internal class PhoneRegionSession(
     private val reader: (GamePhoneReader.Flat) -> Reading,
     private val translator: TextTranslator,
     private val sender: RegionSender,
+    /** "GTA 6 Telefon Mesajları: Yanda Panel / Balonların Üstünde" ve panelin yazı boyu; her gönderide okunur. */
+    private val panel: () -> PhonePanelOptions = { PhonePanelOptions() },
 ) {
     companion object {
         const val ID = SubtitleServer.GAME_PHONE_ID
         const val INTERVAL_MS = 450L
+
+        /**
+         * Gönderilecek düzen: Yanda Panel'de telefonun mesajları yanındaki sohbet panelinde ([ScreenPhoneCard.layout]; ana
+         * ekran yazıları yerinde kalır), Balonların Üstünde'de her çeviri kendi balonunun yerinde (çevirisi aslıyla aynı
+         * olanlar atılır). Telefonun yeri bilinmiyorsa balonlar yerinde kalır (Mac: PhoneRegionSession.arranged).
+         */
+        fun arranged(items: List<ScreenTranslation.Item>, pose: GamePhoneGeometry.Pose?, aspect: Double,
+                     options: PhonePanelOptions, line: Double? = null): List<ScreenTranslation.Item> {
+            if (!options.enabled || pose == null || items.isEmpty()) return items.filter { !it.unchanged }
+            return ScreenPhoneCard.layout(items, ScreenPhoneCard.Handset(pose, aspect), options.textScale, line)
+                .filter { !it.unchanged }
+        }
 
         /**
          * Aynı balon ekranda yerini izler, ama küçük OCR kutu farkları yazı boyunu ve satır kırılımını, renk örneği de
@@ -34,14 +48,9 @@ internal class PhoneRegionSession(
          */
         fun steady(items: List<ScreenTranslation.Item>, previous: List<ScreenTranslation.Item>): List<ScreenTranslation.Item> =
             items.map { item ->
-                var match: ScreenTranslation.Item? = null
-                for (old in previous) {
-                    if (old.source != item.source || old.translation != item.translation ||
-                        abs(old.box.left - item.box.left) > 0.05 || abs(old.box.top - item.box.top) > 0.05) continue
-                    if (match != null) return@map item
-                    match = old
-                }
-                val before = match ?: return@map item
+                // Aynı balon ([PhoneSteady.match]: aynı çeviri, OCR'la biraz farklı okunsa da aynı mesaj) ilk okunuşunu ve
+                // tarafını (gelen/giden/not) korur: bir harf ya da hiza oynadı diye gönderi yenilenmez (Mac ile aynı).
+                val before = PhoneSteady.match(item, previous) ?: return@map item
                 var box = item.box
                 val width = box.right - box.left
                 val height = box.bottom - box.top
@@ -54,14 +63,20 @@ internal class PhoneRegionSession(
                 val old = before.surface
                 if (surface != null && old != null) {
                     // Ön ve arka renk ayrı ayrı: seçimin gerçek yazı/zemin rengi değişimi korunur.
+                    // Yazı rengi zeminin aynı yanında kaldıysa eskisi kalır (örnek bir siyah bir koyu gri okunuyordu); seçimde
+                    // (siyahtan beyaza) değişim izlenir.
+                    val ink = nearColor(surface.foreground, old.foreground, 16) ||
+                        PhoneSteady.sameInk(surface.foreground, old.foreground, surface.background)
                     surface = surface.copy(
-                        foreground = if (nearColor(surface.foreground, old.foreground, 16)) old.foreground else surface.foreground,
+                        foreground = if (ink) old.foreground else surface.foreground,
                         background = if (nearColor(surface.background, old.background, 16)) old.background else surface.background,
                     )
                     // İki ayrı okunur paletin karışımı kontrastı düşürebilir: o zaman güncel çift kullanılır.
                     if (surface != old && surface != item.surface && contrast(surface.background, surface.foreground) < 4.5) surface = item.surface
                 }
-                item.copy(box = box, lineHeight = line, surface = surface)
+                val role = before.phone?.role
+                item.copy(source = before.source, box = box, lineHeight = line, surface = surface,
+                    phone = if (role != null) item.phone?.copy(role = role) else item.phone)
             }
 
         /** Kanallar en çok [tolerance] farklı (palet sekizli basamaklara yuvarlar; bir basamak sıkıştırma titreşimidir). */
@@ -112,12 +127,34 @@ internal class PhoneRegionSession(
     private val rescue = TailRescue()
     /** Çevirisi tam gösterilen son sayfa: tek okumalık OCR sapmasını gerçek değişiklikten ayırmak için. */
     private var shownPage: Page? = null
-    /** Son okuma bir kez bekletildi; sonraki tur mutlaka yeniden okur ve sonucu kabul eder. */
-    private var held = false
+    /** Son okuma kaç turdur bekletiliyor (en çok [PhoneSteady.HOLD_TURNS]); sonra okuma her durumda ilerler. */
+    private var holds = 0
+    /** Bir önceki taze okuma (bekletilse de): kaydırmayı ([PhoneSteady.scrolled]) ölçmek için. */
+    private var lastRead: Page? = null
+    /** Son taze okuma bir öncekine göre kaydırma: bekletme, konum sabitleme ve turda tek balon çevirisi atlanır. */
+    private var scrolling = false
+    /** Altyazı günlüğü: mesaj çevrilmediğinde ya da bekletildiğinde nedeni ([DropLog]; Mac/iPhone ve Windows ile aynı). */
+    @Volatile var onLog: ((String) -> Unit)? = null
+    private val drops = DropLog()
+
+    /** Mesajın düşürülme ya da bekletilme nedeni ([DropLog]: aynı neden + metin yinelenmez, dakikada sınırlı). */
+    private fun note(component: String, reason: String, text: String) {
+        drops.note(component, reason, IconText.plain(text), onLog)
+    }
+    /** Okumanın art arda doğrulanamadığı tur sayısı ([missed]). */
+    private var absences = 0
     private var recheck = false
     /** Son gönderilen bloklar ve o anki telefon boyu ([steady]). */
     private var sent: List<ScreenTranslation.Item> = emptyList()
     private var sentScale = 0.0
+    /** Son gönderinin ayarı: ayar değişince aynı mesajlar yeni düzende yeniden gönderilir. */
+    private var sentOptions: PhonePanelOptions? = null
+    /** Son gönderilen düzen ve Yanda Panel'in dayandığı telefon yeri ([PhoneSteady.steadyPose], [PhoneSteady.samePicture]). */
+    private var sentShown: List<ScreenTranslation.Item> = emptyList()
+    /** Yanda Panel'in kilitli telefon yeri ve yazı boyu (#1152): el titremesiyle değişmez. */
+    private val panelSteady = PhonePanelSteady()
+    /** Boş okumanın art arda kaç turdur sürdüğü: [PhoneSteady.MISS_TURNS] tur (~1,35 sn) sürmeden ekran silinmez. */
+    private var empties = 0
 
     fun observe(capture: PhoneCapture) {
         if (!closed) latest = capture
@@ -155,6 +192,8 @@ internal class PhoneRegionSession(
     }
 
     private fun update(packLookup: ((String) -> PackMatch?)?, skipsTurkish: Boolean, english: Boolean) {
+        // Kaydırma yalnız bu turun taze okumasında ölçülür; görüntü değişmeyen turda önceki turdan kalmaz.
+        scrolling = false
         val start = latest ?: run { clearMissing(); return }
         val signature = start.image.signature(start.region)
         val changed = page?.let {
@@ -167,21 +206,35 @@ internal class PhoneRegionSession(
                 read(start, signature)
             } catch (error: Exception) {
                 page = null
+                note("PhoneSession", "okunamadı (${error.message})", "")
                 return
             }
+            // Sohbet kaydırıldıysa (eşleşen balonların hepsi aynı yöne kaydı) bekletilmez, yeni balonlar hemen çevrilir.
+            val before = lastRead
+            lastRead = fresh
+            scrolling = before != null && scrolled(before, fresh)
+            if (scrolling) note("PhoneSteady", "kaydırma algılandı, bekletme ve konum sabitleme atlandı", text(fresh))
             // Yerinde duran iki komşu arasından düşen balon ya da uzun mesajdaki birkaç bozuk harf tek okumada ekrandan
             // silinmez, çeviri yenilenmez: sonraki tur mutlaka yeniden okur; aynı görünen gerçek değişiklik o turda ilerler.
             val previous = shownPage
-            if (!held && previous != null && previous.region.isClose(fresh.region, 0.01) &&
+            if (!scrolling && holds < PhoneSteady.HOLD_TURNS && previous != null && previous.region.isClose(fresh.region, 0.01) &&
                 (missingInteriorBubble(previous, fresh) ||
                     (sameLayout(previous, fresh, start.image) && GamePhoneText.hasAdjacentOcrEdits(text(previous), text(fresh))))) {
-                held = true
+                if (holds == 0) {
+                    val why = if (missingInteriorBubble(previous, fresh)) "balon düştü" else "harf oynaması"
+                    note("PhoneSteady", "okuma ${PhoneSteady.HOLD_TURNS} tura dek bekletildi ($why)", text(fresh))
+                }
+                holds++
                 recheck = true
                 return
             }
-            held = false
+            holds = 0
             page = fresh
         } else if (!needsWork) {
+            // "GTA 6 Telefon Mesajları" ayarı değişti: aynı sayfa yeni düzende hemen gösterilir.
+            val shown = page
+            if (shown != null && rendered.isNotEmpty() && sentOptions != panel())
+                publish(items(shown, availableTranslations(shown.bubbles.map { it.group }, packLookup, skipsTurkish)))
             return
         }
         if (closed) return
@@ -189,13 +242,21 @@ internal class PhoneRegionSession(
         var verified = latest ?: return
         // Okuma sürerken farklı bir sayfa gelmişse eski sayfadan yeni çeviri isteği çıkarma.
         if (start.image !== verified.image && !matches(current, verified)) {
-            current = reread(verified) ?: run { clearMissing(); return }
+            current = reread(verified) ?: run { missed(); return }
         }
+        absences = 0
         if (closed) return
         if (current.bubbles.isEmpty()) {
-            if (emptyOnce || rendered.isEmpty()) {
+            // Ekranda çeviri varsa [PhoneSteady.MISS_TURNS] tur boş kalmadan silinmez: telefonun ekranı kısa süre
+            // okunamayınca panel kaybolup geri geliyordu (X, 22 Kas; Mac ile aynı).
+            empties++
+            if (rendered.isEmpty() || empties >= PhoneSteady.MISS_TURNS) {
+                if (rendered.isNotEmpty()) {
+                    note("PhoneSteady", "${PhoneSteady.MISS_TURNS} tur boş okundu, çeviri silindi", rendered.joinToString(" ") { it.source })
+                }
                 publish(emptyList())
                 emptyOnce = false
+                empties = 0
             } else {
                 emptyOnce = true
             }
@@ -203,18 +264,24 @@ internal class PhoneRegionSession(
             return
         }
         emptyOnce = false
+        empties = 0
         val groups = current.bubbles.map { it.group }
         val paragraphs = groups.flatMap { it.paragraphs }
-        var available = availableTranslations(paragraphs, packLookup, skipsTurkish)
+        var available = availableTranslations(groups, packLookup, skipsTurkish)
         // Önce yalnız güncel sayfayla eşleşen balonlar kalır. Örneğin yeni WhatUp yanıtı ağdayken önceki yanıtın üstü
         // kendi özgün yazısıyla görünür, bitmiş komşu balonlar okunabilir.
         publish(items(current, available))
         var missing = paragraphs.filter { available[it] == null }
         if (missing.isEmpty()) {
+            val shown = shownPage
+            if (shown != null && text(shown) != text(current)) {
+                note("PhoneSession", "mesajlar değişti, hepsinin çevirisi hazır sayıldı, motora gitmedi", text(current))
+            }
             needsWork = false
             return
         }
-        if (!translator.translatesTogether) {
+        // Ücretsiz motorda turda tek balon çevrilir; kaydırmada görünen yeni balonların hepsi tek istekte gider.
+        if (!translator.translatesTogether && !scrolling) {
             followPage(current)
             for (offset in groups.indices) {
                 val index = (nextBubble + offset) % groups.size
@@ -237,26 +304,45 @@ internal class PhoneRegionSession(
             if (closed) return
             if (result.size != inputs.size) {
                 needsWork = true
+                note("PhoneSession", "çevrilemedi (motor ${result.size}/${inputs.size} yanıt)", missing.joinToString(" "))
                 return
             }
-            for ((source, translated) in missing.zip(result)) if (translated.isNotBlank()) {
+            for ((source, translated) in missing.zip(result)) {
+                if (translated.isBlank()) {
+                    note("PhoneSession", "motor boş çeviri döndü, gösterilmedi", source)
+                    continue
+                }
                 remember(source, translated)
                 available[source] = translated
             }
         } catch (error: Exception) {
             needsWork = true
+            note("PhoneSession", "çevrilemedi (${error.message})", missing.joinToString(" "))
             return
         }
         val last = latest ?: return
         if (last.image !== verified.image && !matches(current, last)) {
             verified = last
-            current = reread(verified) ?: run { clearMissing(); return }
-            available = availableTranslations(current.bubbles.flatMap { it.group.paragraphs }, packLookup, skipsTurkish)
+            current = reread(verified) ?: run { missed(); return }
+            available = availableTranslations(current.bubbles.map { it.group }, packLookup, skipsTurkish)
         }
         if (closed) return
         publish(items(current, available))
         needsWork = current.bubbles.any { bubble -> bubble.group.paragraphs.any { available[it] == null } }
         if (!needsWork) shownPage = current
+    }
+
+    /** İki okuma arasında sohbet kaydı mı ([PhoneSteady.scrolled]; üstler ve satır yüksekliği telefon bölgesine oranlı). */
+    private fun scrolled(before: Page, after: Page): Boolean {
+        fun placed(page: Page): List<PhoneSteady.Placed> {
+            val height = page.region.bottom - page.region.top
+            if (height <= 0) return emptyList()
+            return page.bubbles.map { PhoneSteady.Placed(it.group.paragraphs.joinToString("\n"), (it.group.box.top - page.region.top) / height) }
+        }
+        val height = after.region.bottom - after.region.top
+        val lines = after.bubbles.map { it.group.lineHeight }.sorted()
+        if (height <= 0 || lines.isEmpty()) return false
+        return PhoneSteady.scrolled(placed(before), placed(after), lines[lines.size / 2] / height)
     }
 
     private fun text(page: Page): String = page.bubbles.flatMap { it.group.paragraphs }.joinToString(" ")
@@ -282,7 +368,8 @@ internal class PhoneRegionSession(
             if (abs(block.box.left - prior.box.left) > 0.012 || abs(block.box.right - prior.box.right) > 0.012 ||
                 abs(block.box.top - prior.box.top) > 0.012 || abs(block.box.bottom - prior.box.bottom) > 0.012) return false
         }
-        return missing
+        // Kalanlar yerinde, yalnız en alttaki balon düştü: yeni mesaj eklenir, silinmez; bu da bir OCR atlamasıdır.
+        return missing || before.last().group.paragraphs.none { translations[it] == null }
     }
 
     /** Aynı yerleşim: balon sayısı ve sınırları aynı, kutular iki pikselden az oynamış, zemin/yazı rengi yakın. */
@@ -302,6 +389,13 @@ internal class PhoneRegionSession(
     private fun matches(page: Page, capture: PhoneCapture): Boolean =
         page.region.isClose(capture.region, 0.01) && !page.pixels.changed(capture.image, capture.region)
 
+    /**
+     * Okuma sürerken gelen son kareyi yeniden okur ve kabul eder. Bu okuma sürerken bir kare daha gelmesi okumayı geçersiz
+     * kılmaz: GTA 6'nın telefonu elde durur, her karede birkaç piksel sallanır, yazı pikselleri ([GamePhonePage]) ardışık
+     * iki karede hiç aynı kalmıyordu (gerçek kayıtta 100 ms arayla %2, 300 ms arayla hiç). Önceden yeniden okuma da
+     * "doğrulanamadı" sayılıyor, üç turda çeviri siliniyor, mesajlar yalnız telefonun tam durduğu nadir anlarda çevriliyordu
+     * (#1202, #1197, #1193, #1170). Sayfa gerçekten değiştiyse sonraki tur zaten yeniden okur (Mac/iPhone ve Windows ile aynı).
+     */
     private fun reread(capture: PhoneCapture): Page? {
         if (closed) return null
         val fresh = try {
@@ -309,18 +403,34 @@ internal class PhoneRegionSession(
         } catch (error: Exception) {
             return null
         }
-        val last = latest ?: return null
-        if (closed || !(last.image === capture.image || matches(fresh, last))) return null
+        if (closed || latest == null) return null
         page = fresh
         return fresh
     }
 
+    /**
+     * Okuma bu turda doğrulanamadı (telefon kaydı, kare değişti). Çeviriler hemen silinmez: tek turluk ıska çevirileri
+     * kaldırıp geri getiriyor, ekranda gidip geliyordu. Art arda [PhoneSteady.MISS_TURNS] turdan sonra silinir (telefon
+     * gerçekten kapanınca izleyici oturumu zaten kapatır).
+     */
+    private fun missed() {
+        absences++
+        // Ekran kalsa da sonraki tur mutlaka yeniden okur. Eskiden okunan sayfa kalıyordu: çeviri bu turda geldiyse ve
+        // telefon aynı görünüşe döndüyse sayfa "değişmedi" sayılıyor, hazır çeviri hiç gösterilmiyordu (GitHub #822, X:
+        // "çeviri ya hiç gelmiyor ya da geç geliyor"; Mac/iPhone ile aynı, Windows zaten yeniden okuyordu).
+        if (absences >= PhoneSteady.MISS_TURNS) clearMissing() else recheck = true
+    }
+
     private fun clearMissing() {
+        absences = 0
         page = null
         shownPage = null
-        held = false
+        lastRead = null
+        scrolling = false
+        holds = 0
         recheck = false
         emptyOnce = false
+        empties = 0
         needsWork = false
         publish(emptyList())
     }
@@ -333,30 +443,44 @@ internal class PhoneRegionSession(
         translations[source] = translation
     }
 
+    /**
+     * Paketten, hafızadan ya da zaten Türkçe olduğu için hazır çeviriler. Kişinin adı (sohbet başlığı) çevrilmez: "Rose"
+     * "Gül" olmasın; panelin başlığında aslıyla görünür (Mac ile aynı).
+     */
     private fun availableTranslations(
-        paragraphs: List<String>, packLookup: ((String) -> PackMatch?)?, skipsTurkish: Boolean,
+        groups: List<ScreenTranslation.Group>, packLookup: ((String) -> PackMatch?)?, skipsTurkish: Boolean,
     ): MutableMap<String, String> {
         val result = HashMap<String, String>()
-        for (text in paragraphs) {
-            val known = packLookup?.invoke(IconText.plain(text))?.text ?: translations[text]
+        for (group in groups) for (text in group.paragraphs) {
+            if (group.phone?.role?.keepsText == true) {
+                result[text] = text
+                continue
+            }
+            val known = packLookup?.invoke(IconText.plain(text))?.text ?: PhoneSteady.translation(text, translations)
                 ?: if (skipsTurkish && TurkishText.isSure(text)) text else null
             if (known != null) result[text] = known else result.remove(text)
         }
         return result
     }
 
-    private fun items(page: Page, translations: Map<String, String>): List<ScreenTranslation.Item> =
-        page.bubbles.mapNotNull { bubble ->
+    /**
+     * Çevirisi hazır balonlar. Panelde çevirisi aslıyla aynı mesajlar ("ok", ad) da görünür (sohbet eksik kalmasın);
+     * balonların üstünde ise atılır, özgün yazı görünür kalır.
+     */
+    private fun items(page: Page, translations: Map<String, String>): List<ScreenTranslation.Item> {
+        val keepUnchanged = panel().enabled
+        return page.bubbles.mapNotNull { bubble ->
             val group = bubble.group
             val result = group.paragraphs.mapNotNull { GamePhoneText.keepIdentifiers(it, translations[it]) }
             if (result.size != group.paragraphs.size) return@mapNotNull null
-            ScreenTranslation.item(group, group.paragraphs.map(IconText::protect), result)?.copy(surface = bubble.style)
+            ScreenTranslation.item(group, group.paragraphs.map(IconText::protect), result, keepUnchanged)?.copy(surface = bubble.style)
         }
+    }
 
     private fun publish(fresh: List<ScreenTranslation.Item>): Unit = synchronized(this) {
         // Kapanan telefonun bekleyen çevirisi oyunun üstüne çizilmez.
         if (closed && fresh.isNotEmpty()) return
-        // Telefon gerçekten yakınlaşıp uzaklaşınca (%3) yeni boyutlar hemen kullanılır; yoksa aynı balonun görünüşü sabit.
+        // Telefon gerçekten yakınlaşıp uzaklaşınca (%3) balonların yerindeki görünüşü hemen yenilenir (Balonların Üstünde).
         page?.region?.let { region ->
             val scale = region.bottom - region.top
             if (abs(scale - sentScale) > sentScale * 0.03) {
@@ -364,14 +488,42 @@ internal class PhoneRegionSession(
                 sent = emptyList()
             }
         }
-        val items = if (sent.isEmpty()) fresh else steady(fresh, sent)
+        // Yanda Panel'in dayandığı telefon yeri ve yazı boyu ise el titremesiyle değişmez ([PhonePanelSteady]): yalnız
+        // belirgin ve kalıcı yakınlaşma/kaymada yenilenir. Ekran silinince sonraki gönderi baştan ölçer.
+        val now = lastPass ?: 0L
+        val capture = latest
+        if (fresh.isEmpty()) panelSteady.reset()
+        val placed = if (fresh.isEmpty()) null else capture?.pose?.let { panelSteady.steadyPose(it, now) }
+        val aspect = capture?.let { it.image.width.toDouble() / maxOf(1, it.image.height) } ?: (16.0 / 9)
+        // Kaydırmada balonlar yeni yerlerine hemen geçer (konum sabitleme atlanır); boy, satır yüksekliği ve renk
+        // kararlılığı ([steady]) sürer.
+        val items = when {
+            sent.isEmpty() -> fresh
+            scrolling -> steady(fresh, sent)
+            else -> PhoneSteady.steadyPositions(steady(fresh, sent), sent, aspect)
+        }
         sent = items
-        if (rendered == items) return
+        val options = panel()
+        if (rendered == items && (sentOptions == options || items.isEmpty())) return
+        val sameOptions = sentOptions == options
         rendered = items
-        val box = items.map { it.box }.reduceOrNull { a, b -> a.union(b) }
-        val heights = items.map { it.lineHeight }.sorted()
-        sender.sendRegion(ID, items.joinToString("\n") { it.translation }, box,
-            if (heights.isEmpty()) null else heights[heights.size / 2], null, items.takeIf { it.isNotEmpty() })
+        sentOptions = options
+        // Panel telefonun el titremesiyle kaymaz, yazı boyu değişmez ([PhonePanelSteady]); aynı görünen gönderi yinelenmez.
+        val line = panelSteady.steadyLine(ScreenPhoneCard.measuredLine(items), now)
+        val shown = arranged(items, placed?.pose, aspect, options, line)
+        if (sameOptions && PhoneSteady.samePicture(shown, sentShown)) {
+            // Çeviriler aynı ama özgün mesajlar değişti: yeni mesaj TV'ye gitmedi (yalnız bu durum günlüğe; Mac ile aynı).
+            val sources = shown.map { it.source }
+            if (sources != sentShown.map { it.source }) {
+                note("PhoneSteady", "samePicture: görüntü aynı sayıldı, gönderilmedi", sources.joinToString(" "))
+            }
+            return
+        }
+        sentShown = shown
+        val box = shown.map { it.box }.reduceOrNull { a, b -> a.union(b) }
+        val heights = shown.map { it.lineHeight }.sorted()
+        sender.sendRegion(ID, shown.filter { !ScreenPhoneCard.isBackdrop(it) }.joinToString("\n") { it.translation }, box,
+            if (heights.isEmpty()) null else heights[heights.size / 2], null, shown.takeIf { it.isNotEmpty() })
     }
 
     /** Mesaj listesi kaydıysa (önizlemeler başka yerde) sıradaki balon baştan seçilir. */

@@ -8,8 +8,12 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputManager;
+import android.media.tv.TvTrackInfo;
 import android.media.tv.TvView;
 import android.os.Build;
 import android.os.Bundle;
@@ -31,8 +35,8 @@ import android.widget.Toast;
 import java.util.List;
 
 /**
- * İki modda çalışır (bkz. DisplayMode):
- * - Uygulama içinde (varsayılan): HDMI girişini TvView ile tam ekran gösterir; üstünde şeffaf WebView'de LG ve Samsung'la
+ * İki modda çalışır (bkz. DisplayMode; varsayılan Otomatik: izin varsa katman, yoksa uygulama içi):
+ * - Uygulama içinde: HDMI girişini TvView ile tam ekran gösterir; üstünde şeffaf WebView'de LG ve Samsung'la
  *   ortak arayüz çalışır. Görüntü hiç gelmezse (bazı TV'lerde TvView siyah kalıyor) ve izin varsa katmana geçer.
  * - Katman: HDMI'yı TV kendi giriş ekranında gösterir, altyazıyı OverlayService üstte çizer. Bu ekran yalnız servisi
  *   başlatıp kapanır; servis çalışırken CouchSubs yeniden açılırsa katman kapanır.
@@ -46,6 +50,8 @@ public class MainActivity extends Activity implements TvPage.Host {
     /** Katman açılamadı; neden DisplayMode.FAILED_* (uygulama yeniden katmana geçmez, nedeni gösterir). */
     static final String EXTRA_OVERLAY_FAILED = "overlayFailed";
     private static final String EXTRA_DISPLAY_MODE = "displayMode";
+    /** CouchSubs ekranı TV'nin kendi giriş ekranından kendini geri aldı (bkz. ScreenReclaim): ekran ve mod değişmez. */
+    private static final String EXTRA_RECLAIM = "reclaim";
     private static final long WATCH_EVERY_MS = 1000;
     private static final long HELP_VISIBLE_MS = 25_000;
     /** Giriş seçicide bundan çok düğme varsa yan yana sığmaz, alt alta dizilir. */
@@ -89,10 +95,24 @@ public class MainActivity extends Activity implements TvPage.Host {
     private final PageRestarts pageRestarts = new PageRestarts();
     /** Görüntü geldikten sonraki kesinti: bir kez yeniden açılır, olmazsa söylenir (bkz. PictureOutage). */
     private final PictureOutage outage = new PictureOutage();
+    /** Sinyal değişirken TV'nin kendi giriş ekranı öne gelince CouchSubs'ın geri alınması (#794). */
+    private final ScreenReclaim reclaim = new ScreenReclaim();
+    /** Ekranın son duraklatıldığı an (onPause). */
+    private long pausedAt = -1;
+    /** Giriş tutulurken (ekran yalnız duraklatılmış) görüntü gitti ya da bağlantı koptu: öne dönünce giriş yeniden açılır. */
+    private boolean lostWhilePaused;
+    private static final String STATE_LEFT_OVERLAY = "leftOverlay";
     private boolean outageWatching;
     private final Runnable outageTick = this::checkOutage;
+    /** Uygulama içi bilerek seçiliyken katmana geçilmedi: ekran öne gelince söylenecek durum (0: yok). */
+    private int keptInAppNotice;
+    /** Uygulama içi bilerek seçiliyken görüntü gelmedi: giriş seçiciden önce giriş bir kez yeniden açıldı. */
+    private boolean inAppRetuned;
     /** Bilgi panelindeki TvView durumu; sayfanın iş parçacığından okunur. */
     private volatile String tvState = "idle";
+    /** Bilgi panelinin ses tanısı (bkz. AudioState): TvView'in bildirdiği ses parçası sayısı (-1: henüz yok), seçili mi. */
+    private volatile int audioTracks = -1;
+    private volatile boolean audioSelected;
     /**
      * Giriş bırakılınca kısa süre sonra bir kez daha bırakılır: oturum o anda kuruluyorsa ilk bırakma onu kaçırabilir ve
      * aynı HDMI'yı tek oturuma veren TV'lerde (Philips, Thomson) TV'nin kendi giriş ekranı siyah kalır (#643, #453).
@@ -103,12 +123,30 @@ public class MainActivity extends Activity implements TvPage.Host {
     private static final Handler RELEASE = new Handler(Looper.getMainLooper());
     private int releaseGeneration;
 
+    /** Açık CouchSubs ekranı (yoksa null): bilgisayarın/telefonun adres yayını ona iletilir (bkz. AddressReceiver). */
+    private static volatile MainActivity current;
+
+    /** Bilgisayar/telefon adresini bildirdi: açık sayfa o adrese geçer; ekran ve görüntü modu değişmez. */
+    static void deliver(String params) {
+        MainActivity activity = current;
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            if (activity.page == null || activity.isFinishing()) return;
+            activity.launchParams = params;
+            activity.page.relaunch(params);
+        });
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        current = this;
         Intent intent = getIntent();
         launchParams = paramsOf(intent);
         TvPage.storeDisplayMode(this, intent.getStringExtra(EXTRA_DISPLAY_MODE));
+        // Ekran sistemce yeniden kurulduysa (ayar değişikliği) kullanıcının katmandan çıktığı unutulmaz: yoksa kayıtlı
+        // katman tercihiyle ekran kapanıp katmana geçilirdi.
+        if (savedInstanceState != null) leftOverlay = savedInstanceState.getBoolean(STATE_LEFT_OVERLAY, false);
 
         if (OverlayService.running && !intent.getBooleanExtra(EXTRA_FROM_OVERLAY, false)) {
             if (DisplayMode.whileOverlay(launchParams) == DisplayMode.Relaunch.FORWARD_TO_OVERLAY) {
@@ -124,10 +162,14 @@ public class MainActivity extends Activity implements TvPage.Host {
             leftOverlay = true;
         }
 
-        DisplayMode.Start start = DisplayMode.atLaunch(TvPage.storedDisplayMode(this), overlayAllowed(),
+        String preference = TvPage.storedDisplayMode(this);
+        DisplayMode.Start start = DisplayMode.atLaunch(preference, overlayAllowed(),
                 intent.getStringExtra(EXTRA_OVERLAY_FAILED), leftOverlay);
         if (start == DisplayMode.Start.OVERLAY) {
-            if (startOverlay()) return;
+            if (startOverlay()) {
+                if (DisplayMode.AUTO.equals(preference)) tellAutoOverlay();
+                return;
+            }
             start = DisplayMode.Start.IN_APP_OVERLAY_FAILED;
         }
         showInApp();
@@ -135,9 +177,34 @@ public class MainActivity extends Activity implements TvPage.Host {
         else if (start == DisplayMode.Start.IN_APP_OVERLAY_FAILED) showOverlayFailed();
     }
 
+    /**
+     * Otomatik tercihle katmanda açıldı: kullanıcıya kısa bilgi. TV girişleri uygulamalara açmıyorsa (TV HDMI'ya kendisi
+     * geçemez) her seferinde girişin elle seçilmesi söylenir; yoksa yalnız ilk kez, uygulama içine nasıl dönüleceğiyle.
+     */
+    private void tellAutoOverlay() {
+        if (HdmiInputs.list(this).isEmpty()) {
+            Toast.makeText(this, R.string.overlay_started_manual_input, Toast.LENGTH_LONG).show();
+        } else if (TvPage.firstAutoOverlay(this)) {
+            Toast.makeText(this, R.string.overlay_auto, Toast.LENGTH_LONG).show();
+        }
+    }
+
     /** Katman açılabilir mi: bu derlemede var (Play paketinde yok) ve "Diğer uygulamaların üzerinde göster" izni verilmiş. */
     private boolean overlayAllowed() {
         return BuildConfig.OVERLAY_MODE && OverlayService.canDrawOverlays(this);
+    }
+
+    /**
+     * Kendiliğinden (görüntü gelmedi, TV HDMI'yı kendine aldı, geri alma hakkı doldu) katmana geçilebilir mi: izin var ve
+     * kullanıcı bilerek Uygulama içinde seçmedi (bkz. DisplayMode.mayAutoSwitch).
+     */
+    private boolean autoOverlayAllowed() {
+        return DisplayMode.mayAutoSwitch(TvPage.storedDisplayMode(this), overlayAllowed());
+    }
+
+    /** Katmana geçilebilecekken yalnız kullanıcının Uygulama içinde seçimi yüzünden uygulama içinde kalınıyor. */
+    private boolean keptInApp() {
+        return DisplayMode.keptInApp(TvPage.storedDisplayMode(this), overlayAllowed());
     }
 
     private void showInApp() {
@@ -147,18 +214,21 @@ public class MainActivity extends Activity implements TvPage.Host {
             tvView = new TvView(this);
             tvView.setCallback(new TvView.TvInputCallback() {
                 @Override public void onConnectionFailed(String inputId) {
+                    signalChanged();
                     tvState = "connection failed";
                     noVideo();
                     lostPicture();
                     retuneLater();
                 }
                 @Override public void onDisconnected(String inputId) {
+                    signalChanged();
                     tvState = "disconnected";
                     noVideo();
                     lostPicture();
                     retuneLater();
                 }
                 @Override public void onVideoAvailable(String inputId) {
+                    signalChanged();
                     tvState = "available";
                     retuneAttempts = 0;
                     watch.videoAvailable();
@@ -170,6 +240,7 @@ public class MainActivity extends Activity implements TvPage.Host {
                     status("playing");
                 }
                 @Override public void onVideoUnavailable(String inputId, int reason) {
+                    signalChanged();
                     tvState = "unavailable: " + reasonName(reason);
                     lostPicture();
                     // PS5 oyuna girerken çözünürlük ya da HDR değiştirir; TV bunu kısa bir "ayarlanıyor" olarak bildirir.
@@ -180,6 +251,19 @@ public class MainActivity extends Activity implements TvPage.Host {
                         return;
                     }
                     noVideo();
+                }
+                // HDR/çözünürlük değişimi çoğu TV'de bu ikisinden biriyle gelir (#794).
+                // Yalnız gerçekten değiştiyse sayılır: bazı TV'ler aynı boyu/izleri yineleyip durur (bkz. ScreenReclaim).
+                @Override public void onVideoSizeChanged(String inputId, int width, int height) {
+                    if (resumed) reclaim.videoSize(SystemClock.elapsedRealtime(), watch.tunedAt(), width, height);
+                }
+                @Override public void onTracksChanged(String inputId, List<TvTrackInfo> tracks) {
+                    audioTracks = audioTrackCount(tracks);
+                    if (resumed) reclaim.videoTracks(SystemClock.elapsedRealtime(), watch.tunedAt(), videoSignature(tracks));
+                }
+                // Yalnız tanı (bkz. AudioState): TvView ses parçası seçti mi.
+                @Override public void onTrackSelected(String inputId, int type, String trackId) {
+                    if (type == TvTrackInfo.TYPE_AUDIO) audioSelected = trackId != null;
                 }
             });
             // HDMI sesi tam sesle açılır. Android'in HDMI ses yolu (TvInputHardwareManager) uygulama ses düzeyi
@@ -237,10 +321,33 @@ public class MainActivity extends Activity implements TvPage.Host {
     }
 
     /**
+     * TvView sinyal olayı (görüntü geldi/gitti, boyut/iz değişti, bağlantı koptu). Yalnız ekran öndeyken sayılır: ekran
+     * duraklatılınca giriş bırakılır, ondan sonraki olaylar bizimdir (bkz. ScreenReclaim).
+     */
+    private void signalChanged() {
+        if (resumed) reclaim.signal(SystemClock.elapsedRealtime(), watch.tunedAt());
+    }
+
+    /** Görüntü izlerinin imzası (kimlik, boy, kare hızı); ses ve altyazı izleri sayılmaz. */
+    private static String videoSignature(List<TvTrackInfo> tracks) {
+        StringBuilder out = new StringBuilder();
+        if (tracks == null) return "";
+        for (TvTrackInfo track : tracks) {
+            if (track == null || track.getType() != TvTrackInfo.TYPE_VIDEO) continue;
+            out.append(track.getId()).append(':').append(track.getVideoWidth()).append('x').append(track.getVideoHeight())
+                    .append('@').append(track.getVideoFrameRate()).append(';');
+        }
+        return out.toString();
+    }
+
+    /**
      * Görüntü bir kez geldikten sonra kesildi: kesinti izlenir (bkz. PictureOutage). Görüntü hiç gelmediyse bu iş
      * FallbackWatch'ındır.
      */
     private void lostPicture() {
+        // Ekran yalnız duraklatılmışken (üstte panel ya da bildirim, giriş tutuluyor) görüntü gitti: öne dönünce giriş
+        // yeniden açılır (bkz. onResume); arada yeniden denenmez, paneli açan TV'nin kendi işine karışılmaz.
+        if (!resumed) lostWhilePaused = true;
         if (!resumed || !watch.played()) return;
         outage.lost(SystemClock.elapsedRealtime());
         if (!outageWatching) {
@@ -367,6 +474,15 @@ public class MainActivity extends Activity implements TvPage.Host {
         Toast.makeText(this, manualInput ? R.string.overlay_started_manual_input : message, Toast.LENGTH_LONG).show();
     }
 
+    /**
+     * Uygulama içi seçili olduğu için katmana geçilmedi ve CouchSubs arkada kaldı: hemen kısa yazı (ekran arkadayken de
+     * görünür), CouchSubs yeniden açılınca panelde aynı durum.
+     */
+    private void keepInAppNotice(int message) {
+        keptInAppNotice = message;
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+    }
+
     /** Katman açılamadı (TV pencereye ya da arka plan servisine izin vermedi): uygulama içinde kalınır, neden gösterilir. */
     private void showOverlayFailed() {
         showOverlayFailed(R.string.overlay_failed);
@@ -405,9 +521,19 @@ public class MainActivity extends Activity implements TvPage.Host {
         if (isFinishing() || tvView == null || watch.played()) return;
         long now = SystemClock.elapsedRealtime();
         boolean source = HdmiInputs.hasSource(this, session.input());
-        boolean permitted = overlayAllowed();
+        boolean permitted = autoOverlayAllowed();
         if (watch.shouldSwitch(now, source, permitted)) {
             switchToOverlay(R.string.overlay_fallback);
+            return;
+        }
+        // Uygulama içi bilerek seçildi: katmana geçilmez (katman penceresinde çöken TV'ler, #1074). Seçiciden önce giriş bir
+        // kez bırakılıp yeniden açılır; görüntü saati de yeniden başlar.
+        String id = session.input();
+        if (watch.noPicture(now) && keptInApp() && !inAppRetuned && id != null && !pickerShown && !pickerClosed) {
+            inAppRetuned = true;
+            watch.pause();
+            resetQuietly(tvView);
+            tune(id);
             return;
         }
         // Katmana geçilemiyor (Play paketi, izin yok ya da girişte cihaz görünmüyor): ekran siyah kalmasın, giriş seçici ve
@@ -468,8 +594,10 @@ public class MainActivity extends Activity implements TvPage.Host {
             }
         }
         if (overlayAllowed()) {
-            // Giriş boş göründüğü için kendiliğinden geçilmedi (FallbackWatch.shouldSwitch); PS5 başka girişteyse ya da
-            // TV görüntüyü uygulamaya vermiyorsa kullanıcı katmanı buradan seçer.
+            // Giriş boş göründüğü için ya da kullanıcı Uygulama içinde seçtiği için kendiliğinden geçilmedi
+            // (FallbackWatch.shouldSwitch, DisplayMode.mayAutoSwitch); PS5 başka girişteyse ya da TV görüntüyü uygulamaya
+            // vermiyorsa kullanıcı katmanı buradan kendisi seçer.
+            if (keptInApp()) text.append("\n\n").append(getString(R.string.in_app_kept_no_picture));
             text.append("\n\n").append(getString(R.string.overlay_offer));
             Button overlay = choiceButton(getString(R.string.overlay_switch));
             overlay.setOnClickListener(v -> switchToOverlay(R.string.overlay_selected));
@@ -649,11 +777,57 @@ public class MainActivity extends Activity implements TvPage.Host {
     @Override
     public String diagnostics() {
         int retunes = outage.retunes();
-        return "mode inApp · tv " + tvState + (retunes > 0 ? " · retune " + retunes : "");
+        String sound = audioDiagnostics();
+        return "mode inApp · tv " + tvState + (retunes > 0 ? " · retune " + retunes : "")
+                + (sound.isEmpty() ? "" : " · " + sound);
+    }
+
+    /** Ses tanısı (yalnız okunur; sesi, odağı, ses parçasını değiştirmez). Okunamazsa boş. */
+    private String audioDiagnostics() {
+        try {
+            AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (audio == null) return "";
+            int volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+            int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+            boolean muted = Build.VERSION.SDK_INT >= 23 && audio.isStreamMute(AudioManager.STREAM_MUSIC);
+            int[] outputs = types(audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS));
+            int[] routed = null;
+            if (Build.VERSION.SDK_INT >= 33) {
+                try {
+                    AudioAttributes media = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA).build();
+                    routed = types(audio.getAudioDevicesForAttributes(media).toArray(new AudioDeviceInfo[0]));
+                } catch (RuntimeException e) {
+                    routed = null;
+                }
+            }
+            return AudioState.text(volume, max, muted, outputs, routed, audioTracks, audioSelected);
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    private static int[] types(AudioDeviceInfo[] devices) {
+        if (devices == null) return new int[0];
+        int[] out = new int[devices.length];
+        for (int i = 0; i < devices.length; i++) out[i] = devices[i].getType();
+        return out;
+    }
+
+    private static int audioTrackCount(List<TvTrackInfo> tracks) {
+        int count = 0;
+        if (tracks == null) return 0;
+        for (TvTrackInfo track : tracks) if (track != null && track.getType() == TvTrackInfo.TYPE_AUDIO) count++;
+        return count;
     }
 
     @Override
     public void displayModeChanged(String mode) {
+        // Otomatik seçildi: izin varsa katmana geçilir, yoksa uygulama içinde kalınır (izin istenmez).
+        if (DisplayMode.AUTO.equals(mode)) {
+            if (overlayAllowed()) switchToOverlay(R.string.overlay_selected);
+            return;
+        }
         if (!DisplayMode.OVERLAY.equals(mode)) return;
         if (overlayAllowed()) switchToOverlay(R.string.overlay_selected);
         else if (pickerShown) Toast.makeText(this, BuildConfig.OVERLAY_MODE
@@ -665,19 +839,17 @@ public class MainActivity extends Activity implements TvPage.Host {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         TvPage.storeDisplayMode(this, intent.getStringExtra(EXTRA_DISPLAY_MODE));
-        if (page == null) return;
-        // Kullanıcı katmanı kapatıp uygulamayı açtıysa kumandadan yeniden açılış (parametresiz) onu katmana geri atmaz.
-        boolean stay = leftOverlay && paramsOf(intent).isEmpty();
-        if (!stay && DisplayMode.OVERLAY.equals(TvPage.storedDisplayMode(this)) && overlayAllowed()) {
-            String params = paramsOf(intent);
-            if (!params.isEmpty()) launchParams = params;
+        if (page == null || intent.getBooleanExtra(EXTRA_RECLAIM, false)) return;
+        String params = paramsOf(intent);
+        // Bilgisayarın/telefonun adresiyle gelen açılış ekranı değiştirmez (yalnız adres iletilir); kullanıcı katmandan
+        // çıktıysa kumandadan yeniden açılış da onu katmana geri atmaz (bkz. DisplayMode.switchOnNewIntent).
+        if (DisplayMode.switchOnNewIntent(params, leftOverlay, TvPage.storedDisplayMode(this), overlayAllowed())) {
             switchToOverlay(R.string.overlay_selected);
             return;
         }
-        String params = paramsOf(intent);
         if (!params.isEmpty()) {
             launchParams = params;
-            if (page != null) page.relaunch(params);
+            page.relaunch(params);
         }
     }
 
@@ -689,6 +861,9 @@ public class MainActivity extends Activity implements TvPage.Host {
     /** Geri ve renk tuşlarını sayfaya bildirir; diğerleri WebView'e kendiliğinden gider. */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        // Hemen ardından ekran önden çekilirse (Ayarlar tuşu hızlı ayarlar panelini açtı) bu kullanıcının işidir: devralma
+        // sayılmaz (bkz. ScreenReclaim.userActedBefore).
+        if (event.getAction() == KeyEvent.ACTION_DOWN) reclaim.userKey(SystemClock.elapsedRealtime());
         if (pickerShown && pickerKey(event)) return true;
         int code = pageKey(event.getKeyCode());
         if (code == 0 || page == null) return super.dispatchKeyEvent(event);
@@ -723,8 +898,22 @@ public class MainActivity extends Activity implements TvPage.Host {
         super.onResume();
         resumed = true;
         userLeaving = false;
+        // Ekran yalnız duraklatıldıysa (üstte bildirim, giriş bırakılmadı) giriş yeniden açılmaz (#794); arada görüntü
+        // gittiyse ya da bağlantı koptuysa açılır.
+        boolean held = session.held() && !lostWhilePaused;
+        lostWhilePaused = false;
         String id = session.toForeground();
-        if (tvView != null && id != null) tune(id);
+        if (tvView != null && id != null && !held) tune(id);
+        if (keptInAppNotice != 0) {
+            showOverlayFailed(keptInAppNotice);
+            keptInAppNotice = 0;
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean(STATE_LEFT_OVERLAY, leftOverlay);
     }
 
     /** Uygulamadan çıkılınca (Ana ekran, başka uygulama) Türkçe dublaj susar; altyazı bağlantısı sürer (TV-NP). */
@@ -736,14 +925,77 @@ public class MainActivity extends Activity implements TvPage.Host {
         // üstüne çizilmez.
         boolean leftByUser = userLeaving;
         userLeaving = false;
-        if (!isFinishing() && tvView != null && watch.takenOver(SystemClock.elapsedRealtime(), overlayAllowed(), leftByUser)) {
+        // #794: PS5 açılınca, HDR devreye girince ya da bildirimle TV kendi HDMI ekranını öne çekti; görüntü uygulamada
+        // geliyordu. Katmana geçilmez, CouchSubs ekranı kısa süre sonra geri alınır.
+        // Geri alma hakkı dolduysa (TV sürekli geri itiyor) izin varsa katmana geçilir: eskiden CouchSubs arkada kalıyor,
+        // altyazı bağlantısı açık olduğundan telefon/bilgisayar TV'yi "bağlı" görüyor ama yazı görünmeyen ekrana
+        // çiziliyordu ("telefonda altyazı sürüyor, TV'de yok; test yazısı çıkıyor").
+        ScreenReclaim.Action taken = isFinishing() || tvView == null ? ScreenReclaim.Action.NONE
+                : reclaim.onTakenAway(pausedAt, watch.played());
+        if (taken == ScreenReclaim.Action.RECLAIM) {
+            releaseForBackground("taken over");
+            if (page != null) page.background(true);
+            handler.postDelayed(this::reclaimScreen, ScreenReclaim.DELAY_MS);
+            return;
+        }
+        // Kullanıcı bilerek Uygulama içinde seçtiyse hiçbir otomatik durumda katmana geçilmez (DisplayMode.mayAutoSwitch):
+        // katman penceresinde çöken TV'lerde (#1074) bu seçim tek güvenli yoldu, kendiliğinden geçiş onu boşa çıkarıyordu.
+        boolean autoOverlay = autoOverlayAllowed();
+        boolean keepInApp = keptInApp();
+        if (taken == ScreenReclaim.Action.GIVE_UP) {
+            if (autoOverlay) {
+                switchToOverlay(R.string.overlay_fallback);
+                if (isFinishing()) return;
+            } else if (keepInApp) {
+                keepInAppNotice(R.string.in_app_kept_taken);
+            }
+        }
+        // Kullanıcı tuşa basıp ekranı kendisi değiştirdiyse (Ayarlar, Giriş) TV'nin devralması sayılmaz, katmana geçilmez.
+        boolean byKey = reclaim.userActedBefore(pausedAt);
+        long now = SystemClock.elapsedRealtime();
+        boolean takeover = !byKey && !isFinishing() && tvView != null && watch.takenOver(now, true, leftByUser);
+        if (takeover && autoOverlay) {
             switchToOverlay(R.string.overlay_fallback);
             // Arka plandan ön plan servisi başlatılamadıysa (Android 12+ kısıtı) ekran açık kalır, normal yoldan devam.
             if (isFinishing()) return;
+        } else if (takeover && keepInApp && taken != ScreenReclaim.Action.GIVE_UP) {
+            // Uygulama içi seçili: katman yerine CouchSubs ekranı geri öne getirilir, giriş öne gelince yeniden açılır
+            // (dakikada en çok ScreenReclaim.MAX_PER_MINUTE kez). Hak dolduysa CouchSubs arkada kalır, durum söylenir.
+            if (reclaim.retake(now)) {
+                keptInAppNotice = R.string.in_app_kept_reclaimed;
+                releaseForBackground("taken over");
+                if (page != null) page.background(true);
+                handler.postDelayed(this::reclaimScreen, ScreenReclaim.DELAY_MS);
+                return;
+            }
+            keepInAppNotice(R.string.in_app_kept_taken);
         }
         if (page != null) page.background(true);
-        // Ekran artık görünmüyor: giriş onPause'da bırakıldı; arada yeniden tutulmuş olmasın diye bir kez daha bırakılır.
+        // Ekran artık görünmüyor: giriş onPause'da bırakılmadıysa (bildirimle duraklatılmıştı) şimdi bırakılır; arada
+        // yeniden tutulmuş olmasın diye bir kez daha bırakılır.
+        releaseForBackground("background");
         if (tvView != null && !resumed) resetQuietly(tvView);
+    }
+
+    /**
+     * #794: TV'nin kendi giriş ekranından CouchSubs'ı geri öne getirir. Android 8-9'da her zaman; Android 10+ arka plandan
+     * açma kısıtı yalnız "diğer uygulamaların üzerinde göster" izni olan uygulamaya izin verir (masaüstünün kurduğu APK'da
+     * var, Play paketinde yok); izin yoksa sistem açmayı sessizce engeller, eski davranış kalır.
+     */
+    private void reclaimScreen() {
+        if (resumed || isFinishing() || isDestroyed()) return;
+        try {
+            startActivity(new Intent(this, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    .putExtra(EXTRA_RECLAIM, true));
+        } catch (RuntimeException ignored) {
+            // TV açmaya izin vermedi.
+        }
+    }
+
+    /** Ekran önden çekildi: TvView girişi tutuyorsa bırakılır (giriş unutulmaz, öne gelince açılır). */
+    private void releaseForBackground(String why) {
+        if (tvView != null && session.toBackground()) releaseHdmi(false, why);
     }
 
     @Override
@@ -768,19 +1020,26 @@ public class MainActivity extends Activity implements TvPage.Host {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        pausedAt = SystemClock.elapsedRealtime();
         stopWatching();
         watch.pause();
         stopOutageWatch();
-        if (tvView != null && session.toBackground()) releaseHdmi(false, "background");
+        // #794: ekran yalnız duraklatıldıysa (üstte yarı saydam bildirim ya da sistem penceresi; Android: onPause ekran hâlâ
+        // görünürken de gelir, görünmez olunca onStop) giriş tutulur, görüntü kesilmez; onStop'ta bırakılır. Kullanıcı
+        // başka ekrana geçiyorsa (onUserLeaveHint: Giriş, Ana ekran, başka uygulama) eskisi gibi hemen bırakılır (#453).
+        // Kumandadaki tuşla açılan ekran da (Ayarlar tuşu: hızlı ayarlar paneli) kullanıcının geçişidir: 0.9.55'teki gibi
+        // giriş hemen bırakılır, TV paneli kendi giriş ekranında açabilir; panel kapanınca giriş yeniden açılır.
+        if (userLeaving || isFinishing() || reclaim.userActedBefore(pausedAt)) releaseForBackground("background");
     }
 
     /** Bağlantı koptuysa birkaç kez, gittikçe seyrek yeniden dener. */
     private void retuneLater() {
         String id = session.input();
-        if (tvView == null || !session.canRetune(id) || retuneAttempts >= 5) return;
+        // Ekran duraklatılmışken (üstte panel) yeniden denenmez: giriş öne dönünce açılır (onResume, lostWhilePaused).
+        if (tvView == null || !resumed || !session.canRetune(id) || retuneAttempts >= 5) return;
         retuneAttempts++;
         // Arka plana düşüldüyse yeniden denenmez: giriş TV'nin kendi ekranındadır.
-        handler.postDelayed(() -> { if (session.canRetune(id)) tune(id); }, 1500L * retuneAttempts);
+        handler.postDelayed(() -> { if (resumed && session.canRetune(id)) tune(id); }, 1500L * retuneAttempts);
     }
 
     private void tune(String id) {
@@ -789,7 +1048,12 @@ public class MainActivity extends Activity implements TvPage.Host {
         // Bekleyen gecikmeli bırakma bu yeni oturumu kapatmasın.
         releaseGeneration++;
         tvState = "tuning";
+        audioTracks = -1;
+        audioSelected = false;
         watch.tuned(SystemClock.elapsedRealtime());
+        // Yeni oturum: görüntü boyu/izleri yeniden öğrenilir; girişi açtıran tuş (seçicide 1-4) TV'nin hemen ardından
+        // gelen devralmasını kullanıcının işi saydırmasın (#42: TV girişi 1-2 sn sonra kendi oynatıcısında açar).
+        reclaim.tuned();
         // PS5 görüntüsü gelirken TV boşta sanmasın: giriş açılır açılmaz ekran açık tutulur; görüntü gerçekten yoksa
         // (PS5 kapalı, kablo çıktı) noVideo() bırakır.
         keepScreenOn(true);
@@ -828,6 +1092,7 @@ public class MainActivity extends Activity implements TvPage.Host {
 
     @Override
     protected void onDestroy() {
+        if (current == this) current = null;
         handler.removeCallbacksAndMessages(null);
         releaseHdmi(true, "closed");
         if (page != null) page.destroy();

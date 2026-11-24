@@ -54,7 +54,9 @@ class AiRateLimitedException(val limit: AiRateLimit) : IOException("rate limited
 
 /** Yapay zekâ hizmetleri (Windows: AiProvider, Mac: AIProvider). */
 enum class AiProvider(val id: String, val displayName: String) {
-    GEMINI("gemini", "Gemini"), OPENAI("openai", "OpenAI"), CLAUDE("claude", "Claude");
+    GEMINI("gemini", "Gemini"), OPENAI("openai", "OpenAI"), CLAUDE("claude", "Claude"),
+    /** Aynı ağdaki bilgisayarda Ollama, LM Studio ya da başka OpenAI uyumlu sunucu (bkz. [LocalAiServer]). */
+    LOCAL("local", "Local model");
 }
 
 /** Çevrimiçi motorun yapay zekâ hizmeti (DeepL ve ücretsiz motorda null). */
@@ -63,6 +65,7 @@ val com.couchsubs.mobile.settings.EngineChoice.aiProvider: AiProvider?
         com.couchsubs.mobile.settings.EngineChoice.GEMINI -> AiProvider.GEMINI
         com.couchsubs.mobile.settings.EngineChoice.OPENAI -> AiProvider.OPENAI
         com.couchsubs.mobile.settings.EngineChoice.CLAUDE -> AiProvider.CLAUDE
+        com.couchsubs.mobile.settings.EngineChoice.LOCAL -> AiProvider.LOCAL
         else -> null
     }
 
@@ -108,6 +111,31 @@ data class AiModel(
 }
 
 /**
+ * DeepL anahtarının yazımı (Mac/iPhone ve Windows'taki DeepLKey ile aynı kural). Yapıştırırken araya giren boşluk, satır
+ * sonu, sekme, bölünmez boşluk (U+00A0), sıfır genişlikli boşluk, BOM, yumuşak tire gibi görünmez karakterler her yerden
+ * silinir; DeepL anahtarında bunlar hiç yoktur.
+ */
+object DeepLKey {
+    fun clean(key: String): String {
+        val builder = StringBuilder(key.length)
+        var index = 0
+        while (index < key.length) {
+            val codePoint = key.codePointAt(index)
+            when (Character.getType(codePoint).toByte()) {
+                Character.CONTROL, Character.FORMAT, Character.SPACE_SEPARATOR, Character.LINE_SEPARATOR,
+                Character.PARAGRAPH_SEPARATOR -> {}
+                else -> builder.appendCodePoint(codePoint)
+            }
+            index += Character.charCount(codePoint)
+        }
+        return builder.toString()
+    }
+
+    /** Temizlenmiş anahtar DeepL anahtarı olabilir mi: boş değil, yalnız görünür ASCII (harf, rakam, "-", ":" …). */
+    fun isWellFormed(cleaned: String) = cleaned.isNotEmpty() && cleaned.all { it in '!'..'~' }
+}
+
+/**
  * Anahtar kaydedilmeden önce denenir (Mac/iPhone: DeepLTranslator.check ve AITranslationCore.test ile aynı kural):
  * DeepL'de kullanım sorgulanır, yapay zekâ hizmetinde örnek bir satır çevrilir. Geçerli, kotası dolmuş ya da modeli
  * reddedilen anahtar kabul edilir (anahtar doğrudur); geçersiz ya da ulaşılamayan anahtar kaydedilmez.
@@ -120,45 +148,112 @@ object KeyCheck {
         state == OnlineKeyState.VALID || state == OnlineKeyState.QUOTA_EXCEEDED || state == OnlineKeyState.MODEL_REJECTED ||
             state == OnlineKeyState.BUSY
 
-    /** DeepL anahtarının bu ayki kullanımı (Mac/iPhone: OnlineKeyCheck): durum ve kullanılan / toplam karakter. */
-    data class DeepLUsage(val state: OnlineKeyState, val used: Long = 0, val limit: Long = 0)
+    /**
+     * DeepL anahtar denemesinin ayrıntılı nedeni (Mac/iPhone: OnlineKeyReason, Windows: OnlineKeyReason; aynı kurallar).
+     * MALFORMED_KEY: görünmez karakterler silindikten sonra anahtarda DeepL anahtarında olamayacak karakter kaldı, istek
+     * gönderilmedi. RATE_LIMITED: 429. HTTP_STATUS: DeepL'in döndürdüğü kod ([DeepLUsage.code]). NETWORK: istek ulaşmadı.
+     */
+    enum class Reason { NONE, MALFORMED_KEY, RATE_LIMITED, HTTP_STATUS, NETWORK }
+
+    /**
+     * DeepL anahtarının bu ayki kullanımı (Mac/iPhone: OnlineKeyCheck): durum, kullanılan / toplam karakter ve hatanın
+     * nedeni. Sınır 0: DeepL bildirmedi; [UNLIMITED] ve üstü: sınır yok.
+     */
+    data class DeepLUsage(val state: OnlineKeyState, val used: Long = 0, val limit: Long = 0,
+                          val reason: Reason = Reason.NONE, val code: Int = 0) {
+        /** Günlük satırı: durum ve neden ("BUSY (HTTP 429 (çok sık istek))"); anahtarı içermez. */
+        val logDescription: String get() = when (reason) {
+            Reason.MALFORMED_KEY -> "$state (anahtarda geçersiz karakter)"
+            Reason.RATE_LIMITED -> "$state (HTTP 429 (çok sık istek))"
+            Reason.HTTP_STATUS -> "$state (HTTP $code)"
+            Reason.NETWORK -> "$state (ağ hatası)"
+            Reason.NONE -> "$state"
+        }
+    }
+
+    /** Sınır konmamış hesapta DeepL `character_limit` olarak bunu döndürür (developers.deepl.com, usage-and-quota). */
+    const val UNLIMITED = 1_000_000_000_000L
 
     /** DeepL: /usage; bu ay kota dolduysa QUOTA_EXCEEDED. Bloklar. */
     fun deepL(key: String, http: Http = Http.Default): OnlineKeyState = deepLUsage(key, http).state
 
-    /** DeepL: /usage (karakter kotasından yemez); Ayarlar'daki "Bu ay: …" satırı bunu gösterir. Bloklar. */
+    /**
+     * DeepL: /usage (karakter kotasından yemez); Ayarlar'daki "Bu ay: …" satırı ve "Kaydet" denemesi bunu kullanır. Her
+     * hata kendi nedeniyle döner: 401/403 geçersiz, 456 sınır doldu, 429 çok sık istek (BUSY: anahtar reddedilmedi,
+     * kaydedilir), diğer HTTP kodları sunucu hatası, istek hiç ulaşmadıysa ağ hatası. 200 yanıtında kullanım alanları eksik
+     * ya da beklenmedik biçimdeyse anahtar yine geçerlidir (sınır 0); gövde JSON nesnesi değilse ağ hatasıdır. Bloklar.
+     */
     fun deepLUsage(key: String, http: Http = Http.Default): DeepLUsage {
-        val trimmed = key.trim()
-        if (trimmed.isEmpty()) return DeepLUsage(OnlineKeyState.INVALID)
+        val cleaned = DeepLKey.clean(key)
+        if (cleaned.isEmpty()) return DeepLUsage(OnlineKeyState.INVALID)
+        if (!DeepLKey.isWellFormed(cleaned)) return DeepLUsage(OnlineKeyState.INVALID, reason = Reason.MALFORMED_KEY)
         return try {
-            val (status, body) = http.send("GET", DeepLTranslator.baseUrl(trimmed) + "usage",
-                mapOf("Authorization" to "DeepL-Auth-Key $trimmed"), null, 6000)
-            if (status !in 200..299) return DeepLUsage(DeepLTranslator.failure(status))
-            val usage = JSONObject(body)
-            val count = usage.optLong("character_count", 0)
-            val limit = usage.optLong("character_limit", 0)
+            val (status, body) = http.send("GET", DeepLTranslator.baseUrl(cleaned) + "usage",
+                mapOf("Authorization" to "DeepL-Auth-Key $cleaned"), null, 6000)
+            when (status) {
+                in 200..299 -> {}
+                401, 403 -> return DeepLUsage(OnlineKeyState.INVALID, reason = Reason.HTTP_STATUS, code = status)
+                456 -> return DeepLUsage(OnlineKeyState.QUOTA_EXCEEDED, reason = Reason.HTTP_STATUS, code = status)
+                429 -> return DeepLUsage(OnlineKeyState.BUSY, reason = Reason.RATE_LIMITED, code = status)
+                else -> return DeepLUsage(OnlineKeyState.UNREACHABLE, reason = Reason.HTTP_STATUS, code = status)
+            }
+            // JSON olmayan 200 yanıtı (otel/kafe ağının giriş sayfası gibi) DeepL'den gelmemiştir: ağ hatası.
+            val (count, limit) = parseUsage(body) ?: return DeepLUsage(OnlineKeyState.UNREACHABLE, reason = Reason.NETWORK)
             DeepLUsage(if (limit > 0 && count >= limit) OnlineKeyState.QUOTA_EXCEEDED else OnlineKeyState.VALID, count, limit)
         } catch (error: IOException) {
-            DeepLUsage(OnlineKeyState.UNREACHABLE)
-        } catch (error: JSONException) {
-            DeepLUsage(OnlineKeyState.UNREACHABLE)
+            DeepLUsage(OnlineKeyState.UNREACHABLE, reason = Reason.NETWORK)
         }
     }
 
+    /**
+     * `/v2/usage` yanıtı (Mac ve Windows'taki çözümlemeyle aynı): alan eksik ya da sayı değilse 0; ondalıklı değer tam
+     * sayıya, Long'a sığmayan değer Long.MAX_VALUE'ya indirilir. Gövde JSON nesnesi değilse null.
+     */
+    fun parseUsage(body: String): Pair<Long, Long>? {
+        val usage = try { JSONObject(body) } catch (error: JSONException) { return null }
+        fun number(name: String): Long {
+            val text = when (val value = usage.opt(name)) {
+                is Number -> value.toString()
+                is String -> value
+                else -> return 0
+            }
+            text.toLongOrNull()?.let { return maxOf(0, it) }
+            val double = text.toDoubleOrNull() ?: return 0
+            if (double.isNaN() || double <= 0) return 0
+            return if (double >= 9.2e18) Long.MAX_VALUE else double.toLong()
+        }
+        return number("character_count") to number("character_limit")
+    }
+
     /** Yapay zekâ hizmeti: örnek satır seçilen modelle çevrilir. Bloklar. */
-    fun ai(provider: AiProvider, key: String, model: AiModel, http: Http = Http.Default): OnlineKeyState {
-        if (key.isBlank()) return OnlineKeyState.INVALID
+    fun ai(provider: AiProvider, key: String, model: AiModel, http: Http = Http.Default, server: LocalAiServer? = null): OnlineKeyState =
+        aiSample(provider, key, model, http, server).first
+
+    /**
+     * Örnek satırın çevirisi ve durum ("Bağlantıyı dene" çeviriyi de gösterir). Yerel modelde anahtar isteğe bağlıdır;
+     * sunucu adresi [server]'dan gelir.
+     */
+    fun aiSample(provider: AiProvider, key: String, model: AiModel, http: Http = Http.Default, server: LocalAiServer? = null): Pair<OnlineKeyState, String?> {
+        if (provider != AiProvider.LOCAL && key.isBlank()) return OnlineKeyState.INVALID to null
+        if (provider == AiProvider.LOCAL && server == null) return OnlineKeyState.UNREACHABLE to null
         return try {
-            val request = AiRequest.build(provider, key, model, listOf(SAMPLE), emptyList())
-            val (status, body) = http.send("POST", request.url, request.headers, request.body, 15000)
+            var request = AiRequest.build(provider, key, model, listOf(SAMPLE), emptyList(), server = server)
+            val timeout = if (provider == AiProvider.LOCAL) LocalAiServer.TIMEOUT_MS else 15000
+            var (status, body) = http.send("POST", request.url, request.headers, request.body, timeout)
+            // Düşünmeyi kapatan alanları tanımayan eski Ollama 400 verir; alanlarsız yeniden denenir.
+            if (status == 400 && server?.disablesThinking == true) {
+                request = AiRequest.build(provider, key, model, listOf(SAMPLE), emptyList(), server = server, thinkingOff = false)
+                val retry = http.send("POST", request.url, request.headers, request.body, timeout)
+                status = retry.first
+                body = retry.second
+            }
             // Dakikalık sınıra takıldıysa anahtar geçerlidir, hizmet şu an yoğundur (bakiye bitmedi).
-            if (status !in 200..299) return if (AiRequest.rateLimit(status, body) != null) OnlineKeyState.BUSY else AiRequest.failure(status, body)
-            AiRequest.translations(AiRequest.text(provider, body), 1)
-            OnlineKeyState.VALID
+            if (status !in 200..299) return (if (AiRequest.rateLimit(status, body) != null) OnlineKeyState.BUSY else AiRequest.failure(status, body)) to null
+            OnlineKeyState.VALID to AiRequest.translations(AiRequest.text(provider, body), 1).first()
         } catch (error: IOException) {
-            OnlineKeyState.of(error)
+            OnlineKeyState.of(error) to null
         } catch (error: JSONException) {
-            OnlineKeyState.UNREACHABLE
+            OnlineKeyState.UNREACHABLE to null
         }
     }
 }
@@ -432,7 +527,7 @@ class DeepLTranslator(
     private val glossary: Glossary = Glossary.Empty,
     private val playedGame: (() -> String?)? = null,
 ) : SentenceTranslator<String>(fallback, cache) {
-    private val key = key.trim()
+    private val key = DeepLKey.clean(key)
     private val recent = ArrayDeque<String>()
     private var recentGame: String? = null
     /** Gerçek bağlantıyla (testlerin sahte [Http]'si değil) çalışırken bağlantıyı sıcak tutan. */
@@ -470,7 +565,7 @@ class DeepLTranslator(
             error !is OnlineException && error !is InterruptedIOException && !Thread.currentThread().isInterrupted
 
         /** Ücretsiz anahtarlar ":fx" ile biter ve ayrı adrese gider. */
-        fun baseUrl(key: String) = if (key.trim().endsWith(":fx")) "https://api-free.deepl.com/v2/" else "https://api.deepl.com/v2/"
+        fun baseUrl(key: String) = if (DeepLKey.clean(key).endsWith(":fx")) "https://api-free.deepl.com/v2/" else "https://api.deepl.com/v2/"
 
         fun body(sentences: List<String>, context: String?, tagged: Boolean = false): String = JSONObject()
             .put("text", JSONArray(sentences))
@@ -608,6 +703,10 @@ object AiRequest {
             "\"Doesn't 00k good.\"); translate the line the speaker clearly meant. " +
             "A subtitle may continue the previous one (it starts in lowercase or with a word like \"and\"); " +
             "translate it so that it reads as that continuation. " +
+            // #827: menü ve görev etiketi kısa, tekil emir kipi ("Para Kazan", "Para Kazanın" değil).
+            "Short menu items, objectives and button labels without a subject (\"Make Money\", \"Find Donnie's Package\") " +
+            "are commands to the player: translate them as short singular informal imperatives (\"Para Kazan\", " +
+            "\"Donnie'nin Paketini Bul\"), never polite or plural forms such as \"Para Kazanın\". " +
             "Reply with only the translation, no explanations, notes or quotes."
 
     /** Kullanıcının ek talimatında en çok bu kadar karakter gider (fazlası kesilir). */
@@ -640,7 +739,32 @@ object AiRequest {
      * Kullanıcı iletisi: önceki satırlar (yalnız bağlam) ve çevrilecek cümleler. [names]: konuşan etiketlerinden öğrenilip
      * cümlelerde geçen adlar; model "Price"ı "Fiyat" diye çevirmesin diye adıyla söylenir (#287).
      */
-    fun userMessage(sentences: List<String>, context: List<ContextLine>, game: String? = null, names: List<String> = emptyList()): String {
+    /**
+     * Ekran çevirisinde her yazının en çok karakter sayısı: özgün uzunluğun %15 fazlası (en az 4); çeviri özgün yazının
+     * yerine, aynı boyda sığsın diye kısa söyleyiş istenir (Mac ve Windows ile aynı).
+     */
+    fun screenLimits(sentences: List<String>): List<Int> = sentences.map { maxOf(4, kotlin.math.ceil(it.length * 1.15).toInt()) }
+
+    /**
+     * Ekran çevirisinin günlüğe yazılacak sorunu ([com.couchsubs.mobile.core.DropLog]): boş döndü, aslıyla aynı döndü
+     * (İngilizce kaldı) ya da [screenLimits] sınırını aştı. Sorun yoksa null. Mac/iPhone (AIRequest.screenIssue) ve
+     * Windows (AiRequest.ScreenIssue) aynı.
+     */
+    fun screenIssue(source: String, translation: String, limit: Int): String? {
+        val trimmed = translation.trim()
+        if (trimmed.isEmpty()) return "motor boş çeviri döndü"
+        if (trimmed.lowercase() == source.trim().lowercase() && source.any { it.isLetter() }) {
+            return "çeviri aslıyla aynı döndü, İngilizce kaldı"
+        }
+        if (trimmed.length > limit) return "%115 sınırını aştı (${trimmed.length}/$limit)"
+        return null
+    }
+
+    /** Karakter sınırlarının istemdeki açıklaması (küfür kuralı: sansür ve yumuşatma yok). */
+    const val LIMITS_NOTE = "On-screen texts (menus, objectives, labels): each Turkish translation must fit in the place of the English text. Use at most the number of characters given for it in this JSON array, in the same order; choose shorter Turkish wording, but keep the meaning and never censor or soften profanity."
+
+    fun userMessage(sentences: List<String>, context: List<ContextLine>, game: String? = null, names: List<String> = emptyList(),
+                    limits: List<Int>? = null): String {
         val parts = mutableListOf<String>()
         if (!game.isNullOrEmpty()) parts.add("Game: $game")
         if (names.isNotEmpty()) parts.add("Character names (keep them exactly as written, do not translate them): ${names.joinToString(", ")}")
@@ -652,6 +776,7 @@ object AiRequest {
             }
             parts.add(lines.joinToString("\n"))
         }
+        if (limits != null && limits.size == sentences.size) parts.add(LIMITS_NOTE + "\n[" + limits.joinToString(",") + "]")
         val list = JSONArray(sentences).toString()
         parts.add("Translate each string in this JSON array into Turkish. Reply with only a JSON array of ${sentences.size} " +
             "Turkish strings in the same order.\n$list")
@@ -663,9 +788,14 @@ object AiRequest {
         maxOutputTokens: Int = MAX_OUTPUT_TOKENS, game: String? = null, names: List<String> = emptyList(),
         // Ayarlardaki "Ek talimat"; sistem talimatının sonuna eklenir, boşsa hiçbir şey değişmez.
         instruction: String? = null,
+        // Yerel model sunucusu (yalnız LOCAL); [thinkingOff]: Ollama'da düşünmeyi kapatan alanlar gitsin mi.
+        server: LocalAiServer? = null,
+        thinkingOff: Boolean = true,
+        // Ekran çevirisinin yazı başına karakter sınırları ([screenLimits]); altyazıda yok.
+        limits: List<Int>? = null,
     ): AiHttpRequest {
         val trimmed = key.trim()
-        val user = userMessage(sentences, context, game, names)
+        val user = userMessage(sentences, context, game, names, limits)
         val system = systemPrompt(instruction)
         return when (provider) {
             AiProvider.GEMINI -> {
@@ -702,6 +832,24 @@ object AiRequest {
                 AiHttpRequest("https://api.anthropic.com/v1/messages",
                     mapOf("x-api-key" to trimmed, "anthropic-version" to "2023-06-01", "Content-Type" to "application/json"), body.toString())
             }
+            AiProvider.LOCAL -> {
+                // Ollama ve LM Studio'nun OpenAI uyumlu Chat Completions'ı (Mac/iPhone AIRequest ile aynı alanlar): yalnız
+                // iki sunucunun da tanıdığı alanlar gider; anahtar boşsa Authorization başlığı hiç eklenmez.
+                val local = server ?: LocalAiServer(LocalAiServer.OLLAMA_URL, model.id)
+                val body = JSONObject()
+                    .put("model", model.id)
+                    .put("messages", JSONArray()
+                        .put(JSONObject().put("role", "system").put("content", system))
+                        .put(JSONObject().put("role", "user").put("content", user)))
+                    .put("temperature", 0.0)
+                    .put("max_tokens", maxOutputTokens)
+                    .put("stream", false)
+                if (thinkingOff && local.disablesThinking) body.put("think", false).put("reasoning_effort", "none")
+                if (local.kind == LocalAiServer.Kind.OLLAMA) body.put("keep_alive", LocalAiServer.OLLAMA_KEEP_ALIVE)
+                val headers = mutableMapOf("Content-Type" to "application/json")
+                if (trimmed.isNotEmpty()) headers["Authorization"] = "Bearer $trimmed"
+                AiHttpRequest(local.chatUrl, headers, body.toString())
+            }
         }
     }
 
@@ -716,7 +864,7 @@ object AiRequest {
             AiProvider.GEMINI -> root.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
                 ?.let { parts -> (0 until parts.length()).mapNotNull { parts.optJSONObject(it) }.filter { !it.optBoolean("thought", false) }
                     .joinToString("") { it.optString("text") } }
-            AiProvider.OPENAI -> root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
+            AiProvider.OPENAI, AiProvider.LOCAL -> root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
             AiProvider.CLAUDE -> root.optJSONArray("content")?.let { blocks ->
                 (0 until blocks.length()).mapNotNull { blocks.optJSONObject(it) }.filter { it.optString("type") == "text" }
                     .joinToString("") { it.optString("text") }
@@ -812,8 +960,26 @@ object AiRequest {
      * google.rpc.QuotaFailure (violations[].quotaId, ör. "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
      * quotaValue "15") ve google.rpc.RetryInfo (retryDelay "37s") bulunur (Windows ve iPhone ile aynı).
      */
+    private fun isTemporaryProviderRateLimit(body: String): Boolean {
+        val error = try {
+            JSONObject(body).optJSONObject("error")
+        } catch (_: JSONException) {
+            null
+        } ?: return false
+        val code = error.optString("code").lowercase(Locale.ROOT)
+        val detailCode = error.optJSONObject("details")?.optString("error_code")?.lowercase(Locale.ROOT)
+        val type = error.optString("type").lowercase(Locale.ROOT)
+        val billingCodes = setOf(
+            "insufficient_quota", "billing_hard_limit_reached", "credit_balance_exhausted", "organization_spend_limit_exceeded",
+            "project_spend_limit_exceeded", "organization_usage_limit_exceeded", "enforced_spend_limit_reached"
+        )
+        if (code in billingCodes || detailCode != null && detailCode in billingCodes) return false
+        return type == "rate_limit_error" || code == "slow_down" || code == "rate_limit_exceeded"
+    }
+
     fun rateLimit(status: Int, body: String): AiRateLimit? {
         if (status != 429) return null
+        if (isTemporaryProviderRateLimit(body)) return AiRateLimit()
         val details = try {
             JSONObject(body).optJSONObject("error")?.optJSONArray("details")
         } catch (error: JSONException) {
@@ -847,6 +1013,7 @@ object AiRequest {
         val message = body.lowercase(Locale.ROOT)
         return when {
             status == 401 || status == 403 -> OnlineKeyState.INVALID
+            status == 429 && isTemporaryProviderRateLimit(body) -> OnlineKeyState.BUSY
             status == 402 || status == 429 -> OnlineKeyState.QUOTA_EXCEEDED
             status == 400 && ("api_key_invalid" in message || "api key not valid" in message) -> OnlineKeyState.INVALID
             status == 400 && ("credit balance" in message || "insufficient_quota" in message) -> OnlineKeyState.QUOTA_EXCEEDED
@@ -874,7 +1041,13 @@ class AiTranslator(
     // Ayarlardaki "Ek talimat" (#306): sistem talimatının sonuna eklenir; boşsa hiçbir şey değişmez. Her istekte
     // sorulur: Ayarlar'da değişince çalışan çeviri hattı yeni talimatı hemen kullanır (iPhone ile aynı).
     private val instruction: (() -> String?)? = null,
-) : SentenceTranslator<List<AiRequest.ContextLine>>(fallback, cache, clock, budget ?: RequestBudget.shared(provider, model)) {
+    // Yerel model sunucusu (yalnız LOCAL).
+    private val server: LocalAiServer? = null,
+    // "Ücretli Gemini API anahtarı kullanıyorum" (Mac/iPhone geminiPaidTier): ücretsiz katmanın dakikalık sınırı uygulanmaz.
+    paidTier: Boolean = false,
+) : SentenceTranslator<List<AiRequest.ContextLine>>(
+    fallback, cache, clock, budget ?: RequestBudget.shared(provider, model, key, paidTier)
+) {
     companion object {
         /** Kalıcı önbellek dosyasındaki motor adı (iPhone ile aynı: "gemini:<model>"). */
         fun engineId(provider: AiProvider, model: AiModel) = "${provider.id}:${model.id}"
@@ -891,12 +1064,44 @@ class AiTranslator(
 
     override val logName: String get() = provider.id
 
+    /** Ekran çevirisinin boş, aslıyla aynı ya da sınırı aşan yanıtı altyazı günlüğüne ([com.couchsubs.mobile.core.DropLog]). */
+    private val drops = com.couchsubs.mobile.core.DropLog()
+
+    /** Tek çeviri çağrısında istek ve tüm önbellek işlemleri aynı talimat anlık görüntüsünü kullanır. */
+    override fun translate(text: String): String {
+        val previous = enterInstructionScope()
+        return try {
+            super.translate(text)
+        } finally {
+            leaveInstructionScope(previous)
+        }
+    }
+
     /**
      * "Ekranı çevir": birbirinden bağımsız parçalar (menü satırı, görev yazısı...) tek istekte, aynı sırada çevrilir
      * (parça başına istek dakikalık hakkı bitirirdi; Mac/iPhone AITranslationCore.translateAll ile aynı). Önbellekteki
      * parçalar gönderilmez. Hata olursa kalan parçalar yerel motorla çevrilir; o da yoksa hata yukarı çıkar.
      */
+    /** Önbellekteki çevirisi ([translateAll] ile aynı anahtar: oynanan oyun ve ek talimatla); istek göndermez. */
+    override fun cachedTranslation(text: String): String? {
+        val previous = enterInstructionScope()
+        return try {
+            cache.get(cacheKey(text, game()))
+        } finally {
+            leaveInstructionScope(previous)
+        }
+    }
+
     override fun translateAll(texts: List<String>): List<String> {
+        val previous = enterInstructionScope()
+        return try {
+            translateAllInCurrentScope(texts)
+        } finally {
+            leaveInstructionScope(previous)
+        }
+    }
+
+    private fun translateAllInCurrentScope(texts: List<String>): List<String> {
         val game = game()
         val results = texts.map { cache.get(cacheKey(it, game)) }.toMutableList()
         val missing = texts.indices.filter { results[it] == null }
@@ -908,12 +1113,15 @@ class AiTranslator(
             countRequest()
             try {
                 val request = AiRequest.build(provider, key, model, sentences, emptyList(), AiRequest.SCREEN_OUTPUT_TOKENS, game,
-                    instruction = scope.instruction)
+                    instruction = scope.instruction, server = server, thinkingOff = thinkingOff, limits = AiRequest.screenLimits(sentences))
                 val (status, body) = http.send("POST", request.url, request.headers, request.body, SCREEN_TIMEOUT_MS)
                 if (status !in 200..299) throw AiRequest.error(status, body)
                 val translated = AiRequest.translations(AiRequest.text(provider, body), sentences.size)
                 succeeded()
-                for ((index, translation) in chunk.zip(translated)) {
+                val limits = AiRequest.screenLimits(sentences)
+                for ((offset, pair) in chunk.zip(translated).withIndex()) {
+                    val (index, translation) = pair
+                    AiRequest.screenIssue(texts[index], translation, limits[offset])?.let { drops.note("translateAll", it, texts[index]) }
                     results[index] = translation
                     cache.store(cacheKey(texts[index], game), translation)
                 }
@@ -933,8 +1141,21 @@ class AiTranslator(
     /** Geçerli ek talimat ve önbellek etiketi; etiket yalnız talimat değişince yeniden hesaplanır. */
     private class InstructionScope(val instruction: String?, val tag: String?)
     @Volatile private var lastScope = InstructionScope(null, null)
+    private val activeInstructionScope = ThreadLocal<InstructionScope?>()
+
+    private fun enterInstructionScope(): InstructionScope? {
+        val previous = activeInstructionScope.get()
+        activeInstructionScope.set(scope)
+        return previous
+    }
+
+    private fun leaveInstructionScope(previous: InstructionScope?) {
+        if (previous == null) activeInstructionScope.remove() else activeInstructionScope.set(previous)
+    }
+
     private val scope: InstructionScope
         get() {
+            activeInstructionScope.get()?.let { return it }
             val current = AiRequest.instruction(instruction?.invoke())
             val last = lastScope
             if (last.instruction == current) return last
@@ -976,9 +1197,21 @@ class AiTranslator(
         return scope.tag?.let { "i:$it\u001f$key" } ?: key
     }
 
+    /** Ollama düşünmeyi kapatan alanları reddettiyse (eski sürüm) oturum boyunca bu alanlar gönderilmez. */
+    @Volatile private var thinkingOff = true
+
     override fun request(sentences: List<String>, context: List<AiRequest.ContextLine>, game: String?, names: List<String>): List<String> {
-        val request = AiRequest.build(provider, key, model, sentences, context, game = game, names = names, instruction = scope.instruction)
-        val (status, body) = http.send("POST", request.url, request.headers, request.body, 5000)
+        val timeout = if (provider == AiProvider.LOCAL) LocalAiServer.TIMEOUT_MS else 5000
+        val callScope = scope
+        fun send() = AiRequest.build(provider, key, model, sentences, context, game = game, names = names, instruction = callScope.instruction,
+            server = server, thinkingOff = thinkingOff).let { http.send("POST", it.url, it.headers, it.body, timeout) }
+        var (status, body) = send()
+        if (status == 400 && thinkingOff && server?.disablesThinking == true) {
+            thinkingOff = false
+            val retry = send()
+            status = retry.first
+            body = retry.second
+        }
         if (status !in 200..299) throw AiRequest.error(status, body)
         return AiRequest.translations(AiRequest.text(provider, body), sentences.size)
     }

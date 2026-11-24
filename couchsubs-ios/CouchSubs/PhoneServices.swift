@@ -14,6 +14,17 @@ protocol StreamControlling: AnyObject {
     func start()
     func stop()
     func reconnectNow()
+    /// Oturum yeniden denemeyi kendisi bıraktı (kullanıcı durdurmadı); `reconnectNow` artık bir şey yapmaz.
+    var hasGivenUp: Bool { get }
+    /// Xbox: "Xbox sesini bu cihazda çal" çeviri sürerken değişti; yalnız yerel ses açılır/kısılır, yeni oturum açılmaz (#871).
+    func setPlayAudio(_ enabled: Bool)
+    /// PS5: bağlanırken son adım; "Bağlanıyor…" 30 sn'yi geçince nedeni söylenir (Xbox ve deneme modunda yok).
+    var connectStep: ConnectStep? { get }
+}
+
+extension StreamControlling {
+    func setPlayAudio(_ enabled: Bool) {}
+    var connectStep: ConnectStep? { nil }
 }
 
 /// TV uygulamasını açık tutan görevli (gerçekte `TVKeeper`).
@@ -44,6 +55,8 @@ final class DemoStream: StreamControlling {
     func stop() { source.stop() }
 
     func reconnectNow() {}
+
+    var hasGivenUp: Bool { false }
 }
 
 /// Adresi bilinmeyen TV için: TV uygulaması telefonu ağda kendisi bulur.
@@ -67,20 +80,34 @@ protocol PhoneServices: AnyObject {
     func register(host: String, accountId: Data, pin: UInt32) async throws -> RegisteredConsole
     func discoverTVs() async -> [LGTV]
     func pairTV(_ tv: LGTV, key: String?, server: String, accessKey: String) async throws -> TVPairing
+    /// Eşleşme isteği gönderen TV: marka ve ad adresten yoklanır (bkz. `PairedTV.identify`); tanınmazsa nil.
+    func identifyTV(host: String) async -> LGTV?
+    /// Kayıtlı TV adresinde bir şey yanıt veriyor mu (kapı açık ya da bağlantıyı reddediyor; bkz. `TVReach`). Zaman aşımı
+    /// ve adreste cihaz yoksa false: TV'nin adresi değişmiş olabilir, ağda yeniden aranır.
+    func tvResponds(host: String, brand: TVBrand) async -> Bool
     /// `loginPasscode`: PS5 bu hesap için giriş şifresi isterse gönderilecek 4 hane (Ayarlar'da kayıtlıysa).
     func makeStream(console: RegisteredConsole, accountId: Data, loginPasscode: String?) -> StreamControlling
     /// `onKey`: TV bağlantıda yeni jeton verdi (Samsung); saklanır.
     func makeKeeper(tv: LGTV, key: String?, params: [String: Any], appConnected: @escaping @Sendable () -> Bool,
                     onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void,
-                    consolePort: @escaping @Sendable () -> Int?) -> KeeperControlling
+                    consolePort: @escaping @Sendable () -> Int?,
+                    onOpenResult: @escaping @Sendable (TVOpenProblem?) -> Void) -> KeeperControlling
     func checkDeepLKey(_ key: String) async -> OnlineKeyCheck
     func testAIKey(provider: AIProvider, key: String, model: String?) async -> Result<String, AIFailure>
+    /// Yerel model sunucusunu (aynı ağdaki Ollama, LM Studio) örnek satırla dener; anahtar boş olabilir.
+    func testLocalAI(server: LocalAIServer, key: String) async -> Result<String, AIFailure>
 }
 
 extension PhoneServices {
-    /// PS5'te o an çalışan oyun: yalnız bağlı PS5'in adresine keşif sorusu gider (ortak havuz için; bkz. `RunningGame`).
-    func runningGame(host: String) async -> RunningGame? {
-        guard let info = await Console.discover(timeout: .seconds(2), host: host).first else { return nil }
+    func identifyTV(host: String) async -> LGTV? { await PairedTV.identify(host: host) }
+    func tvResponds(host: String, brand: TVBrand) async -> Bool { await TVReach.responds(host: host, brand: brand) }
+
+    /// PS5'te o an çalışan oyun (ortak havuz için; bkz. `RunningGame`): kayıtlı adrese keşif sorusu gider. Yanıt yoksa ya
+    /// da yanıt veren başka bir PS5'se kayıtlı PS5 ağda kimliğiyle aranır; yeni adreste bulunursa kayıt güncellenir
+    /// (`ConsoleFinder.onChange`). Eskiden yoklama hep ilk adrese bakıyordu.
+    func runningGame(finder: ConsoleFinder) async -> RunningGame? {
+        let info = await Task.detached { finder.locate().info }.value
+        guard let info else { return nil }
         return RunningGame(titleId: info.runningAppTitleId, name: info.runningAppName)
     }
 }
@@ -119,6 +146,8 @@ final class LivePhoneServices: PhoneServices {
             }.value
             return TVPairing(key: "", launched: true)
         case .samsung:
+            // Kurulu olduğu doğrulanmayan uygulamaya açma komutu gitmez (launched false: kurulum adımı); satır tvinstall.log'a.
+            SamsungAppKnowledge.installLog = { InstallLog.shared.write($0) }
             let client = SamsungClient(tv: tv, token: key)
             defer { client.close() }
             let token = try await client.connect()
@@ -139,12 +168,15 @@ final class LivePhoneServices: PhoneServices {
 
     func makeKeeper(tv: LGTV, key: String?, params: [String: Any], appConnected: @escaping @Sendable () -> Bool,
                     onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void,
-                    consolePort: @escaping @Sendable () -> Int?) -> KeeperControlling {
+                    consolePort: @escaping @Sendable () -> Int?,
+                    onOpenResult: @escaping @Sendable (TVOpenProblem?) -> Void) -> KeeperControlling {
         switch tv.brand {
         case .androidTV:
             guard let server = params["server"] as? String, !tv.host.isEmpty else { return IdleKeeper() }
-            return AndroidTVKeeper(host: tv.host, port: InstalledTVApp.adbPort(for: tv.host), server: server, appConnected: appConnected)
+            return AndroidTVKeeper(host: tv.host, port: InstalledTVApp.adbPort(for: tv.host), server: server, appConnected: appConnected,
+                                   onOpenResult: onOpenResult)
         case .samsung:
+            SamsungAppKnowledge.installLog = { InstallLog.shared.write($0) }
             let token = SamsungTokenHolder(token: key, onChange: onKey)
             let paired = tv.host
             let locator = TVLocator(tv: tv, connect: { tv in
@@ -160,21 +192,37 @@ final class LivePhoneServices: PhoneServices {
                 }
                 return client
             }, search: { await SamsungDiscovery.search() }, onMoved: onMoved)
-            return TVKeeper(connect: { try await locator.connect() }, appId: AppIdentity.samsungAppId, params: params,
-                            appConnected: appConnected)
+            // Önce geliştirici bağlantısı (sdb) denenir (Mac ve Windows ile aynı): uzaktan kumanda bağlantısıyla açmayı bazı
+            // TV'ler sessizce yok sayıyor, kullanıcı CouchSubs'ı kumandayla açmak zorunda kalıyordu (TestFlight build 27).
+            let host = tv.host
+            return TVKeeper(connect: { SamsungLauncher(openWithSdb: { await Self.openSamsungApp(host: host) },
+                                                       connectRemote: { try await locator.connect() }) },
+                            appId: AppIdentity.samsungAppId, params: params, appConnected: appConnected, onOpenResult: onOpenResult)
         case .lg:
             let locator = TVLocator(tv: tv, connect: { tv in
                 let client = SSAPClient(tv: tv, clientKey: key)
                 do { _ = try await client.connect() } catch { client.close(); throw error }
                 return client
             }, search: { await LGDiscovery.search() }, onMoved: onMoved)
-            return TVKeeper(connect: { try await locator.connect() }, appId: AppIdentity.tvAppId, params: params, consolePort: consolePort)
+            // Açık ve bağlı TV uygulamasına yeni bağlantıda açma komutu gitmez (#1055; Mac, Windows ve Android ile aynı).
+            return TVKeeper(connect: { try await locator.connect() }, appId: AppIdentity.tvAppId, params: params, consolePort: consolePort,
+                            onOpenResult: onOpenResult, tvConnected: appConnected)
         }
+    }
+
+    /// Kurulu Samsung TV uygulamasını geliştirici bağlantısıyla açar; sdb portu (26101) kapalıysa beklemeden false.
+    static func openSamsungApp(host: String) async -> Bool {
+        guard !host.isEmpty, await DevModeInstaller.isPortOpen(host: host, port: 26101) else { return false }
+        return await Task.detached(priority: .utility) { SamsungInstaller(host: host, signIn: nil).openApp() }.value
     }
 
     func checkDeepLKey(_ key: String) async -> OnlineKeyCheck { await DeepLTranslator.check(key: key) }
 
     func testAIKey(provider: AIProvider, key: String, model: String?) async -> Result<String, AIFailure> {
         await AITranslationCore.test(provider: provider, key: key, model: model)
+    }
+
+    func testLocalAI(server: LocalAIServer, key: String) async -> Result<String, AIFailure> {
+        await AITranslationCore.test(provider: .local, key: key, model: server.model, server: server)
     }
 }

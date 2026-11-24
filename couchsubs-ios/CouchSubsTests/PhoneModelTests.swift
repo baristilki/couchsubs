@@ -12,10 +12,19 @@ private final class FakeStream: StreamControlling {
     var onConsoleMoved: ((RegisteredConsole) -> Void)?
     private(set) var started = false
     private(set) var stopped = false
-    func start() { started = true }
+    private(set) var starts = 0
+    func start() { started = true; starts += 1; hasGivenUp = false }
     func stop() { stopped = true }
     private(set) var reconnects = 0
     func reconnectNow() { reconnects += 1 }
+    var hasGivenUp = false
+}
+
+private final class FakeKeeper: KeeperControlling {
+    private(set) var running = false
+    func start(interval: Duration) { running = true }
+    func stop() { running = false }
+    func reconnect() {}
 }
 
 private final class FakeServices: PhoneServices {
@@ -26,8 +35,19 @@ private final class FakeServices: PhoneServices {
     func discoverConsoles() async -> [ConsoleInfo] { [ConsoleInfo(host: "192.168.1.20", name: "PS5", isAwake: true)] }
     func accountId(fromRedirect url: URL) async throws -> Data { Data([1, 2, 3]) }
     func register(host: String, accountId: Data, pin: UInt32) async throws -> RegisteredConsole { try registerResult.get() }
-    func discoverTVs() async -> [LGTV] { [] }
-    func pairTV(_ tv: LGTV, key: String?, server: String, accessKey: String) async throws -> TVPairing { TVPairing(key: "key", launched: launched) }
+    /// Ağda bulunan TV'ler ve yanıt vermeyen adresler (gerçek ağa çıkılmaz).
+    var tvs: [LGTV] = []
+    var silentHosts: Set<String> = []
+    private(set) var searches = 0
+    func discoverTVs() async -> [LGTV] { searches += 1; return tvs }
+    func tvResponds(host: String, brand: TVBrand) async -> Bool { !silentHosts.contains(host) }
+    var paired: [LGTV] = []
+    func pairTV(_ tv: LGTV, key: String?, server: String, accessKey: String) async throws -> TVPairing {
+        paired.append(tv)
+        return TVPairing(key: "key", launched: launched)
+    }
+    var identify: (String) -> LGTV? = { LGTV(name: "Samsung TV", host: $0, brand: .samsung) }
+    func identifyTV(host: String) async -> LGTV? { identify(host) }
     var streamPasscodes: [String?] = []
     func makeStream(console: RegisteredConsole, accountId: Data, loginPasscode: String?) -> StreamControlling {
         streamPasscodes.append(loginPasscode)
@@ -35,12 +55,24 @@ private final class FakeServices: PhoneServices {
     }
     func makeKeeper(tv: LGTV, key: String?, params: [String: Any], appConnected: @escaping @Sendable () -> Bool,
                     onMoved: @escaping (LGTV) -> Void, onKey: @escaping @Sendable (String) -> Void,
-                    consolePort: @escaping @Sendable () -> Int?) -> KeeperControlling { IdleKeeper() }
+                    consolePort: @escaping @Sendable () -> Int?,
+                    onOpenResult: @escaping @Sendable (TVOpenProblem?) -> Void) -> KeeperControlling {
+        let keeper = FakeKeeper()
+        keepers.append((tv, keeper))
+        openResults.append(onOpenResult)
+        return keeper
+    }
+    /// Kurulan her bekçi ve kurulduğu TV kaydı.
+    var keepers: [(tv: LGTV, keeper: FakeKeeper)] = []
+    var openResults: [@Sendable (TVOpenProblem?) -> Void] = []
     func checkDeepLKey(_ key: String) async -> OnlineKeyCheck {
         key == "good" ? OnlineKeyCheck(state: .valid, used: 12_345, limit: 500_000) : OnlineKeyCheck(state: .invalid)
     }
     func testAIKey(provider: AIProvider, key: String, model: String?) async -> Result<String, AIFailure> {
         key == "good" ? .success("Merhaba") : .failure(.invalidKey)
+    }
+    func testLocalAI(server: LocalAIServer, key: String) async -> Result<String, AIFailure> {
+        server.address == "http://192.168.1.20:11434" ? .success("Merhaba") : .failure(.unreachable)
     }
 }
 
@@ -51,7 +83,7 @@ final class PhoneModelTests: XCTestCase {
 
     override func setUp() {
         services = FakeServices()
-        defaults = UserDefaults(suiteName: "PhoneModelTests-\(UUID().uuidString)")
+        defaults = scratchDefaults("PhoneModelTests")
     }
 
     private func makeModel() -> PhoneModel { PhoneModel(services: services, store: EphemeralStore(), defaults: defaults) }
@@ -103,6 +135,51 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(model.settings.output, .tv)
     }
 
+    /// #985: Android TV DHCP'den yeni adres aldı. Kurulum TV'yi yeni adreste bulup kaydı güncelliyordu ama çeviri sürerken
+    /// çalışan bekçi eski adresi tutuyor, TV uygulaması hep eski adreste açılmaya çalışılıyordu. Bekçi yeni adresle yeniden
+    /// kurulur; eski bekçinin geç gelen açma sonucu yok sayılır.
+    func testAndroidTVKeeperFollowsTheNewAddressAfterInstall() async throws {
+        let model = makeModel()
+        try await model.completePSNLogin(redirect: URL(string: "https://example.com")!)
+        try await model.register(host: "192.168.1.20", pin: "12345678")
+        try await model.pair(LGTV(name: "Android TV", host: "192.168.1.40", brand: .androidTV))
+        await model.start()
+        XCTAssertEqual(services.keepers.map { $0.tv.host }, ["192.168.1.40"])
+        let stale = try XCTUnwrap(services.openResults.first)
+
+        await model.tvAppInstalled(brand: .androidTV, host: "192.168.1.41", port: nil, version: "0.9.76")
+        XCTAssertEqual(model.tv?.host, "192.168.1.41")
+        XCTAssertEqual(services.keepers.map { $0.tv.host }, ["192.168.1.40", "192.168.1.41"])
+        XCTAssertFalse(services.keepers[0].keeper.running)
+        XCTAssertTrue(services.keepers[1].keeper.running)
+        stale(.unreachable)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertNil(model.tvOpenProblem)
+
+        // Aynı adreste yeniden kurulum bekçiyi yenilemez.
+        await model.tvAppInstalled(brand: .androidTV, host: "192.168.1.41", port: nil, version: "0.9.76")
+        XCTAssertEqual(services.keepers.count, 2)
+        model.stop()
+    }
+
+    /// #1158: uygulama TV'den silinince telefon onu "kurulu" gösteriyor, kurulum önerilmiyordu. TV "CouchSubs yok" deyince
+    /// kayıt silinir, ana ekran kurulumu önerir; başka TV'nin bildirimi kayda dokunmaz.
+    func testSamsungAppMissingForgetsTheInstalledRecord() async throws {
+        let model = makeModel()
+        await model.tvAppInstalled(brand: .samsung, host: "192.168.1.50", port: nil, version: "0.9.80")
+        XCTAssertEqual(model.installedTVApp?.version, "0.9.80")
+        XCTAssertTrue(SamsungAppKnowledge.shared.isKnown(host: "192.168.1.50"))
+        XCTAssertFalse(model.tvAppMissing)
+        model.samsungAppMissing(host: "192.168.1.99")
+        XCTAssertNotNil(model.installedTVApp)
+        model.samsungAppMissing(host: " 192.168.1.50 ")
+        XCTAssertNil(model.installedTVApp)
+        XCTAssertNil(defaults.data(forKey: StoreKey.tvAppInstalled))
+        XCTAssertFalse(SamsungAppKnowledge.shared.isKnown(host: "192.168.1.50"))
+        XCTAssertTrue(model.tvAppMissing)
+        model.stop()
+    }
+
     private func pairCall(_ method: String, _ model: PhoneModel, _ query: String = "") async throws -> (Int, [String: String]) {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(model.serverPort)/pair\(query)")!)
         request.httpMethod = method
@@ -143,6 +220,21 @@ final class PhoneModelTests: XCTestCase {
         try await waitForRequest(model, id: next["id"])
         model.resolveTVPairing(try XCTUnwrap(model.tvPairingRequest), accept: false)
         XCTAssertNil(model.tvPairingRequest)
+    }
+
+    /// PR #870 incelemesi: TV'nin başlattığı eşleşme onaylanınca TV kaydedilmiyordu (bekçi ve TV kartı çalışmıyordu). Onaylanan
+    /// TV, elle seçilmiş gibi eşlenir: adres ve marka kayıtlı, izni saklı.
+    func testApprovedTVRequestSavesTheTV() async throws {
+        let model = makeModel()
+        await model.openTVPairing()
+        let (_, ticket) = try await pairCall("POST", model)
+        try await waitForRequest(model, id: ticket["id"])
+        let shown = try XCTUnwrap(model.tvPairingRequest)
+        model.resolveTVPairing(SubtitlePairing.Ticket(id: shown.id, code: shown.code, host: "192.168.1.40"), accept: true)
+        for _ in 0..<50 where !model.hasTV { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(model.hasTV)
+        XCTAssertEqual(model.tv, LGTV(name: "Samsung TV", host: "192.168.1.40", brand: .samsung))
+        XCTAssertEqual(services.paired.map(\.host), ["192.168.1.40"])
     }
 
     /// TV'de Tamam ile yeniden denenince telefondaki istek yenisiyle değişir; eski pencereden verilen onay yok sayılır ve
@@ -218,6 +310,52 @@ final class PhoneModelTests: XCTestCase {
         model.stop()
     }
 
+    /// TestFlight (iPhone): "bağlı olmasına rağmen çok kopuyor, sürekli uygulamayı açıp kapatmak zorunda kalıyorum". Oturum
+    /// yeniden denemeyi bırakınca `reconnectNow` bir şey yapmıyordu; öne dönmek de bağlantıyı kurmuyordu. Artık dönüşte
+    /// yeni oturum açılır, "Yeniden bağlan" düğmesi hemen görünür; kayıt ya da şifre sorununda kendiliğinden açılmaz.
+    func testGivenUpSessionIsReopenedOnReturnAndByTheButton() async throws {
+        let model = makeModel()
+        try await model.completePSNLogin(redirect: URL(string: "https://example.com")!)
+        try await model.register(host: "192.168.1.20", pin: "12345678")
+        model.settings.output = .computer
+        await model.start()
+        XCTAssertEqual(services.stream.starts, 1)
+        XCTAssertFalse(model.offersReconnect())
+        services.stream.onState?(.streaming)
+        for _ in 0..<100 where model.sessionState != .streaming { try await Task.sleep(nanoseconds: 10_000_000) }
+
+        // Görüntü hiç gelmedi, oturum bıraktı: düğme hemen görünür, öne dönünce yeni oturum açılır.
+        services.stream.hasGivenUp = true
+        services.stream.onState?(.disconnected(.noPicture))
+        for _ in 0..<100 where model.sessionState == .streaming { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(model.offersReconnect())
+        model.becameActive(afterBackground: false)
+        XCTAssertEqual(services.stream.starts, 2)
+        XCTAssertEqual(services.streamPasscodes.count, 2)
+        XCTAssertEqual(services.stream.reconnects, 0)
+        XCTAssertTrue(model.isRunning)
+        XCTAssertFalse(model.offersReconnect())
+
+        // Yanlış giriş şifresi: dönüşte yeniden gönderilmez, düğme görünür; düğme yeni oturum açar.
+        services.stream.hasGivenUp = true
+        services.stream.onState?(.disconnected(.loginPasscodeIncorrect))
+        for _ in 0..<100 where model.sessionState != .disconnected(.loginPasscodeIncorrect) { try await Task.sleep(nanoseconds: 10_000_000) }
+        model.becameActive(afterBackground: true)
+        XCTAssertEqual(services.stream.starts, 2)
+        XCTAssertTrue(model.offersReconnect())
+        model.reconnect()
+        XCTAssertEqual(services.stream.starts, 3)
+        XCTAssertFalse(model.offersReconnect())
+
+        // Süren denemelerde düğme 45 sn sonra görünür.
+        services.stream.onState?(.disconnected(.network))
+        for _ in 0..<100 where model.sessionState != .disconnected(.network) { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(model.offersReconnect())
+        XCTAssertTrue(model.offersReconnect(now: Date().addingTimeInterval(ReconnectOffer.after + 1)))
+        model.stop()
+        XCTAssertFalse(model.offersReconnect(now: Date().addingTimeInterval(1000)))
+    }
+
     /// X/DM'de bildirildi: iPhone arka plana alınınca ya da kilitlenince altyazı sessizce duruyordu. Çeviri sürerken arka
     /// plana geçilince uyarı kurulur, öne dönünce geri alınır; çeviri yokken ya da bildirim tercihi kapalıyken kurulmaz.
     func testGoingToBackgroundWhileTranslatingWarnsAndReturningClears() async throws {
@@ -248,6 +386,8 @@ final class PhoneModelTests: XCTestCase {
     func testPhoneScreenShowsSubtitlesOnlyWhenChosen() {
         let model = makeModel()
         model.clock = { 100 }
+        // "Arka planda sürdür" (varsayılan açık) satırları PiP penceresi için TV seçiliyken de tutar (#775).
+        model.backgroundPiP = false
         model.settings.output = .tv
         model.phoneReceive(.subtitle(text: "Merhaba", durationMs: 4000, paragraphs: false))
         XCTAssertTrue(model.phoneLines.isEmpty)
@@ -271,6 +411,24 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(model.settings.translationEngine, .free)
     }
 
+    /// Yerel model (aynı ağdaki Ollama/LM Studio): anahtarsız çalışır; "Bağlantıyı dene" başarılıysa motor seçilir,
+    /// isteğe bağlı anahtar kaydedilir; ulaşılamayan sunucuda motor değişmez (Mac ile aynı kural).
+    func testLocalModelNeedsNoKeyAndIsSelectedAfterASuccessfulTest() async {
+        let model = makeModel()
+        model.settings.localAIBaseURL = "http://10.0.0.9:11434/v1"
+        let unreachable = await model.testLocalAI()
+        XCTAssertEqual(unreachable, .failure(.unreachable))
+        XCTAssertEqual(model.settings.translationEngine, .free)
+        model.settings.localAIBaseURL = "192.168.1.20:11434"
+        XCTAssertTrue(model.isReady(.local))
+        let works = await model.testLocalAI(key: "secret")
+        XCTAssertEqual(works, .success("Merhaba"))
+        XCTAssertEqual(model.settings.translationEngine, .local)
+        XCTAssertTrue(model.hasKey(.local))
+        model.removeKey(.local)
+        XCTAssertEqual(model.settings.translationEngine, .local, "anahtarsız çeviri sürer")
+    }
+
     /// Hizmet anahtarı kabul etse de Anahtarlık'a yazılamazsa anahtar kayıtlı sayılmaz, motor değişmez (Mac ile aynı).
     func testKeyIsNotReportedSavedWhenKeychainRejectsIt() async {
         final class RejectingStore: AppStore {
@@ -285,10 +443,9 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(model.settings.translationEngine, .free)
     }
 
-    /// "GTA 6'daki telefonu otomatik çevir": kapalı gelir; yalnız çeviri sürerken, ayar açıkken ve oyun GTA 6 iken izlenir.
+    /// "GTA 6'daki telefonu otomatik çevir": açık gelir (#1202); yalnız çeviri sürerken, ayar açıkken ve oyun GTA 6 iken izlenir.
     func testGamePhoneIsTrackedOnlyInGTA6WhenTurnedOn() {
-        XCTAssertFalse(UserSettings().autoReadGamePhone)
-        XCTAssertFalse(UserSettings().watchSubtitleBackground)
+        XCTAssertTrue(UserSettings().autoReadGamePhone)
         XCTAssertTrue(PhoneModel.tracksGamePhone(running: true, enabled: true, game: "Grand Theft Auto VI"))
         XCTAssertTrue(PhoneModel.tracksGamePhone(running: true, enabled: true, game: "GTA 6"))
         XCTAssertFalse(PhoneModel.tracksGamePhone(running: true, enabled: false, game: "GTA 6"))
@@ -297,8 +454,10 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertFalse(PhoneModel.tracksGamePhone(running: true, enabled: true, game: nil))
     }
 
-    /// Oyun telefonunun çevirisi telefon ekranında tek kutuda durur; boş liste yalnız o kutuyu kaldırır.
-    func testGamePhoneTranslationIsOneBoxOnThePhoneScreen() {
+    /// Oyun telefonunun çevirisi telefon ekranında her mesaj kendi balonunun yerinde çizilir (bloklar korunur; TV ve
+    /// Android gibi); boş liste yalnız o alanı kaldırır. Bildirim (iPhone, 1.0.5): mesajlar telefonun üstünde tek kutuda
+    /// birleşiyor, kimin ne yazdığı belli olmuyordu.
+    func testGamePhoneMessagesArePlacedOnTheirOwnBubbles() {
         let other = PhoneModel.PhoneRegion(id: "help", text: "Yardım", box: nil)
         let items = [ScreenTranslation.Item(source: "Hi", translation: "Selam", box: TextBox(left: 0.7, top: 0.3, right: 0.9, bottom: 0.35), lineHeight: 0.03),
                      ScreenTranslation.Item(source: "Bye", translation: "Hoşça kal", box: TextBox(left: 0.72, top: 0.4, right: 0.88, bottom: 0.45), lineHeight: 0.03)]
@@ -306,6 +465,12 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(shown.map(\.id), ["help", "game-phone"])
         XCTAssertEqual(shown.last?.text, "Selam\nHoşça kal")
         XCTAssertEqual(shown.last?.box, TextBox(left: 0.7, top: 0.3, right: 0.9, bottom: 0.45))
+        let placed = PhoneModel.placedItems(shown, screen: [])
+        XCTAssertEqual(placed.map(\.translation), ["Selam", "Hoşça kal"])
+        XCTAssertEqual(placed.map(\.box), items.map(\.box))
+        // "Ekranı çevir" sonucu aynı balonu örterse o balonun telefon bloğu çizilmez, sonuç en üstte.
+        let screen = ScreenTranslation.Item(source: "Hi", translation: "Merhaba", box: items[0].box, lineHeight: 0.03)
+        XCTAssertEqual(PhoneModel.placedItems(shown, screen: [screen]).map(\.translation), ["Hoşça kal", "Merhaba"])
         XCTAssertEqual(PhoneModel.phoneRegions(shown, gamePhone: []), [other])
     }
 
@@ -321,5 +486,117 @@ final class PhoneModelTests: XCTestCase {
         model.removeKey(.deepL)
         let removed = await model.deepLUsage()
         XCTAssertNil(removed)
+    }
+}
+
+// MARK: - TV'nin adresi değişince yeniden bulma (Mac, Windows ve Android ile aynı senaryolar)
+
+@MainActor
+final class TVRelocationTests: XCTestCase {
+    private var services: FakeServices!
+    private var defaults: UserDefaults!
+    private let old = "192.168.1.238"
+    private let new = "192.168.1.156"
+
+    override func setUp() {
+        services = FakeServices()
+        defaults = scratchDefaults("TVRelocationTests")
+    }
+
+    private func pairedModel() async throws -> PhoneModel {
+        let model = PhoneModel(services: services, store: EphemeralStore(), defaults: defaults)
+        try await model.pair(LGTV(name: "LG TV", host: old, brand: .lg))
+        return model
+    }
+
+    /// beta.89: kayıtlı adres sessiz, TV ağda yeni adreste. Kart kendiliğinden bulur, kayıt (ve kartta adres) güncellenir.
+    func testSilentSavedTVIsFoundAtItsNewAddress() async throws {
+        let model = try await pairedModel()
+        services.silentHosts = [old]
+        services.tvs = [LGTV(name: "LG TV", host: new, brand: .lg)]
+        await model.checkTVReachable()
+        XCTAssertEqual(model.tv?.host, new)
+        XCTAssertFalse(model.tvNotResponding)
+        XCTAssertEqual(model.tvStatusText, String(localized: "Waiting for the TV app"))
+    }
+
+    func testRespondingTVIsNotSearched() async throws {
+        let model = try await pairedModel()
+        await model.checkTVReachable()
+        XCTAssertEqual(services.searches, 0)
+        XCTAssertFalse(model.tvNotResponding)
+        XCTAssertEqual(model.tv?.host, old)
+    }
+
+    /// Bulunamazsa "TV uygulaması bekleniyor" denmez; ağ en çok 30 sn'de bir aranır.
+    func testSilentTVNotFoundSaysNotResponding() async throws {
+        let model = try await pairedModel()
+        services.silentHosts = [old]
+        await model.checkTVReachable()
+        XCTAssertTrue(model.tvNotResponding)
+        XCTAssertEqual(model.tvStatusText, String(localized: "Not responding — searching again…"))
+        XCTAssertEqual(model.tv?.host, old)
+        await model.checkTVReachable()
+        XCTAssertEqual(services.searches, 1, "Ağ her yoklamada aranmaz")
+    }
+
+    /// "TV'yi Eşleştir" eşli TV'ye ulaşamazsa açık hata; "TV'yi Yeniden Ara" beklemeden arar ve bulunca hata kalkar.
+    func testPairButtonShowsErrorAndSearchAgainFindsTV() async throws {
+        let model = try await pairedModel()
+        services.silentHosts = [old]
+        await model.openTVPairing()
+        XCTAssertEqual(model.tvUnreachableHost, old)
+        services.tvs = [LGTV(name: "LG TV", host: new, brand: .lg)]
+        await model.searchTVAgain()
+        XCTAssertNil(model.tvUnreachableHost)
+        XCTAssertEqual(model.tv?.host, new)
+    }
+
+    /// "IP Adresi Gir": yazılan adreste aynı marka TV tanınırsa eşli TV o adrese taşınır; tanınmazsa taşınmaz.
+    func testTypedAddressMovesPairedTV() async throws {
+        let model = try await pairedModel()
+        services.identify = { _ in nil }
+        let rejected = await model.useTVAddress("192.168.1.99")
+        XCTAssertFalse(rejected)
+        XCTAssertEqual(model.tv?.host, old)
+        services.identify = { LGTV(name: "LG webOS TV", host: $0, brand: .lg) }
+        let used = await model.useTVAddress(" 192.168.1.156 ")
+        XCTAssertTrue(used)
+        XCTAssertEqual(model.tv, LGTV(name: "LG TV", host: new, brand: .lg))
+    }
+
+    func testRemovePairingForgetsTheTV() async throws {
+        let model = try await pairedModel()
+        model.removeTVPairing()
+        XCTAssertNil(model.tv)
+        XCTAssertFalse(model.hasTV)
+        XCTAssertEqual(model.settings.output, .computer)
+    }
+
+    /// Kurulum ("TV uygulamasını güncelle" dahil) kayıtlı adres sessizse TV'yi ağda arar; bulamazsa "yanıt vermiyor" (nil),
+    /// "Key Server kapalı" denmez. Yanıt veren adres olduğu gibi kullanılır.
+    func testInstallTargetFollowsTheTV() async throws {
+        let model = try await pairedModel()
+        let here = await model.relocateForInstall(host: old, brand: .lg)
+        XCTAssertEqual(here, old)
+        services.silentHosts = [old]
+        let missing = await model.relocateForInstall(host: old, brand: .lg)
+        XCTAssertNil(missing)
+        services.tvs = [LGTV(name: "LG TV", host: new, brand: .lg)]
+        let moved = await model.relocateForInstall(host: old, brand: .lg)
+        XCTAssertEqual(moved, new)
+        XCTAssertEqual(model.tv?.host, new)
+    }
+
+    /// Ayarlar'da "IP Adresi Gir": PS5'in yeni adresi elle yazılır; kayıt korunur, geçersiz adres reddedilir.
+    func testEnteredConsoleAddressMovesTheRegisteredPS5() async throws {
+        let model = makeModel()
+        XCTAssertFalse(model.enterConsoleAddress("192.168.1.44"), "kayıtlı PS5 yokken adres yazılmaz")
+        try await model.register(host: "192.168.1.20", pin: "12345678")
+        XCTAssertFalse(model.enterConsoleAddress("192.168.1.300"))
+        XCTAssertEqual(model.console?.host, "192.168.1.20")
+        XCTAssertTrue(model.enterConsoleAddress(" 192.168.1.44 "))
+        XCTAssertEqual(model.console?.host, "192.168.1.44")
+        XCTAssertEqual(model.console?.name, "PS5")
     }
 }

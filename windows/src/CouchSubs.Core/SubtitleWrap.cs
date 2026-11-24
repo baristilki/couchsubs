@@ -14,7 +14,7 @@ public static class SubtitleWrap
 {
     public const int MaxChars = 42;
     public const int MaxLines = 3;
-    public const double MinScale = 0.75;
+    public const double MinScale = 1.0;
 
     public readonly record struct Result(string Text, double Scale);
 
@@ -26,6 +26,22 @@ public static class SubtitleWrap
         if (words.Count < 2) return new Result(text, 1);
         var scale = Math.Clamp((double)(MaxChars * MaxLines) / length, MinScale, 1);
         var cap = (int)Math.Floor(MaxChars / scale);
+        var lines = Math.Min(MaxLines, Math.Max(2, (int)Math.Ceiling((double)length / cap)));
+        return new Result(Balance(words, Math.Min(lines, words.Count)), scale);
+    }
+
+    /// <summary>
+    /// Verilen sabit yazı boyu çarpanıyla bölme ("Örtsün", bkz. <see cref="CoverFontScale"/>): satır başına
+    /// <c>MaxChars / scale</c> karakter, en çok 3 satır; daha uzun metinde satırlar uzar, yazı daha fazla küçülmez.
+    /// </summary>
+    public static Result Fit(string text, double scale)
+    {
+        scale = double.IsFinite(scale) && scale > 0 ? Math.Min(1, scale) : 1;
+        var cap = (int)Math.Floor(MaxChars / scale);
+        var length = new StringInfo(text).LengthInTextElements;
+        if (length <= cap || text.Contains('\n')) return new Result(text, scale);
+        var words = Tokens(text);
+        if (words.Count < 2) return new Result(text, scale);
         var lines = Math.Min(MaxLines, Math.Max(2, (int)Math.Ceiling((double)length / cap)));
         return new Result(Balance(words, Math.Min(lines, words.Count)), scale);
     }

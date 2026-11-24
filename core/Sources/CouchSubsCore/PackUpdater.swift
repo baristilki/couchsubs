@@ -83,11 +83,12 @@ public actor PackUpdater {
     private let clock: @Sendable () -> Date
 
     /// `directory`: paketlerin konacağı klasör (uygulamada `GamePackLibrary.userDirectory`); `stateFile` onun dışında
-    /// durur ki paket gibi okunmasın. `fallbackURLs`: birincil adres ulaşılamazsa sırayla denenen yedekler.
-    public init(baseURL: URL, fallbackURLs: [URL] = [], directory: URL, stateFile: URL,
+    /// durur ki paket gibi okunmasın. `fallbackURLs`: birincil adres ulaşılamazsa sırayla denenen yedekler. `secret`:
+    /// isteklerin imzası (`PackSigning.configuredSecret`); uygulama sır yoksa PackUpdater'ı hiç kurmaz.
+    public init(baseURL: URL, fallbackURLs: [URL] = [], directory: URL, stateFile: URL, secret: String? = nil,
                 fetch: @escaping Fetch = { try await URLSession.shared.data(for: $0) },
                 clock: @escaping @Sendable () -> Date = Date.init) {
-        mirrors = PackMirrors(primary: baseURL, fallbacks: fallbackURLs)
+        mirrors = PackMirrors(primary: baseURL, fallbacks: fallbackURLs, secret: secret, clock: clock)
         self.directory = directory
         self.stateFile = stateFile
         self.fetch = fetch
@@ -172,6 +173,9 @@ public actor PackUpdater {
                     try FileManager.default.moveItem(at: temporary, to: file)
                 }
             } catch {
+                // A failed write is also an incomplete download: on a first install
+                // there is no -1 entry to force a retry if the check timestamp advances.
+                retry = true
                 try? FileManager.default.removeItem(at: temporary)
                 if let existing, onDisk != nil {
                     kept.append(Installed(id: existing.id, title: existing.title, version: -1, sha256: existing.sha256))

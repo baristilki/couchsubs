@@ -196,7 +196,12 @@ public class AdbConnectionTests
     {
         var dir = Directory.CreateTempSubdirectory().FullName;
         using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
-        await using var tv = new FakeAdbd { TrustedKey = key, Reply = "  versionName=0.7.0\n  versionCode=1" };
+        await using var tv = new FakeAdbd
+        {
+            TrustedKey = key,
+            Reply = "  versionName=0.7.0\n  versionCode=1\n" +
+                    "  signatures=PackageSignatures{a1b2c3 version:2, signatures:[32d37cf9], past signatures:[]}\n"
+        };
         tv.Serve();
         var installer = new AndroidTvInstaller("127.0.0.1", dir, tv.Port);
         var (version, installed) = await installer.EnsureInstalledAsync("yok.apk", "0.7.0");
@@ -205,6 +210,87 @@ public class AdbConnectionTests
         // Güncel uygulama da katman izni alır (eski CouchSubs kurmuşsa izin yoktur).
         Assert.Contains("shell:appops set com.couchsubs.tv SYSTEM_ALERT_WINDOW allow", tv.OpenedServices);
     }
+
+    /// <summary>Bizim kimliğimizle başka imzalı uygulama: sürümü yüksek olsa da "güncel" sayılmaz, onaysız silinmez.</summary>
+    private const string ForeignDumpsys =
+        "Success\n  versionName=9.9.9\n  signatures=PackageSignatures{a1b2c3 version:2, signatures:[deadbeef], past signatures:[]}\n";
+
+    [Fact]
+    public async Task ForeignAppIsNotTreatedAsUpToDateAndNotRemovedWithoutConsent()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
+        await using var tv = new FakeAdbd { TrustedKey = key, Reply = ForeignDumpsys };
+        tv.Serve();
+        var installer = new AndroidTvInstaller("127.0.0.1", dir, tv.Port);
+        var error = await Assert.ThrowsAsync<AndroidInstallException>(() => installer.EnsureInstalledAsync("yok.apk", "0.9.74"));
+        Assert.Equal(AndroidInstallError.ForeignApp, error.Error);
+        Assert.DoesNotContain(tv.OpenedServices, s => s.Contains("uninstall"));
+        Assert.DoesNotContain(tv.OpenedServices, s => s.StartsWith("exec:"));
+    }
+
+    [Fact]
+    public async Task ForeignAppIsReplacedAfterConsent()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        var apk = Path.Combine(dir, "couchsubs.apk");
+        await File.WriteAllBytesAsync(apk, RandomNumberGenerator.GetBytes(3000));
+        using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
+        await using var tv = new FakeAdbd { TrustedKey = key, Reply = ForeignDumpsys };
+        tv.Serve();
+        var installer = new AndroidTvInstaller("127.0.0.1", dir, tv.Port) { ReplaceForeign = true };
+        var (version, installed) = await installer.EnsureInstalledAsync(apk, "0.9.74");
+        Assert.True(installed);
+        Assert.Equal("0.9.74", version);
+        var uninstall = tv.OpenedServices.IndexOf("shell:pm uninstall com.couchsubs.tv");
+        var install = tv.OpenedServices.FindIndex(s => s.StartsWith("exec:cmd package install"));
+        Assert.True(uninstall >= 0 && install > uninstall, string.Join(" | ", tv.OpenedServices));
+    }
+
+    [Fact]
+    public async Task OurSignedNewerAppStaysUpToDate()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
+        await using var tv = new FakeAdbd { TrustedKey = key, Reply = ForeignDumpsys.Replace("deadbeef", AndroidTvInstaller.OurSignature) };
+        tv.Serve();
+        var (version, installed) = await new AndroidTvInstaller("127.0.0.1", dir, tv.Port).EnsureInstalledAsync("yok.apk", "0.9.74");
+        Assert.Equal("9.9.9", version);
+        Assert.False(installed);
+    }
+
+    [Fact]
+    public async Task IncompatibleSignatureAsksInsteadOfRemoving()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        var apk = Path.Combine(dir, "couchsubs.apk");
+        await File.WriteAllBytesAsync(apk, RandomNumberGenerator.GetBytes(3000));
+        using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
+        // İmza okunamıyor (bilinmiyor), kurulum imza farkıyla reddediliyor: sessiz kaldırma yerine onay istenir.
+        await using var tv = new FakeAdbd { TrustedKey = key, Reply = "  versionName=0.1.0\nFailure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]\n" };
+        tv.Serve();
+        var error = await Assert.ThrowsAsync<AndroidInstallException>(() =>
+            new AndroidTvInstaller("127.0.0.1", dir, tv.Port).EnsureInstalledAsync(apk, "0.9.74"));
+        Assert.Equal(AndroidInstallError.ForeignApp, error.Error);
+        Assert.DoesNotContain(tv.OpenedServices, s => s.Contains("uninstall"));
+    }
+
+    [Theory]
+    [InlineData("  signatures=PackageSignatures{a1b2c3 version:2, signatures:[32d37cf9], past signatures:[]}", "32d37cf9")]
+    [InlineData("  signatures=PackageSignatures{41ab21 [32D37CF9]}", "32d37cf9")]
+    [InlineData("  signatures=PackageSignatures{41ab21 [aa, bb]}", "aa,bb")]
+    [InlineData("  versionName=1.0", "")]
+    public void SignaturesAreReadFromDumpsys(string dumpsys, string expected) =>
+        Assert.Equal(expected, string.Join(",", AndroidTvInstaller.SignaturesFromDumpsys(dumpsys)));
+
+    [Theory]
+    [InlineData("versionName=1.0\nsignatures=PackageSignatures{x version:3, signatures:[deadbeef], past signatures:[]}", true)]
+    [InlineData("versionName=1.0\nsignatures=PackageSignatures{x version:3, signatures:[32d37cf9], past signatures:[]}", false)]
+    // İmza okunamıyor ya da uygulama yok: yabancı sayılmaz.
+    [InlineData("versionName=1.0", false)]
+    [InlineData("signatures=PackageSignatures{x [deadbeef]}", false)]
+    public void ForeignAppIsRecognisedBySignature(string dumpsys, bool foreign) =>
+        Assert.Equal(foreign, AndroidTvInstaller.IsForeign(dumpsys));
 
     [Fact]
     public async Task InstallerGrantsOverlayPermissionBeforeOpeningTheApp()
@@ -252,12 +338,74 @@ public class AdbConnectionTests
     public void StartCommandQuotesTheParams(string? launchParams, string expected) =>
         Assert.Equal(expected, AndroidTvInstaller.StartCommand(launchParams));
 
+    /// <summary>
+    /// X'te bildirildi (Android TV 8, Mac beta.74): bekçinin <c>am start</c>'ı çalışan uygulamayı öne çekiyor, TV uygulaması
+    /// da katmana dönüp ekranı kapatıyordu. Uygulama TV'de çalışıyorsa (ekranı yığında ya da katman servisi) am start gitmez.
+    /// </summary>
+    [Fact]
+    public async Task OpenDoesNotStartTheAppWhenItIsAlreadyRunning()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
+        await using var tv = new FakeAdbd { TrustedKey = key, Reply = "    * Hist #0: ActivityRecord{6c1b2f0 u0 com.couchsubs.tv/.MainActivity t42}\n" };
+        tv.Serve();
+        string result;
+        await using (var adb = await AdbConnection.ConnectAsync("127.0.0.1", tv.Port, key, () => { }))
+            result = await AndroidTvInstaller.OpenOnAsync(adb, "{\"server\":\"http://192.168.1.4:8787\"}");
+        Assert.Equal(AndroidTvInstaller.AlreadyRunning, result);
+        // am start gitmez; çalışan uygulamaya adres ekranı öne çekmeden yayınla bildirilir (eski bir adrese bağlı kalmış
+        // olabilir: "TV'de bağlı, panelde sub 0").
+        Assert.Equal([AndroidTvInstaller.RunningCommand,
+            "shell:am broadcast -a com.couchsubs.tv.action.ADDRESS -n com.couchsubs.tv/.AddressReceiver --es params '{\"server\":\"http://192.168.1.4:8787\"}'"],
+            tv.OpenedServices);
+        Assert.DoesNotContain(tv.OpenedServices, service => service.StartsWith("shell:am start", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    [InlineData("{\"server\":\"x'; reboot; '\"}", null)]
+    [InlineData("{\"server\":\"http://10.0.0.2:8787\"}",
+        "shell:am broadcast -a com.couchsubs.tv.action.ADDRESS -n com.couchsubs.tv/.AddressReceiver --es params '{\"server\":\"http://10.0.0.2:8787\"}'")]
+    public void AddressCommandQuotesTheParams(string? launchParams, string? expected) =>
+        Assert.Equal(expected, AndroidTvInstaller.AddressCommand(launchParams));
+
+    [Fact]
+    public async Task OpenStartsTheAppWhenItIsClosed()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
+        await using var tv = new FakeAdbd { TrustedKey = key, Reply = "Starting: Intent { cmp=com.couchsubs.tv/.MainActivity }\n" };
+        tv.Serve();
+        string result;
+        await using (var adb = await AdbConnection.ConnectAsync("127.0.0.1", tv.Port, key, () => { }))
+            result = await AndroidTvInstaller.OpenOnAsync(adb, null);
+        Assert.StartsWith("Starting", result);
+        Assert.Equal(2, tv.OpenedServices.Count);
+        Assert.StartsWith("shell:am start", tv.OpenedServices[1]);
+    }
+
+    [Theory]
+    [InlineData("    * Hist #0: ActivityRecord{6c1b2f0 u0 com.couchsubs.tv/.MainActivity t42}", true)]
+    [InlineData("  * ServiceRecord{9f3e2a1 u0 com.couchsubs.tv/.OverlayService}", true)]
+    [InlineData("    * Hist #0: ActivityRecord{2a1d9e1 u0 com.android.tv.launcher/.MainActivity t1}", false)]
+    [InlineData("  mLastPausedActivity: ActivityRecord{6c1b2f0 u0 com.couchsubs.tv/.MainActivity t42}", false)]
+    [InlineData("/system/bin/sh: grep: not found", false)]
+    [InlineData("", false)]
+    public void RunningAppIsRecognised(string output, bool running) => Assert.Equal(running, AndroidTvInstaller.IsRunning(output));
+
     [Fact]
     public async Task RefusedAppopsTriesPmGrantAndDoesNotFailTheInstall()
     {
         var dir = Directory.CreateTempSubdirectory().FullName;
         using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
-        await using var tv = new FakeAdbd { TrustedKey = key, Reply = "  versionName=0.9.11\nError: Unknown operation string: SYSTEM_ALERT_WINDOW" };
+        await using var tv = new FakeAdbd
+        {
+            TrustedKey = key,
+            Reply = "  versionName=0.9.11\n" +
+                    "  signatures=PackageSignatures{a1b2c3 version:2, signatures:[32d37cf9], past signatures:[]}\n" +
+                    "Error: Unknown operation string: SYSTEM_ALERT_WINDOW"
+        };
         tv.Serve();
         var installer = new AndroidTvInstaller("127.0.0.1", dir, tv.Port);
         var (version, installed) = await installer.EnsureInstalledAsync("yok.apk", "0.9.11");
@@ -281,6 +429,29 @@ public class AdbConnectionTests
         using var first = AndroidTvInstaller.LoadOrCreateKey(dir);
         using var second = AndroidTvInstaller.LoadOrCreateKey(dir);
         Assert.Equal(first.ExportParameters(false).Modulus, second.ExportParameters(false).Modulus);
+    }
+
+    /// <summary>
+    /// TV'nin onayı anahtara verilir: aynı anda anahtar isteyen işlemler (Mac'te kurulum yardımcısı ve bekçi) aynı anahtarı
+    /// almalı, geride geçici dosya kalmamalı; bozuk dosyanın yerine yenisi yazılır.
+    /// </summary>
+    [Fact]
+    public async Task KeyIsTheSameForConcurrentCallersAndACorruptFileIsReplaced()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        var keys = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => AndroidTvInstaller.LoadOrCreateKey(dir))));
+        using var stored = AndroidTvInstaller.LoadOrCreateKey(dir);
+        foreach (var key in keys)
+        {
+            Assert.Equal(stored.ExportParameters(false).Modulus, key.ExportParameters(false).Modulus);
+            key.Dispose();
+        }
+        Assert.Equal(["adbkey"], Directory.GetFiles(dir).Select(Path.GetFileName));
+
+        File.WriteAllText(Path.Combine(dir, "adbkey"), "bozuk");
+        using var replaced = AndroidTvInstaller.LoadOrCreateKey(dir);
+        using var again = AndroidTvInstaller.LoadOrCreateKey(dir);
+        Assert.Equal(replaced.ExportParameters(false).Modulus, again.ExportParameters(false).Modulus);
     }
 
     [Fact]

@@ -5,6 +5,7 @@
     <string name="overlay_running">Showing subtitles over the TV\'s HDMI picture</string>
     <string name="overlay_stopped">Overlay turned off: subtitles now show inside CouchSubs. Press OK for the panel.</string>
     <string name="overlay_selected">Overlay mode: subtitles appear over the TV\'s own HDMI picture.</string>
+    <string name="overlay_auto">CouchSubs opened in overlay mode: the TV shows the PS5 on its own HDMI input and subtitles appear on top. To show the picture inside CouchSubs instead, choose Picture mode › Inside the app in CouchSubs settings on your computer or phone.</string>
     <string name="overlay_fallback">No picture inside CouchSubs. Switching to overlay mode: subtitles appear over the TV\'s own HDMI picture.</string>
     <string name="overlay_choose_input">Switch the TV to the PS5\'s input (HDMI %1$d) with the remote. Subtitles will appear on top.</string>
     <string name="overlay_permission_needed">Overlay mode needs the \"Display over other apps\" permission.</string>
@@ -27,4 +28,7 @@
     <string name="overlay_failed">Overlay could not start: this TV did not let CouchSubs show subtitles over other apps. CouchSubs stays open; you can read the subtitles on your phone.</string>
     <string name="overlay_renderer_failed">Subtitle overlay stopped: this TV\'s web view (Android System WebView) closed the subtitle page several times in a row. The game picture is not affected. Restart the TV and open CouchSubs again; until then you can read the subtitles on your phone.</string>
     <string name="page_renderer_failed">The subtitle page was closed by this TV\'s web view (Android System WebView) several times in a row. Restart the TV and try again; until then you can read the subtitles on your phone.</string>
+    <string name="in_app_kept_no_picture">Picture mode is set to Inside the app, so CouchSubs did not switch to overlay by itself.</string>
+    <string name="in_app_kept_reclaimed">The TV moved the PS5 picture to its own HDMI screen. Picture mode is set to Inside the app, so CouchSubs did not switch to overlay: it came back to the front and reopened the HDMI input.</string>
+    <string name="in_app_kept_taken">The TV keeps moving the PS5 picture to its own HDMI screen. Picture mode is set to Inside the app, so CouchSubs did not switch to overlay and subtitles do not show on the TV\'s HDMI screen. Open CouchSubs again or read the subtitles on your phone. If overlay works on this TV, choose Picture mode › Automatic in CouchSubs settings on your computer or phone.</string>
 </resources>

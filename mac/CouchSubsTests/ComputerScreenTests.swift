@@ -48,7 +48,8 @@ final class ComputerScreenTests: XCTestCase {
         model.step = .tv
         XCTAssertFalse(model.canAdvance)
         model.useComputerScreen()
-        XCTAssertEqual(model.step, .test)
+        // TV yokken TV girişi adımı sorulmaz; sıradaki adım "Daha İyi Çeviri".
+        XCTAssertEqual(model.step, .betterTranslation)
         XCTAssertEqual(model.settings.output, .computer)
         XCTAssertEqual(services.pairCount, 0)
         XCTAssertNil(model.tv)
@@ -61,9 +62,10 @@ final class ComputerScreenTests: XCTestCase {
         // PS5 kayıtlı ama kurulum bitmemiş: sihirbaz TV adımından sürer.
         XCTAssertEqual(model.step, .tv)
         model.useComputerScreen()
-        // Deneme ve isteğe bağlı "Daha iyi çeviri" adımları (Windows'taki testle aynı).
-        model.advance()
+        // İsteğe bağlı "Daha İyi Çeviri" ve deneme adımları (yeni arayüzün sırası).
         XCTAssertEqual(model.step, .betterTranslation)
+        model.advance()
+        XCTAssertEqual(model.step, .test)
         model.advance()
         XCTAssertEqual(model.step, .done)
         XCTAssertEqual(AppModel(services: FakeServices(), store: store, defaults: defaults).step, .done)
@@ -90,6 +92,45 @@ final class ComputerScreenTests: XCTestCase {
         XCTAssertTrue(services.keepers.isEmpty)
         XCTAssertEqual(services.pairCount, 0)
         model.stop()
+    }
+
+    /// "Yalnız OBS (yayın)": TV eşleşmiş olsa da aranmaz ve açık tutulmaz, bilgisayar ekranında pencere açılmaz; çeviri TV'siz de
+    /// başlar (OBS katmanı olayları sunucudan alır).
+    func testOBSOnlyStartsWithoutTVAndOpensNoWindow() async {
+        let services = FakeServices()
+        let store = storeWithoutTV()
+        store.save(LGTV(name: "LG TV", host: "127.0.0.1"), for: StoreKey.tv)
+        store.save("tv-key", for: StoreKey.tvKey)
+        let model = AppModel(services: services, store: store, defaults: .isolated())
+        model.settings.output = .obs
+        XCTAssertTrue(model.canStart)
+        await model.start()
+        XCTAssertTrue(model.isRunning)
+        XCTAssertTrue(services.keepers.isEmpty)
+        model.overlayReceive(.subtitle(text: "Merhaba", durationMs: 4000, paragraphs: false))
+        XCTAssertTrue(model.overlayLines.isEmpty)
+        XCTAssertFalse(model.overlayVisible)
+        model.stop()
+        let alone = AppModel(services: FakeServices(), store: storeWithoutTV(), defaults: .isolated())
+        alone.settings.output = .obs
+        XCTAssertTrue(alone.canStart)
+    }
+
+    /// "Örtsün": yeri gelmeyen satır son bilinen yeri örter; yazı boyu hep seçilen boyda (uzun satırda da küçülmez).
+    func testCoverKeepsTheLastBoxAndAStableFontScale() {
+        let model = AppModel(services: FakeServices(), store: storeWithoutTV(), defaults: .isolated())
+        model.settings.output = .computer
+        model.settings.style.placement = .cover
+        let box = TextBox(left: 0.3, top: 0.8, right: 0.7, bottom: 0.9)
+        model.overlayReceive(.subtitle(text: "Çaldın mı?", durationMs: 4000, paragraphs: false, box: box))
+        XCTAssertEqual(model.overlayCover?.box, box)
+        XCTAssertEqual(model.overlayCover?.scale, 1)
+        let long = String(repeating: "Annenin arabası demiştin hani, unuttun mu yoksa? ", count: 4)
+        model.overlayReceive(.subtitle(text: long, durationMs: 4000, paragraphs: false))
+        XCTAssertEqual(model.overlayCover?.box, box)
+        XCTAssertEqual(model.overlayCover?.scale, 1)
+        model.overlayReceive(.subtitle(text: "Evet.", durationMs: 4000, paragraphs: false))
+        XCTAssertEqual(model.overlayCover?.scale, 1)
     }
 
     func testTVOnlyWithoutTVCannotStart() async {

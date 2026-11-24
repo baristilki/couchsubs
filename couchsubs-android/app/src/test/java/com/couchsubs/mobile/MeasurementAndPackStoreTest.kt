@@ -69,6 +69,27 @@ class PackStoreTest {
         assertEquals(listOf("gta-v", "rdr2"), server.downloads)
     }
 
+    /** "Yeni bir paket geldiğinde": ilk indirme bildirilmez, sonraki yeni ya da güncellenen paket bildirilir (iPhone ile aynı). */
+    @Test
+    fun onlyLaterDownloadsAreAnnounced() {
+        val dir = Files.createTempDirectory("packs").toFile()
+        var now = 1_000L
+        val server = FakeServer(listOf(remote("gta-v", gta)), mutableMapOf("gta-v" to gta, "rdr2" to rdr))
+        val store = PackStore(dir, server, { now })
+        val first = store.refresh()
+        assertTrue(first.firstCheck)
+        assertFalse(com.couchsubs.mobile.packs.PackNotice.shouldNotify(true, first.firstCheck, first.downloadedPacks.size, appVisible = false))
+        server.packs = listOf(remote("gta-v", gta), remote("rdr2", rdr))
+        now += PackStore.REFRESH_INTERVAL_MS + 1
+        val later = store.refresh()
+        assertFalse(later.firstCheck)
+        assertEquals(listOf("RDR2"), later.downloadedPacks.map { it.title })
+        assertTrue(com.couchsubs.mobile.packs.PackNotice.shouldNotify(true, later.firstCheck, later.downloadedPacks.size, appVisible = false))
+        assertFalse(com.couchsubs.mobile.packs.PackNotice.shouldNotify(false, later.firstCheck, later.downloadedPacks.size, appVisible = false))
+        assertFalse(com.couchsubs.mobile.packs.PackNotice.shouldNotify(true, later.firstCheck, later.downloadedPacks.size, appVisible = true))
+        assertEquals("A, B, C +2", com.couchsubs.mobile.packs.PackNotice.titles(listOf("A", "B", "C", "D", "E")))
+    }
+
     @Test
     fun weeklyRefreshUpdatesChangedAndRemovesDroppedPacks() {
         val dir = Files.createTempDirectory("packs").toFile()
@@ -119,6 +140,52 @@ class PackStoreTest {
         server.status = null
         now += 1000
         assertEquals(listOf("gta-v"), store.refresh().downloaded)
+    }
+
+    @Test
+    fun diskWriteFailureKeepsWorkingPackAndRetriesWithoutWaitingADay() {
+        val dir = Files.createTempDirectory("packs-write-fail").toFile()
+        var now = 1_000L
+        val server = FakeServer(listOf(remote("gta-v", gta)), mutableMapOf("gta-v" to gta))
+        val store = PackStore(dir, server, { now })
+        assertEquals(listOf("gta-v"), store.refresh().downloaded)
+
+        val updated = "updated-gta".toByteArray()
+        server.packs = listOf(remote("gta-v", updated, 2))
+        server.files["gta-v"] = updated
+        now += PackStore.REFRESH_INTERVAL_MS + 1
+        // Simulates a stale/locked staging path or a failed filesystem write.
+        val staging = File(dir, "gta-v.download")
+        assertTrue(staging.mkdir())
+        File(staging, "blocker").writeText("occupied")
+
+        val failed = store.refresh()
+        assertEquals(listOf("gta-v"), failed.failed)
+        assertTrue(failed.downloaded.isEmpty())
+        assertEquals("gta", File(dir, "gta-v.json.gz").readText())
+        assertEquals(-1L, store.installed().single().version)
+
+        assertTrue(staging.deleteRecursively())
+        now += 1_000L
+        val retry = store.refresh()
+        assertEquals(listOf("gta-v"), retry.downloaded)
+        assertEquals("updated-gta", File(dir, "gta-v.json.gz").readText())
+    }
+
+    @Test
+    fun manifestReplacementFailureIsReportedInsteadOfPretendingPacksWereSaved() {
+        val dir = Files.createTempDirectory("packs-state-blocked").toFile()
+        val state = File(dir, "packs.state")
+        assertTrue(state.mkdir())
+        File(state, "blocker").writeText("do not replace")
+
+        val server = FakeServer(listOf(remote("gta-v", gta)), mutableMapOf("gta-v" to gta))
+        val store = PackStore(dir, server)
+        assertThrows(java.io.IOException::class.java) { store.refresh() }
+
+        assertTrue(state.isDirectory)
+        assertEquals("do not replace", File(state, "blocker").readText())
+        assertTrue("failed manifest save must not look committed", store.installed().isEmpty())
     }
 
     @Test

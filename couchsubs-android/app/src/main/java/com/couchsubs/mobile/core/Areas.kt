@@ -7,8 +7,11 @@ import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.math.abs
 
 /** Altyazı bölgesinin hazır seçimleri (Ayarlar › Altyazı alanı). Mac/iPhone AreaPreset.swift ve Windows AreaPreset.cs ile aynı. */
@@ -74,13 +77,26 @@ fun cropRegionFrom(json: JSONObject?): CropRegion? = json?.let {
     }
 }
 
+/** Kısayolla bir kez okunan alanın sonucunun gösterildiği yer (Mac/iPhone ResultTarget, Windows ResultTarget). */
+enum class ResultTarget(val json: String) {
+    TV("tv"), PC("pc"), BOTH("both");
+
+    companion object {
+        /** Eski kayıtta yoktur; bilinmeyen değer de TV sayılır. */
+        fun fromJson(value: String?): ResultTarget = entries.firstOrNull { it.json == value } ?: TV
+    }
+}
+
 /**
- * Altyazı alanının yanında sürekli okunan ek alan (görev yazısı, telefon mesajı, bildirim; Mac/iPhone ExtraArea.swift).
- * Ek alanlar ana altyazıdan ayrı ve daha seyrek okunur ([RegionWatcher]); çevirileri TV'de kendi yerlerinde küçük kutuda
- * görünür.
+ * Altyazı alanının yanındaki ek alan (görev yazısı, telefon mesajı, bildirim). Dört platformda aynı model: adlı liste, en
+ * çok [ExtraArea.MAX_COUNT] (Mac/iPhone ExtraArea.swift, Windows Contracts.cs ExtraArea). Sürekli okunan alanlar ana
+ * altyazıdan ayrı ve daha seyrek okunur ([RegionWatcher]); çevirileri TV'de kendi yerlerinde küçük kutuda görünür.
+ * [enabled]: "Bu alanı sürekli oku". [target]: masaüstünde kısayolla okununca sonucun yeri; telefonda sonuç her zaman
+ * TV'dedir, alan aynı modelle saklanır.
  */
 data class ExtraArea(
     val id: String = UUID.randomUUID().toString(), val name: String, val region: CropRegion, val enabled: Boolean = true,
+    val target: ResultTarget = ResultTarget.TV,
     /** Ekran yazısı bulucusunun ([ScreenTextDetector]) geçici alanı; kaydedilmez, gürültüsü elenir, sık okunur. */
     val auto: Boolean = false,
     /** Otomatik alan menü durumunda bulundu: kısa etiketler de çevrilir ([ScreenTextNoise]). */
@@ -88,17 +104,21 @@ data class ExtraArea(
 ) {
     companion object {
         /** En çok bu kadar ek alan tanımlanır (her biri saniyede bir okunur). */
-        const val MAX_COUNT = 3
+        const val MAX_COUNT = 50
 
         fun listToJson(areas: List<ExtraArea>): String = JSONArray().also { array ->
-            areas.forEach { array.put(JSONObject().put("id", it.id).put("name", it.name).put("region", it.region.toJson()).put("enabled", it.enabled)) }
+            areas.forEach {
+                array.put(JSONObject().put("id", it.id).put("name", it.name).put("region", it.region.toJson()).put("enabled", it.enabled)
+                    .put("target", it.target.json))
+            }
         }.toString()
 
         fun listFromJson(text: String?): List<ExtraArea> = try {
             val array = JSONArray(text ?: "[]")
             (0 until array.length()).map { array.getJSONObject(it) }.map { item ->
                 ExtraArea(item.optString("id").ifEmpty { UUID.randomUUID().toString() }, item.optString("name"),
-                    cropRegionFrom(item.optJSONObject("region")) ?: ExtraAreaPreset.QUEST.region, item.optBoolean("enabled", true))
+                    cropRegionFrom(item.optJSONObject("region")) ?: ExtraAreaPreset.QUEST.region, item.optBoolean("enabled", true),
+                    ResultTarget.fromJson(item.optString("target").ifEmpty { null }))
             }.take(MAX_COUNT)
         } catch (error: Exception) {
             emptyList()
@@ -134,7 +154,16 @@ fun List<ExtraArea>.watched(preset: AreaPreset): List<ExtraArea> = if (preset ==
 object ScreenText {
     /** En az iki harfi ve iki harfli bir sözcüğü olan satır yazıdır; geri kalanı sayı ve simgedir. */
     fun isWords(text: String): Boolean =
-        text.count { it.isLetter() } >= 2 && text.split(Regex("\\s+")).any { word -> word.count { it.isLetter() } >= 2 }
+        text.count { it.isLetter() } >= 2 && text.split(Regex("\\s+")).any { word -> word.count { it.isLetter() } >= 2 } &&
+            !isDistance(text)
+
+    private val distance = Regex("""^\s*\d[\d.,]*\s?(ft|m|mi|km|yd|yds)\s*$""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Yalnız sayı ve uzaklık birimi: "124 ft", "4 ft", "2.4 mi", "300m", "1,2 km", "50 yd". Haritada kartın yanındaki
+     * uzaklık göstergedir, çevrilmez (Mac/iPhone ve Windows ile aynı).
+     */
+    fun isDistance(text: String): Boolean = distance.matches(text)
 
     /**
      * Önceki parça cümleyi bitirdiyse ya da kısa bir başlık/menü satırıysa (en çok üç sözcük, virgülsüz) ve yeni satır
@@ -216,6 +245,14 @@ object RegionSignature {
         }
         return false
     }
+
+    /** İzdeki örneklerin [CHANGE_THRESHOLD]'dan çok değişen payı (boyları farklıysa 1). */
+    fun changedShare(a: ByteArray, b: ByteArray): Double {
+        if (a.size != b.size || a.isEmpty()) return 1.0
+        var changed = 0
+        for (i in a.indices) if (abs((a[i].toInt() and 0xff) - (b[i].toInt() and 0xff)) > CHANGE_THRESHOLD) changed++
+        return changed.toDouble() / a.size
+    }
 }
 
 /** Ek alanların çevirisini TV'ye ileten taraf (gerçekte [SubtitleServer]). */
@@ -258,7 +295,7 @@ class RegionWatcher(
      * Önceden istenen çevirilerin ([prefetchesTranslations]) sürdüğü yer; verilmezse turun iş parçacığında (testler).
      * Henüz başlamamış önceden çeviri, yazı gösterilirken turun iş parçacığında çalıştırılır; beklemede kalmaz.
      */
-    private val prefetchWork: Executor = Executor { it.run() },
+    private val prefetchWork: Executor = INLINE,
     private val prefetchTranslator: TextTranslator = translator,
     /** Oyun telefonunun düzleştirilmiş ekranını okuyan ([GamePhoneReader]); verilmezse telefon okunmaz. */
     private val readPhone: ((GamePhoneReader.Flat) -> Reading)? = null,
@@ -284,6 +321,76 @@ class RegionWatcher(
          * gerçekten değişmiş sayılır ve gösterilir (görevin tek sözcüğü değişebilir: "Go to the barn" → "Go to the bank").
          */
         internal const val HOLD_LIMIT = 4
+        /**
+         * Hazır alanda arayüz kutusu ([UiPanel.hasText]) art arda bu kadar turda bulunamazsa çeviri silinir (Mac/iPhone
+         * panelMissTurns, Windows PanelMissTurns). Tek karelik ıska çeviriyi siliyordu; metin aynı kaldığı için bir daha
+         * gelmiyordu (#1202).
+         */
+        const val PANEL_MISS_TURNS = 3
+
+        /**
+         * Çevirisi gösterilen alanda okuma en az bu kadar tur ve en az [UNSTEADY_MS] boyunca art arda değişip doğrulanamazsa
+         * (yazı gitti, yerinde sahne oynuyor) çeviri kaldırılır: menü, tabela ve ipucu kutusunun çevirisi yazı oyundan
+         * kalktıktan sonra TV'de kalıyordu (#1198). Yalnız tur sayısı (3 tur, 500 ms'lik turlarda 1,5 sn) arkası oynayan sabit
+         * yazının çevirisini kaldırıp önbellekten geri getiriyordu: koyu kutu 2-3 sn'de bir yanıp sönüyordu (Samsung'da
+         * parlaklık sıçraması). Mac/iPhone ve Windows ile aynı.
+         */
+        internal const val UNSTEADY_TURNS = 4
+        internal const val UNSTEADY_MS = 3000L
+
+        /** Kaldırılan yazı bu süre içinde yeniden gösterilirse yerindeydi: alanın kaldırma eşiği uzar ([MAX_PATIENCE]). */
+        internal const val REBOUND_MS = 10_000L
+
+        /** Kaldırma eşiği en çok (1 + bu) katına uzar. */
+        internal const val MAX_PATIENCE = 2
+
+        /** Ekrandaki yazının en az bu kadar harfli bir sözcüğü okumada geçiyorsa yazı hâlâ (kısmen) görünür ([partlyVisible]). */
+        internal const val VISIBLE_WORD_LENGTH = 4
+
+        /**
+         * Okumada ekrandaki yazının bir parçası görünüyor: benzer ya da eksik okuma, ya da ekrandakinin en az bir uzun sözcüğü
+         * ([VISIBLE_WORD_LENGTH]) okumada geçiyor (arkası oynayan yazı yarım okunur).
+         */
+        internal fun partlyVisible(reading: String, shown: String): Boolean {
+            if (reading.isEmpty() || shown.isEmpty()) return false
+            if (matches(reading, shown) || isPartOf(reading, shown)) return true
+            val have = words(reading)
+            return words(shown).any { word -> word.count { it.isLetter() } >= VISIBLE_WORD_LENGTH && have.any { matches(it, word) } }
+        }
+
+        /**
+         * Kararsız okuma kaldırmaya yetecek kadar sürdü mü: en az [UNSTEADY_TURNS] tur ve [UNSTEADY_MS]; alanın kaldırılan
+         * yazısı daha önce geri geldiyse ikisi de (1 + [patience]) katı.
+         */
+        internal fun unsteadyLong(turns: Int, elapsedMs: Long, patience: Int): Boolean {
+            val scale = 1 + patience.coerceIn(0, MAX_PATIENCE)
+            return turns >= UNSTEADY_TURNS * scale && elapsedMs >= UNSTEADY_MS * scale
+        }
+
+        /**
+         * Çevirinin gönderildiği turdaki alan izi ([trace]) bu turdakine benzemiyor: özgün yazı yerinde değil
+         * ([ScreenPresence.GONE_CORRELATION]; izlerden biri düzse de yok sayılır).
+         */
+        internal fun traceGone(trace: ByteArray?, signature: ByteArray): Boolean {
+            if (trace == null) return true
+            val score = ScreenPresence.correlation(trace.map { it.toInt() and 0xFF }, signature.map { it.toInt() and 0xFF })
+                ?: return true
+            return score < ScreenPresence.GONE_CORRELATION
+        }
+
+        /** Alanın izindeki örneklerin bu kadarı bir turda değiştiyse görüntü bütünüyle değişmiştir: beklemeden kaldırılır. */
+        internal const val BIG_CHANGE_SHARE = 0.5
+
+        /** Önceden çevirinin turun iş parçacığında sürdüğü varsayılan (testler): çeviri yine süre sınırıyla beklenir. */
+        private val INLINE = Executor { it.run() }
+
+        /**
+         * Çevirinin çalıştığı iş parçacıkları: tur çeviriyi en çok [translationTimeoutMs] bekler. Kesilmeyi dinlemeyen çevirmen
+         * asılı kalsa da tur biter, sonraki tur başlayabilir.
+         */
+        private val deadlineWork = Executors.newCachedThreadPool { runnable ->
+            Thread(runnable, "CouchSubs region translate").apply { isDaemon = true }
+        }
 
         /** Çevirisi saklanan en çok yazı sayısı (oyun görev yazısını arada silip yeniden gösteriyor). */
         private const val TRANSLATION_LIMIT = 64
@@ -336,15 +443,43 @@ class RegionWatcher(
             candidate.paragraphs.sumOf { paragraph -> paragraph.count { it == ButtonIcons.MARKER } }
 
         /**
+         * Otomatik alandaki yazının türü: haritanın görev kartı (menüde de) görevdir; yoksa alanın yerinden (hazır alan,
+         * görev satırı, menü) ya da okunan yazıdan çıkar. Kullanıcının kendi alanı null (her zaman çevrilir).
+         */
+        fun kind(area: ExtraArea, candidate: Candidate): ScreenTextKind? {
+            if (area.auto && candidate.missionCard) return ScreenTextKind.MISSION
+            ScreenTextKind.of(area)?.let { return it }
+            return if (area.auto) ScreenTextKind.ofParagraphs(candidate.paragraphs) else null
+        }
+
+        /**
          * Okumadan çevrilecek parçalar, kutusu (kareye oranla) ve satır yüksekliği. Yazının içindeki kumanda simgeleri
          * [frame]'den (okunan alan) kesilir; çeviride yerleri korunur.
          */
-        fun candidate(reading: Reading, region: CropRegion, frame: GrayFrame? = null, keepPrompts: Boolean = false): Candidate {
-            val marked = reading.withButtonIcons()
+        /**
+         * [styled]: otomatik alan ya da oyunun hazır alanı ([GameAreaPresets]): saat ve sayaç ("12:00 pm") çevrilmez.
+         * Önceden hazır alanın çevirisi tek siyah kutuda görev resminin de üstünü örtüyordu (#856).
+         */
+        fun candidate(
+            reading: Reading, region: CropRegion, frame: GrayFrame? = null, keepPrompts: Boolean = false, auto: Boolean = false,
+            styled: Boolean = false, color: ((Int, Int) -> Int)? = null,
+        ): Candidate {
+            // Fiilsiz yerlerdeki simgeler (tuş çubuğu, satır ucu) karede doğrulanır; otomatik alanda yalnız renksiz simgeler
+            // ([color]), satır ucundaki simge çeviriye girmez (Mac ve Windows ile aynı).
+            val marked = if (frame == null) reading.withButtonIcons() else reading.withButtonIcons(frame, color, monochrome = auto)
+            val stylish = auto || styled
+            // Menü şeridinin sekmeleri tek satır okunsa da ayrı satırlardır (#859); kutular alana oranlı.
+            val aspect = (region.right - region.left) * 16 / maxOf(1e-6, (region.bottom - region.top) * 9)
             // Menüdeki tuş etiketleri ("HOLSTER (L1)", "SELECT ✕") menü durumunda çevrilir; başka yerde kısa ipucu atılır.
-            val lines = (if (keepPrompts) marked else marked.withoutButtonPrompts()).withoutOcrNoise().lines
+            // Aynı yazının iki okunuşu tek satır kalır; satırın başındaki/sonundaki simge kutunun dışında kalır (#827;
+            // "Ekranı çevir" ile aynı). Kenardaki kumanda simgesi ("RECENTER L3") çeviriye girmez, görünür kalır (#860).
+            val lines = ScreenTranslation.withoutDuplicateLines((if (keepPrompts) marked else marked.withoutButtonPrompts()).withoutOcrNoise().lines
+                .flatMap { ScreenTranslation.menuPieces(it, aspect, frame) }
+                .map(ScreenTranslation::withoutEdgeMarks)
+                .map(ScreenTranslation::withoutEdgeIcons)
                 .filter { ScreenText.isWords(it.text) }
-                .sortedBy { it.box?.top ?: 0.0 }
+                .filter { !stylish || !ScreenTranslation.isClock(it.text) }
+                .sortedBy { it.box?.top ?: 0.0 })
             var paragraphs = ScreenText.paragraphs(lines)
             val boxes = lines.mapNotNull { it.box }
             val box = boxes.reduceOrNull { a, b -> a.union(b) }?.placedIn(region.box)
@@ -358,8 +493,22 @@ class RegionWatcher(
             // satır varsa) eskisi gibi tek kutu. Anahtar grup yapısını da içerir: aynı yazı farklı gruplanırsa bloklar
             // yeniden kurulur.
             var blocks: List<Block>? = null
-            val groups = if (lines.size > 1 && boxes.size == lines.size) ScreenTranslation.groups(reading, keepPrompts) else emptyList()
-            if (groups.size > 1 && groups.size < ScreenTranslation.MAX_GROUPS) {
+            // Haritanın görev kartı her alanda kendi parçalarına ayrılır (başlık, alt başlık, açıklama, ayrıntı;
+            // [MissionCard]); kalan satırlar her zamanki gibi. Hazır ya da kullanıcının alanında da başlık açıklamaya
+            // katılıp ikisi tek kutuda, görev resminin üstünde çiziliyordu (#856).
+            val cards = if (lines.isNotEmpty() && boxes.size == lines.size) MissionCard.find(lines, region.box) else emptyList()
+            val groups = when {
+                // Otomatik ve hazır alan: kısa etiketler kendi bloğu, uzun yazı paragraf ([autoGroups]; Mac ve Windows gibi).
+                stylish && lines.isNotEmpty() && boxes.size == lines.size -> autoGroups(lines, keepPrompts, cards)
+                cards.isNotEmpty() -> {
+                    val taken = cards.flatMap { it.all }.toSet()
+                    val rest = lines.indices.filter { it !in taken }.map { lines[it] }
+                    (ScreenTranslation.groupLines(rest) + cards.flatMap { MissionCard.groups(it, lines) }).sortedBy { it.box.top }
+                }
+                lines.size > 1 && boxes.size == lines.size -> ScreenTranslation.groupLines(lines)
+                else -> emptyList()
+            }
+            if ((stylish && groups.isNotEmpty()) || (groups.size > 1 && groups.size < ScreenTranslation.MAX_GROUPS)) {
                 paragraphs = groups.flatMap { it.paragraphs }
                 icons = groups.flatMap { group -> group.icons ?: group.paragraphs.map { emptyList<IconSlot>() } }
                 var start = 0
@@ -371,7 +520,52 @@ class RegionWatcher(
                 key = textKey(paragraphs) + "|" + list.joinToString(",") { it.count.toString() }
             }
             val cut = if (frame == null || icons.all { it.isEmpty() }) null else icons.map { ButtonIcons.withImages(it, frame) }
-            return Candidate(paragraphs, box, lineHeight, key, cut, blocks, textKey(paragraphs))
+            val missionCard = cards.any { card ->
+                !MissionCard.inHelpCorner(card.all.map { lines[it].box!! }.reduce { a, b -> a.union(b) }.placedIn(region.box))
+            }
+            return Candidate(paragraphs, box, lineHeight, key, cut, blocks, textKey(paragraphs), missionCard = missionCard)
+        }
+
+        /** Kısa etiket satırı: en çok bu kadar sözcük. */
+        private const val LABEL_WORDS = 5
+
+        /**
+         * Otomatik ve hazır alanın grupları (Mac RegionWatcher.autoGroups, Windows AutoGroups ile aynı): gruplar önce
+         * birlikte kurulur; bütün satırları kısa etiket olan grup (menü sütunu, tuş etiketleri) satır satır bloktur, uzun
+         * satırı olan grup paragraftır, başındaki BÜYÜK HARF başlık ise kendi bloğudur. Önceden hazır alanda alt alta tuş
+         * etiketleri ("RECENTER", "2D VIEW") tek kutuda tek cümle gibi çevriliyordu. [menu] dışında satır yükseklikleri
+         * ±%15'ten çok farklı paragraf (eğik ya da ölçekli dünya yazısı: poster, tabela) çevrilmez.
+         */
+        internal fun autoGroups(lines: List<TextLine>, menu: Boolean = false, cards: List<MissionCard.Card> = emptyList()): List<ScreenTranslation.Group> {
+            fun isLabel(line: TextLine) = line.text.split(Regex("\\s+")).count { it.isNotEmpty() } <= LABEL_WORDS
+            fun isTitle(line: TextLine) = line.text.any { it.isLetter() } && line.text.none { it.isLowerCase() }
+            fun inside(line: TextBox, group: TextBox): Boolean {
+                val x = (line.left + line.right) / 2
+                val y = (line.top + line.bottom) / 2
+                return x >= group.left - 1e-6 && x <= group.right + 1e-6 && y >= group.top - 1e-6 && y <= group.bottom + 1e-6
+            }
+            fun single(line: TextLine): ScreenTranslation.Group {
+                val icons = ScreenText.paragraphIcons(listOf(line))
+                val box = line.box!!
+                return ScreenTranslation.Group(ScreenText.paragraphs(listOf(line)), box, box.bottom - box.top,
+                    if (icons.any { it.isNotEmpty() }) icons else null)
+            }
+            val groups = cards.flatMap { MissionCard.groups(it, lines) }.toMutableList()
+            val taken = cards.flatMap { it.all }.toSet()
+            val rest = lines.indices.filter { it !in taken }.map { lines[it] }
+            for (group in ScreenTranslation.groupLines(rest)) {
+                val own = rest.filter { inside(it.box!!, group.box) }
+                if (own.all(::isLabel)) {
+                    groups += own.map(::single)
+                    continue
+                }
+                val heights = own.filter { !isLabel(it) }.map { it.box!!.bottom - it.box!!.top }
+                if (!menu && heights.size >= 2 && heights.max() > heights.min() * (1.15 / 0.85)) continue
+                val titles = own.takeWhile { isTitle(it) && isLabel(it) }
+                groups += titles.map(::single)
+                if (titles.isEmpty()) groups += group else groups += ScreenTranslation.groupLines(own.drop(titles.size))
+            }
+            return groups.withIndex().sortedWith(compareBy({ it.value.box.top }, { it.value.box.left }, { it.index })).map { it.value }
         }
 
         /**
@@ -518,10 +712,24 @@ class RegionWatcher(
         val styles: List<TextStyleSampler.Style?>? = null,
         /** Otomatik ekran yazısı: kısa etiketler sözlük, oturum terimleri ve toplu istekle çevrilir ([translateAuto]). */
         val auto: Boolean = false,
+        /** Otomatik alanda haritanın görev kartı var (yardım köşesinde değil): türü "Görev ve hedef yazısı". */
+        val missionCard: Boolean = false,
     )
 
     private class State {
         var signature: ByteArray? = null
+        /** Bir önceki turun izi ([BIG_CHANGE_SHARE] için; [signature] okuma hatasında silinir). */
+        var passSignature: ByteArray? = null
+        /** Çevirisi gösterilirken art arda kaç turdur okuma değişip doğrulanamadı ([UNSTEADY_TURNS]) ve ilkinin zamanı ([UNSTEADY_MS]). */
+        var unsteady = 0
+        var unsteadySince: Long? = null
+        /** Çevirinin gönderildiği turdaki alan izi: özgün yazının izi ([traceGone]). */
+        var shownTrace: ByteArray? = null
+        /**
+         * Çevirisi gösterilen otomatik alanın son okuması boş ya da gürültüydü (bulucuya bildirilmedi): görüntü değişmeden bir
+         * tur daha geçerse bildirilir (Mac/iPhone ve Windows'ta aynı okumanın kararlı sayılıp reddedilmesi).
+         */
+        var rejectPending = false
         var lastRead: String? = null
         var candidate: Candidate? = null
         var shown = ""
@@ -533,7 +741,11 @@ class RegionWatcher(
         var remembered = ""
         /** Bekletilen okuma ve kaç turdur bekletildiği ([HOLD_LIMIT]). */
         var held: String? = null
+        /** Bekletilen okumanın yazısı (günlük için). */
+        var heldText: String? = null
         var holds = 0
+        /** Hazır alanda arayüz kutusunun art arda bulunamadığı tur sayısı ([PANEL_MISS_TURNS]). */
+        var panelMisses = 0
         var renderedKey: String? = null
         var renderedText: String? = null
         var renderedIcons: List<IconPlacement>? = null
@@ -546,8 +758,18 @@ class RegionWatcher(
         var renderedStyles: List<TextStyleSampler.Style?>? = null
     }
 
+    /** Alanın kaldırma geçmişi; alanın durumu silinse de (otomatik alan listeden çıkıp dönünce) kalır. */
+    private class Steadiness {
+        /** Kaldırma eşiğinin çarpanı eksi bir ([MAX_PATIENCE]); kaldırılan yazı hemen geri geldikçe artar. */
+        var patience = 0
+        /** Son kaldırılan yazı ve zamanı ([REBOUND_MS]). */
+        var clearedText = ""
+        var clearedAt: Long? = null
+    }
+
     private val lock = Any()
     private val states = mutableMapOf<String, State>()
+    private val steadiness = HashMap<String, Steadiness>()
     private var lastPass: Long? = null
     private var busy = false
     @Volatile private var session = 0
@@ -561,6 +783,9 @@ class RegionWatcher(
      * fazla karakter harcar).
      */
     @Volatile var prefetchesTranslations = false
+
+    /** Çeviri bu süreyi aşarsa çevrilemedi sayılır (aday sonraki turda yeniden denenir): asılı istek turu kilitliyordu. */
+    @Volatile var translationTimeoutMs = 8000L
 
     /**
      * Dünya yazısı listesi (yazı anahtarı → ne zamana dek): kamera hareket ederken başka bir yerde ya da boyda yeniden
@@ -588,16 +813,24 @@ class RegionWatcher(
         return true
     }
 
+    /** Altyazı günlüğü (Mac/iPhone `onLog`, Windows `Log`): ek alanda okunup çevrilmeyen yazının nedeni. */
+    @Volatile var onLog: ((String) -> Unit)? = null
+    /** Düşürülen ya da bekletilen okumanın nedeni, sınırlı ve tekrarsız ([DropLog]). */
+    private val drops = DropLog(clock)
+
     /** Açık oyun telefonunun oturumu ("GTA 6'daki telefonu otomatik çevir"); telefon kapalıyken null. */
     private var phoneSession: PhoneRegionSession? = null
     /** Telefon mesajları İngilizce: kısaltmalar çevirmene açık yazılır ([GamePhoneText.englishModelInput]). */
     @Volatile var englishPhoneMessages = true
+    /** "GTA 6 Telefon Mesajları: Yanda Panel / Balonların Üstünde" ve panelin yazı boyu; her gönderide okunur (Mac ile aynı). */
+    @Volatile var phonePanel: () -> PhonePanelOptions = { PhonePanelOptions() }
 
     /** Telefon açık: izleyicinin telefonu gördüğü son kare. Okuma sonraki [offer] turunda, 450 ms'de bir yapılır. */
     fun observePhone(capture: PhoneCapture) {
         val read = readPhone ?: return
         synchronized(lock) {
-            (phoneSession ?: PhoneRegionSession(read, translator, sender).also { phoneSession = it }).observe(capture)
+            (phoneSession ?: PhoneRegionSession(read, translator, sender, { phonePanel() })
+                .also { it.onLog = { line -> onLog?.invoke(line) }; phoneSession = it }).observe(capture)
         }
     }
 
@@ -614,7 +847,7 @@ class RegionWatcher(
     @Volatile var allows: (ScreenTextKind) -> Boolean = { true }
 
     /** Ayarlar'da kapalı türün alanı (menü, hazır yardım/mesaj alanı, görev satırı) okunmaz; kutusu kalkar. */
-    private fun wanted(area: ExtraArea): Boolean = ScreenTextKind.of(area)?.let(allows) ?: true
+    private fun wanted(area: ExtraArea): Boolean = ScreenTextKind.reads(area, allows)
 
     /** Otomatik alan okundu ama yazı yok ya da gürültü ([ScreenTextNoise]): bulucu o karoları reddeder. */
     @Volatile var onAutoRejected: ((String) -> Unit)? = null
@@ -700,8 +933,20 @@ class RegionWatcher(
         }
         val changed = state.signature?.let { RegionSignature.changed(it, crop.signature) } ?: true
         state.signature = crop.signature
+        val before = state.passSignature
+        state.passSignature = crop.signature
         if (!changed) {
             // İz bir tur değişmedi: okunan yazı kararlıdır.
+            state.unsteady = 0
+            state.unsteadySince = null
+            if (state.rejectPending) {
+                // Çevirisi gösterilen otomatik alanda boş ya da gürültü okuma, görüntü değişmeden kaldı: bulucuya bildirilir
+                // (alan listeden çıkar, kutusu kalkar; Mac/iPhone ve Windows'ta kararlı okumanın reddi).
+                state.rejectPending = false
+                state.lastRead = null
+                onAutoRejected?.invoke(area.id)
+                return
+            }
             state.candidate?.let {
                 state.candidate = null
                 commit(it, area, state, started)
@@ -710,7 +955,12 @@ class RegionWatcher(
         }
         val frame = crop.frame
         if (GameAreaPresets.isPreset(area.id) && frame != null && !UiPanel.hasText(frame)) {
-            // Hazır alanda arayüz kutusu yok (PS5 ana ekranı, başka oyun, oyun dünyası): OCR çalışmaz, gösterilen kutu kalkar.
+            // Hazır alanda arayüz kutusu yok (PS5 ana ekranı, başka oyun, oyun dünyası): OCR çalışmaz. İz unutulur: kare
+            // değişmese de sonraki tur kutuyu yeniden arar; panel aynı yazıyla geri gelince yeniden okunup gösterilir.
+            state.signature = null
+            state.panelMisses++
+            // Tek karelik ıska çeviriyi silmez: kutu [PANEL_MISS_TURNS] tur art arda yoksa gösterilen kutu kalkar.
+            if (state.shown.isNotEmpty() && state.panelMisses < PANEL_MISS_TURNS) return
             state.candidate = null
             state.lastRead = null
             state.held = null
@@ -731,6 +981,7 @@ class RegionWatcher(
             }
             return
         }
+        state.panelMisses = 0
         val reading = try {
             read(crop)
         } catch (error: Exception) {
@@ -745,25 +996,51 @@ class RegionWatcher(
         reads++
         // Altyazı alanındaki ya da altyazı hattının okuduğu satırlar ekran yazısı değildir; altyazı iki yerde çizilmesin
         // (bkz. [SubtitleEcho]). Menüde ve görev satırının kendi alanında yalnız metin eşleşmesi uygulanır.
-        val geometry = (area.auto || GameAreaPresets.isPreset(area.id)) && !area.menu && area.id != MissionLine.AREA_ID
+        val geometry = (area.auto || GameAreaPresets.isPreset(area.id)) && !area.menu && area.id != MissionLine.AREA_ID &&
+            !ScreenNotices.isNotice(area.id)
         val own = subtitleEcho?.filter(reading, area.region.box, geometry) ?: reading
         val text = if (area.auto) AutoText.clean(own, area.menu) else own
-        var candidate = candidate(text, area.region, crop.frame, keepPrompts = area.menu)
+        val preset = GameAreaPresets.isPreset(area.id)
+        var candidate = candidate(text, area.region, crop.frame, keepPrompts = area.menu, auto = area.auto, styled = preset,
+            color = crop.color)
         if (area.auto) {
             // Menü dışındaki otomatik alanın türü okunan yazıdan çıkar (yardım/eylem ya da diğer); kapalı tür gürültü gibi
             // çizilmez, bulucuya bildirilir.
-            val unwanted = ScreenTextKind.of(area) == null && !allows(ScreenTextKind.ofParagraphs(candidate.paragraphs))
+            val unwanted = kind(area, candidate)?.let { !allows(it) } ?: false
             if (candidate.key.isEmpty() || ScreenTextNoise.isNoise(candidate.paragraphs.joinToString(" ") { IconText.plain(it) }, area.menu) ||
                 (!area.menu && isWorldText(candidate)) || unwanted) {
+                val repeated = candidate.key.isNotEmpty() && state.lastRead == candidate.key
+                if (!state.renderedText.isNullOrEmpty() && !repeated) {
+                    // Çevirisi gösterilen alanda tek boş ya da gürültü okuma yazının gittiğini kanıtlamaz: alan hemen
+                    // düşürülmez, kaldırma kararı [clearIfUnsteady]'de (Mac/iPhone ve Windows ile aynı). Önceden tek boş
+                    // okuma alanı listeden çıkarıp çeviriyi kaldırıyordu; yazı yeniden okununca geri geliyordu.
+                    state.lastRead = candidate.key
+                    state.held = null
+                    state.holds = 0
+                    state.candidate = null
+                    state.rejectPending = true
+                    clearIfUnsteady(candidate, area, state, before, crop.signature, started)
+                    return
+                }
                 // Sayaç, harita, kısa etiket ya da yazısız kutu: çevrilmez; alan bir sonraki turda listeden çıkar.
                 state.candidate = null
                 state.lastRead = null
+                state.rejectPending = false
                 onAutoRejected?.invoke(area.id)
                 return
             }
             candidate = styled(candidate, text, area.region, crop.frame, crop.color).copy(auto = true)
+        } else if (preset) {
+            // Oyunun hazır alanı otomatik alan gibi özgün stilinde, her grup kendi bloğunda çizilir (siyah kutu değil, #856).
+            candidate = styled(candidate, text, area.region, crop.frame, crop.color)
         }
-        if (state.lastRead == candidate.key) {
+        state.rejectPending = false
+        // Çevirisi gösterilen alanda art arda boş okuma (görüntü değişirken) yazının gittiğini tek başına kanıtlamaz: kaldırma
+        // kararı [clearIfUnsteady]'de (özgün yazının izi ya da süre).
+        val emptyWhileShown = candidate.key.isEmpty() && !state.renderedText.isNullOrEmpty()
+        if (state.lastRead == candidate.key && !emptyWhileShown) {
+            state.unsteady = 0
+            state.unsteadySince = null
             state.candidate = null
             commit(candidate, area, state, started)
         } else {
@@ -771,9 +1048,75 @@ class RegionWatcher(
             state.held = null
             state.holds = 0
             state.candidate = candidate
+            if (!state.renderedText.isNullOrEmpty()) clearIfUnsteady(candidate, area, state, before, crop.signature, started)
             // Yazı kararlı mı diye bir tur beklenirken çevirisi şimdiden istenir: doğrulanınca çoğu zaman hazırdır.
             prefetch(candidate, state, started)
         }
+    }
+
+    /**
+     * Çevirisi gösterilen alanda okuma doğrulanamadı. Çeviri iki durumda kaldırılır (#1198; Mac/iPhone ve Windows ile aynı):
+     * - Yazı gitti: okuma boş ve özgün yazının izi yok ([traceGone]); görüntü de bütünüyle değiştiyse ([BIG_CHANGE_SHARE]) ilk
+     *   turda, değilse ikinci turda. Gerçekten kalkan yazının çevirisi beklemez.
+     * - Okuma en az [UNSTEADY_TURNS] tur ve [UNSTEADY_MS] boyunca gösterilen yazıya benzemedi ([unsteadyLong]).
+     * Okumada gösterilen yazının bir parçası hâlâ görünüyorsa ([partlyVisible]) tur kararsız sayılmaz: arkası oynayan sabit
+     * yazının çevirisi kalkıp geri gelmez.
+     */
+    private fun clearIfUnsteady(candidate: Candidate, area: ExtraArea, state: State, before: ByteArray?, signature: ByteArray, started: Int) {
+        if (partlyVisible(candidate.text, state.shownText)) {
+            state.unsteady = 0
+            state.unsteadySince = null
+            return
+        }
+        val time = clock()
+        val turns = ++state.unsteady
+        val since = state.unsteadySince ?: time
+        state.unsteadySince = since
+        val patience = synchronized(steadiness) { steadiness[area.id]?.patience ?: 0 }
+        val bigChange = before != null && RegionSignature.changedShare(before, signature) >= BIG_CHANGE_SHARE
+        // Kaldırılan yazı daha önce geri geldiyse (patience) boş okuma da art arda o kadar tur daha görülmeli.
+        val gone = candidate.key.isEmpty() && traceGone(state.shownTrace, signature) && (bigChange || turns >= 2) && turns > patience
+        if (!gone && !unsteadyLong(turns, time - since, patience)) return
+        val shownText = state.shownText
+        synchronized(lock) { if (started == session) sender.sendRegion(area.id, "", null, null) }
+        state.shown = ""
+        state.shownText = ""
+        state.shownIcons = 0
+        state.held = null
+        state.holds = 0
+        state.renderedKey = null
+        state.renderedText = null
+        state.renderedIcons = null
+        state.renderedBox = null
+        state.renderedLineHeight = null
+        state.renderedLayout = null
+        state.renderedBlocks = null
+        state.renderedStyles = null
+        state.unsteady = 0
+        state.unsteadySince = null
+        state.shownTrace = null
+        synchronized(steadiness) {
+            if (steadiness.size >= TRANSLATION_LIMIT && area.id !in steadiness) steadiness.clear()
+            val memory = steadiness.getOrPut(area.id) { Steadiness() }
+            memory.clearedText = shownText
+            memory.clearedAt = time
+        }
+        drops.note("RegionWatcher", if (gone) "${area.name}: yazı kalktı (boş okuma, iz yok), çevirisi kaldırıldı"
+            else "${area.name}: ${UNSTEADY_MS * (1 + patience) / 1000} sn kararlı okunmadı, çevirisi kaldırıldı", shownText, onLog)
+    }
+
+    /** Kaldırılan yazı [REBOUND_MS] içinde yeniden gösterildi: yazı yerindeydi; alanın kaldırma eşiği uzar, günlüğe yazılır. */
+    private fun noteRebound(candidate: Candidate, area: ExtraArea) {
+        val patience = synchronized(steadiness) {
+            val memory = steadiness[area.id] ?: return
+            val at = memory.clearedAt ?: return
+            memory.clearedAt = null
+            if (clock() - at > REBOUND_MS || !partlyVisible(candidate.text, memory.clearedText)) return
+            memory.patience = minOf(MAX_PATIENCE, memory.patience + 1)
+            memory.patience
+        }
+        drops.note("RegionWatcher", "${area.name}: kaldırılan yazı geri geldi, kaldırma eşiği ${1 + patience} katına uzadı",
+            candidate.paragraphs.joinToString(" ") { IconText.plain(it) }, onLog)
     }
 
     /**
@@ -783,6 +1126,11 @@ class RegionWatcher(
     private fun prefetch(candidate: Candidate, state: State, started: Int) {
         if (!prefetchesTranslations || candidate.key.isEmpty() || candidate.key == state.shown || shouldHold(candidate, state)) return
         val task = translation(candidate, started, speculative = true) ?: return
+        if (prefetchWork === INLINE) {
+            // Turun iş parçacığında: süre sınırıyla beklenir; hata ya da süre aşımı doğrulanınca yeniden denenir.
+            try { await(task) } catch (error: Exception) {}
+            return
+        }
         try {
             prefetchWork.execute(task)
         } catch (error: RejectedExecutionException) {
@@ -836,9 +1184,17 @@ class RegionWatcher(
             state.renderedStyles = candidate.styles
             return
         }
+        // Bekletilen okuma gösterilmeden yerine başka okuma geldi: o okuma hiç çevrilmedi (günlüğe bir kez).
+        state.held?.let { held ->
+            if (held != candidate.key) {
+                drops.note("RegionWatcher", "${area.name}: bekletilen okuma gösterilmeden yerine yenisi geldi, çevrilmedi", state.heldText ?: "", onLog)
+                state.held = null
+            }
+        }
         if (shouldHold(candidate, state)) {
             if (state.held != candidate.key) {
                 state.held = candidate.key
+                state.heldText = IconText.plain(candidate.paragraphs.joinToString(" "))
                 state.holds = 0
             }
             if (++state.holds <= HOLD_LIMIT) {
@@ -869,10 +1225,12 @@ class RegionWatcher(
             // Önceden istenmiş ya da daha önce gösterilmiş yazı: çevirmene yeniden gidilmez. Önceden istenen çeviri
             // henüz başlamadıysa burada çalışır (run), sürüyorsa beklenir (get).
             val task = translation(candidate, started) ?: return
-            task.run()
-            task.get()
+            await(task)
         } catch (error: Exception) {
             // Çevrilemedi: önceki yazı kutuda kalır, aynı yazı sonraki turda yeniden denenir.
+            if (started == session) {
+                onLog?.invoke("ek alan ${area.name}: ${logExcerpt(IconText.plain(candidate.paragraphs.joinToString(" ")), 120)} çevrilemedi (${error.message})")
+            }
             if (started == session && state.shown == candidate.key) {
                 state.shown = previousShown
                 state.shownText = previousText
@@ -896,6 +1254,7 @@ class RegionWatcher(
             TextMatch.isSimilar(TextMatch.normalize(IconText.plain(a)), TextMatch.normalize(IconText.plain(b)), 0.90)
         }
         if (similar.all { it }) {
+            drops.note("RegionWatcher", "${area.name}: çevirisi aslıyla aynı, gösterilmedi", IconText.plain(candidate.paragraphs.joinToString(" ")), onLog)
             // Kutu hiç gösterilmediyse boşaltma olayı gönderilmez.
             if (!state.renderedText.isNullOrEmpty()) send { sender.sendRegion(area.id, "", null, null) }
             state.renderedText = ""
@@ -916,8 +1275,38 @@ class RegionWatcher(
             state.renderedLayout = candidate.blocks
             state.renderedBlocks = blocks
             state.renderedStyles = candidate.styles
+            state.shownTrace = state.passSignature
+            state.unsteady = 0
+            state.unsteadySince = null
+            noteRebound(candidate, area)
         }
         state.renderedKey = candidate.key
+    }
+
+    /**
+     * Çeviriyi en çok [translationTimeoutMs] bekler. Başlamamış iş [deadlineWork]'te başlatılır (başka yerde sürüyorsa
+     * `run` bir şey yapmaz). Süre dolunca iş iptal edilir (saklananlardan çıkar) ve [TimeoutException] atılır.
+     */
+    private fun await(task: Pending): List<String> {
+        if (!task.isDone) {
+            try {
+                deadlineWork.execute(task)
+            } catch (error: RejectedExecutionException) {
+                task.run()
+            }
+        }
+        return try {
+            task.get(translationTimeoutMs, TimeUnit.MILLISECONDS)
+        } catch (error: TimeoutException) {
+            task.cancel(true)
+            task.forget()
+            throw TimeoutException("çeviri ${translationTimeoutMs / 1000.0} sn'de bitmedi")
+        } catch (error: Exception) {
+            // [Pending.done] işin kendi iş parçacığında, bekleyen uyandıktan sonra çalışır: sonraki tur başarısız işi
+            // saklananlarda bulmasın, yeniden denesin.
+            task.forget()
+            throw error
+        }
     }
 
     /** Parçaların çevirisinin işi; başarısız biterse [failed] çağrılır (saklananlardan çıkarılsın, sonra yeniden denensin). */
@@ -925,6 +1314,9 @@ class RegionWatcher(
         override fun done() {
             if (isCancelled || runCatching { get() }.isFailure) failed(this)
         }
+
+        /** Saklananlardan hemen çıkar (başarısız ya da süresi dolmuş iş). */
+        fun forget() = failed(this)
     }
 
     /**
@@ -959,7 +1351,9 @@ class RegionWatcher(
         // Zaten Türkçe olan parça çevrilmez: aslı kalır, tümü öyleyse kutu gösterilmez.
         return paragraphs.mapIndexed { i, paragraph ->
             if (started != session) throw CancellationException()
-            packLookup?.invoke(IconText.plain(paragraph))?.text
+            // Yalnız özel adlardan oluşan yazı ("JASON & LUCIA") çevrilmez (#859).
+            if (ScreenTranslation.keepsNames(paragraph)) paragraph
+            else packLookup?.invoke(IconText.plain(paragraph))?.text
                 ?: if (skipsTurkish && TurkishText.isSure(paragraph)) paragraph else engine.translate(prepared[i].text)
         }
     }
@@ -993,7 +1387,9 @@ class RegionWatcher(
             val plain = IconText.plain(marked).trim()
             piece.result = when {
                 plain.isEmpty() || untouched.matches(plain) -> piece.text
-                else -> UiCommands.translate(marked)?.let { ui ->
+                // Yalnız özel adlardan oluşan sekme ("JASON & LUCIA") çevrilmez (#859).
+                ScreenTranslation.keepsNames(plain) -> piece.text
+                else -> UiCommands.translateLabelLoosely(marked)?.let { ui ->
                     // Sözlük çevirisindeki simge imleri yeniden adlara döner (çevirinin simge yerleri korunur).
                     var k = 0
                     buildString { for (c in ui) if (c == ButtonIcons.MARKER && k < piece.names.size) append(piece.names[k++]) else append(c) }
@@ -1033,6 +1429,7 @@ class RegionWatcher(
         }
         val anyShown = states.values.any { it.shown.isNotEmpty() || !it.renderedText.isNullOrEmpty() }
         states.clear()
+        synchronized(steadiness) { steadiness.clear() }
         if (anyShown) sender.clearRegions()
     }
 }

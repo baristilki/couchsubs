@@ -196,6 +196,58 @@ internal sealed class CrashRetryLimit
 }
 
 /// <summary>
+/// Yeniden bağlanma kaç kez denenir (Mac/iPhone ve Android'deki ReconnectLimit ile aynı kural; GitHub #353).
+/// PS5 akışı kendisi kapattıysa (<see cref="DisconnectKind.ConsoleClosed"/>: kullanıcı PS5'te kolu açıp CouchSubs'ın giriş
+/// yaptığı ikinci hesabı seçti ya da PS5 başka bir uzaktan oynatmayı tercih etti) en çok
+/// <see cref="MaxConsoleClosedRetries"/> kez yeniden denenir. Eskiden 8 sn'den 60 sn'ye büyüyen beklemeyle sınırsız
+/// deneniyordu: PS5'te durmadan "uzaktan oynatma bağlandı/koptu" bildirimi çıkıyor, kullanıcının oyunu bölünüyordu. Ağ
+/// kopmasında (ağ, bulunamadı, TCP reddi, görüntü yok, diğer) art arda en çok <see cref="MaxNetworkRetries"/> kez denenir.
+/// Sonra durulur; kullanıcıya nedeni ve "Yeniden bağlan" düğmesi gösterilir. Sayaçlar çeviri başlayınca, ağ değişince
+/// ("Yeniden bağlan" dahil) ve <see cref="ReconnectPolicy.StableAfter"/> kadar süren oturumdan sonra sıfırlanır; kısa süren
+/// bağlantı sıfırlamaz (bağlan-kop döngüsü sayılsın diye).
+/// </summary>
+internal sealed class ReconnectLimit
+{
+    public const int MaxConsoleClosedRetries = 1;
+    public const int MaxNetworkRetries = 5;
+    private long? connectedAt;
+
+    /// <summary>Art arda PS5'in kendisinin kapattığı oturum sayısı.</summary>
+    public int ConsoleClosed { get; private set; }
+    /// <summary>Art arda ağ kaynaklı kopma ya da açılamayan oturum sayısı.</summary>
+    public int NetworkFailures { get; private set; }
+
+    public void Reset()
+    {
+        ConsoleClosed = 0;
+        NetworkFailures = 0;
+        connectedAt = null;
+    }
+
+    public void Connected(long nowMs) => connectedAt = nowMs;
+
+    /// <summary>Oturum kapandı ya da açılamadı: yeniden denenecekse null, durulacaksa kullanıcıya gösterilecek neden.</summary>
+    public DisconnectKind? Ended(DisconnectKind kind, long nowMs)
+    {
+        if (connectedAt is { } at && nowMs - at >= (long)ReconnectPolicy.StableAfter.TotalMilliseconds)
+        {
+            ConsoleClosed = 0;
+            NetworkFailures = 0;
+        }
+        connectedAt = null;
+        switch (kind)
+        {
+            case DisconnectKind.ConsoleClosed:
+                return ++ConsoleClosed > MaxConsoleClosedRetries ? DisconnectKind.ConsoleClosedRepeatedly : null;
+            case DisconnectKind.Network or DisconnectKind.NotFound or DisconnectKind.Refused or DisconnectKind.Other:
+                return ++NetworkFailures > MaxNetworkRetries ? DisconnectKind.ReconnectGaveUp : null;
+            default:
+                return null;
+        }
+    }
+}
+
+/// <summary>
 /// Bağlantı sık kopuyorsa görüntü 720p'ye düşürülür (Mac ve Android'deki QualityFallback ile aynı kural).
 /// 1080p akış ~15 Mbit/sn, 720p ~10 Mbit/sn ister. Kablosuz ağda PS5 akışı birkaç dakikada bir kopuyor ya da görüntü
 /// takılıyordu (GitHub #388, #401); altyazı okumak için 720p yeterlidir. <see cref="Window"/> içinde
@@ -321,6 +373,7 @@ internal static class DisconnectReasons
         NativeMethods.QuitRefused => new(DisconnectKind.Refused),
         NativeMethods.QuitNetwork => new(DisconnectKind.Network),
         NativeMethods.QuitRpCrashed => new(DisconnectKind.ConsoleRemotePlayCrashed),
+        NativeMethods.QuitConsoleClosed => new(DisconnectKind.ConsoleClosed, text ?? ""),
         // PSN eşlemesinin reddi yeniden eşleme ister (eskiden TCP reddiyle aynı Refused'du).
         NativeMethods.QuitPsnRegistFailed => new(DisconnectKind.RegistrationInvalid),
         _ => new(DisconnectKind.Other, text),
@@ -525,12 +578,23 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
     /// <summary>Oturum kuyruğunun iş parçacığında çağrılır.</summary>
     public event Action<RegisteredConsole>? ConsoleMoved;
 
-    /// <summary>Tüm ağı taramak pahalı; PS5 kapalıyken her yeniden denemede yapılmaz.</summary>
-    private static readonly TimeSpan RelocateInterval = TimeSpan.FromSeconds(30);
+    /// <summary>Bağlanırken son adım (kuyrukta yazılır, her iş parçacığından okunur; -1: henüz yok).</summary>
+    private int connectStep = -1;
+    public ConnectStep? LastConnectStep
+    {
+        get
+        {
+            var value = Volatile.Read(ref connectStep);
+            return value < 0 ? null : (ConnectStep)value;
+        }
+    }
+    private void SetStep(ConnectStep step) => Volatile.Write(ref connectStep, (int)step);
 
-    /// <summary>Yalnız kuyrukta değişir (PS5'in adresi değişirse).</summary>
-    private RegisteredConsole console;
-    private DateTime nextRelocate = DateTime.MinValue;
+    /// <summary>Kayıtlı PS5'i kayıtlı adreste ya da (adresi değiştiyse) ağda kimliğiyle bulur; kayıt değişince
+    /// <see cref="ConsoleMoved"/>. Tüm ağı taramak pahalı; PS5 kapalıyken her yeniden denemede yapılmaz
+    /// (<see cref="RelocateSchedule"/>).</summary>
+    private readonly ConsoleFinder finder;
+    private RegisteredConsole console => finder.Console;
     private readonly byte[] accountId;
     /// <summary>PS5 bu hesap için giriş şifresi isterse gönderilecek 4 hane (Ayarlar'da kayıtlıysa).</summary>
     private readonly string? loginPasscode;
@@ -547,6 +611,8 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
     private readonly PictureWatchdog watchdog = new();
     /// <summary>PS5'teki Uzaktan Oynatma çöktüyse en çok iki kez yeniden denenir (yalnız kuyrukta).</summary>
     private readonly CrashRetryLimit crashLimit = new();
+    /// <summary>PS5 akışı kendisi kapattıysa en çok bir, ağ kopmasında art arda en çok beş kez yeniden denenir (yalnız kuyrukta).</summary>
+    private readonly ReconnectLimit retryLimit = new();
     /// <summary>Yalnız kuyrukta okunup yazılır.</summary>
     private SessionBox? box;
 
@@ -554,13 +620,15 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
     /// bloklar (yeniden deneme, eski oturumun kapanma olayı) kendini iptal eder.</summary>
     private readonly Lock stateLock = new();
     private bool running;
+    private bool gaveUp;
     private int generation;
     private bool disposed;
 
     public StreamSession(RegisteredConsole console, byte[] accountId, string? loginPasscode = null)
     {
         if (accountId.Length != 8) throw new ArgumentException("PSN account id must be 8 bytes", nameof(accountId));
-        this.console = console;
+        finder = new ConsoleFinder(console);
+        finder.Changed += moved => ConsoleMoved?.Invoke(moved);
         this.accountId = (byte[])accountId.Clone();
         this.loginPasscode = LoginPasscode.Normalized(loginPasscode);
         // Oyun görüntüsü için kareler 30/sn gelse de yazı okuma eskisi gibi en çok 20/sn kare görür.
@@ -575,6 +643,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
             policy.Reset();
             wakePolicy.Reset();
             crashLimit.Reset();
+            retryLimit.Reset();
             search.Reset();
             Connect(current);
         });
@@ -597,6 +666,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
             CloseBox();
             policy.Reset();
             crashLimit.Reset();
+            retryLimit.Reset();
             Connect(current);
         });
     }
@@ -647,8 +717,27 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
         lock (stateLock)
         {
             this.running = running;
+            gaveUp = false;
             return ++generation;
         }
+    }
+
+    /// <summary>Yeniden deneme bırakılır (<see cref="Stop"/>tan farkı: kullanıcı durdurmadı; bkz. <see cref="HasGivenUp"/>).</summary>
+    private void GiveUp()
+    {
+        lock (stateLock)
+        {
+            running = false;
+            gaveUp = true;
+            ++generation;
+        }
+    }
+
+    /// <summary>Oturum yeniden denemeyi kendisi bıraktı mı (kayıt ya da giriş şifresi geçersiz, PS5'te Uzaktan Oynatma
+    /// çöktü). <see cref="ReconnectNow"/> o zaman bir şey yapmaz; uygulama yeni oturum açar (Mac StreamSession ile aynı).</summary>
+    public bool HasGivenUp
+    {
+        get { lock (stateLock) return gaveUp; }
     }
 
     private bool IsCurrent(int value)
@@ -664,20 +753,16 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
         Emit(SessionState.Connecting);
 
         // PS5 uyuyorsa uyandır; uyanmayı kuyruğu bloklamadan, aralıklı kontrollerle bekle.
-        // Kayıtlı adreste başka bir PS5 yanıt verirse (aynı evde iki PS5, modem adresleri değiştirmiş; GitHub #425)
-        // kayıtlı PS5 adıyla ağda aranır; bulunamazsa eskisi gibi o adrese bağlanılır.
-        var atHost = ConsoleDiscovery.Discover(console.Host, TimeSpan.FromSeconds(2)).FirstOrDefault();
-        ConsoleInfo? info;
-        if (atHost is not null && ConsoleDiscovery.IsRegistered(atHost, console.Name)) info = atHost;
-        else
-        {
-            if (atHost is not null)
-                RemotePlayLog.Note($"PS5 oturumu: {console.Host} adresinde başka PS5 yanıt verdi ({atHost.Name}), {console.Name} aranıyor");
-            info = Relocate() ?? atHost;
-        }
+        // Kayıtlı adreste yanıt yoksa ya da başka bir PS5 yanıt verirse (aynı evde iki PS5, modem adresleri değiştirmiş;
+        // GitHub #425) kayıtlı PS5 ağda kimliğiyle (eski kayıtta adıyla) aranır. Bulunamazsa ve kayıtlı adreste yanıt veren
+        // PS5'in başka bir PS5 olduğu kimlikten belli değilse eskisi gibi o adrese bağlanılır.
+        var located = finder.Locate();
+        var info = located.Info
+            ?? (located.AtHost is { } other && (console.HostId is null || other.HostId is null) ? other : null);
         if (search.Searched(answered: info is not null))
             RemotePlayLog.Note($"PS5 aranıyor: art arda {search.Unanswered}. yanıtsız arama; bu cihaz: {DeviceDiagnostics.Line()}");
         var action = wakePolicy.Decide(info?.IsAwake);
+        SetStep(info is null ? ConnectStep.NoAnswer : action == WakePolicy.Action.Wake ? ConnectStep.Waking : ConnectStep.Opening);
         RemotePlayLog.Note(info is null
             ? $"PS5 oturumu: {console.Host} aramaya yanıt vermedi, yine de bağlanılıyor"
             : $"PS5 oturumu: {info.Name} {info.Host} {(info.IsAwake ? "uyanık" : action == WakePolicy.Action.Wake ? "dinlenmede, uyandırılıyor" : "dinlenmede, açılması bekleniyor")}");
@@ -706,27 +791,24 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
     internal static DisconnectReason Classify(DisconnectReason reason, bool searchAnswered, string host) =>
         !searchAnswered && reason.Kind is DisconnectKind.Network or DisconnectKind.Other ? new DisconnectReason(DisconnectKind.NotFound, host) : reason;
 
-    /// <summary>Kayıtlı adreste PS5 yoksa (modem adresini değiştirmiş olabilir) ağda arar; bulursa adresi günceller.</summary>
-    private ConsoleInfo? Relocate()
-    {
-        if (DateTime.UtcNow < nextRelocate) return null;
-        nextRelocate = DateTime.UtcNow + RelocateInterval;
-        var moved = ConsoleDiscovery.PickMoved(ConsoleDiscovery.Discover(null, TimeSpan.FromSeconds(3)), console.Name);
-        if (moved is null || moved.Host == console.Host) return null;
-        RemotePlayLog.Write(1, $"PS5 yeni adreste: {console.Host} -> {moved.Host}");
-        console = console.WithHost(moved.Host);
-        try { ConsoleMoved?.Invoke(console); }
-        catch (Exception error) { RemotePlayLog.Write(0, $"ConsoleMoved handler: {error}"); }
-        return moved;
-    }
-
     private void WaitForWake(int current, DateTime deadline)
     {
         queue.PostAfter(TimeSpan.FromSeconds(2), () =>
         {
             if (!IsCurrent(current)) return;
-            if (ConsoleDiscovery.Discover(console.Host, TimeSpan.FromSeconds(2)).Any(c => c.IsAwake))
+            var atHost = ConsoleDiscovery.Discover(console.Host, TimeSpan.FromSeconds(2));
+            if (atHost.Any(c => c.IsAwake))
+            {
+                SetStep(ConnectStep.Opening);
                 OpenSession(current);
+            }
+            // Kayıtlı adreste hiç yanıt yok: uyanan PS5 yeni adres almış olabilir (modem yeniden başladı); ağda kimliğiyle
+            // bulunduysa oraya bağlanılır.
+            else if (atHost.Count == 0 && finder.Relocate() is { IsAwake: true } moved && moved.Host == console.Host)
+            {
+                SetStep(ConnectStep.Opening);
+                OpenSession(current);
+            }
             else if (DateTime.UtcNow < deadline)
                 WaitForWake(current, deadline);
             else
@@ -769,6 +851,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
                     policy.Connected(Environment.TickCount64);
                     wakePolicy.Streamed();
                     crashLimit.Reset();
+                    retryLimit.Connected(Environment.TickCount64);
                     search.Connected();
                     streaming = true;
                     box!.Connected = true;
@@ -791,7 +874,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
                         return;
                     }
                     // Şifre yok ya da yanlış: yeniden denemek aynı yere çıkar.
-                    Bump(running: false);
+                    GiveUp();
                     CloseBox();
                     Emit(SessionState.Disconnected(stop ?? DisconnectKind.LoginPasscode));
                 });
@@ -799,6 +882,8 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
             case NativeMethods.EventQuit:
                 var reason = DisconnectReasons.FromNative(quitReason, text, sessionRequestHint);
                 RemotePlayLog.Write(1, $"Oturum kapandı: neden {quitReason} ({reason.Kind}) {text}");
+                if (reason.Kind == DisconnectKind.ConsoleClosed)
+                    RemotePlayLog.Write(1, $"PS5 Uzaktan Oynatma'yı kendisi kapattı (PS5'in nedeni: \"{text}\"); ağ kopması değil, çoğunlukla PS5'te kullanıcı değişince olur");
                 queue.Post(() =>
                 {
                     // Eski bir oturumun (ör. ReconnectNow ile kapatılanın) kapanma olayı yeni oturumu etkilemez.
@@ -814,7 +899,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
                     if (reason.Kind == DisconnectKind.RegistrationInvalid)
                     {
                         // Kayıt geçersiz: yeniden denemek aynı yere çıkar (eskiden sonsuza kadar "Yeniden bağlanılıyor…").
-                        Bump(running: false);
+                        GiveUp();
                         Emit(new SessionState(SessionPhase.Disconnected, reason));
                         return;
                     }
@@ -826,14 +911,15 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
                         if (!retry)
                         {
                             // PS5 kapatılıp açılmadan her deneme aynı yanıtı alır (eskiden sonsuz "Yeniden bağlanılıyor…").
-                            Bump(running: false);
+                            GiveUp();
                             Emit(new SessionState(SessionPhase.Disconnected, reason));
                             return;
                         }
                     }
                     // PS5'in adresi TCP bağlantısını reddetti: PS5 yeni uyanıyor olabilir ya da adres başka bir cihaza geçmiş
                     // olabilir. Bir sonraki denemede beklemeden ağda da aranır (eşlemeyi yenilemek bunu çözmez).
-                    if (reason.Kind == DisconnectKind.Refused) nextRelocate = DateTime.MinValue;
+                    // Akış sürerken koptuysa da ilk yeniden denemede beklemeden aranır (PS5 ya da modem yeniden başlamış olabilir).
+                    if (reason.Kind == DisconnectKind.Refused || wasStreaming) finder.ConnectionFailed();
                     ScheduleReconnect(eventGeneration, reason);
                 });
                 break;
@@ -912,10 +998,21 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
     private void ScheduleReconnect(int current, DisconnectReason reason)
     {
         reason = search.Classify(reason, console.Host);
+        // PS5 kapattı ya da ağ denemeleri bitti: sınırsız döngü yerine dur, nedeni ve "Yeniden bağlan"ı göster (GitHub #353).
+        if (IsCurrent(current) && retryLimit.Ended(reason.Kind, Environment.TickCount64) is { } stop)
+        {
+            RemotePlayLog.Note($"PS5 oturumu: yeniden bağlanma durduruldu ({stop}; PS5 kapattı {retryLimit.ConsoleClosed}, ağ {retryLimit.NetworkFailures} kez)");
+            GiveUp();
+            Emit(new SessionState(SessionPhase.Disconnected, new DisconnectReason(stop)));
+            return;
+        }
         Emit(new SessionState(SessionPhase.Disconnected, reason));
         if (!IsCurrent(current)) return;
         var delay = policy.NextDelay(inUse: reason.Kind == DisconnectKind.InUse);
-        RemotePlayLog.Note($"PS5 oturumu: {delay} sn sonra yeniden denenecek");
+        // Kopmanın nedeni ve kaçıncı sessiz deneme olduğu tek satırda (Mac/iPhone ve Android'de aynı biçim).
+        RemotePlayLog.Note($"PS5 oturumu: kopma nedeni {reason.Kind}; sessiz yeniden bağlanma (ağ {retryLimit.NetworkFailures}/" +
+            $"{ReconnectLimit.MaxNetworkRetries}, PS5 kapattı {retryLimit.ConsoleClosed}/{ReconnectLimit.MaxConsoleClosedRetries}): " +
+            $"{delay} sn sonra yeniden denenecek");
         queue.PostAfter(TimeSpan.FromSeconds(delay), () => Connect(current));
     }
 

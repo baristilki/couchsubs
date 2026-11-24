@@ -12,11 +12,20 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
     /// <summary>
     /// Satır ekrandan bundan uzun süre önce kalktıysa geç gelen çevirisi gösterilmez (sonraki sahnenin üstüne düşmesin).
     /// Yavaş çeviride (ücretsiz motor, zayıf işlemci) art arda gelen satırların çevirisi satır kalktıktan bir iki saniye
-    /// sonra gelir; sınır 1 sn iken üç satırlık konuşmanın yalnız ilki görünüyordu.
+    /// sonra gelir; sınır 1 sn iken üç satırlık konuşmanın yalnız ilki görünüyordu. Süre satırın kalktığı andan, satır
+    /// sırada beklediyse çevirisinin başladığı andan sayılır: önceki satırların çevirisini bekleyen satır sıranın
+    /// gecikmesi yüzünden atılmaz.
     /// </summary>
     public const int LateResultMs = 2500;
+    /// <summary>
+    /// Arkasından yeni satır gelmiş (konuşma sürüyor) satırın geç gelen çevirisi bu süreye kadar yine gösterilir; yeni
+    /// satır onun ardından gider, sıra bozulmaz. Daha eskisi hiçbir zaman gösterilmez. GitHub #893: yapay zekâ çevirisi
+    /// satır başına bir iki saniye sürüyor; art arda gelen satırların ilki yenisi geldikten 2,5 sn sonra çevrilince
+    /// atılıyor ya da yarıda bırakılıyordu, bazı satırlar TV'ye hiç gitmiyordu (ücretsiz motorda olmuyordu).
+    /// </summary>
+    public const int QueuedLateResultMs = 8000;
     /// <summary>Çeviri sürerken sırada en çok bu kadar satır bekler; daha eskisi atlanır (kuyruk konuşma hızıyla büyümesin).</summary>
-    public const int MaxWaiting = 2;
+    public const int MaxWaiting = 4;
     /// <summary>
     /// Paketler açıkken bozuk okunan (OCR izi taşıyan) ve pakette bulunmayan satır en çok bu kadar bekletilir: aynı
     /// satırın düzgün okuması gelirse paketteki Türkçesi gösterilir, gelmezse satır her zamanki gibi çevrilir.
@@ -80,14 +89,29 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
     private int session;
     /// <summary>Son ham OCR. Gri görüntü izi aynı kalırken satırların altındaki panel rengi değişebilir.</summary>
     private Reading lastOcrReading = Reading.Empty;
-    private Reading lastPanelReading = Reading.Empty;
     /// <summary>Konuşma değişirken sabit duran görev/HUD satırları (GTA 6).</summary>
     private readonly StickyRows stickyRows = new();
+    /// <summary>Bu oturumda kesin altyazının okunduğu yükseklikler: oradaki kısa satır sahne yazısı sayılmaz (SceneText).</summary>
+    private readonly SubtitleBand subtitleBand = new();
+    /// <summary>Oyunun altyazısı koyu yazı mı (açık zemindeki koyu yazı kuralı o oturumda kapanır, InkTone; GitHub #1124).</summary>
+    private readonly DarkInkStyle darkInkStyle = new();
+    /// <summary>Günlüğe yazılmış son sahne yazıları (her karede yeniden yazılmasın).</summary>
+    private readonly List<string> loggedSceneText = [];
+    /// <summary>
+    /// Karara bağlanmış (atılan ya da gösterilen) satırlar, ekranda durdukça (<see cref="SettledText"/>): zaten hedef dilde
+    /// olan bloğun bozuk okunmuş parçası çevrilmez, aynı satır değişmeyen ekranda yeniden işlenmez.
+    /// </summary>
+    private readonly SettledText settled = new();
+    /// <summary>Son günlüğe yazılan sabit blok (<see cref="LogStale"/>; aynı bant her karede yazılmasın).</summary>
+    private string loggedStale = "";
     /// <summary>Oturumun (hat kurulunca ya da sıfırlanınca) başladığı an; ilk karenin ne kadar sonra geldiği günlüğe yazılır.</summary>
     private long sessionStart = (clock ?? DefaultClock)();
     private bool sawFrame;
     private bool sawText;
     private StabilizerNote? lastNote;
+    /// <summary>Altyazı alanında yazı çıkmayan sürenin tanısı (<see cref="QuietReads"/>); sessizlik
+    /// <see cref="QuietReads.ReportAfterMs"/> sürerse nedeni günlüğe yazılır (Mac, iPhone, Android ile aynı).</summary>
+    private QuietReads quiet = new((clock ?? DefaultClock)());
     /// <summary>Son gerçek okumanın süresi (ms); kare değişmediği için yeniden okunmayınca bu kullanılır.</summary>
     private int? lastReadMs;
     /// <summary>Son altyazı okumasının süresi (ms); ek alan okumaları buna göre kendini kısar (<see cref="ReadPressure"/>).</summary>
@@ -103,13 +127,16 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
     private sealed class Request(int number, string source, TextBox? box, int session)
     {
         public int Number { get; } = number;
-        public string Source { get; } = source;
+        /// <summary>Ad sonradan okunursa (<see cref="NameRead"/>) adlı okumaya döner; çeviriye giden cümle aynı kalır.</summary>
+        public string Source { get; set; } = source;
         public TextBox? Box { get; } = box;
         public int Session { get; } = session;
         /// <summary>Baştaki konuşan adı ("ARTHUR: …"); çeviriye yalnız cümle gider.</summary>
-        public SpeakerPrefix.Split? Prefix { get; } = SpeakerPrefix.Parse(source);
+        public SpeakerPrefix.Split? Prefix { get; set; } = SpeakerPrefix.Parse(source);
         /// <summary>Satırın ekrandan kalktığı an (hâlâ ekrandaysa null).</summary>
         public long? LeftAt { get; set; }
+        /// <summary>Çevirisinin başladığı an (sırada bekliyorsa null).</summary>
+        public long? StartedAt { get; set; }
         /// <summary>Yerine aynı cümlenin uzamış okuması geldi (daktilo efekti); çevirisi gösterilmez.</summary>
         public bool Superseded { get; set; }
         /// <summary>Mevcut gösterim kurallarına göre elendi; iptali dinlemeyen motorun sonucu da gösterilmez.</summary>
@@ -157,8 +184,6 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
     /// Uygulama hedef dil Türkçe değilse kapatır.
     /// </summary>
     public bool SkipsTurkish { get; set; } = true;
-    /// <summary>Yalnız GTA 6 altyazı renginin üstündeki OCR satırlarını oku.</summary>
-    public bool WatchSubtitleBackground { get; set; }
     /// <summary>true dönerse (GTA) küçük harfsiz, noktalamasız ekran yazısı satırları çevrilmez (<see cref="ScreenText"/>).</summary>
     public Func<bool>? DropsScreenText { get; set; }
 
@@ -180,17 +205,61 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
     public event Action<string>? PackMissed;
 
     /// <summary>
+    /// Altyazı yolu bir bloğu sahne yazısı sayıp attı (nedeni: <see cref="SceneText.Reason"/>). GTA 6 telefonu kapalıyken
+    /// telefon listesi böyle atılıyorsa kullanıcıya ipucu gösterilir (<see cref="GamePhoneHint"/>). Okuma iş parçacığında
+    /// çağrılır.
+    /// </summary>
+    public event Action<string>? OnSceneTextDropped;
+
+    /// <summary>
     /// Görev satırının bölgesi değişti (null: görev kalktı). Görev altyazıya girmez; bölgesi "auto-mission" ek alanı olarak
     /// kendi yerinde ve özgün stilinde gösterilir (bkz. <see cref="MissionLine"/>). Okuma iş parçacığında çağrılır.
     /// </summary>
     public event Action<CropRegion?>? MissionChanged;
 
     private readonly MissionLine mission = new();
+    /// <summary>Düşürülen ya da bekletilen satırın nedeni, sınırlı ve tekrarsız (<see cref="DropLog"/>).</summary>
+    private readonly DropLog drops = new(clock ?? DefaultClock);
+    /// <summary>
+    /// Ekranın kenarındaki bildirim kartlarının alanları değişti (boş: hiç yok). Bildirim altyazıya girmez; alanları
+    /// "auto-notice-&lt;n&gt;" ek alanı olarak kendi yerinde ve özgün stilinde gösterilir (bkz. <see cref="ScreenNotices"/>).
+    /// Okuma iş parçacığında çağrılır.
+    /// </summary>
+    public event Action<IReadOnlyList<WatchedArea>>? NoticesChanged;
+    private readonly ScreenNotices notices = new();
     /// <summary>
     /// Altyazının son okunan satırları ve alanı; ekran yazısı okuyucuları bunlarla altyazıyı dışlar (bkz.
     /// <see cref="SubtitleEcho"/>). Uygulama (AppController) hatla ek alan okuyucusuna aynı örneği verir.
     /// </summary>
-    public SubtitleEcho? Echo { get; init; }
+    public SubtitleEcho? Echo
+    {
+        get => echo;
+        init
+        {
+            echo = value;
+            if (value is not null) value.Own = Own;
+        }
+    }
+    private readonly SubtitleEcho? echo;
+    /// <summary>
+    /// Gösterilen çeviriler: karede okunan kendi altyazımız (OBS Program projektörü) yeni satır sayılmaz (bkz.
+    /// <see cref="OwnSubtitles"/>). Ekran yazısı okuyucuları da <see cref="Echo"/> üstünden bunu kullanır.
+    /// </summary>
+    public OwnSubtitles Own { get; } = new(clock ?? DefaultClock);
+    /// <summary>Günlüğe yazılmış son kendi altyazısı (her karede yeniden yazılmasın).</summary>
+    private string? loggedOwn;
+    /// <summary>
+    /// Karede açık GTA 6 telefonunun ekranındaki satırlar altyazı sayılmaz (<see cref="ScreenPhoneCard.Holds"/>); telefonun
+    /// çevirisi kendi yerindedir (telefon okuyucusu, "Ekranı çevir"). Kullanıcı bildirimleri (X, beta.79, üç kişi):
+    /// telefonun alt kısmındaki mesajlar (telefon ortaya yakın tutulunca bütün sohbet) altyazı sanılıp ekranın ortasında tek
+    /// uzun satır olarak çevriliyor, telefonun çevirisi de altyazının altında kalıyordu. Varsayılan açık (Mac, iPhone ve
+    /// Android ile aynı).
+    /// </summary>
+    public bool FindsPhone { get; set; } = true;
+    private ScreenPhoneCard.Handset? phone;
+    private long? phoneLookedAt;
+    /// <summary>Günlüğe yazılmış son telefon yazısı (her karede yeniden yazılmasın).</summary>
+    private string? loggedPhone;
     /// <summary>Doğruysa bu karede okunan blok kaydedilmez (ekranda menü var, altyazı gönderilmiyor).</summary>
     public Func<bool>? EchoPaused { get; init; }
     /// <summary>Son gösterilen çevirinin nereden geldiği: "paket" ya da "motor" (günlük ve sayım için).</summary>
@@ -209,6 +278,26 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
 
     private void Write(string message) => Log?.Invoke(message);
 
+    /// <summary>Sahne yazısı sayılıp atılan blok günlüğe nedeniyle bir kez yazılır (GitHub #822).</summary>
+    private void LogSceneText(string text, string reason)
+    {
+        var key = text + "|" + reason;
+        if (loggedSceneText.Contains(key)) return;
+        loggedSceneText.Add(key);
+        if (loggedSceneText.Count > 20) loggedSceneText.RemoveAt(0);
+        Write($"sahne yazısı: {SubtitleLog.Excerpt(text)} altyazı sayılmadı ({reason})");
+    }
+
+    /// <summary>Uzun süredir değişmeyen ortalı blok (haber bandı) yeni beliren bloğun yanında altyazı sayılmadı (GitHub #933).</summary>
+    private void LogStale(List<string> texts)
+    {
+        var key = string.Join("\n", texts);
+        if (key == loggedStale) return;
+        loggedStale = key;
+        if (texts.Count == 0) return;
+        Write($"sabit blok atlandı: {SubtitleLog.Excerpt(key)} {Reading.StaleMs / 1000} sn'dir değişmiyor, yanında yeni ortalı blok var");
+    }
+
     private void Write(Request request, string message) => Log?.Invoke($"#{request.Number} {message}");
 
     /// <summary>Okuma çeviriyi beklemez; böylece çeviri sürerken gelen satırlar da yakalanır.</summary>
@@ -226,44 +315,49 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
                 sawFrame = true;
                 Write($"ilk kare: oturum başından {now() - sessionStart} ms sonra");
             }
+            quiet.Frames++;
+        }
+        // Karede GTA 6 telefonu açıksa ekranındaki satırlar altyazı değildir (FindsPhone); telefon seyrek aranır
+        // (GamePhoneTracker.IntervalMs), bulunan yer sonraki karelere de geçerlidir.
+        bool looksForPhone;
+        lock (gate)
+        {
+            looksForPhone = FindsPhone && (phoneLookedAt is not { } looked || captured < looked
+                                           || captured - looked >= GamePhoneTracker.IntervalMs);
+            if (looksForPhone) phoneLookedAt = captured;
         }
         // Yazı tanıma uzun sürebilir; çağıranı (arayüzü) bekletmemek için iş parçacığı havuzunda yapılır.
-        var (raw, ocrMs, signature) = await Task.Run(() =>
+        var (raw, ocrMs, signature, cropped) = await Task.Run(() =>
         {
+            if (looksForPhone)
+            {
+                ScreenPhoneCard.Handset? found = null;
+                try { found = ScreenPhoneCard.Phone(frame); } catch { }
+                lock (gate) phone = found;
+            }
             byte[]? signature = null;
+            Frame? cropped = null;
             try
             {
                 var area = RegionCropper.Crop(frame, region);
+                cropped = area;
                 signature = RegionCropper.Signature(area);
                 ReadPlan plan;
                 Reading recognized;
-                Reading previousPanel;
                 int? readMs;
                 lock (gate)
                 {
                     plan = schedule.Plan(signature);
                     recognized = lastOcrReading;
-                    previousPanel = lastPanelReading;
                     readMs = lastReadMs;
                 }
-                var watchPanel = WatchSubtitleBackground;
-                if (plan.Reuse)
-                {
-                    if (!watchPanel) return (recognized, readMs, signature);
-                    var visible = SubtitleBackground.Filter(recognized, area);
-                    // Panel yeni bir kutunun altına geldiyse eski HUD yazısını diyalog sanma.
-                    if (visible.Lines.All(previousPanel.Lines.Contains))
-                    {
-                        lock (gate) { if (startedSession == session) lastPanelReading = visible; }
-                        // Aynı kutular yeniden sınandı ve panel yoksa bu boşluk bir OCR kaçağı değil.
-                        bool panelLeft = previousPanel.Lines.Count > 0 && visible.Lines.Count == 0;
-                        return (visible, readMs, panelLeft ? null : signature);
-                    }
-                }
+                if (plan.Reuse) return (recognized, readMs, signature, cropped);
 
                 var readStarted = now();
+                lock (gate) quiet.Reads++;
                 recognized = reader.ReadLines(area, plan.Deep);
-                var read = watchPanel ? SubtitleBackground.Filter(recognized, area) : recognized;
+                var read = recognized;
+                lock (gate) { if (recognized.Lines.Count == 0) quiet.Empty++; }
                 readMs = (int)Math.Clamp(now() - readStarted, 0, int.MaxValue);
                 lock (gate)
                 {
@@ -271,13 +365,20 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
                     {
                         schedule.Record(read.Text);
                         lastOcrReading = recognized;
-                        lastPanelReading = watchPanel ? read : Reading.Empty;
                         lastReadMs = readMs;
                     }
                 }
-                return (read, readMs, signature);
+                return (read, readMs, signature, cropped);
             }
-            catch { return (Reading.Empty, (int?)null, signature); }
+            catch (Exception error)
+            {
+                lock (gate)
+                {
+                    quiet.Failures++;
+                    quiet.LastError = error.Message;
+                }
+                return (Reading.Empty, (int?)null, signature, cropped);
+            }
         });
         lock (gate)
         {
@@ -292,7 +393,40 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
         // Alandaki menü ve köşe göstergeleri de altyazı değildir; yalnız altyazı bloğu çevrilir ve kutusu ona göre olur.
         var area = new TextBox(region.Left, region.Top, region.Right, region.Bottom);
         // Konuşma değişirken sabit duran görev/HUD satırı ("Get in the sea plane", GTA 6) altyazı bloğuna katılmaz.
-        var cleaned = raw.WithoutButtonPrompts().WithoutOcrNoise();
+        // Karede kendi altyazımız (OBS Program projektörü, CouchSubs'ın OBS katmanı) varsa okunmaz (bkz. OwnSubtitles).
+        var (seen, ownLines) = Own.Split(raw, area);
+        ScreenPhoneCard.Handset? handset;
+        lock (gate) handset = FindsPhone ? phone : null;
+        if (handset is not null)
+        {
+            var kept = seen.Lines.Where(line => line.Box is not { } box || !ScreenPhoneCard.Holds(box.PlacedIn(area), handset)).ToList();
+            if (kept.Count < seen.Lines.Count)
+            {
+                var phoneText = string.Join(' ', seen.Lines.Where(line => !kept.Contains(line)).Select(line => line.Text));
+                bool fresh;
+                lock (gate)
+                {
+                    fresh = phoneText != loggedPhone;
+                    loggedPhone = phoneText;
+                }
+                if (fresh) Write($"telefon yazısı: {SubtitleLog.Excerpt(phoneText)} telefonun ekranında, altyazı sayılmadı");
+                seen = new Reading(kept);
+            }
+        }
+        if (ownLines.Count > 0)
+        {
+            var ownText = string.Join(' ', ownLines.Select(line => line.Text));
+            bool fresh;
+            lock (gate)
+            {
+                fresh = ownLines[0].Text != loggedOwn;
+                loggedOwn = ownLines[0].Text;
+            }
+            if (fresh)
+                Write($"kendi altyazısı: {SubtitleLog.Excerpt(ownText)} karede okundu, yok sayıldı (görüntü kaynağı "
+                      + "CouchSubs'ın OBS katmanını da içeriyor; OBS'te Kaynak projektörünü seçin)");
+        }
+        var cleaned = seen.WithoutButtonPrompts().WithoutOcrNoise();
         // GTA ekran yazısı (silah adı, plaka, tabela, menü) altyazı değildir; konuşmaya yapışsa da çevrilmez.
         if (DropsScreenText?.Invoke() == true) cleaned = cleaned.WithoutScreenText();
         // Fork: yazı tanıma ipucunu tuş simgesinden bölebiliyor ("Hold" + "to interact with Andrew"); birleşen satır da denetlenir.
@@ -306,19 +440,58 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
                 Write($"sabit satır: {SubtitleLog.Excerpt(row)} görev/HUD yazısı sayıldı, çevrilmiyor");
             missionMoved = mission.Observe(stickyRows.Removed, area, now());
             missionRegion = mission.Region;
+            foreach (var dropped in mission.Dropped)
+                drops.Note("MissionLine", $"{MissionLine.SettleMs / 1000} sn dolmadan kalktı, görev sayılmadı, çevrilmedi", dropped, Log);
         }
         if (missionMoved)
         {
             Write(missionRegion is null ? "görev satırı kalktı" : "görev satırı kendi yerinde gösteriliyor");
             MissionChanged?.Invoke(missionRegion);
         }
-        var reading = rows.SubtitleBlock(area);
+        Reading reading;
+        var edge = new List<Reading>();
+        bool noticesMoved;
+        IReadOnlyList<WatchedArea> noticeAreas;
+        lock (gate)
+        {
+            var staleTexts = new List<string>();
+            var readAt = now();
+            // Açık zemindeki koyu yazı (duvardaki kâğıt ilan) altyazı değildir (InkTone, GitHub #1124); oyunun altyazısı koyu
+            // yazıysa (DarkInkStyle) renge bakılmaz.
+            var darkBlocks = new List<Reading>();
+            var darkInk = darkInkStyle.IsGameStyle || cropped is null ? null : InkTone.Sampler(cropped);
+            reading = rows.SubtitleBlock(area, subtitleBand, (block, reason) =>
+                                         {
+                                             if (reason == InkTone.Reason) darkBlocks.Add(block);
+                                             LogSceneText(block.Text, reason);
+                                             OnSceneTextDropped?.Invoke(reason);
+                                         },
+                                         block => edge.Add(block.PlacedIn(area)),
+                                         line => stickyRows.UnchangedMs(line, readAt),
+                                         block => staleTexts.AddRange(block.Lines.Select(line => line.Text)),
+                                         darkInk);
+            foreach (var block in darkBlocks)
+                if (darkInkStyle.Observe(block, area))
+                    Write("koyu yazılı altyazı: bu oyunun altyazısı koyu yazı sayıldı, açık zemindeki koyu yazı bu oturumda atılmıyor");
+            LogStale(staleTexts);
+            subtitleBand.Record(reading, area);
+            noticesMoved = notices.Observe(edge, now());
+            noticeAreas = notices.Areas;
+        }
+        // Kenardaki bildirim kartı altyazının yerinde (ekranın ortasında) değil, kendi yerinde çevrilir.
+        if (noticesMoved)
+        {
+            Write(noticeAreas.Count == 0 ? "kenar bildirimi kalktı" : $"kenar bildirimi kendi yerinde gösteriliyor ({noticeAreas.Count})");
+            NoticesChanged?.Invoke(noticeAreas);
+        }
         // Ekran yazısı okuyucuları altyazıyı ikinci kez çizmesin (bkz. SubtitleEcho). Menüde altyazı gönderilmez; okunan
         // menü satırları altyazı sayılmaz (yoksa menünün kendi çevirisi metin eşleşmesiyle atılırdı).
-        if (Echo is { } echo && EchoPaused?.Invoke() != true) echo.Record(reading, region);
+        var menu = EchoPaused?.Invoke() == true;
+        if (Echo is { } echo && !menu) echo.Record(reading, region);
 
         Action? after = null;
         Action? flushed = null;
+        Action? forced = null;
         CancellationTokenSource? abandoned = null;
         lock (gate)
         {
@@ -327,9 +500,32 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
                 sawText = true;
                 Write($"ilk yazı: oturum başından {now() - sessionStart} ms sonra {SubtitleLog.Excerpt(reading.Text)}");
             }
+            // Menüde altyazı gönderilmez (MenuPausedSender, geçişi o yazar); bu kareler sessizlik özetinde sayılır.
+            if (menu) quiet.Menu++;
+            if (menu || reading.Text.Trim().Length == 0)
+            {
+                if (reading.Text.Trim().Length == 0)
+                {
+                    if (rows.Lines.Count > 0) quiet.Dropped++;
+                    else if (raw.Lines.Count > 0) quiet.Filtered++;
+                }
+                if (now() - quiet.Since >= QuietReads.ReportAfterMs)
+                {
+                    Write(quiet.Summary(now()));
+                    quiet = new QuietReads(now());
+                }
+            }
+            else
+            {
+                quiet = new QuietReads(now());
+            }
             currentRead = new ReadInfo(captured, ocrMs, reading.Confidence);
+            // Karara bağlanmış satırlar karede hâlâ okunuyor mu (ekran değişti mi; SettledText).
+            settled.Observe(raw.Lines.Select(line => line.Text), now());
             // Bölge izi ve satırın yeri: okuma boş dönse de satırın yeri değişmediyse satır silinmez (parlak zemin).
-            var action = stabilizer.Feed(reading.Text, signature, reading.Box);
+            // Altyazının yerinde yalnız kendi çevirimiz okunduysa (örtme ya da üst üste binen katman) satır kalkmış sayılmaz.
+            var ownOnly = ownLines.Count > 0 && reading.Lines.Count == 0 && OwnSubtitles.CoversLine(ownLines, LastBox);
+            var action = ownOnly ? StabilizerAction.None : stabilizer.Feed(reading.Text, signature, reading.Box);
             // Ekranda duran kötü yeniden okuma her karede not edilir; günlüğe bir kez yazılır.
             if (stabilizer.Note is { } note && note != lastNote)
             {
@@ -341,7 +537,7 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             var box = reading.Box?.PlacedIn(area).CenteredOnScreen();
             // Satır henüz doğrulanmadı: çevirisi şimdiden başlasın, doğrulanınca beklemeden gösterilsin.
             if (action.Kind == StabilizerKind.None && translator.Prefetches && reading.Text.Trim() is { Length: >= 6 } early && early != lastPrefetched
-                && !(SkipsTurkish && TurkishText.IsSure(early)))
+                && !(SkipsTurkish && TurkishText.LooksTurkish(early)) && !OcrNoise.LooksBracketGarbled(early) && !settled.IsSettled(early))
             {
                 lastPrefetched = early;
                 var earlyPrefix = SpeakerPrefix.Parse(early);
@@ -446,7 +642,7 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
                 case StabilizerKind.Clear:
                     lastClearAt = now();
                     LineLeft();
-                    sender.Clear();
+                    ClearScreen();
                     Write("kalktı: bölge boş okundu, ekran temizlendi");
                     break;
                 case StabilizerKind.Translate:
@@ -459,18 +655,66 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             }
             // Restore önce işlenir: geri görünen satırın LeftAt bilgisi temizlenmeden iptal edilmemeli.
             abandoned = AbandonUndisplayableTranslation();
+            forced = WatchSilence(raw, [("kendi altyazısı", ownLines), ("telefon yazısı", seen.Lines),
+                                        ("kumanda ipucu, okuma gürültüsü ya da ekran yazısı", cleaned.Lines),
+                                        ("sabit satır (görev/HUD)", rows.Lines),
+                                        ("altyazı bloğu seçilmedi (sahne yazısı, menü ya da başka blok)", reading.Lines)], area);
         }
         // Olaylar ve iptal kilidin dışında çağrılır. Cancel, çevirmeni ve kuyruğu eşzamanlı ilerletebilir.
         try
         {
             flushed?.Invoke();
             after?.Invoke();
+            forced?.Invoke();
         }
         finally
         {
             try { if (abandoned is not null) lock (abandoned) abandoned.Cancel(); }
             catch (ObjectDisposedException) { } // Bu sırada biten eski istektir; yeni isteğin token'ına dokunulmaz.
         }
+    }
+
+    /// <summary>Sessizlik bekçisi (<see cref="WatchSilence"/>).</summary>
+    private SilenceWatch silence = new();
+
+    /// <summary>
+    /// gate tutulurken çağrılır. Alanda konuşmaya benzeyen satır 10 sn okunup hiçbir şey gönderilmediyse süzgeçleri atlayıp
+    /// o satırı doğrudan çeviriye verir (en çok 10 sn'de bir, aynı satırı bir kez); hangi aşamanın tuttuğu günlüğe yazılır.
+    /// Kendi altyazımız ve telefon yazısı hiçbir zaman gönderilmez (Mac/iPhone, Android ile aynı).
+    /// </summary>
+    private Action? WatchSilence(Reading raw, (string Name, IReadOnlyList<TextLine> Lines)[] stages, TextBox area)
+    {
+        if (silence.Due(raw.Lines.Select(line => line.Text), now()) is not { } candidate) return null;
+        var key = TextMatch.Normalize(candidate);
+        bool Holds(IReadOnlyList<TextLine> lines) => lines.Any(line =>
+        {
+            var text = TextMatch.Normalize(line.Text);
+            return text.Contains(key) || (text.Length > 0 && key.Contains(text) && text.Length * 2 >= key.Length);
+        });
+        var holder = Holds(stages[0].Lines) ? stages[0].Name
+            : stages.Skip(1).Where(stage => !Holds(stage.Lines)).Select(stage => (string?)stage.Name).FirstOrDefault()
+              ?? "kararlayıcı ya da bekleme (çeviri gönderilmedi)";
+        if (holder is "kendi altyazısı" or "telefon yazısı") return null;
+        silence.Fired(candidate, now());
+        Write($"bekçi: {SubtitleLog.Excerpt(candidate)} {SilenceWatch.SilenceMs / 1000} sn'dir okunuyor, hiçbir şey gönderilmedi "
+              + $"(tutan: {holder}); doğrudan çevriliyor");
+        var box = raw.Lines.FirstOrDefault(line => line.Text == candidate)?.Box?.PlacedIn(area).CenteredOnScreen();
+        LineLeft();
+        return Enqueue(candidate, box);
+    }
+
+    /// <summary>
+    /// Satırın çevirisi artık gösterilemeyecek kadar geç mi (gate tutulurken çağrılır). Ekrandaki satır hiçbir zaman geç
+    /// değildir. Süre satırın kalktığı andan, sırada beklediyse çevirisinin başladığı andan sayılır
+    /// (<see cref="LateResultMs"/>); arkasından yeni satır gelmişse yeni satır onu beklediği için
+    /// <see cref="QueuedLateResultMs"/>'e kadar gösterilir (GitHub #893). Mac, iPhone ve Android aynı.
+    /// </summary>
+    private bool IsLate(Request request, long time)
+    {
+        if (request.LeftAt is not { } left) return false;
+        if (time - left > QueuedLateResultMs) return true;
+        if (request.Number < lastRequested) return false;
+        return time - Math.Max(left, request.StartedAt ?? time) > LateResultMs;
     }
 
     /// <summary>gate tutulurken çağrılır; motor bitmeden sıradaki üretimi başlatmaz, yalnız iptal sinyali hazırlar.</summary>
@@ -480,11 +724,9 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             || inFlightCancel is null) return null;
         var time = now();
         var replaced = current.Number < lastShown;
-        var expired = current.Number > lastShown && current.Number != lineOnScreen
-            && current.LeftAt is { } left && time - left > LateResultMs;
+        var expired = current.Number > lastShown && current.Number != lineOnScreen && IsLate(current, time);
         if (!replaced && !expired) return null;
-        var hasWaiting = waiting.Any(w => w.Session == session && !w.Superseded && !w.Abandoned
-            && !(w.LeftAt is { } gone && time - gone > LateResultMs));
+        var hasWaiting = waiting.Any(w => w.Session == session && !w.Superseded && !w.Abandoned && !IsLate(w, time));
         if (!replaced && !(expired && hasWaiting)) return null;
         current.Abandoned = true;
         // Özellikle bekletilmiş okumanın paketle düzelmesi lastSent'i güncellemez. Eski kaynak geri gelirse
@@ -500,7 +742,9 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
     /// </summary>
     private Action? TranslateOrHold(string source, TextBox? box)
     {
+        if (QuietDrop(source, box)) return null;
         if (RestoreQueued(source)) return null;
+        if (NameRead(source, out var named)) return named;
         // Yeniden okuma denetimi gecikme eklemez; bekleme süreleri 0 olsa da çalışır.
         var enabled = PackLookup is not null || HoldWithoutPacks;
         if (!enabled) { LineLeft(); return Enqueue(source, box); }
@@ -523,6 +767,84 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
         held = (source, box, now(), wait, ReadingScore(source), currentRead);
         Write($"bekletiliyor (en çok {wait} ms): {SubtitleLog.Excerpt(source)}");
         return null;
+    }
+
+    /// <summary>
+    /// Kararlı satır altyazı adayı değil (<see cref="SettledText"/>): karara bağlanmış ve hâlâ ekranda duruyor (sessizce
+    /// geçilir), Türkçe (harfleri bozulmuş da olsa; bekletilmeden atılır), zaten hedef dilde olan aynı yerdeki bloğun bozuk
+    /// okunmuş parçası, ya da kapanmayan parantezle bölünmüş çöp okuma (<see cref="OcrNoise.LooksBracketGarbled"/>). Atılan
+    /// satır günlüğe bir kez yazılır. Mac/iPhone (quietDrop) ve Android (quietDrop) aynı kuralları uygular.
+    /// </summary>
+    private bool QuietDrop(string source, TextBox? box)
+    {
+        if (settled.IsSettled(source))
+        {
+            if (settled.NoteSkip(source) is { } reason) drops.Note("SettledText", $"karara bağlanmış satırla {reason}, yeniden işlenmedi", source, Log);
+            return true;
+        }
+        string note;
+        var target = SkipsTurkish && TurkishText.LooksTurkish(source);
+        if (target)
+            note = $"{SubtitleLog.Excerpt(source)} → zaten Türkçe, çevrilmedi";
+        else if (settled.IsTargetFragment(source, box))
+            note = $"altyazı sayılmadı: {SubtitleLog.Excerpt(source)} zaten hedef dilde olan satırın bozuk okunmuş parçası, çevrilmedi";
+        else if (OcrNoise.LooksBracketGarbled(source))
+            note = $"altyazı sayılmadı: {SubtitleLog.Excerpt(source)} çöp okuma (kapanmayan parantezle bölünmüş sözcük), çevrilmedi";
+        else
+            return false;
+        // Ekrandaki satırın yerine altyazı olmayan yazı geldi: önceki satır kalkmış sayılır.
+        LineLeft();
+        settled.Settle(source, box, target, shown: false, now(), loose: true);
+        Write(note);
+        return true;
+    }
+
+    /// <summary>
+    /// Konuşan adı sonradan okundu: ilk karede renkli ad okunamayıp cümle adsız gitmiş, sonraki karede aynı cümle
+    /// "JASON: …" diye okunmuş. Bu yeni satır değildir; cümle yeniden çevrilmez, ekrandaki (ya da süren) çeviriye ad
+    /// eklenir ve TV'de aynı satırın yerine geçer. Yoksa her diyalog satırı önce adsız beyaz, sonra adlı renkli iki kez
+    /// görünüyordu (X: "çift altyazı"). Mac/iPhone (nameRead) ve Android (nameRead) aynı kuralı uygular.
+    /// </summary>
+    /// <param name="after">Kilit bırakıldıktan sonra çağrılacak olay (yeni çift).</param>
+    private bool NameRead(string source, out Action? after)
+    {
+        after = null;
+        if (SpeakerPrefix.Parse(source) is not { } prefix) return false;
+        var request = Requests.LastOrDefault(r => r.Session == session && !r.Superseded && !r.Abandoned && r.Partial is null
+            && r.Prefix is null && SameSentence(prefix.Body, r.Source));
+        if (request is not null)
+        {
+            request.Source = source;
+            request.Prefix = prefix;
+            request.LeftAt = null;
+            lineOnScreen = request.Number;
+            lastSent = (source, ReadingScore(source), now());
+            Write(request, $"konuşan adı okundu ({SubtitleLog.Excerpt(prefix.Name)}): çeviri adla gösterilecek, yeniden çevrilmedi");
+            return true;
+        }
+        if (lineOnScreen is not { } shown || shown != lastShown || LastPair is not { } last || SpeakerPrefix.Parse(last.Source) is not null
+            || !SameSentence(prefix.Body, last.Source)) return false;
+        var translated = SpeakerPrefix.Present(last.Translation, source, ShowSpeakerNames);
+        Remember(shown, source, translated);
+        lastSent = (source, ReadingScore(source), now());
+        Write($"#{shown} konuşan adı okundu ({SubtitleLog.Excerpt(prefix.Name)}): ekrandaki çeviriye eklendi, yeniden çevrilmedi");
+        if (translated != last.Translation)
+        {
+            Send(translated, source, 15000, LastBox, replaces: true);
+            var pair = PairShown;
+            after = () => pair?.Invoke(source, translated);
+        }
+        LastPair = (source, translated);
+        return true;
+    }
+
+    /// <summary>Adın ayrıldığı cümle, adsız okunan cümleyle aynı mı (yazı tanıma farkı kadar; olumsuzluk ya da sayı eklenmemiş).</summary>
+    internal static bool SameSentence(string body, string unnamed)
+    {
+        var a = TextMatch.Normalize(body);
+        var b = TextMatch.Normalize(unnamed);
+        if (a.Length == 0 || b.Length == 0) return false;
+        return a == b || (TextMatch.IsSimilar(a, b, 0.9) && !TextMatch.AddsMeaning(body, unnamed) && !TextMatch.AddsMeaning(unnamed, body));
     }
 
     private static bool IsPackedFragment(string source, string previous)
@@ -680,13 +1002,16 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
         var request = new Request(++lastRequested, source, box, session) { Read = read ?? currentRead ?? new ReadInfo(now(), null, null) };
         lineOnScreen = request.Number;
         lastSent = (source, ReadingScore(source), now());
-        if (FindPack(source) is { } packed) return ShowPacked(request, packed);
-        if (SkipsTurkish && TurkishText.IsSure(source))
+        // Türkçe satır (harfleri bozulmuş da olsa) pakette aranmaz: paket anahtarları İngilizcedir; PS5'in Türkçe menü
+        // satırı ("Yakin zamanda olu...") paketteki bozuk bir parçayla eşleşip "Yakın zamanda öldü." gösteriliyordu.
+        if (SkipsTurkish && TurkishText.LooksTurkish(source))
         {
             Remember(request.Number, source, null);
+            settled.Settle(source, box, target: true, shown: false, now(), loose: true);
             Write(request, $"{SubtitleLog.Excerpt(source)} → zaten Türkçe, çevrilmedi");
             return null;
         }
+        if (FindPack(source) is { } packed) return ShowPacked(request, packed);
         // Yalnız bir satırı pakette olmayan çok satırlı okuma (iki konuşma alt alta): bulunan satırlar paketten gösterilir,
         // motora yalnız o satır gider. Hepsi motora giderse paketteki satırın da motor çevirisi gösterilirdi.
         if (PackLookup is not null && PartialPackLookup?.Invoke(source) is { } partial) request.Partial = partial;
@@ -765,6 +1090,7 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
         var shouldSend = stabilizer.ShouldSend(source, translated);
         Remember(request.Number, source, shouldSend ? translated : null);
         var pack = PackName?.Invoke() is { } name ? "paket:" + name : "paket";
+        settled.Settle(source, request.Box, target: !shouldSend, shown: shouldSend, now());
         if (!shouldSend)
         {
             Write(request, $"{SubtitleLog.Excerpt(source)} → {pack}, zaten hedef dilde, gösterilmedi");
@@ -772,7 +1098,7 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
         }
         Write(request, $"{SubtitleLog.Excerpt(source)} → {pack}");
         lastShown = request.Number;
-        sender.SendSubtitle(translated, 15000, request.Box, replaces: RevisesShown(source));
+        Send(translated, source, 15000, request.Box, replaces: RevisesShown(source));
         LastPair = (source, translated);
         LastBox = request.Box;
         LastOrigin = "paket";
@@ -812,7 +1138,7 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
                     Write($"#{number} geri geldi (yarım okuması): {SubtitleLog.Excerpt(source)}");
                     if (translation is not null)
                     {
-                        sender.SendSubtitle(translation, 15000, box, replaces: true);
+                        Send(translation, last.Source, 15000, box, replaces: true);
                         LastPair = (last.Source, translation);
                         LastBox = box;
                     }
@@ -825,9 +1151,11 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
         {
             var (number, _, translation) = pairs[index];
             lineOnScreen = number;
+            // Atılan satır ekranda durdukça her geri gelişi günlüğe yazılmaz (SettledText).
+            if (translation is null && settled.IsSettled(source)) return null;
             Write($"#{number} geri geldi: {SubtitleLog.Excerpt(source)}");
             if (translation is null) return null;
-            sender.SendSubtitle(translation, 15000, box, replaces: RevisesShown(source));
+            Send(translation, source, 15000, box, replaces: RevisesShown(source));
             LastPair = (source, translation);
             LastBox = box;
             return null;
@@ -867,10 +1195,10 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
                 foreach (var old in waiting)
                 {
                     if (old.Session != session) Write(old, "atıldı: oturum bitti");
-                    else if (old.LeftAt is { } gone && time - gone > LateResultMs)
+                    else if (old.LeftAt is { } gone && IsLate(old, time))
                         Write(old, $"atıldı: çevrilmeden ekrandan kalktı ({time - gone} ms önce)");
                 }
-                waiting.RemoveAll(w => w.Session != session || w.LeftAt is { } left && time - left > LateResultMs);
+                waiting.RemoveAll(w => w.Session != session || IsLate(w, time));
                 var next = waiting.Count > 0 ? waiting[0] : null;
                 if (next is not null) waiting.RemoveAt(0);
                 inFlight = next;
@@ -905,6 +1233,7 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
         // Ayrılan ad çevirmene gitmez; cümle içinde geçtiğinde korunsun diye ayrıca bildirilir (#287).
         if (speaker is { } prefix) translator.NoteSpeaker(prefix.Name);
         var started = now();
+        lock (gate) request.StartedAt = started;
         // Önbellekten mi geldi, hangi motor çevirdi: yalnız günlük için (bu yöntemin beklediği çağrılar görür).
         var probe = new TranslationProbe();
         TranslationProbe.Current = probe;
@@ -934,7 +1263,6 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             return;
         }
 
-        var translated = partial is null ? Present(sentence, request) : Combine(partial, sentence);
         var finished = now();
         var result = $"{probe.Outcome()} {now() - started} ms";
         lock (gate)
@@ -949,11 +1277,16 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
         TranslationResult?.Invoke(null);
 
         LineMetrics metrics;
+        string translated;
         lock (gate)
         {
             if (request.Session != session || request.Abandoned) return;
+            // Çeviri sürerken konuşan adı okunduysa (NameRead) çeviri adlı okumayla gösterilir.
+            source = request.Source;
+            translated = partial is null ? Present(sentence, request) : Combine(partial, sentence);
             var shouldSend = stabilizer.ShouldSend(input, sentence);
             Remember(request.Number, source, shouldSend ? translated : null);
+            if (!shouldSend) settled.Settle(source, request.Box, target: true, shown: false, now());
             if (request.Number <= lastShown || !shouldSend || request.Superseded)
             {
                 var reason = !shouldSend ? "zaten hedef dilde"
@@ -963,15 +1296,16 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             }
             var onScreen = request.Number == lineOnScreen;
             // Satır ekrandan çoktan kalktıysa çevirisi sonraki sahnenin üstüne düşmesin.
-            if (!onScreen && request.LeftAt is { } left && now() - left > LateResultMs)
+            if (!onScreen && request.LeftAt is { } left && IsLate(request, now()))
             {
                 Write(request, $"{result}, geç: satır {now() - left} ms önce kalktı, gösterilmedi");
                 return;
             }
             Write(request, $"{result}, gösterildi{(onScreen ? "" : " (satır kalkmıştı)")}{PartialNote(request)}");
+            settled.Settle(source, request.Box, target: false, shown: true, now());
             lastShown = request.Number;
             // Satır hâlâ ekrandaysa kalkınca silinir; kalktıysa okunacak kadar gösterilir.
-            sender.SendSubtitle(translated, onScreen ? 15000 : ReadingTime(translated), request.Box, replaces: RevisesShown(source));
+            Send(translated, source, onScreen ? 15000 : ReadingTime(translated), request.Box, replaces: RevisesShown(source));
             LastPair = (source, translated);
             LastBox = request.Box;
             LastOrigin = "motor";
@@ -1005,6 +1339,8 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             sawFrame = false;
             sawText = false;
             lastNote = null;
+            quiet = new QuietReads(now());
+            silence = new SilenceWatch();
             session++;
             lineOnScreen = null;
             waiting.Clear();
@@ -1014,14 +1350,69 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             inFlightCancel?.Cancel();
             pairs.Clear();
             lastOcrReading = Reading.Empty;
-            lastPanelReading = Reading.Empty;
             lastReadMs = null;
             currentRead = null;
             schedule.Reset();
             stickyRows.Reset();
+            subtitleBand.Reset();
+            darkInkStyle.Reset();
+            loggedSceneText.Clear();
+            settled.Reset();
+            loggedStale = "";
             mission.Reset();
+            notices.Reset();
             Echo?.Reset();
-            if (stabilizer.Reset() == StabilizerAction.Clear) sender.Clear();
+            loggedOwn = null;
+            phone = null;
+            phoneLookedAt = null;
+            loggedPhone = null;
+            if (stabilizer.Reset() == StabilizerAction.Clear) ClearScreen();
+            Own.Reset();
         }
+    }
+
+    /// <summary>Çeviri ekrana gider; kendi altyazısı süzgeci onu hatırlar.</summary>
+    private void Send(string translation, string source, int durationMs, TextBox? box, bool replaces)
+    {
+        lock (gate) silence.Sent();
+        Own.Record(translation, source, durationMs);
+        sender.SendSubtitle(translation, durationMs, box, replaces: replaces);
+    }
+
+    private void ClearScreen()
+    {
+        Own.Cleared();
+        sender.Clear();
+    }
+}
+
+/// <summary>Altyazı alanında yazı çıkmayan pencerenin sayaçları (tanı): kaç kare geldi, kaçı okundu, okumalar boş mu döndü,
+/// satırlar hangi süzgeçte kaldı, okuma hata mı verdi, menü yüzünden mi gösterilmedi (Mac/iPhone: QuietReads, Android:
+/// QuietReads).</summary>
+internal sealed class QuietReads(long since)
+{
+    /// <summary>Bu kadar süre altyazı alanından yazı çıkmazsa günlüğe özet yazılır (sessizlik boyunca bu aralıkla bir satır).</summary>
+    public const int ReportAfterMs = 60_000;
+
+    public long Since { get; } = since;
+    public int Frames;
+    public int Menu;
+    public int Reads;
+    /// <summary>Yazı tanıma alanda hiç satır bulmadı.</summary>
+    public int Empty;
+    /// <summary>Satırlar kendi altyazısı, telefon yazısı, kumanda ipucu, gürültü ya da sabit satır olarak ayıklandı.</summary>
+    public int Filtered;
+    /// <summary>Satırlar kaldı ama altyazı bloğu seçilmedi (sahne yazısı, kenar bildirimi).</summary>
+    public int Dropped;
+    public int Failures;
+    public string? LastError;
+
+    public string Summary(long time)
+    {
+        var text = $"altyazı alanında {(time - Since) / 1000} sn'dir yazı yok: {Frames} kare, {Menu} kare menü yüzünden gösterilmedi, "
+                   + $"{Reads} okuma ({Empty} boş, {Filtered} ayıklandı, {Dropped} altyazı sayılmadı, "
+                   + $"{Failures} hata)";
+        if (LastError is not null) text += $"; son hata: {LastError}";
+        return text;
     }
 }

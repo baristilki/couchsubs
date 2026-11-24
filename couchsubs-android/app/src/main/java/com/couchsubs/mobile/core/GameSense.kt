@@ -14,7 +14,18 @@ import java.util.Locale
  * Mac ve iPhone'daki GameSense.swift ve Windows'taki GameSense.cs ile aynı kurallar.
  */
 class GameSense {
-    enum class Source { CONSOLE, PACK, USER }
+    /**
+     * [REMEMBERED]: kullanıcının önceki bir çeviri oturumunda seçtiği oyun (uygulama açık kaldıkça kalır). Kayıtlı alanlar
+     * bu oyunda sessizce uygulanmaz, sorulur: kullanıcı başka oyuna geçip seçimi değiştirmediyse eski oyunun profili
+     * uygulanıyor, yeni oyunda yapılan alan değişiklikleri de eski oyunun profiline kaydediliyordu.
+     */
+    enum class Source { CONSOLE, PACK, USER, REMEMBERED }
+
+    /** Seçim bir çeviri oturumu sürerken yapıldı; sonraki oturumda [Source.REMEMBERED] sayılır. */
+    private var chosenWhileRunning = false
+    /** Seçim önceki bir oturumdan kaldı. */
+    private var carried = false
+    private var running = false
 
     private val lock = Any()
     private val recent = ArrayDeque<String?>()
@@ -32,7 +43,7 @@ class GameSense {
         get() = synchronized(lock) {
             when {
                 console != null -> Source.CONSOLE
-                chosen != null -> Source.USER
+                chosen != null -> if (carried) Source.REMEMBERED else Source.USER
                 pack != null -> Source.PACK
                 else -> null
             }
@@ -76,17 +87,28 @@ class GameSense {
     /** Kullanıcının seçimi ("Hangi oyunu oynuyorsunuz?" ya da "Değiştir"); null seçimi siler. */
     fun choose(name: String?) = synchronized(lock) {
         chosen = RunningGame.named(name)
+        chosenWhileRunning = running
+        carried = false
         asked = true
     }
 
-    /** Yeni çeviri oturumu: paket penceresi ve soru sıfırlanır; kullanıcının seçimi uygulama açık kaldıkça kalır. */
+    /**
+     * Yeni çeviri oturumu: paket penceresi ve soru sıfırlanır; kullanıcının seçimi uygulama açık kaldıkça kalır. Önceki
+     * oturumda yapılan seçim bu oturumda [Source.REMEMBERED] olur; çeviri dururken yapılan seçim (Ayarlar'da oyun profili
+     * seçildi) bu oturum içindir, [Source.USER] kalır.
+     */
     fun startSession() = synchronized(lock) {
         recent.clear()
         pack = null
         packId = null
         console = null
         asked = false
+        carried = chosen != null && chosenWhileRunning
+        running = true
     }
+
+    /** Çeviri oturumu bitti. */
+    fun endSession() = synchronized(lock) { running = false }
 
     /** Kart gösterilmeli mi: ayar açık, bu oturumda sorulmadı, oyun hiçbir yoldan bilinmiyor ve çeviri iki dakikadır sürüyor. */
     fun shouldAsk(runningForMs: Long, enabled: Boolean): Boolean = synchronized(lock) {
@@ -96,6 +118,24 @@ class GameSense {
     /** Kart gösterildi ya da "Sorma"ya basıldı: bu oturumda bir daha sorulmaz. */
     fun markAsked() = synchronized(lock) { asked = true }
 
+    /**
+     * Xbox çevirisi başladı. Xbox çalışan oyunu bildirmez: oyun başka yoldan bilinmiyorsa kullanıcının Xbox için son seçtiği
+     * oyun ([lastChosen]) kendiliğinden kullanılır ([Source.REMEMBERED]; ana ekranda görünür, değiştirilebilir). Hiç seçim
+     * yoksa oyuna özel okumalar (GTA 6 telefonu) kapalı kalır. Günlüğe yazılacak tek satırı döndürür (Windows, Mac, iPhone
+     * ile aynı metin).
+     */
+    fun startXbox(lastChosen: String?): String = synchronized(lock) {
+        val game = RunningGame.named(lastChosen)
+        if (console == null && chosen == null && pack == null && game != null) {
+            chosen = game
+            carried = true
+            chosenWhileRunning = true
+            asked = true
+        }
+        val name = (console ?: chosen ?: pack)?.name
+        if (name == null) XBOX_UNKNOWN_LOG else xboxRecalledLog(name)
+    }
+
     companion object {
         /** Bakılan son satır sayısı ve tanımak için aynı paketten gelmesi gereken satır sayısı. */
         const val WINDOW = 20
@@ -104,6 +144,11 @@ class GameSense {
         const val ASK_AFTER_MS = 120_000L
         /** Oyunu bilinmeyen satırların ortak paketi (server/pool/src/autopack.js GENERAL): bir oyun değildir. */
         const val GENERAL_PACK = "pool-genel"
+        /** Xbox'ta son seçilen oyunun saklandığı ad (Xbox'un adından bağımsız, Xbox'a özel). */
+        const val XBOX_CONSOLE = "Xbox"
+        const val XBOX_UNKNOWN_LOG = "Xbox: oyun tanınmadı, oyuna özel okumalar (telefon) kapalı"
+        fun xboxRecalledLog(name: String) = "Xbox: son seçilen oyun kullanılıyor: $name"
+        fun xboxChosenLog(name: String) = "Xbox: oyun elle seçildi: $name"
 
         /** Kimliğiyle toplanmış otomatik paket ("pool-ppsa01234", "pool-cusa00419-00") oyunun kimliğini taşır. */
         fun titleIdFromPack(id: String): String? =
@@ -152,7 +197,15 @@ object GameName {
             text.appendCodePoint(cp)
             previous = cp
         }
-        var words = text.split(' ').filter { it.isNotEmpty() }.map { ROMAN[it] ?: it }
+        val rawWords = text.split(' ').filter { it.isNotEmpty() }
+        // Preserve literal franchise letters but keep established Roman sequel keys.
+        val megaManX = rawWords.take(3) == listOf("mega", "man", "x")
+        var words = rawWords.mapIndexed { i, w ->
+            val next = rawWords.getOrNull(i + 1)
+            val literal = (w == "x" && ((megaManX && i == 2) || next == "men")) ||
+                (w == "v" && next == "rally")
+            if (literal) w else ROMAN[w] ?: w
+        }
         if (words.size > 1 && words.first() == "the") words = words.drop(1)
         var joined = " " + words.joinToString(" ") + " "
         for ((long, short) in ALIASES) joined = joined.replace(" $long ", if (short.isEmpty()) " " else " $short ")
@@ -173,6 +226,10 @@ object GameCatalog {
         "Black Myth: Wukong", "Baldur's Gate 3", "Horizon Forbidden West", "Alan Wake 2",
         "Indiana Jones and the Great Circle", "Dying Light: The Beast", "Ghost of Tsushima", "Star Wars Outlaws",
         "The Witcher 3: Wild Hunt", "Monster Hunter Wilds", "Split Fiction", "Hollow Knight: Silksong",
+        "Marvel's Wolverine", "Assassin's Creed Mirage", "Assassin's Creed Valhalla", "Assassin's Creed Odyssey",
+        "Assassin's Creed Origins", "Call of Duty: Modern Warfare III", "Call of Duty: Modern Warfare II",
+        "Call of Duty: Warzone", "Resident Evil 4", "Resident Evil Village", "Resident Evil 2", "Resident Evil 3",
+        "Resident Evil 7: Biohazard", "Silent Hill 2", "The Last of Us Part I", "God of War",
     )
 
     /**

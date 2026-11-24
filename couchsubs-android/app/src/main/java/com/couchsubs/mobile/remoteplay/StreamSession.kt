@@ -43,6 +43,21 @@ enum class DisconnectKind {
      * kadar "yeniden bağlanılıyor" deneniyordu (GitHub #519). [CrashRetryLimit.MAX_RETRIES] denemeden sonra durulur.
      */
     CONSOLE_RP_CRASHED,
+    /**
+     * PS5 akışı kendisi kapattı: Takion bağlantısında "disconnect" iletisi gönderdi (libchiaki
+     * STREAM_CONNECTION_REMOTE_DISCONNECTED / _REMOTE_SHUTDOWN). Ağ kopması değildir; ağ gidince PS5'ten ileti gelmez.
+     * Kullanıcılar bunu oyun sırasında PS5'te ana hesaba geçince görüyor (X, 21 Kas); eskiden NETWORK sayılıp "kabloyla
+     * bağla" deniyor ve kopma görüntüyü 720p'ye düşürüyordu. Ayrıntı: PS5'in neden metni. En çok
+     * [ReconnectLimit.MAX_CONSOLE_CLOSED_RETRIES] kez yeniden bağlanılır.
+     */
+    CONSOLE_CLOSED,
+    /**
+     * PS5 yeniden bağlanmadan sonra da akışı kapattı; yeniden bağlanma durduruldu (GitHub #353). Kullanıcı PS5'te
+     * CouchSubs'ın ikinci hesabıyla oynuyordur; eskiden sınırsız denenip PS5'te durmadan bildirim çıkıyordu.
+     */
+    CONSOLE_CLOSED_REPEATEDLY,
+    /** Ağ kopmasından sonra art arda [ReconnectLimit.MAX_NETWORK_RETRIES] deneme tutmadı; yeniden bağlanma durduruldu. */
+    RECONNECT_GAVE_UP,
     OTHER;
 
     companion object {
@@ -53,6 +68,7 @@ enum class DisconnectKind {
             NativeBridge.QUIT_REFUSED -> REFUSED
             NativeBridge.QUIT_NETWORK -> NETWORK
             NativeBridge.QUIT_RP_CRASHED -> CONSOLE_RP_CRASHED
+            NativeBridge.QUIT_CONSOLE_CLOSED -> CONSOLE_CLOSED
             // PSN üzerinden eşleme reddedildi: yeniden eşleme gerekir (eskiden TCP reddiyle aynı REFUSED'du).
             NativeBridge.QUIT_PSN_REGIST_FAILED -> REGISTRATION_INVALID
             else -> OTHER
@@ -238,6 +254,59 @@ class CrashRetryLimit {
 
     /** PS5 çöktü dedi: yeniden denenecekse true, durulacaksa false. */
     fun crashed(): Boolean = ++crashes <= MAX_RETRIES
+}
+
+/**
+ * Yeniden bağlanma kaç kez denenir (Mac/iPhone ve Windows'taki ReconnectLimit ile aynı kural; GitHub #353).
+ * PS5 akışı kendisi kapattıysa ([DisconnectKind.CONSOLE_CLOSED]: kullanıcı PS5'te kolu açıp CouchSubs'ın giriş yaptığı
+ * ikinci hesabı seçti ya da PS5 başka bir uzaktan oynatmayı tercih etti) en çok [MAX_CONSOLE_CLOSED_RETRIES] kez yeniden
+ * denenir. Eskiden 8 sn'den 60 sn'ye büyüyen beklemeyle sınırsız deneniyordu: PS5'te durmadan "uzaktan oynatma
+ * bağlandı/koptu" bildirimi çıkıyor, kullanıcının oyunu bölünüyordu. Ağ kopmasında (ağ, bulunamadı, TCP reddi, görüntü
+ * yok, diğer) art arda en çok [MAX_NETWORK_RETRIES] kez denenir. Sonra durulur; kullanıcıya nedeni ve "Yeniden bağlan"
+ * düğmesi gösterilir. Sayaçlar çeviri başlayınca, ağ değişince ("Yeniden bağlan" dahil) ve
+ * [ReconnectPolicy.STABLE_AFTER_MS] kadar süren oturumdan sonra sıfırlanır; kısa süren bağlantı sıfırlamaz (bağlan-kop
+ * döngüsü sayılsın diye).
+ */
+class ReconnectLimit {
+    companion object {
+        const val MAX_CONSOLE_CLOSED_RETRIES = 1
+        const val MAX_NETWORK_RETRIES = 5
+    }
+
+    /** Art arda PS5'in kendisinin kapattığı oturum sayısı. */
+    var consoleClosed = 0
+        private set
+    /** Art arda ağ kaynaklı kopma ya da açılamayan oturum sayısı. */
+    var networkFailures = 0
+        private set
+    private var connectedAt: Long? = null
+
+    fun reset() {
+        consoleClosed = 0
+        networkFailures = 0
+        connectedAt = null
+    }
+
+    fun connected(nowMs: Long) {
+        connectedAt = nowMs
+    }
+
+    /** Oturum kapandı ya da açılamadı: yeniden denenecekse null, durulacaksa kullanıcıya gösterilecek neden. */
+    fun ended(kind: DisconnectKind, nowMs: Long): DisconnectKind? {
+        val at = connectedAt
+        if (at != null && nowMs - at >= ReconnectPolicy.STABLE_AFTER_MS) {
+            consoleClosed = 0
+            networkFailures = 0
+        }
+        connectedAt = null
+        return when (kind) {
+            DisconnectKind.CONSOLE_CLOSED ->
+                if (++consoleClosed > MAX_CONSOLE_CLOSED_RETRIES) DisconnectKind.CONSOLE_CLOSED_REPEATEDLY else null
+            DisconnectKind.NETWORK, DisconnectKind.NOT_FOUND, DisconnectKind.REFUSED, DisconnectKind.OTHER ->
+                if (++networkFailures > MAX_NETWORK_RETRIES) DisconnectKind.RECONNECT_GAVE_UP else null
+            else -> null
+        }
+    }
 }
 
 /**
@@ -493,10 +562,14 @@ class StreamSession(
 ) : FrameSource {
     private companion object {
         const val TAG = "CouchSubsSession"
-        const val RELOCATE_INTERVAL_MS = 30_000L
     }
 
-    @Volatile private var console = console
+    /**
+     * Kayıtlı PS5'i kayıtlı adreste ya da (adresi değiştiyse) ağda kimliğiyle bulur; kayıt değişince [onConsoleMoved]. Tüm ağı
+     * taramak pahalı; PS5 kapalıyken her yeniden denemede yapılmaz ([RelocateSchedule]).
+     */
+    private val finder = ConsoleFinder(console).also { it.onChange = onConsoleMoved }
+    private val console: RegisteredConsole get() = finder.console
     private val queue = Executors.newSingleThreadScheduledExecutor { Thread(it, "CouchSubs session").apply { isDaemon = true } }
     private val policy = ReconnectPolicy()
     /** Dinlenmedeki PS5 yalnız çeviri başlarken uyandırılır (yalnız kuyrukta). */
@@ -509,10 +582,11 @@ class StreamSession(
     private val watchdog = PictureWatchdog()
     /** PS5'teki Uzaktan Oynatma çöktüyse en çok iki kez yeniden denenir (yalnız kuyrukta). */
     private val crashLimit = CrashRetryLimit()
+    /** PS5 akışı kendisi kapattıysa en çok bir, ağ kopmasında art arda en çok beş kez yeniden denenir (yalnız kuyrukta). */
+    private val retryLimit = ReconnectLimit()
     private val stateLock = Any()
     private var running = false
     private var generation = 0
-    private var nextRelocate = 0L
     /** Son aramanın sonucu ve "bulunamadı" etiketi (yalnız kuyrukta). */
     private val search = ConsoleSearchState()
 
@@ -527,6 +601,7 @@ class StreamSession(
             wakePolicy.reset()
             watchdog.reset()
             crashLimit.reset()
+            retryLimit.reset()
             search.reset()
             connect(current)
         }
@@ -552,6 +627,7 @@ class StreamSession(
             policy.reset()
             watchdog.reset()
             crashLimit.reset()
+            retryLimit.reset()
             connect(current)
         }
     }
@@ -564,7 +640,25 @@ class StreamSession(
 
     private fun bump(value: Boolean) = synchronized(stateLock) {
         running = value
+        gaveUp = false
         ++generation
+    }
+
+    /**
+     * Oturum yeniden denemeyi kendisi bıraktı mı (görüntü hiç gelmiyor, PS5'te Uzaktan Oynatma çöktü, kayıt ya da giriş
+     * şifresi geçersiz); [reconnectNow] o zaman bir şey yapmaz, hizmet yeni oturum açmalıdır (Mac/iPhone ile aynı).
+     */
+    override val hasGivenUp: Boolean get() = synchronized(stateLock) { gaveUp }
+
+    /** Bağlanırken son adım (kuyrukta yazılır, her iş parçacığından okunur). */
+    override val connectStep: com.couchsubs.mobile.core.ConnectStep? get() = step
+    @Volatile private var step: com.couchsubs.mobile.core.ConnectStep? = null
+    private var gaveUp = false
+
+    /** Yeniden deneme bırakılır ([stop]'tan farkı: kullanıcı durdurmadı). */
+    private fun giveUp() = synchronized(stateLock) {
+        bump(false)
+        gaveUp = true
     }
 
     private fun isCurrent(value: Int) = synchronized(stateLock) { running && generation == value }
@@ -572,19 +666,23 @@ class StreamSession(
     private fun connect(current: Int) {
         if (!isCurrent(current) || native != 0L) return
         emit(SessionState.Connecting)
-        // Kayıtlı adreste başka bir PS5 yanıt verirse (aynı evde iki PS5, modem adresleri değiştirmiş; GitHub #425)
-        // kayıtlı PS5 adıyla ağda aranır; bulunamazsa eskisi gibi o adrese bağlanılır.
-        val atHost = ConsoleDiscovery.discover(console.host, 2000).firstOrNull()
-        val info = if (atHost != null && ConsoleDiscovery.isRegistered(atHost, console.name)) atHost else {
-            if (atHost != null) Log.i(TAG, "PS5 ${console.host} adresinde başka PS5 yanıt verdi (${atHost.name}), ${console.name} aranıyor")
-            relocate() ?: atHost
-        }
+        // Kayıtlı adreste yanıt yoksa ya da başka bir PS5 yanıt verirse (aynı evde iki PS5, modem adresleri değiştirmiş;
+        // GitHub #425) kayıtlı PS5 ağda kimliğiyle (eski kayıtta adıyla) aranır. Bulunamazsa ve kayıtlı adreste yanıt veren
+        // PS5'in başka bir PS5 olduğu kimlikten belli değilse eskisi gibi o adrese bağlanılır.
+        val located = finder.locate()
+        val info = located.info
+            ?: located.atHost?.takeIf { console.hostId == null || it.hostId == null }
         if (search.searched(answered = info != null)) {
             val text = "PS5 aranıyor: art arda ${search.unanswered}. yanıtsız arama; bu cihaz: ${DeviceDiagnostics.line()}"
             Log.w(TAG, text)
             Backend.breadcrumb(text)
         }
         val action = wakePolicy.action(info?.isAwake)
+        step = when {
+            info == null -> com.couchsubs.mobile.core.ConnectStep.NO_ANSWER
+            action == WakePolicy.Action.WAKE -> com.couchsubs.mobile.core.ConnectStep.WAKING
+            else -> com.couchsubs.mobile.core.ConnectStep.OPENING
+        }
         Log.i(TAG, if (info == null) "PS5 ${console.host} aramaya yanıt vermedi, yine de bağlanılıyor"
             else "PS5 ${info.name} ${info.host} " + when {
                 info.isAwake -> "uyanık"
@@ -607,23 +705,21 @@ class StreamSession(
         }
     }
 
-    private fun relocate(): ConsoleInfo? {
-        val now = System.currentTimeMillis()
-        if (now < nextRelocate) return null
-        nextRelocate = now + RELOCATE_INTERVAL_MS
-        val moved = ConsoleDiscovery.pickMoved(ConsoleDiscovery.discover(null, 3000), console.name)
-        if (moved == null || moved.host == console.host) return null
-        Log.i(TAG, "PS5 yeni adreste: ${console.host} -> ${moved.host}")
-        console = console.withHost(moved.host)
-        onConsoleMoved(console)
-        return moved
-    }
-
     private fun waitForWake(current: Int, deadline: Long) {
         queue.schedule({
             if (!isCurrent(current)) return@schedule
+            val atHost = ConsoleDiscovery.discover(console.host, 2000)
             when {
-                ConsoleDiscovery.discover(console.host, 2000).any { it.isAwake } -> openSession(current)
+                atHost.any { it.isAwake } -> {
+                    step = com.couchsubs.mobile.core.ConnectStep.OPENING
+                    openSession(current)
+                }
+                // Kayıtlı adreste hiç yanıt yok: uyanan PS5 yeni adres almış olabilir (modem yeniden başladı); ağda kimliğiyle
+                // bulunduysa oraya bağlanılır.
+                atHost.isEmpty() && finder.relocate()?.let { it.isAwake && it.host == console.host } == true -> {
+                    step = com.couchsubs.mobile.core.ConnectStep.OPENING
+                    openSession(current)
+                }
                 System.currentTimeMillis() < deadline -> waitForWake(current, deadline)
                 else -> scheduleReconnect(current, SessionState.Disconnected(DisconnectKind.CONSOLE_ASLEEP))
             }
@@ -691,6 +787,7 @@ class StreamSession(
                 policy.connected(SystemClock.elapsedRealtime())
                 wakePolicy.streamed()
                 crashLimit.reset()
+                retryLimit.connected(SystemClock.elapsedRealtime())
                 search.connected()
                 streaming = true
                 watchdog.connected(SystemClock.elapsedRealtime())
@@ -709,7 +806,7 @@ class StreamSession(
                         }
                         // Şifre yok ya da yanlış: yeniden denemek aynı yere çıkar.
                         is LoginPasscode.Reply.Stop -> {
-                            bump(false)
+                            giveUp()
                             closeNative()
                             emit(SessionState.Disconnected(reply.kind))
                         }
@@ -737,13 +834,19 @@ class StreamSession(
                         Log.i(TAG, note)
                         Backend.breadcrumb(note)
                     }
+                    if (kind == DisconnectKind.CONSOLE_CLOSED) {
+                        val note = "PS5 Uzaktan Oynatma'yı kendisi kapattı (PS5'in nedeni: \"${text.orEmpty()}\"); ağ kopması değil, " +
+                            "çoğunlukla PS5'te kullanıcı değişince olur"
+                        Log.i(TAG, note)
+                        Backend.breadcrumb(note)
+                    }
                     val wasStreaming = streaming
                     closeNative()
                     policy.ended(SystemClock.elapsedRealtime())
                     if (wasStreaming && QualityFallback.countsAsDrop(kind)) noteDrop()
                     if (kind == DisconnectKind.REGISTRATION_INVALID) {
                         // Kayıt geçersiz: yeniden denemek aynı yere çıkar (eskiden sonsuza kadar "Yeniden bağlanılıyor…").
-                        bump(false)
+                        giveUp()
                         emit(SessionState.Disconnected(kind, text))
                         return@execute
                     }
@@ -755,14 +858,15 @@ class StreamSession(
                         Backend.breadcrumb(note)
                         if (!retry) {
                             // PS5 kapatılıp açılmadan her deneme aynı yanıtı alır (eskiden sonsuz "yeniden bağlanılıyor").
-                            bump(false)
+                            giveUp()
                             emit(SessionState.Disconnected(kind))
                             return@execute
                         }
                     }
                     // PS5'in adresi TCP bağlantısını reddetti: PS5 yeni uyanıyor olabilir ya da adres başka bir cihaza geçmiş
                     // olabilir. Bir sonraki denemede beklemeden ağda da aranır (eşlemeyi yenilemek bunu çözmez).
-                    if (kind == DisconnectKind.REFUSED) nextRelocate = 0L
+                    // Akış sürerken koptuysa da ilk yeniden denemede beklemeden aranır (PS5 ya da modem yeniden başlamış olabilir).
+                    if (kind == DisconnectKind.REFUSED || wasStreaming) finder.connectionFailed()
                     scheduleReconnect(eventGeneration, state)
                 }
             }
@@ -795,7 +899,7 @@ class StreamSession(
                 noteDrop()
                 if (next == PictureWatchdog.Next.GIVE_UP) {
                     // İki çözücü türüyle de görüntü gelmedi: sonsuz "yeniden bağlanılıyor" döngüsü yerine dur ve söyle.
-                    bump(false)
+                    giveUp()
                     Backend.recordError(NoPictureException(text))
                     emit(SessionState.Disconnected(DisconnectKind.NO_PICTURE, PictureWatchdog.REASON))
                     return@schedule
@@ -819,9 +923,27 @@ class StreamSession(
     private fun scheduleReconnect(current: Int, state: SessionState.Disconnected) {
         // Ağ hatasıyla düştüyse ve PS5 aramaya da yanıt vermediyse neden "bulunamadı"dır.
         val classified = search.classify(state, console.host)
+        // PS5 kapattı ya da ağ denemeleri bitti: sınırsız döngü yerine dur, nedeni ve "Yeniden bağlan"ı göster (GitHub #353).
+        val stop = if (isCurrent(current)) retryLimit.ended(classified.kind, SystemClock.elapsedRealtime()) else null
+        if (stop != null) {
+            val text = "PS5 oturumu: yeniden bağlanma durduruldu ($stop; PS5 kapattı ${retryLimit.consoleClosed}, " +
+                "ağ ${retryLimit.networkFailures} kez)"
+            Log.w(TAG, text)
+            Backend.breadcrumb(text)
+            giveUp()
+            emit(SessionState.Disconnected(stop))
+            return
+        }
         emit(classified)
         if (!isCurrent(current)) return
-        queue.schedule({ connect(current) }, policy.nextDelaySeconds(inUse = state.kind == DisconnectKind.IN_USE).toLong(), TimeUnit.SECONDS)
+        val delay = policy.nextDelaySeconds(inUse = state.kind == DisconnectKind.IN_USE)
+        // Kopmanın nedeni ve kaçıncı sessiz deneme olduğu tek satırda (Mac/iPhone ve Windows'ta aynı biçim).
+        val text = "PS5 oturumu: kopma nedeni ${classified.kind}; sessiz yeniden bağlanma (ağ ${retryLimit.networkFailures}/" +
+            "${ReconnectLimit.MAX_NETWORK_RETRIES}, PS5 kapattı ${retryLimit.consoleClosed}/${ReconnectLimit.MAX_CONSOLE_CLOSED_RETRIES}): " +
+            "$delay sn sonra yeniden denenecek"
+        Log.i(TAG, text)
+        Backend.breadcrumb(text)
+        queue.schedule({ connect(current) }, delay.toLong(), TimeUnit.SECONDS)
     }
 
     private fun emit(state: SessionState) {

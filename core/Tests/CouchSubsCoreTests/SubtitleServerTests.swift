@@ -61,7 +61,71 @@ final class SubtitleServerTests: XCTestCase {
         XCTAssertEqual(SubtitleServer.hdmiPort("4"), 4)
     }
 
-    /// Konuşana göre renk açıkken adlı satır `speakers` alanını taşır; adsız satırda ve ayar kapalıyken alan yoktur.
+    /// TV uygulaması sürümünü akışla bildirir; bildirmeyen TV (0.9.69'den eski) eski sayılır, OBS sayılmaz (#884, #891).
+    func testRemembersTheTVAppVersionAndTreatsSilentTVsAsOld() async throws {
+        let server = SubtitleServer(port: 0)
+        let port = try await server.start()
+        defer { server.stop() }
+        XCTAssertNil(server.tvAppVersion)
+        let (obs, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events?viewer=obs")!)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(server.tvAppVersion)
+        let (old, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events?hdmi=2")!)
+        try await waitUntil { server.tvAppVersion != nil }
+        XCTAssertEqual(server.tvAppVersion, "")
+        let (fresh, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events?v=0.9.69&hdmi=2")!)
+        try await waitUntil { server.tvAppVersion == "0.9.69" }
+        obs.task.cancel(); old.task.cancel(); fresh.task.cancel()
+        XCTAssertEqual(SubtitleServer.tvAppVersion("0.9.70<script>"), "")
+        XCTAssertTrue(SubtitleServer.isTVAppOutdated(reported: "", bundled: "0.9.69"))
+        XCTAssertTrue(SubtitleServer.isTVAppOutdated(reported: "0.9.49", bundled: "0.9.69"))
+        XCTAssertFalse(SubtitleServer.isTVAppOutdated(reported: "0.9.69", bundled: "0.9.69"))
+        XCTAssertFalse(SubtitleServer.isTVAppOutdated(reported: "0.9.70", bundled: "0.9.69"))
+        XCTAssertFalse(SubtitleServer.isTVAppOutdated(reported: "", bundled: ""))
+    }
+
+    /// Eski TV uygulaması (sürüm bildirmeyen; 0.9.7'den önceki sürümler `clear` gelir gelmez satırı kaldırır): `clear`
+    /// ona satırın en az görünme süresi dolunca gider, yeni TV'ye hemen. Arada yeni satır gelirse eski `clear` hiç gitmez.
+    func testClearReachesOldTVAppsOnlyAfterTheLineWasReadable() async throws {
+        let server = SubtitleServer(port: 0)
+        let port = try await server.start()
+        defer { server.stop() }
+        let (old, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events")!)
+        let (fresh, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events?v=0.9.71")!)
+        try await waitUntil { server.connectedClients == 2 }
+        func clears(_ bytes: URLSession.AsyncBytes) -> Task<[(String, Date)], Error> {
+            Task {
+                var seen: [(String, Date)] = []
+                for try await line in bytes.lines where line.hasPrefix("event: ") {
+                    seen.append((line, Date()))
+                    if line == "event: clear" { break }
+                }
+                return seen
+            }
+        }
+        let oldEvents = clears(old)
+        let freshEvents = clears(fresh)
+        let start = Date()
+        server.sendSubtitle("Selam", durationMs: 4000)
+        server.clear()
+        // Satır kalkmadan yeni satır geldi: eski TV'ye bekleyen `clear` gitmez, yenisininki süresi dolunca gider.
+        try await Task.sleep(nanoseconds: 500_000_000)
+        server.sendSubtitle("Yeni", durationMs: 4000)
+        server.clear()
+        let freshSeen = try await freshEvents.value
+        let oldSeen = try await oldEvents.value
+        let freshClear = try XCTUnwrap(freshSeen.first { $0.0 == "event: clear" })
+        XCTAssertLessThan(freshClear.1.timeIntervalSince(start), 1, "Yeni TV satırı kendisi tutar: clear hemen gider")
+        XCTAssertEqual(oldSeen.map(\.0).filter { $0 == "event: subtitle" }.count, 2, "Eski TV iki satırı da alır")
+        let oldClear = try XCTUnwrap(oldSeen.first { $0.0 == "event: clear" })
+        // İkinci satır 0,5 sn'de geldi; 4 harf → 2,24 sn tutulur.
+        XCTAssertGreaterThan(oldClear.1.timeIntervalSince(start), 2.5)
+        XCTAssertEqual(SubtitleServer.legacyClearHold(textLength: 4), 2.24, accuracy: 0.001)
+        XCTAssertEqual(SubtitleServer.legacyClearHold(textLength: 500), 5)
+        old.task.cancel(); fresh.task.cancel()
+    }
+
+    /// Konuşan adını renklendir açıkken adlı satır `speakerNames` alanını taşır; adsız satırda ve ayar kapalıyken alan yoktur.
     func testSubtitleCarriesSpeakerColorsWhenEnabled() async throws {
         let server = SubtitleServer(port: 0)
         let port = try await server.start()
@@ -76,11 +140,13 @@ final class SubtitleServerTests: XCTestCase {
 
         let data = try await readLines(bytes, until: "event: clear").filter { $0.hasPrefix("data:") && $0.contains("\"text\"") }
         XCTAssertEqual(data.count, 3)
-        XCTAssertFalse(data[0].contains("speakers"))
-        XCTAssertTrue(data[1].contains("\"speakers\":[{"))
-        XCTAssertTrue(data[1].contains("\"name\":\"Mattia\"") && data[1].contains("#90CAF9"))
-        XCTAssertTrue(data[1].contains("\"name\":\"Lucia\"") && data[1].contains("#F06292"))
-        XCTAssertFalse(data[2].contains("speakers"))
+        XCTAssertFalse(data[0].contains("speaker"))
+        XCTAssertTrue(data[1].contains("\"speakerNames\":[{"))
+        // Eski alan gitmez: 0.9.79'dan eski TV uygulamaları onunla bütün satırı boyuyordu.
+        XCTAssertFalse(data[1].contains("\"speakers\""))
+        XCTAssertTrue(data[1].contains("\"name\":\"Mattia\"") && data[1].contains("#F76AB7"))
+        XCTAssertTrue(data[1].contains("\"name\":\"Lucia\"") && data[1].contains("#2AD5E5"))
+        XCTAssertFalse(data[2].contains("speaker"))
     }
 
     /// Telefon, sunucu düştüyse (iOS arka planda dinleyiciyi kapatır) bunu `isListening` ile anlar ve aynı nesneyi
@@ -134,6 +200,141 @@ final class SubtitleServerTests: XCTestCase {
         XCTAssertEqual(Array(lines.suffix(2)), ["event: ping", "data: {}"])
     }
 
+    /// TV akışı `link` olayıyla kimliğini alır; `/ack` bilinen kimliğe 204, bilinmeyene 404 döner (TV hemen yeniden bağlanır).
+    func testTVStreamGetsALinkIdThatAcksAccept() async throws {
+        let server = SubtitleServer(port: 0)
+        let port = try await server.start()
+        defer { server.stop() }
+        let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events")!)
+        var link: String?
+        var previous = ""
+        for try await line in bytes.lines {
+            if previous == "event: link", line.hasPrefix("data:") {
+                let json = try JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any]
+                link = json?["id"] as? String
+                break
+            }
+            previous = line
+        }
+        let id = try XCTUnwrap(link)
+        XCTAssertTrue(id.count == 16 && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) })
+        let (_, ok) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/ack?c=\(id)")!)
+        XCTAssertEqual((ok as? HTTPURLResponse)?.statusCode, 204)
+        let (_, unknown) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/ack?c=nope")!)
+        XCTAssertEqual((unknown as? HTTPURLResponse)?.statusCode, 404)
+    }
+
+    /// `link` olayı bu cihazdaki TV paketinin sürümünü (`latest`) taşır; TV daha eskiyse paneli "TV uygulaması eski" der.
+    func testLinkCarriesBundledTVAppVersion() async throws {
+        let server = SubtitleServer(port: 0)
+        server.latestTVAppVersion = "0.9.95"
+        let port = try await server.start()
+        defer { server.stop() }
+        let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events?v=0.9.71")!)
+        var latest: String?
+        var previous = ""
+        for try await line in bytes.lines {
+            if previous == "event: link", line.hasPrefix("data:") {
+                let json = try JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any]
+                latest = json?["latest"] as? String
+                break
+            }
+            previous = line
+        }
+        XCTAssertEqual(latest, "0.9.95")
+    }
+
+    /// OBS gibi izleyiciler alındı göndermez; onlara `link` gitmez.
+    func testViewersGetNoLink() async throws {
+        let server = SubtitleServer(port: 0, pingInterval: 0.05)
+        let port = try await server.start()
+        defer { server.stop() }
+        let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events?viewer=obs")!)
+        var lines: [String] = []
+        for try await line in bytes.lines {
+            lines.append(line)
+            if line == "event: ping" { break }
+        }
+        XCTAssertFalse(lines.contains("event: link"))
+    }
+
+    /// Alındı gönderip susan TV (askıya alınan LG uygulaması) kopmuş sayılır: bağlantı kapanır, sayı düşer, `onTVStale`
+    /// çağrılır. Hiç alındı göndermeyen eski TV uygulaması bağlı kalır.
+    func testTVThatStopsAckingIsDroppedButOldTVsStay() async throws {
+        let server = SubtitleServer(port: 0, pingInterval: 0.1)
+        let stale = Locked(false)
+        server.onTVStale = { stale.set(true) }
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let old = Task {
+            let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events")!)
+            for try await _ in bytes.lines {}
+        }
+        defer { old.cancel() }
+        try await waitUntil { server.connectedClients == 1 }
+
+        let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events?v=0.9.76")!)
+        var link: String?
+        var previous = ""
+        for try await line in bytes.lines {
+            if previous == "event: link", line.hasPrefix("data:") {
+                link = (try JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any])?["id"] as? String
+                break
+            }
+            previous = line
+        }
+        let id = try XCTUnwrap(link)
+        try await waitUntil { server.connectedClients == 2 }
+        // Birkaç ping turu boyunca alındı gelir: bağlantı açık kalır.
+        for _ in 0..<5 {
+            _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/ack?c=\(id)")!)
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertEqual(server.connectedClients, 2)
+        XCTAssertFalse(stale.value)
+        // TV susar (askıya alındı): 3 ping turu sonra bağlantı kapanır; eski TV kalır.
+        try await waitUntil { server.connectedClients == 1 }
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(server.connectedClients, 1)
+        // #1055: TV'nin başka bağlantısı açıkken bekçi yenilenmez (yenilenen bekçi LG'de uygulamayı yeniden başlatıyordu).
+        XCTAssertFalse(stale.value)
+        let (_, gone) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/ack?c=\(id)")!)
+        XCTAssertEqual((gone as? HTTPURLResponse)?.statusCode, 404)
+    }
+
+    /// #1055: TV'nin tek bağlantısı susunca `onTVStale` bir kez çağrılır; alındı gönderen TV ping turları boyunca
+    /// hiç düşmez.
+    func testOnlyTheLastSilentTVConnectionRenewsTheKeeper() async throws {
+        let server = SubtitleServer(port: 0, pingInterval: 0.1)
+        let stale = Locked(0)
+        server.onTVStale = { stale.set(stale.value + 1) }
+        let port = try await server.start()
+        defer { server.stop() }
+        let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events?v=0.9.80")!)
+        var link: String?
+        var previous = ""
+        for try await line in bytes.lines {
+            if previous == "event: link", line.hasPrefix("data:") {
+                link = (try JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any])?["id"] as? String
+                break
+            }
+            previous = line
+        }
+        let id = try XCTUnwrap(link)
+        try await waitUntil { server.connectedClients == 1 }
+        for _ in 0..<10 {
+            _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/ack?c=\(id)")!)
+            try await Task.sleep(nanoseconds: 80_000_000)
+        }
+        XCTAssertEqual(server.connectedClients, 1)
+        XCTAssertEqual(stale.value, 0)
+        try await waitUntil { server.connectedClients == 0 }
+        try await waitUntil { stale.value == 1 }
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(stale.value, 1)
+    }
+
     func testStreamsScreenTranslationsAndTheirClear() async throws {
         let server = SubtitleServer(port: 0)
         let port = try await server.start()
@@ -172,6 +373,60 @@ final class SubtitleServerTests: XCTestCase {
         XCTAssertTrue(lines.contains(#"data: {"box":{"bottom":0.12,"left":0.7,"right":0.95,"top":0.05},"id":"q","line":0.03,"text":"Demirciyi bul"}"#), "\(lines)")
         XCTAssertTrue(lines.contains(#"data: {"id":"q","text":""}"#), "\(lines)")
         XCTAssertEqual(received.all, [.region(id: "q", text: "Demirciyi bul", box: box), .region(id: "q", text: "", box: nil), .regionClear])
+    }
+
+    /// #1198: yeniden bağlanan TV o an gösterilen alanları alır (`region-sync` ve `keep`'li olaylar); kopukken kaçan
+    /// temizleme komutu yüzünden kalmış alanları TV listeye bakıp kaldırır.
+    func testNewStreamGetsTheLiveRegionsAfterASync() async throws {
+        let server = SubtitleServer(port: 0)
+        let port = try await server.start()
+        defer { server.stop() }
+        let box = TextBox(left: 0.7, top: 0.05, right: 0.95, bottom: 0.12)
+        server.sendRegion(id: "q", text: "Demirciyi bul", box: box, lineHeight: 0.03)
+        server.sendRegion(id: "game-phone", text: "Neredesin?", box: box, lineHeight: 0.03)
+        server.sendRegion(id: "gone", text: "Eski", box: box, lineHeight: 0.03)
+        server.sendRegion(id: "gone", text: "", box: nil)
+        let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events")!)
+        var lines: [String] = []
+        for try await line in bytes.lines {
+            lines.append(line)
+            if line.contains(#""id":"q""#) { break }
+        }
+        let sync = try XCTUnwrap(lines.firstIndex(of: "event: region-sync"))
+        XCTAssertEqual(lines[sync + 1], #"data: {"ids":["game-phone","q"]}"#)
+        XCTAssertTrue(lines.contains { $0.contains(#""id":"game-phone""#) && $0.contains(#""keep":true"#) }, "\(lines)")
+        XCTAssertTrue(lines.last!.contains(#""keep":true"#))
+        XCTAssertFalse(lines.contains { $0.contains(#""id":"gone""#) })
+
+        server.clearRegions()
+        let (again, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events")!)
+        var next: [String] = []
+        for try await line in again.lines {
+            next.append(line)
+            if line.hasPrefix(#"data: {"ids""#) { break }
+        }
+        XCTAssertEqual(next.last, #"data: {"ids":[]}"#)
+    }
+
+    /// Gösterilen alanlar düzenli yenilenir (TV'deki 15 sn'lik ömür dolmasın); telefon kartı yenilenmez.
+    func testLiveRegionsAreRefreshedExceptThePhoneCard() async throws {
+        let server = SubtitleServer(port: 0)
+        server.regionRefreshInterval = 0.05
+        let port = try await server.start()
+        defer { server.stop() }
+        let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events")!)
+        try await waitUntil { server.connectedClients == 1 }
+        let box = TextBox(left: 0.7, top: 0.05, right: 0.95, bottom: 0.12)
+        server.sendRegion(id: "game-phone", text: "Neredesin?", box: box, lineHeight: 0.03)
+        server.sendRegion(id: "q", text: "Demirciyi bul", box: box, lineHeight: 0.03)
+        var lines: [String] = []
+        var refreshes = 0
+        for try await line in bytes.lines {
+            lines.append(line)
+            if line.contains(#""id":"q""#), line.contains(#""keep":true"#) { refreshes += 1 }
+            if refreshes == 3 { break }
+        }
+        XCTAssertFalse(lines.contains { $0.contains(#""id":"game-phone""#) && $0.contains(#""keep":true"#) }, "\(lines)")
     }
 
     func testOnlyPhoneBlocksCarryNativeSurfaceOnTVAndDesktop() async throws {
@@ -286,6 +541,41 @@ final class SubtitleServerTests: XCTestCase {
         XCTAssertTrue(lines.contains("event: subtitle"))
     }
 
+    /// İkinci ekran: sayfa ve akışı anahtarsız (eski TV geçişi açıkken de) ya da yanlış anahtarla açılmaz; doğru
+    /// anahtarla sayfa gelir, akış TV sayılmaz ve altyazı hedefi TV değilken de altyazıyı alır.
+    func testSecondScreenNeedsTheKeyAndAlwaysGetsSubtitles() async throws {
+        let server = SubtitleServer(port: 0, key: "dogru-anahtar", allowLegacy: true)
+        let port = try await server.start()
+        defer { server.stop() }
+        let base = "http://127.0.0.1:\(port)"
+        for target in ["/view", "/view?k=yanlis", "/events?viewer=second", "/events?viewer=second&k=yanlis"] {
+            let (_, response) = try await URLSession.shared.data(from: URL(string: base + target)!)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 401, target)
+        }
+        let (page, response) = try await URLSession.shared.data(from: URL(string: base + "/view?k=dogru-anahtar")!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("text/html") == true)
+        let html = String(decoding: page, as: UTF8.self)
+        XCTAssertTrue(html.contains("/events?viewer=second&k="))
+        XCTAssertTrue(html.contains("wakeLock"))
+
+        server.sendsToTV = false
+        let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: base + "/events?viewer=second&k=dogru-anahtar")!)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(server.connectedClients, 0)
+        XCTAssertFalse(server.hasLegacyClient)
+        server.sendSubtitle("Merhaba", durationMs: 4000)
+        server.clear()
+        let lines = try await readLines(bytes, until: "event: clear")
+        XCTAssertTrue(lines.contains { $0.hasPrefix("data:") && $0.contains("\"text\":\"Merhaba\"") })
+    }
+
+    func testSecondScreenAddressCarriesTheKey() {
+        XCTAssertEqual(SecondScreen.address(host: "192.168.1.20", port: 8787, key: "a-b_C9"), "http://192.168.1.20:8787/view?k=a-b_C9")
+        XCTAssertEqual(SecondScreen.address(host: "fe80::1", port: 8787, key: "k"), "http://[fe80::1]:8787/view?k=k")
+        XCTAssertNotNil(SecondScreen.qrImage(for: "http://192.168.1.20:8787/view?k=a-b_C9"))
+    }
+
     /// Şeffaflık tanımayan yayın programları için düz zemin (?bg=green) ve OBS'te kapalı ipucu; adresteki
     /// parametreler sayfayı değiştirmez, aynı dosya gelir.
     func testObsOverlayOffersSolidBackgroundAndHint() async throws {
@@ -362,6 +652,16 @@ final class SubtitleServerTests: XCTestCase {
         XCTAssertEqual(received.all, [.subtitle(text: "Merhaba", durationMs: 4000, paragraphs: false), .clear])
     }
 
+    /// Altyazının oyundaki yeri pencereye de gider: "Yazı kadar" kutu oyunun altyazısını örtecek kadar büyür.
+    func testLocalListenerGetsTheSubtitleBox() {
+        let server = SubtitleServer(port: 0)
+        let received = LockedEvents()
+        server.onEvent = { received.append($0) }
+        let box = TextBox(left: 0.25, top: 0.8, right: 0.75, bottom: 0.9)
+        server.sendSubtitle("Merhaba", durationMs: 4000, box: box)
+        XCTAssertEqual(received.all, [.subtitle(text: "Merhaba", durationMs: 4000, paragraphs: false, box: box)])
+    }
+
     /// "Ekranı çevir" sonuçları da pencereye gider: altyazı yalnız bilgisayardayken (TV yok) hiçbir yerde görünmüyordu.
     func testLocalListenerGetsScreenTranslations() {
         let server = SubtitleServer(port: 0)
@@ -384,8 +684,25 @@ final class SubtitleServerTests: XCTestCase {
         let (data, response) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/hello")!)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         XCTAssertNil((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Access-Control-Allow-Origin"))
-        XCTAssertEqual(String(decoding: data, as: UTF8.self), #"{"app":"couchsubs","auth":1,"id":"3f2a-b9","tvs":0}"#)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), #"{"app":"couchsubs","auth":1,"id":"3f2a-b9","tvs":0,"live":0}"#)
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(server.accessKey))
+    }
+
+    /// `/hello`'daki `live`: çeviri sürüyor ve altyazı TV'ye gidiyorsa 1. TV boştaki kayıtlı CouchSubs yerine çevireni seçer.
+    func testHelloSaysWhetherSubtitlesGoToTheTV() async throws {
+        let server = SubtitleServer(port: 0, instanceId: "3f2a-b9")
+        let port = try await server.start()
+        defer { server.stop() }
+        func hello() async throws -> String {
+            let (data, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/hello")!)
+            return String(decoding: data, as: UTF8.self)
+        }
+        server.pairing.setSession(true)
+        let live = try await hello()
+        XCTAssertTrue(live.hasSuffix(#","live":1}"#), live)
+        server.sendsToTV = false
+        let screenOnly = try await hello()
+        XCTAssertTrue(screenOnly.hasSuffix(#","live":0}"#), screenOnly)
     }
 
     /// Kurulum kimliği kalıcıdır: aynı ağdaki iki CouchSubs'ı TV bununla ayırır (GitHub #425).
@@ -393,7 +710,8 @@ final class SubtitleServerTests: XCTestCase {
         let first = SubtitleServer.installationId
         XCTAssertFalse(first.isEmpty)
         XCTAssertEqual(SubtitleServer.installationId, first)
-        XCTAssertEqual(SubtitleServer.helloBody(id: "a\"b", tvs: 2), #"{"app":"couchsubs","auth":1,"id":"ab","tvs":2}"#)
+        XCTAssertEqual(SubtitleServer.helloBody(id: "a\"b", tvs: 2), #"{"app":"couchsubs","auth":1,"id":"ab","tvs":2,"live":0}"#)
+        XCTAssertEqual(SubtitleServer.helloBody(id: "x", tvs: 0, live: true), #"{"app":"couchsubs","auth":1,"id":"x","tvs":0,"live":1}"#)
     }
 
     func testUnknownPathIs404() async throws {
@@ -408,7 +726,7 @@ final class SubtitleServerTests: XCTestCase {
     func testOldSavedStyleGetsNewDefaults() throws {
         let style = try JSONDecoder().decode(SubtitleStyle.self, from: Data(#"{"fontSize":58,"bottomPercent":12}"#.utf8))
         XCTAssertEqual(style, SubtitleStyle(fontSize: 58, bottomPercent: 12, placement: .cover, background: 90, bold: false,
-                                             textColor: .white, displayMode: .inApp))
+                                             textColor: .white, displayMode: .auto))
     }
 
     func testBackgroundShapeIsSentAndOldStyleDefaultsToFit() throws {
@@ -430,6 +748,19 @@ final class SubtitleServerTests: XCTestCase {
         let decoded = try JSONDecoder().decode(SubtitleStyle.self, from: JSONEncoder().encode(style))
         XCTAssertEqual(decoded.displayMode, .overlay)
         XCTAssertEqual(style.json["displayMode"] as? String, "overlay")
+    }
+
+    /// Eski kayıttaki "inApp" (eski varsayılan) Otomatik'tir ve TV'ye yine "inApp" gider; bilerek seçilen uygulama içi
+    /// "inAppOnly" gider (Philips/TCL'de uygulama içi siyah: Otomatik izin varsa katmanda açar).
+    func testOldInAppIsAutomaticAndChosenInAppIsSentApart() throws {
+        XCTAssertEqual(SubtitleStyle().displayMode, .auto)
+        let old = try JSONDecoder().decode(SubtitleStyle.self, from: Data(#"{"displayMode":"inApp"}"#.utf8))
+        XCTAssertEqual(old.displayMode, .auto)
+        XCTAssertEqual(old.json["displayMode"] as? String, "inApp")
+        var chosen = SubtitleStyle()
+        chosen.displayMode = .inApp
+        XCTAssertEqual(chosen.json["displayMode"] as? String, "inAppOnly")
+        XCTAssertEqual(try JSONDecoder().decode(SubtitleStyle.self, from: JSONEncoder().encode(chosen)).displayMode, .inApp)
     }
 
     /// "Hızlı konuşmada önceki satırları üstte tut": varsayılan açık, TV'ye `stackPrevious` olarak gider, eski ayar dosyasında yoksa açık kalır.
@@ -467,4 +798,12 @@ private final class LockedEvents: @unchecked Sendable {
     private var events: [SubtitleEvent] = []
     func append(_ event: SubtitleEvent) { lock.withLock { events.append(event) } }
     var all: [SubtitleEvent] { lock.withLock { events } }
+}
+
+private final class Locked<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: T
+    init(_ value: T) { stored = value }
+    var value: T { lock.lock(); defer { lock.unlock() }; return stored }
+    func set(_ value: T) { lock.lock(); stored = value; lock.unlock() }
 }

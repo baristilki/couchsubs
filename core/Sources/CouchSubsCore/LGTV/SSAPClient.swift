@@ -230,9 +230,36 @@ public final class TVKeeper: @unchecked Sendable {
     private let appConnected: (@Sendable () -> Bool)?
     private let consolePort: (@Sendable () -> Int?)?
     private let relaunchInterval: Duration
+    /// Her açma denemesinin sonucu: açıldıysa nil, TV'ye ulaşılamadıysa ya da açamadıysa `.unreachable` (ana ekrandaki satır).
+    private let onOpenResult: (@Sendable (TVOpenProblem?) -> Void)?
     private var control: TVControlling?
     private var loop: Task<Void, Never>?
     private var lastLaunch: ContinuousClock.Instant?
+    /// Samsung: son açma komutunun gittiği an (uygulama bağlanınca ya da "TV açmadı" bildirilince sıfırlanır).
+    private var sentAt: ContinuousClock.Instant?
+    private var lastReported: TVOpenProblem?
+    private var reportedOnce = false
+    /// LG: TV uygulaması bilgisayara/telefona bağlı mı (altyazı akışı açık). Verilirse açık ve bağlı uygulamaya yeni
+    /// kurulan bağlantıda açma komutu gitmez (bkz. `reopenBackoff`).
+    private let tvConnected: (@Sendable () -> Bool)?
+    /// LG: bu bekçi uygulamayı bir kez açtı (ya da açık ve bağlı buldu).
+    private var opened = false
+    /// LG: uygulama kurulumdan sonra kapatıldı (`reopenApp`); yeni bağlantıda bağlı görünse de açılır.
+    private var launchAfterClose = false
+    /// LG: yeniden kurulan bağlantıdaki açmaların sayısı (geri çekilme için) ve sonuncusunun anı.
+    private var reopens = 0
+    private var lastReopen: ContinuousClock.Instant?
+    /// LG: uygulamanın kesintisiz bağlı görüldüğü ilk an (`healthyReset` dolunca geri çekilme sıfırlanır).
+    private var connectedSince: ContinuousClock.Instant?
+
+    /// LG'de yeniden kurulan SSAP bağlantısında (TV kapanıp açıldı, bağlantı koptu, alındı kesildi) iki açma arasındaki
+    /// en kısa süre: ilk yeniden açma hemen, sonra 30 sn, 1, 2, 5 dk. #1055 (beta.86, LG OLED C4): bekçi her yeni
+    /// bağlantıda, uygulama açık ve bağlıyken de `system.launcher/launch` gönderiyordu; webOS uygulamayı yeniden başlatıp
+    /// HDMI görüntüsünü yeniden kuruyor, ekran kararıp "HDR" yazısıyla geri geliyordu. Alındı denetimi her kopuşta bekçiyi
+    /// yenilediği için bu, çeviri başlarken 6-7 kez ve sonra aralıklı oldu. Windows ve Android ile aynı.
+    public static let reopenBackoff: [Duration] = [.seconds(30), .seconds(60), .seconds(120), .seconds(300)]
+    /// Uygulama bu kadar kesintisiz bağlı kalınca geri çekilme sıfırlanır.
+    public static let healthyReset: Duration = .seconds(600)
 
     /// `appConnected` verilirse (Samsung) TV'ye yalnız TV uygulaması bilgisayara bağlı değilken ve en çok
     /// `relaunchInterval`'da bir dokunulur: uygulama açılır, bağlantı hemen kapatılır. Samsung önplandaki uygulamayı
@@ -242,8 +269,12 @@ public final class TVKeeper: @unchecked Sendable {
     public init(connect: @escaping () async throws -> TVControlling, appId: String, params: [String: Any],
                 appConnected: (@Sendable () -> Bool)? = nil, relaunchInterval: Duration = .seconds(30),
                 consolePort: (@Sendable () -> Int?)? = nil,
+                onOpenResult: (@Sendable (TVOpenProblem?) -> Void)? = nil,
+                tvConnected: (@Sendable () -> Bool)? = nil,
                 now: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.now = now
+        self.tvConnected = tvConnected
+        self.onOpenResult = onOpenResult
         self.connect = connect
         self.appId = appId
         self.params = params
@@ -275,15 +306,22 @@ public final class TVKeeper: @unchecked Sendable {
             await launchIfAppIsAway(appConnected())
             return
         }
+        let opening = control == nil
         do {
             if control == nil {
                 let fresh = try await connect()
                 control = fresh
+                if tvConnected != nil {
+                    try await openOnFreshConnection(fresh)
+                    return
+                }
                 try await fresh.launch(appId: appId, params: params)
+                onOpenResult?(nil)
                 return
             }
             guard let control else { return }
             let time = now()
+            noteHealth(at: time)
             if let lastForced, time - lastForced < Self.launchSettle { return }
             let current = try await control.foregroundAppId()
             if current == appId {
@@ -317,18 +355,117 @@ public final class TVKeeper: @unchecked Sendable {
             lastForced = time
             try await control.launch(appId: appId, params: params)
         } catch {
+            // Bağlanıp açma denemesi olmadıysa (TV kapalı, başka ağda, açmayı reddetti) bildirilir; açık bağlantının
+            // kopması bir sonraki denemede bildirilir.
+            if opening { onOpenResult?(.unreachable) }
             control?.close()
             control = nil
         }
     }
 
+    /// LG, yeni kurulan SSAP bağlantısı (`tvConnected` verildiyse). Açık ve bağlı uygulamaya açma komutu gitmez: webOS önde
+    /// çalışan uygulamayı da yeniden başlatıyor, HDMI görüntüsü yeniden kuruluyordu (#1055). İlk açılışta uygulama bağlı
+    /// değilse eskisi gibi bir kez açılır (adres ve anahtar parametreyle gider). Sonraki bağlantılarda uygulama bağlı
+    /// değilse (kapandı, arka plana düştü ya da önde ama yanıtsız) `reopenBackoff` aralığıyla açılır; aralık dolmadıysa
+    /// bir sonraki kontrol önplana bakar (PS tuşundan dönüş eskisi gibi).
+    private func openOnFreshConnection(_ fresh: TVControlling) async throws {
+        let time = now()
+        noteHealth(at: time)
+        if launchAfterClose {
+            // Kurulumdan sonra uygulama kapatıldı: sunucu kopan akışı henüz fark etmemiş olabilir, bağlı sayılmaz.
+            launchAfterClose = false
+            try await fresh.launch(appId: appId, params: params)
+            opened = true
+            onOpenResult?(nil)
+            return
+        }
+        if tvConnected?() == true {
+            opened = true
+            onOpenResult?(nil)
+            return
+        }
+        if !opened {
+            try await fresh.launch(appId: appId, params: params)
+            opened = true
+            onOpenResult?(nil)
+            return
+        }
+        if let lastReopen, reopens > 0,
+           time - lastReopen < Self.reopenBackoff[min(reopens - 1, Self.reopenBackoff.count - 1)] {
+            onOpenResult?(nil)
+            return
+        }
+        reopens += 1
+        lastReopen = time
+        lastForced = time
+        try await fresh.launch(appId: appId, params: params)
+        onOpenResult?(nil)
+    }
+
+    /// Uygulama `healthyReset` boyunca kesintisiz bağlı kaldıysa yeniden açmanın geri çekilmesi sıfırlanır.
+    private func noteHealth(at time: ContinuousClock.Instant) {
+        guard let tvConnected else { return }
+        guard tvConnected() else {
+            connectedSince = nil
+            return
+        }
+        let since = connectedSince ?? time
+        connectedSince = since
+        if time - since >= Self.healthyReset {
+            reopens = 0
+            lastReopen = nil
+        }
+    }
+
+    /// Samsung'da açma komutu gittikten sonra TV uygulamasının bağlanması için beklenen süre; bağlanmazsa ana ekranda
+    /// "TV açmadı" yazar. Samsung `ed.apps.launch`'a yanıt vermez ya da yanıtı açılışı söylemez: bazı TV'ler (Tizen 9.0,
+    /// Windows'ta #412; iPhone'da Samsung, 21 Kas) komutu alıp uygulamayı açmıyor, ekranda "açıldı" sanılıyor, neden satırı
+    /// boş kalıyordu.
+    public static let samsungOpenCheck: Duration = .seconds(15)
+
     private func launchIfAppIsAway(_ connected: Bool) async {
-        guard !connected else { return }
-        if let lastLaunch, ContinuousClock.now - lastLaunch < relaunchInterval { return }
-        lastLaunch = .now
-        guard let fresh = try? await connect() else { return }
+        let time = now()
+        guard !connected else {
+            sentAt = nil
+            return
+        }
+        if let sentAt, time - sentAt >= Self.samsungOpenCheck {
+            self.sentAt = nil
+            report(.notOpened)
+        }
+        if let lastLaunch, time - lastLaunch < relaunchInterval { return }
+        lastLaunch = time
+        guard let fresh = try? await connect() else {
+            report(.unreachable)
+            return
+        }
         defer { fresh.close() }
-        try? await fresh.launch(appId: appId, params: params)
+        var notInstalled = false
+        let opened: Bool
+        do {
+            try await fresh.launch(appId: appId, params: params)
+            opened = true
+        } catch {
+            // Samsung: TV kurulu olduğunu doğrulamadı, açma komutu gönderilmedi (kurulum gerekiyor; TV yanıt verdi).
+            notInstalled = (error as? SamsungClient.SamsungError) == .notInstalled
+            opened = false
+        }
+        if opened {
+            sentAt = now()
+            // TV bir önceki komutta da açmadıysa neden satırı yeniden gönderilen komutla silinmez (her 30 sn'de yanıp sönmesin).
+            if lastReported == .notOpened { return }
+        }
+        report(opened ? nil : notInstalled ? .notInstalled : .unreachable)
+    }
+
+    /// Sonuç ana ekrana gider; değiştiğinde subtitles.log'a da yazılır (eskiden Samsung'da açma denemesi iz bırakmıyordu).
+    private func report(_ problem: TVOpenProblem?) {
+        if problem != lastReported || !reportedOnce {
+            SubtitleLog.write("TV uygulamasını açma (\(appId)): \(problem.map { "olmadı, \($0.rawValue)" } ?? "açma komutu gitti")")
+        }
+        lastReported = problem
+        reportedOnce = true
+        onOpenResult?(problem)
     }
 
     public func start(interval: Duration = .seconds(5)) {
@@ -347,10 +484,19 @@ public final class TVKeeper: @unchecked Sendable {
         control?.close()
         control = nil
         lastLaunch = nil
+        sentAt = nil
+        lastReported = nil
         stoodDown = false
         forced.removeAll()
         consoleReturns.removeAll()
         lastForced = nil
+    }
+
+    /// LG: TV uygulaması kurulumdan sonra (ya da eski sürümde çalıştığı için) kapatıldı; bağlantı yeniden kurulur ve uygulama
+    /// bağlı görünse de bir kez açılır (adres ve anahtar parametreyle). Windows TvKeeper.ReopenApp ile aynı.
+    public func reopenApp() {
+        reconnect()
+        launchAfterClose = true
     }
 
     public func stop() {

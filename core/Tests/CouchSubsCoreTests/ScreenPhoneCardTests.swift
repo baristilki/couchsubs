@@ -16,7 +16,7 @@ final class ScreenPhoneCardTests: XCTestCase {
             let pose: [Double]; let aspect: Double; let boxes: [Entry]
         }
         struct Flat: Decodable { let pose: [Double]; let aspect: Double; let box: [Double]; let flat: [Double] }
-        struct Card: Decodable { let phone: [Double]; let card: [Double] }
+        struct Card: Decodable { let phone: [Double]; let card: [Double]; let avoid: [[Double]]? }
         let cases: [Case]
         let outside: Outside
         let flat: [Flat]
@@ -59,7 +59,7 @@ final class ScreenPhoneCardTests: XCTestCase {
             XCTAssertEqual(spot.bottom - spot.top, entry.flat[3] - entry.flat[1], accuracy: 0.012, "\(entry)")
         }
         for entry in all.cards {
-            let card = ScreenPhoneCard.cardBox(box(entry.phone))
+            let card = ScreenPhoneCard.cardBox(box(entry.phone), avoiding: (entry.avoid ?? []).map(box))
             for (a, b) in zip([card.left, card.top, card.right, card.bottom], entry.card) { XCTAssertEqual(a, b, accuracy: 1e-9) }
         }
     }
@@ -74,6 +74,39 @@ final class ScreenPhoneCardTests: XCTestCase {
         item.unchanged = unchanged
         item.phone = ScreenPhoneCard.Placement(role: role, spot: TextBox(left: left, top: top, right: right, bottom: top + 0.03))
         return item
+    }
+
+    /// Kartsız (varsayılan ayar): her mesajın çevirisi kendi balonunun yerinde, kart zemini yok; kişi adı çevrilmediği
+    /// için özgün hâli görünür kalır; telefon dışındaki yazı balon sayılmaz.
+    func testWithoutTheCardEachMessageStaysOnItsOwnBubble() {
+        let phone = handset(upright)
+        let outside = ScreenTranslation.Item(source: "Find the car", translation: "Arabayı bul",
+                                             box: TextBox(left: 0.30, top: 0.10, right: 0.50, bottom: 0.13), lineHeight: 0.025)
+        let incoming = item("Where are you man", "Neredesin adamım", role: .incoming, top: 0.2)
+        let outgoing = item("On my way", "Yoldayım", role: .outgoing, top: 0.3, left: 0.6, right: 0.93)
+        let items = [outside, item("Brian", "Brian", role: .header, top: 0.06, unchanged: true), incoming, outgoing]
+        let shown = ScreenTranslation.present(items, phone: phone, card: false)
+        XCTAssertEqual(shown.map(\.translation), ["Arabayı bul", "Neredesin adamım", "Yoldayım"])
+        XCTAssertEqual(shown.map(\.bubble), [false, true, true])
+        XCTAssertFalse(shown.contains(where: ScreenPhoneCard.isBackdrop))
+        XCTAssertEqual(shown[1].box, incoming.box)
+        XCTAssertEqual(shown[2].box, outgoing.box)
+        XCTAssertEqual(SubtitleServer.json(shown[1])["bubble"] as? Bool, true)
+        XCTAssertNil(SubtitleServer.json(shown[0])["bubble"])
+    }
+
+    /// Çeviriler balonların üstündeyken sohbet kayınca/değişince ilk yoklamada kalkar (`hide`), durulunca yeniden
+    /// çevrilir; kartlı izleme eskisi gibi bekler.
+    func testInPlaceTranslationsLeaveAsSoonAsTheChatMoves() {
+        let a = [UInt8](repeating: 40, count: 768), b = [UInt8](repeating: 200, count: 768)
+        let place = TextBox(left: 0.6, top: 0.2, right: 0.8, bottom: 0.85)
+        let inPlace = ScreenPhoneFollow(hidesOnChange: true), card = ScreenPhoneFollow()
+        for follow in [inPlace, card] { follow.settled(place, signature: a) }
+        XCTAssertEqual(inPlace.step(place, signature: a), .keep)
+        XCTAssertEqual(inPlace.step(place, signature: b), .hide)
+        XCTAssertEqual(inPlace.step(place, signature: b), .refresh)
+        XCTAssertEqual(card.step(place, signature: b), .wait)
+        XCTAssertEqual(card.step(place, signature: b), .refresh)
     }
 
     func testPhoneMessagesBecomeACardBesideThePhone() {
@@ -140,6 +173,58 @@ final class ScreenPhoneCardTests: XCTestCase {
         XCTAssertEqual(laid[4].style, ScreenPhoneCard.cardColor)
     }
 
+    /// Telefonun ana ekranı sohbet değildir: kart kurulmaz, bileşenin yazıları kendi yerinde kalır, uygulama adı ("WhatUp")
+    /// çevrilmez. Önceden ana ekran sohbet kartı sayılıyor, "Hatırlatıcılar / 10 Bildirim / Ne haber!" telefonun yanında
+    /// tek blok oluyordu (X'teki bildirim).
+    func testHomeScreenIsTranslatedInPlaceWithoutACard() async throws {
+        let vector = try XCTUnwrap(try vectors().cases.first { $0.name.hasPrefix("ana ekran: bildirim") })
+        let reading = Reading(lines: vector.lines.map { TextLine($0.text, box: box($0.box)) })
+        let phone = handset(vector.pose, vector.aspect)
+        let groups = ScreenTranslation.groups(reading, wholeScreen: true, handset: phone)
+        var items: [ScreenTranslation.Item] = []
+        for group in groups {
+            let translated = ["Reminders": "Hatırlatıcılar", "10 Notifications": "10 Bildirim"][group.paragraphs[0]]!
+            if let item = ScreenTranslation.item(group, group.paragraphs.map(IconText.protect), [translated], keepUnchanged: true) {
+                items.append(item)
+            }
+        }
+        let shown = ScreenTranslation.present(items, phone: phone)
+        XCTAssertEqual(shown.map(\.translation), ["Hatırlatıcılar", "10 Bildirim"])
+        XCTAssertFalse(shown.contains(where: ScreenPhoneCard.isBackdrop))
+        for (item, group) in zip(shown, groups) { XCTAssertEqual(item.box, group.box) }
+        XCTAssertTrue(shown.allSatisfy { $0.box.left >= phone.bounds.left && $0.box.right <= phone.bounds.right })
+    }
+
+    /// Otomatik telefon panelinde (`GamePhoneText.groups`, satırların yeri düz ekranda) da ana ekranın uygulama adları ve
+    /// saat/hava çevrilmez; bileşen ve bildirim yazıları kendi yerinde kalır. Sohbet satırları olduğu gibi kalır (ortak
+    /// deneme dosyasının `panels` bölümü; Windows ve Android aynı dosyayı okur).
+    func testAutomaticPanelSkipsAppNamesOnTheHomeScreen() throws {
+        struct Panel: Decodable {
+            struct Line: Decodable { let text: String; let box: [Double] }
+            let name: String; let lines: [Line]; let groups: [String]
+        }
+        struct File: Decodable { let panels: [Panel] }
+        let url = Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent("phone-chat.json")
+        for panel in try JSONDecoder().decode(File.self, from: Data(contentsOf: url)).panels {
+            let reading = Reading(lines: panel.lines.map { line in
+                var text = TextLine(line.text, box: box(line.box))
+                text.phoneBox = box(line.box)
+                return text
+            })
+            XCTAssertEqual(GamePhoneText.groups(reading).map { $0.paragraphs.joined(separator: "\n") }, panel.groups, panel.name)
+        }
+    }
+
+    /// Sohbetin son kısa yanıtı ("Ok") ana ekran sayılmaz; sohbet yine kart olur.
+    func testShortChatReplyIsNotAHomeScreen() throws {
+        let vector = try vectors().cases[0]
+        var lines = vector.lines.map { TextLine($0.text, box: box($0.box)) }
+        lines.append(TextLine("Ok", box: TextBox(left: 0.84, top: 0.60, right: 0.86, bottom: 0.617)))
+        let groups = ScreenTranslation.groups(Reading(lines: lines), wholeScreen: true, handset: handset(vector.pose))
+        XCTAssertFalse(groups.contains { $0.phone?.role == .home })
+        XCTAssertEqual(groups.first?.phone?.role, .header)
+    }
+
     func testCardGoesRightWhenThePhoneIsOnTheLeft() {
         let left = handset([0.20, 0.17, 0.20, 0.85])
         let laid = ScreenPhoneCard.layout([item("Where are you man", "Neredesin adamım", role: .incoming, top: 0.3)], handset: left)
@@ -180,6 +265,117 @@ final class ScreenPhoneCardTests: XCTestCase {
         XCTAssertNotNil(json["style"])
     }
 
+    private struct Shared: Decodable {
+        struct Layout: Decodable {
+            struct Message: Decodable {
+                let role: String; let source: String; let translation: String; let top: Double; let left: Double
+                let right: Double; let line: Double; let unchanged: Bool
+            }
+            struct Outside: Decodable { let source: String; let translation: String; let box: [Double] }
+            let name: String; let pose: [Double]; let items: [Message]; let outside: [Outside]?
+            let card: [Double]?; let kept: [String]?; let moved: [[Double]]?
+        }
+        struct Follow: Decodable {
+            struct Step: Decodable { let settle: [Double]?; let phone: [Double]?; let sig: [Int]?; let expect: String? }
+            let name: String; let steps: [Step]
+        }
+        struct Switch: Decodable { let chats: [String]; let calls: [Int] }
+        let layouts: [Layout]; let follow: [Follow]; let `switch`: Switch
+    }
+
+    private func shared() throws -> Shared {
+        let url = Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent("phone-chat.json")
+        return try JSONDecoder().decode(Shared.self, from: Data(contentsOf: url))
+    }
+
+    /// Sıkışık balonlar: balonlar arasında en az yarım satır boşluk, hepsi kartın içinde; mesajlar telefon boyuna
+    /// sığmazsa kart ekranın kenar payına kadar uzar, yine sığmazsa en eskiler düşer; kartın altında kalan çeviri kartın
+    /// yanına alınır (ortak deneme dosyasının `layouts` bölümü; Windows ve Android aynı sonucu bulur).
+    func testSharedLayoutVectors() throws {
+        for vector in try shared().layouts {
+            let phone = handset(vector.pose)
+            var items = (vector.outside ?? []).map { entry -> ScreenTranslation.Item in
+                var item = ScreenTranslation.Item(source: entry.source, translation: entry.translation, box: box(entry.box), lineHeight: 0.02)
+                item.unchanged = false
+                return item
+            }
+            items += vector.items.map { message in
+                var item = ScreenTranslation.Item(source: message.source, translation: message.translation,
+                                                  box: TextBox(left: 0.8, top: 0.2, right: 0.9, bottom: 0.22), lineHeight: message.line)
+                item.unchanged = message.unchanged
+                item.phone = ScreenPhoneCard.Placement(role: ScreenPhoneCard.Role(rawValue: message.role)!,
+                                                       spot: TextBox(left: message.left, top: message.top, right: message.right,
+                                                                     bottom: message.top + 0.03))
+                return item
+            }
+            let laid = ScreenPhoneCard.layout(items, handset: phone)
+            let outsideCount = vector.outside?.count ?? 0
+            let card = laid[outsideCount].box
+            XCTAssertTrue(ScreenPhoneCard.isBackdrop(laid[outsideCount]), vector.name)
+            let rows = laid[(outsideCount + 1)...].filter { $0.phone?.role != .header }
+            let line = rows.first!.lineHeight
+            for (upper, lower) in zip(rows, rows.dropFirst()) {
+                XCTAssertGreaterThanOrEqual(lower.box.top - upper.box.bottom, line * 0.5 - 1e-9, vector.name)
+            }
+            XCTAssertTrue(laid[(outsideCount + 1)...].allSatisfy { $0.box.left >= card.left && $0.box.right <= card.right
+                && $0.box.top >= card.top - 1e-9 && $0.box.bottom <= card.bottom + 1e-9 }, vector.name)
+            XCTAssertGreaterThanOrEqual(card.top, ScreenPhoneCard.screenMargin - 1e-9, vector.name)
+            XCTAssertLessThanOrEqual(card.bottom, 1 - ScreenPhoneCard.screenMargin + 1e-9, vector.name)
+            XCTAssertEqual(rows.last?.source, vector.items.last?.source, vector.name)
+            for index in 0..<outsideCount { XCTAssertEqual(ScreenPhoneCard.covered(laid[index].box, [card]), 0, vector.name) }
+            if let expected = vector.card {
+                for (a, b) in zip([card.left, card.top, card.right, card.bottom], expected) { XCTAssertEqual(a, b, accuracy: 1e-6, vector.name) }
+            }
+            if let kept = vector.kept { XCTAssertEqual(rows.map(\.source), kept, vector.name) }
+            if let moved = vector.moved {
+                for (index, expected) in moved.enumerated() {
+                    let got = laid[index].box
+                    for (a, b) in zip([got.left, got.top, got.right, got.bottom], expected) { XCTAssertEqual(a, b, accuracy: 1e-6, vector.name) }
+                }
+            }
+        }
+    }
+
+    /// Kart ekrandayken telefon izlenir: sohbet değişip durulunca yeniden çevrilir, değişmeyen telefonda kart kalır,
+    /// telefon kapanınca kart kalkar; tek karelik ıska kartı kaldırmaz (ortak deneme dosyasının `follow` bölümü).
+    func testSharedFollowVectors() throws {
+        func signature(_ spec: [Int]) -> [UInt8] {
+            (0..<768).map { UInt8($0 < spec[1] ? spec[2] : spec[0]) }
+        }
+        for vector in try shared().follow {
+            let follow = ScreenPhoneFollow()
+            for (index, step) in vector.steps.enumerated() {
+                if let settle = step.settle {
+                    follow.settled(box(settle), signature: signature(step.sig!))
+                    continue
+                }
+                let got = follow.step(step.phone.map(box), signature: step.phone == nil ? nil : signature(step.sig!))
+                XCTAssertEqual(got.rawValue, step.expect, "\(vector.name) #\(index)")
+            }
+        }
+    }
+
+    /// Başka bir sohbete geçip dönünce eski sohbetin mesajları çevirmene yeniden gitmez: çeviriler sohbetin başlığıyla
+    /// saklanır (`PhoneChatMemory`; ortak deneme dosyasının `switch` bölümü).
+    func testSwitchingChatsReusesTheirTranslations() async throws {
+        let all = try vectors().cases
+        let plan = try shared().switch
+        let memory = PhoneChatMemory()
+        var first: [String: [String]] = [:]
+        for (name, expected) in zip(plan.chats, plan.calls) {
+            let vector = try XCTUnwrap(all.first { $0.name == name })
+            let reading = Reading(lines: vector.lines.map { TextLine($0.text, box: box($0.box)) })
+            var calls = 0
+            let items = try await ScreenTranslation.translate(reading, using: { text in
+                calls += 1
+                return "TR " + text
+            }, memory: memory, handset: handset(vector.pose, vector.aspect))
+            XCTAssertEqual(calls, expected, name)
+            let texts = items.map(\.translation)
+            if let before = first[name] { XCTAssertEqual(texts, before, name) } else { first[name] = texts }
+        }
+    }
+
     /// Başka bir sohbete geçince ekranın izi değişir: tuşa yeniden basmak yeni sohbeti çevirir, çevirileri kaldırmaz.
     func testAnotherChatIsADifferentScreen() {
         func screen(_ lines: [String]) -> String {
@@ -198,5 +394,18 @@ final class ScreenPhoneCardTests: XCTestCase {
         XCTAssertFalse(ScreenTranslation.isSameScreen(donnie, newMessage))
         XCTAssertTrue(ScreenTranslation.isSameScreen("", ""))
         XCTAssertFalse(ScreenTranslation.isSameScreen("", donnie))
+    }
+
+    /// Telefonun ekranındaki satırlar altyazı hattına girmez; telefonun önünden/altından geçen geniş altyazı girer
+    /// (gerçek kare gta6-telefon-sohbet-2'nin telefonu; X, beta.79: bütün sohbet ortada tek satır).
+    func testHoldsOnlyTheLinesOnThePhoneScreen() {
+        let phone = handset([0.50375, 0.12444, 0.46125, 0.68444])
+        XCTAssertTrue(ScreenPhoneCard.holds(box([0.39415, 0.47436, 0.54888, 0.52616]), handset: phone)) // Kingfishers a message. Hit
+        XCTAssertTrue(ScreenPhoneCard.holds(box([0.47965, 0.17571, 0.5218, 0.19897]), handset: phone)) // Donnie
+        // Telefonun alt gövdesi örtülü, telefon kısa bulundu: son mesaj yine telefonun.
+        XCTAssertTrue(ScreenPhoneCard.holds(box([0.3974, 0.74924, 0.4632, 0.79995]), handset: phone)) // Locating...
+        XCTAssertFalse(ScreenPhoneCard.holds(box([0.30, 0.86, 0.70, 0.91]), handset: phone)) // telefonun önündeki altyazı
+        XCTAssertFalse(ScreenPhoneCard.holds(box([0.46, 0.90, 0.54, 0.94]), handset: phone)) // telefonun altındaki kısa altyazı
+        XCTAssertFalse(ScreenPhoneCard.holds(box([0.949, 0.93197, 0.99577, 0.95692]), handset: phone)) // SCROLL
     }
 }

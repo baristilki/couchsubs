@@ -56,6 +56,48 @@ public class SubtitleServerTests
         Assert.Contains(lines, l => l.StartsWith("data:") && l.Contains("\"text\":\"Merhaba dostum\"") && l.Contains("\"replace\":true"));
     }
 
+    /// <summary>Eski TV uygulaması (sürüm bildirmeyen; 0.9.7'den önceki sürümler <c>clear</c> gelir gelmez satırı kaldırır):
+    /// <c>clear</c> ona satırın en az görünme süresi dolunca gider, yeni TV'ye hemen. Arada yeni satır gelirse eski
+    /// <c>clear</c> hiç gitmez (Mac ve Android ile aynı).</summary>
+    [Fact]
+    public async Task ClearReachesOldTvAppsOnlyAfterTheLineWasReadable()
+    {
+        using var server = new SubtitleServer(0);
+        var port = await server.StartAsync();
+        using var old = await Http.GetAsync($"http://127.0.0.1:{port}/events", HttpCompletionOption.ResponseHeadersRead);
+        using var fresh = await Http.GetAsync($"http://127.0.0.1:{port}/events?v=0.9.71", HttpCompletionOption.ResponseHeadersRead);
+        await WaitUntil(() => server.ConnectedClients == 2);
+        static async Task<List<(string Line, DateTime At)>> Events(HttpResponseMessage response)
+        {
+            using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+            var seen = new List<(string, DateTime)>();
+            while (await reader.ReadLineAsync() is { } line)
+            {
+                if (!line.StartsWith("event: ")) continue;
+                seen.Add((line, DateTime.UtcNow));
+                if (line == "event: clear") break;
+            }
+            return seen;
+        }
+        var oldEvents = Events(old);
+        var freshEvents = Events(fresh);
+        var start = DateTime.UtcNow;
+        server.SendSubtitle("Selam", 4000);
+        server.Clear();
+        // Satır kalkmadan yeni satır geldi: eski TV'ye bekleyen clear gitmez, yenisininki süresi dolunca gider.
+        await Task.Delay(500);
+        server.SendSubtitle("Yeni", 4000);
+        server.Clear();
+        var freshSeen = await freshEvents;
+        var oldSeen = await oldEvents;
+        Assert.True((freshSeen.First(e => e.Line == "event: clear").At - start).TotalSeconds < 1, "Yeni TV satırı kendisi tutar");
+        Assert.Equal(2, oldSeen.Count(e => e.Line == "event: subtitle"));
+        // İkinci satır 0,5 sn'de geldi; 4 harf → 2,24 sn tutulur.
+        Assert.True((oldSeen.First(e => e.Line == "event: clear").At - start).TotalSeconds > 2.5);
+        Assert.Equal(TimeSpan.FromMilliseconds(2240), SubtitleServer.LegacyClearHold(4));
+        Assert.Equal(TimeSpan.FromSeconds(5), SubtitleServer.LegacyClearHold(500));
+    }
+
     /// TV uygulaması gösterdiği HDMI girişini akışa bağlanırken bildirir; bekçi PS tuşunu bununla tanır.
     [Fact]
     public async Task RemembersTheHdmiInputTheTvAppShows()
@@ -81,7 +123,37 @@ public class SubtitleServerTests
         Assert.Equal(4, SubtitleServer.ParseHdmiPort("4"));
     }
 
-    /// Konuşana göre renk açıkken adlı satır "speakers" alanını taşır; kapalıyken ve adsız satırda alan yoktur.
+    /// TV uygulaması sürümünü akışla bildirir; bildirmeyen TV (0.9.69'den eski) eski sayılır, OBS sayılmaz (#884, #891).
+    [Fact]
+    public async Task RemembersTheTvAppVersionAndTreatsSilentTvsAsOld()
+    {
+        using var server = new SubtitleServer(0);
+        var port = await server.StartAsync();
+        Assert.Null(server.TvAppVersion);
+        using (var obs = await Http.GetAsync($"http://127.0.0.1:{port}/events?viewer=obs", HttpCompletionOption.ResponseHeadersRead))
+        {
+            await Task.Delay(100);
+            Assert.Null(server.TvAppVersion);
+        }
+        using (var old = await Http.GetAsync($"http://127.0.0.1:{port}/events?hdmi=2", HttpCompletionOption.ResponseHeadersRead))
+        {
+            await WaitUntil(() => server.TvAppVersion is not null);
+            Assert.Equal("", server.TvAppVersion);
+        }
+        using (var fresh = await Http.GetAsync($"http://127.0.0.1:{port}/events?v=0.9.69&hdmi=2", HttpCompletionOption.ResponseHeadersRead))
+        {
+            await WaitUntil(() => server.TvAppVersion == "0.9.69");
+        }
+        Assert.Equal("", SubtitleServer.ParseTvAppVersion("0.9.70<script>"));
+        Assert.True(SubtitleServer.IsTvAppOutdated("", "0.9.69"));
+        Assert.True(SubtitleServer.IsTvAppOutdated("0.9.49", "0.9.69"));
+        Assert.False(SubtitleServer.IsTvAppOutdated("0.9.69", "0.9.69"));
+        Assert.False(SubtitleServer.IsTvAppOutdated("0.9.70", "0.9.69"));
+        Assert.False(SubtitleServer.IsTvAppOutdated("", ""));
+    }
+
+    /// Konuşan adını renklendir açıkken adlı satır "speakerNames" alanını taşır (eski "speakers" hiç gitmez: 0.9.79'dan eski
+    /// TV uygulamaları onunla bütün satırı boyuyordu); kapalıyken ve adsız satırda alan yoktur.
     [Fact]
     public async Task SubtitleCarriesSpeakerColorsOnlyWhenEnabled()
     {
@@ -97,10 +169,10 @@ public class SubtitleServerTests
 
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
         var lines = await ReadLines(reader, "event: clear");
-        Assert.Contains(lines, l => l.Contains("Kapat.") && !l.Contains("speakers"));
+        Assert.Contains(lines, l => l.Contains("Kapat.") && !l.Contains("speaker"));
         Assert.Contains(lines, l => l.Contains("Lucia: Hayır.")
-            && l.Contains("\"speakers\":[{\"color\":\"#90CAF9\",\"name\":\"Mattia\"},{\"color\":\"#F06292\",\"name\":\"Lucia\"}]"));
-        Assert.Contains(lines, l => l.Contains("Adsız satır.") && !l.Contains("speakers"));
+            && !l.Contains("\"speakers\"") && l.Contains("\"speakerNames\":[{\"color\":\"#F76AB7\",\"name\":\"Mattia\"},{\"color\":\"#2AD5E5\",\"name\":\"Lucia\"}]"));
+        Assert.Contains(lines, l => l.Contains("Adsız satır.") && !l.Contains("speaker"));
     }
 
     /// TV yarı açık bağlantıyı adlı "ping" olayının gelmemesinden anlar; yorum satırını EventSource görmez.
@@ -203,6 +275,65 @@ public class SubtitleServerTests
         Assert.Contains("data: {\"id\":\"q\",\"text\":\"\"}", lines);
         Assert.Equal([new SubtitleEvent(SubtitleEventKind.Region, "Demirciyi bul", Id: "q", Box: box, LineHeight: 0.03), new SubtitleEvent(SubtitleEventKind.Region, "", Id: "q"),
                       new SubtitleEvent(SubtitleEventKind.RegionClear)], received);
+    }
+
+    /// <summary>
+    /// #1198: yeni bağlanan TV önce gösterilen alanların listesini (<c>region-sync</c>; listede olmayanı kaldırır), sonra her
+    /// alanın son çevirisini <c>keep</c> bayrağıyla alır. Temizlenmiş ya da boşalmış alan gelmez.
+    /// </summary>
+    [Fact]
+    public async Task NewStreamGetsTheLiveRegionsAfterASync()
+    {
+        using var server = new SubtitleServer(0);
+        var port = await server.StartAsync();
+        server.SendRegion("q", "Demirciyi bul", new TextBox(0.7, 0.05, 0.95, 0.12), 0.03);
+        server.SendRegion("game-phone", "Merhaba", null);
+        server.SendRegion("gone", "Geçti", null);
+        server.SendRegion("gone", "", null);
+
+        using (var response = await Http.GetAsync($"http://127.0.0.1:{port}/events", HttpCompletionOption.ResponseHeadersRead))
+        {
+            using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+            const string quest = "data: {\"box\":{\"bottom\":0.12,\"left\":0.7,\"right\":0.95,\"top\":0.05},\"id\":\"q\",\"keep\":true,\"line\":0.03,\"text\":\"Demirciyi bul\"}";
+            var lines = await ReadLines(reader, quest);
+            var sync = lines.IndexOf("event: region-sync");
+            Assert.True(sync >= 0);
+            Assert.Equal("data: {\"ids\":[\"game-phone\",\"q\"]}", lines[sync + 1]);
+            var phone = lines.IndexOf("data: {\"id\":\"game-phone\",\"keep\":true,\"text\":\"Merhaba\"}");
+            Assert.True(phone > sync);
+            Assert.Equal("event: region", lines[phone - 1]);
+            Assert.DoesNotContain(lines, line => line.Contains("Geçti"));
+        }
+
+        server.ClearRegions();
+        using (var response = await Http.GetAsync($"http://127.0.0.1:{port}/events", HttpCompletionOption.ResponseHeadersRead))
+        {
+            using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+            var lines = await ReadLines(reader, "event: region-sync");
+            Assert.Equal("data: {\"ids\":[]}", await reader.ReadLineAsync());
+            Assert.Equal("", await reader.ReadLineAsync());
+            server.SendSubtitle("Sonra", 1000);
+            Assert.Equal("event: subtitle", await reader.ReadLineAsync());
+        }
+    }
+
+    /// <summary>#1198: gösterilen alanlar aralıkla <c>keep</c> bayrağıyla yenilenir (TV'deki ömrü dolmasın); telefon kartı hariç.</summary>
+    [Fact]
+    public async Task LiveRegionsAreRefreshedExceptThePhoneCard()
+    {
+        using var server = new SubtitleServer(0) { RegionRefreshInterval = TimeSpan.FromMilliseconds(50) };
+        var port = await server.StartAsync();
+        server.SendRegion("q", "Demirciyi bul", null);
+        server.SendRegion("game-phone", "Merhaba", null);
+        using var response = await Http.GetAsync($"http://127.0.0.1:{port}/events", HttpCompletionOption.ResponseHeadersRead);
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+        const string refresh = "data: {\"id\":\"q\",\"keep\":true,\"text\":\"Demirciyi bul\"}";
+        // Bağlanırken gelen yeniden gönderim, sonra iki yenileme.
+        var lines = await ReadLines(reader, refresh);
+        lines.AddRange(await ReadLines(reader, refresh));
+        lines.AddRange(await ReadLines(reader, refresh));
+        Assert.Equal(1, lines.Count(line => line.Contains("\"game-phone\",\"keep\"")));
+        Assert.Equal(3, lines.Count(line => line == refresh));
     }
 
     /// <summary>Ek alanın ayrı yazı grupları <c>blocks</c> ile kendi yerleriyle gider; birleşik <c>text</c> eski TV'ler için kalır.</summary>
@@ -323,6 +454,44 @@ public class SubtitleServerTests
         Assert.Contains("event: subtitle", await ReadLines(reader, "event: clear"));
     }
 
+    /// İkinci ekran: sayfa ve akışı anahtarsız (eski TV geçişi açıkken de) ya da yanlış anahtarla açılmaz; doğru
+    /// anahtarla sayfa gelir, akış TV sayılmaz ve altyazı hedefi TV değilken de altyazıyı alır (Mac ve Android ile aynı).
+    [Fact]
+    public async Task SecondScreenNeedsTheKeyAndAlwaysGetsSubtitles()
+    {
+        using var server = new SubtitleServer(0, key: "dogru-anahtar", allowLegacy: true) { SendsToTv = false };
+        var port = await server.StartAsync();
+        var root = $"http://127.0.0.1:{port}";
+        foreach (var target in new[] { "/view", "/view?k=yanlis", "/events?viewer=second", "/events?viewer=second&k=yanlis" })
+        {
+            using var denied = await Http.GetAsync(root + target, HttpCompletionOption.ResponseHeadersRead);
+            Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        }
+        using var page = await Http.GetAsync(root + "/view?k=dogru-anahtar");
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.StartsWith("text/html", page.Content.Headers.ContentType?.ToString());
+        Assert.Contains("/events?viewer=second&k=", await page.Content.ReadAsStringAsync());
+
+        using var response = await Http.GetAsync(root + "/events?viewer=second&k=dogru-anahtar", HttpCompletionOption.ResponseHeadersRead);
+        await Task.Delay(200);
+        Assert.Equal(0, server.ConnectedClients);
+        Assert.False(server.HasLegacyClient);
+        server.SendSubtitle("Merhaba", 4000);
+        server.Clear();
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+        Assert.Contains(await ReadLines(reader, "event: clear"), line => line.StartsWith("data:") && line.Contains("\"text\":\"Merhaba\""));
+    }
+
+    [Fact]
+    public void SecondScreenAddressCarriesTheKey()
+    {
+        Assert.Equal("http://192.168.1.20:8787/view?k=a-b_C9", SecondScreen.Address("192.168.1.20", 8787, "a-b_C9"));
+        Assert.Equal("http://[fe80::1]:8787/view?k=k", SecondScreen.Address("fe80::1", 8787, "k"));
+        var modules = SecondScreen.QrModules("http://192.168.1.20:8787/view?k=a-b_C9");
+        Assert.True(modules.Length >= 21);
+        Assert.All(modules, row => Assert.Equal(modules.Length, row.Length));
+    }
+
     /// Altyazı yalnız bilgisayar ekranındayken TV'ye altyazı gitmez; OBS katmanı ve dublaj sesi gitmeye devam eder.
     [Fact]
     public async Task SubtitlesSkipTvsWhenTvOutputIsOff()
@@ -353,6 +522,18 @@ public class SubtitleServerTests
         server.SendSubtitle("Merhaba", 4000, null, true);
         server.Clear();
         Assert.Equal([new SubtitleEvent(SubtitleEventKind.Subtitle, "Merhaba", 4000, true), SubtitleEvent.Cleared], received);
+    }
+
+    /// <summary>Altyazının oyundaki yeri bilgisayardaki pencereye de gider: "Yazı kadar" kutu oyunun altyazısını örtecek kadar büyür.</summary>
+    [Fact]
+    public void LocalListenerGetsTheSubtitleBox()
+    {
+        using var server = new SubtitleServer(0);
+        var received = new List<SubtitleEvent>();
+        server.EventSent += received.Add;
+        var box = new TextBox(0.25, 0.8, 0.75, 0.9);
+        server.SendSubtitle("Merhaba", 4000, box);
+        Assert.Equal(box, Assert.Single(received).Box);
     }
 
     /// <summary>"Ekranı çevir" sonuçları da pencereye gider: altyazı yalnız bilgisayardayken (TV yok) hiçbir yerde görünmüyordu.</summary>
@@ -386,8 +567,8 @@ public class SubtitleServerTests
         await WaitUntil(() => server.ConnectedClients == 1);
         server.SendSubtitle("Kapıyı tut, evlat!", 4000);
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
-        var lines = await ReadLines(reader, "");
-        lines = await ReadLines(reader, "");
+        var lines = await ReadLines(reader, "event: subtitle");
+        lines.Add((await reader.ReadLineAsync())!);
         Assert.Contains(lines, l => l.Contains("Kapıyı tut, evlat!"));
     }
 
@@ -421,10 +602,22 @@ public class SubtitleServerTests
     public void DisplayModeIsSavedAndOldSettingsStayInsideTheApp()
     {
         var old = System.Text.Json.JsonSerializer.Deserialize<SubtitleStyle>("{\"FontSize\":58}");
-        Assert.Equal(TvDisplayMode.InApp, old!.DisplayMode);
+        Assert.Equal(TvDisplayMode.Auto, old!.DisplayMode);
         var saved = System.Text.Json.JsonSerializer.Serialize(old with { DisplayMode = TvDisplayMode.Overlay });
         Assert.Contains("\"Overlay\"", saved);
         Assert.Equal(TvDisplayMode.Overlay, System.Text.Json.JsonSerializer.Deserialize<SubtitleStyle>(saved)!.DisplayMode);
+    }
+
+    /// Eski kayıttaki "InApp" (eski varsayılan) Otomatik'tir; bilerek seçilen uygulama içi ayrı kaydedilir ve TV'ye
+    /// "inAppOnly" gider (Mac/iPhone ve Android ile aynı).
+    [Fact]
+    public void OldInAppIsAutomaticAndChosenInAppIsSavedApart()
+    {
+        var old = System.Text.Json.JsonSerializer.Deserialize<SubtitleStyle>("{\"DisplayMode\":\"InApp\"}");
+        Assert.Equal(TvDisplayMode.Auto, old!.DisplayMode);
+        Assert.Contains("\"InApp\"", System.Text.Json.JsonSerializer.Serialize(old));
+        var chosen = System.Text.Json.JsonSerializer.Serialize(old with { DisplayMode = TvDisplayMode.InAppOnly });
+        Assert.Equal(TvDisplayMode.InAppOnly, System.Text.Json.JsonSerializer.Deserialize<SubtitleStyle>(chosen)!.DisplayMode);
     }
 
     [Fact]
@@ -434,6 +627,120 @@ public class SubtitleServerTests
         Assert.Equal(new SubtitleStyle(58, 12, SubtitlePlacement.Cover, 90, false), style);
         var again = System.Text.Json.JsonSerializer.Deserialize<SubtitleStyle>(System.Text.Json.JsonSerializer.Serialize(style! with { Placement = SubtitlePlacement.Below }));
         Assert.Equal(SubtitlePlacement.Below, again!.Placement);
+    }
+
+    /// <summary>TV akışı <c>link</c> olayıyla kimliğini alır; alındı yalnız bağlı bağlantının kimliğine kabul edilir.</summary>
+    [Fact]
+    public async Task TvStreamGetsALinkIdThatAcksAccept()
+    {
+        using var server = new SubtitleServer(0);
+        var port = await server.StartAsync();
+        using var response = await Http.GetAsync($"http://127.0.0.1:{port}/events", HttpCompletionOption.ResponseHeadersRead);
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+        var lines = await ReadLines(reader, "event: link");
+        Assert.Equal("event: link", lines[^1]);
+        var data = await reader.ReadLineAsync();
+        var id = JsonDocument.Parse(data!["data: ".Length..]).RootElement.GetProperty("id").GetString()!;
+        Assert.Matches("^[A-Za-z0-9]{16}$", id);
+
+        using var known = await Http.GetAsync($"http://127.0.0.1:{port}/ack?c={id}");
+        Assert.Equal(HttpStatusCode.NoContent, known.StatusCode);
+        using var unknown = await Http.GetAsync($"http://127.0.0.1:{port}/ack?c=bilinmeyen0000000");
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        // OBS izleyicisi TV değildir: kimlik almaz.
+        using var obs = await Http.GetAsync($"http://127.0.0.1:{port}/events?viewer=obs", HttpCompletionOption.ResponseHeadersRead);
+        using var obsReader = new StreamReader(await obs.Content.ReadAsStreamAsync());
+        var obsLines = await ReadLines(obsReader, "event: ping");
+        Assert.DoesNotContain("event: link", obsLines);
+    }
+
+    /// <summary><c>link</c> olayı bu bilgisayardaki TV paketinin sürümünü (<c>latest</c>) taşır; TV daha eskiyse paneli
+    /// "TV uygulaması eski" der (GitHub #1199).</summary>
+    [Fact]
+    public async Task LinkCarriesBundledTvAppVersion()
+    {
+        using var server = new SubtitleServer(0) { LatestTvAppVersion = "0.9.95" };
+        var port = await server.StartAsync();
+        using var response = await Http.GetAsync($"http://127.0.0.1:{port}/events?v=0.9.71", HttpCompletionOption.ResponseHeadersRead);
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+        await ReadLines(reader, "event: link");
+        var data = await reader.ReadLineAsync();
+        Assert.Equal("0.9.95", JsonDocument.Parse(data!["data: ".Length..]).RootElement.GetProperty("latest").GetString());
+    }
+
+    /// <summary>Alındı gönderip susan TV (LG'de uygulama arka planda askıya alındı) kopmuş sayılır ve kapatılır; hiç alındı
+    /// göndermeyen eski TV uygulamasına dokunulmaz.</summary>
+    [Fact]
+    public async Task TvThatStopsAckingIsDroppedButOldTvStays()
+    {
+        using var server = new SubtitleServer(0, TimeSpan.FromMilliseconds(100));
+        var stale = 0;
+        server.TvStale += () => Interlocked.Increment(ref stale);
+        var port = await server.StartAsync();
+        using var acking = await Http.GetAsync($"http://127.0.0.1:{port}/events", HttpCompletionOption.ResponseHeadersRead);
+        using var reader = new StreamReader(await acking.Content.ReadAsStreamAsync());
+        await ReadLines(reader, "event: link");
+        var id = JsonDocument.Parse((await reader.ReadLineAsync())!["data: ".Length..]).RootElement.GetProperty("id").GetString()!;
+        using var old = await Http.GetAsync($"http://127.0.0.1:{port}/events", HttpCompletionOption.ResponseHeadersRead);
+        await WaitUntil(() => server.ConnectedClients == 2);
+
+        using var ack = await Http.GetAsync($"http://127.0.0.1:{port}/ack?c={id}");
+        Assert.Equal(HttpStatusCode.NoContent, ack.StatusCode);
+        // Alındı kesildi: 3 ping turu sonra bağlantı düşer.
+        await WaitUntil(() => server.ConnectedClients == 1);
+        using var again = await Http.GetAsync($"http://127.0.0.1:{port}/ack?c={id}");
+        Assert.Equal(HttpStatusCode.NotFound, again.StatusCode);
+        await Task.Delay(500);
+        Assert.Equal(1, server.ConnectedClients);
+        // #1055: TV'nin başka bağlantısı açıkken bekçi yenilenmez (yenilenen bekçi LG'de uygulamayı yeniden başlatıyordu).
+        Assert.Equal(0, Volatile.Read(ref stale));
+    }
+
+    /// <summary>#1055: alındı gönderen TV ping turları boyunca düşmez; TV'nin tek bağlantısı susunca <see cref="SubtitleServer.TvStale"/>
+    /// bir kez tetiklenir.</summary>
+    [Fact]
+    public async Task OnlyTheLastSilentTvConnectionRenewsTheKeeper()
+    {
+        using var server = new SubtitleServer(0, TimeSpan.FromMilliseconds(100));
+        var stale = 0;
+        server.TvStale += () => Interlocked.Increment(ref stale);
+        var port = await server.StartAsync();
+        using var acking = await Http.GetAsync($"http://127.0.0.1:{port}/events", HttpCompletionOption.ResponseHeadersRead);
+        using var reader = new StreamReader(await acking.Content.ReadAsStreamAsync());
+        await ReadLines(reader, "event: link");
+        var id = JsonDocument.Parse((await reader.ReadLineAsync())!["data: ".Length..]).RootElement.GetProperty("id").GetString()!;
+        await WaitUntil(() => server.ConnectedClients == 1);
+        for (var i = 0; i < 10; i++)
+        {
+            using var ack = await Http.GetAsync($"http://127.0.0.1:{port}/ack?c={id}");
+            Assert.Equal(HttpStatusCode.NoContent, ack.StatusCode);
+            await Task.Delay(80);
+        }
+        Assert.Equal(1, server.ConnectedClients);
+        Assert.Equal(0, Volatile.Read(ref stale));
+        await WaitUntil(() => server.ConnectedClients == 0);
+        await WaitUntil(() => Volatile.Read(ref stale) == 1);
+        await Task.Delay(400);
+        Assert.Equal(1, Volatile.Read(ref stale));
+    }
+
+    /// <summary>#1055: ping turu gitmediyse (zamanlayıcı gecikti) TV'den alındı beklenmez: alındısız sayılan yalnız ping
+    /// turlarıdır, geçen saat değil.</summary>
+    [Fact]
+    public async Task TvIsNotDroppedWhilePingsAreNotSent()
+    {
+        using var server = new SubtitleServer(0, TimeSpan.FromHours(1));
+        var port = await server.StartAsync();
+        using var acking = await Http.GetAsync($"http://127.0.0.1:{port}/events", HttpCompletionOption.ResponseHeadersRead);
+        using var reader = new StreamReader(await acking.Content.ReadAsStreamAsync());
+        await ReadLines(reader, "event: link");
+        var id = JsonDocument.Parse((await reader.ReadLineAsync())!["data: ".Length..]).RootElement.GetProperty("id").GetString()!;
+        using var ack = await Http.GetAsync($"http://127.0.0.1:{port}/ack?c={id}");
+        await WaitUntil(() => server.ConnectedClients == 1);
+        for (var turn = 0; turn < SubtitleServer.AckMissLimit; turn++) Assert.False(server.DropSilentTvs());
+        Assert.Equal(1, server.ConnectedClients);
+        Assert.True(server.DropSilentTvs());
+        Assert.Equal(0, server.ConnectedClients);
     }
 
     [Fact]
@@ -454,8 +761,13 @@ public class SubtitleServerTests
         var port = await server.StartAsync();
         using var http = new HttpClient();
         var body = await http.GetStringAsync($"http://127.0.0.1:{port}/hello");
-        Assert.Equal("{\"app\":\"couchsubs\",\"auth\":1,\"id\":\"3f2a-b9\",\"tvs\":0}", body);
+        Assert.Equal("{\"app\":\"couchsubs\",\"auth\":1,\"id\":\"3f2a-b9\",\"tvs\":0,\"live\":0}", body);
         Assert.DoesNotContain(server.AccessKey, body);
+        // Çeviri sürüyor ve altyazı TV'ye gidiyor: live 1; altyazı yalnız bilgisayar ekranındaysa 0.
+        server.Pairing.SetSession(true);
+        Assert.EndsWith(",\"live\":1}", await http.GetStringAsync($"http://127.0.0.1:{port}/hello"));
+        server.SendsToTv = false;
+        Assert.EndsWith(",\"live\":0}", await http.GetStringAsync($"http://127.0.0.1:{port}/hello"));
     }
 
     /// <summary>Kurulum kimliği kalıcıdır: aynı ağdaki iki CouchSubs'ı TV bununla ayırır (GitHub #425).</summary>
@@ -466,7 +778,8 @@ public class SubtitleServerTests
         using var second = new SubtitleServer(0);
         Assert.False(string.IsNullOrEmpty(first.InstanceId));
         Assert.Equal(first.InstanceId, second.InstanceId);
-        Assert.Equal("{\"app\":\"couchsubs\",\"auth\":1,\"id\":\"ab\",\"tvs\":2}", SubtitleServer.HelloBody("a\"b", 2));
+        Assert.Equal("{\"app\":\"couchsubs\",\"auth\":1,\"id\":\"ab\",\"tvs\":2,\"live\":0}", SubtitleServer.HelloBody("a\"b", 2));
+        Assert.Equal("{\"app\":\"couchsubs\",\"auth\":1,\"id\":\"x\",\"tvs\":0,\"live\":1}", SubtitleServer.HelloBody("x", 0, true));
     }
 
     // Yeni tarayıcılı TV'ler (Tizen 9.0) yerel ağdaki sunucuya ön istekte izin başlığı ister.

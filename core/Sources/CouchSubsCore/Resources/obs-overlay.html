@@ -86,6 +86,8 @@
   var pageColor = PAGE_COLORS[rawBg] || null;
   var fixed = { size: params.get('size'), bottom: params.get('bottom'), bg: pageColor ? null : params.get('bg') };
   var timer = null;
+  // Oyundaki altyazının son bilinen yeri ("Örtsün"de yeri gelmeyen satır için).
+  var lastBox = null;
   var hintTimer = null;
   var placement = 'cover';
   // Son altyazının yerleşimi: 'fixed' (sabit yükseklik), 'cover', 'above' ya da 'below'.
@@ -121,7 +123,7 @@
   // Uzun çeviri tek uzun satır olarak taşmasın: satır başına en çok 42 karakter, en çok 3 satır, kelime sınırından ve
   // dengeli bölünür; 3 satıra sığmazsa yazı biraz küçülür (en çok %75). Konuşan adı ("ARTHUR:") hep ilk satırdadır.
   // Mac, Windows, Android ve TV (SubtitleWrap / tv-webos/app.js) aynı kuralları uygular.
-  var WRAP_MAX_CHARS = 42, WRAP_MAX_LINES = 3, WRAP_MIN_SCALE = 0.75;
+  var WRAP_MAX_CHARS = 42, WRAP_MAX_LINES = 3, WRAP_MIN_SCALE = 1;
   var baseSize = 48, textScale = 1;
   // Fork: bilgisayarın "look" olayı (TV ile aynı): yazı tipi ve dosyaları, oyunun yazı rengi, boy uydurma, örtü.
   var look = { font: null, textColor: null, matchSize: false, cover: null };
@@ -198,11 +200,12 @@
     return widest;
   }
 
-  function wrapToCover(text, box) {
+  // scale: yazı boyu çarpanı (örtüde hep 1). Ölçüm yapılamazsa null, hiçbir bölme 3 satırda sığmazsa false.
+  function wrapToCover(text, box, scale) {
     if (!box || text.indexOf('\n') >= 0) return null;
     var words = wrapTokens(text);
     var style = window.getComputedStyle(line);
-    var size = parseFloat(pixels(baseSize));
+    var size = parseFloat(pixels(baseSize * scale));
     var font = style.fontWeight + ' ' + size + 'px ' + style.fontFamily;
     var pageWidth = window.innerWidth || 1920, pageHeight = window.innerHeight || 1080;
     // İç boşluk: yanlarda 0.6em, üstte ve altta 0.25em (#line); en çok 84vw.
@@ -217,8 +220,27 @@
       var area = Math.max(coverWidth, width + pad) * Math.max(coverHeight, size * (1.3 * lines + 0.5));
       if (!best || area < best.area * COVER_LINE_GAIN) best = { text: candidate, area: area };
     }
-    return best ? { text: best.text, scale: 1 } : null;
+    return best ? { text: best.text, scale: scale } : false;
   }
+
+  // "Örtsün"de yazı boyu sabittir (Mac/Windows: CoverFontScale, TV: coverWrap): her satır kullanıcının seçtiği boyda, kutu
+  // çeviriye göre genişler. Yazı 3 satıra sığmıyorsa küçülmez: 3 dengeli satır, tarayıcı uzun satırı kendisi böler. Eskiden
+  // 3 satıra sığmayan tek satır yazıyı %80'e indiriyor, boy ayarı değişene dek öyle bırakıyordu (X, beta.89).
+  function wrapAt(text) {
+    var length = Array.from ? Array.from(text).length : text.length;
+    if (length <= WRAP_MAX_CHARS || text.indexOf('\n') >= 0) return { text: text, scale: 1 };
+    var words = wrapTokens(text);
+    if (words.length < 2) return { text: text, scale: 1 };
+    var lines = Math.min(WRAP_MAX_LINES, Math.max(2, Math.ceil(length / WRAP_MAX_CHARS)));
+    return { text: wrapBalance(words, Math.min(lines, words.length)), scale: 1 };
+  }
+  function coverWrap(text, box) {
+    if (text.indexOf('\n') >= 0) return { text: text, scale: 1 };
+    return wrapToCover(text, box, 1) || wrapAt(text);
+  }
+
+  // Örtü kutusunun her yana bıraktığı pay (1080 satırlık ekranda piksel; Mac ve Windows'taki OverlayCover ile aynı).
+  var COVER_MARGIN = 8;
 
   /// Yazı boyu 1080 satırlık ekrana göredir; sayfanın gerçek yüksekliğinde tam piksele yuvarlanır (keskin yazı).
   function pixels(size) {
@@ -226,11 +248,19 @@
   }
 
   /// Sayfa renkli zeminliyse yarı saydam kutu zeminle karışıp chroma key'i bozar; kutu ya tam koyu ya hiç yoktur.
+  // Zeminin rengi (yeni arayüz: style.backgroundColor, "#RRGGBB"); göndermeyen bilgisayarda siyah.
+  var boxRgb = '0, 0, 0';
+
+  function hexRgb(hex) {
+    if (typeof hex !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(hex)) return null;
+    var value = parseInt(hex.slice(1), 16);
+    return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+  }
+
   function boxColor(percent) {
     var alpha = Math.max(0, Math.min(100, percent)) / 100;
     if (pageColor) alpha = alpha > 0 ? 1 : 0;
-    // Fork: TV ile aynı hafif mavimsi siyah (#0c0e12).
-    return 'rgba(12, 14, 18, ' + alpha + ')';
+    return 'rgba(' + boxRgb + ', ' + alpha + ')';
   }
 
   // Fork: oyunun altyazı satırı yüksekliği (TV'deki learnGameLine ile aynı): tek satırlık okumaların ortancası.
@@ -308,11 +338,18 @@
       // İngilizce satıra göre yerleşen altyazının kabı ayar gelince sabit yüksekliğe kaymasın.
       if (shownMode === 'fixed') wrap.style.bottom = bottom + '%';
     }
+    var rgb = hexRgb(style.backgroundColor);
+    boxRgb = rgb ? rgb.join(', ') : '0, 0, 0';
+    speakerNameOnly = style.nameOnly === true;
+    speakerWholeLine = style.wholeLine === true;
     var bg = fixed.bg !== null ? Number(fixed.bg) : style.background;
     if (typeof bg === 'number' && !isNaN(bg)) line.style.background = boxColor(bg);
     else if (pageColor) line.style.background = boxColor(60);
     if (typeof style.bold === 'boolean') line.style.fontWeight = style.bold ? '700' : '600';
-    if (look.textColor || TEXT_COLORS[style.textColor]) line.style.color = look.textColor || TEXT_COLORS[style.textColor];
+    // Fork: oyunun rengi okunuyorsa (look) o geçerlidir; yoksa yeni arayüzün yazı rengi, o da yoksa beyaz/sarı.
+    if (look.textColor) line.style.color = look.textColor;
+    else if (hexRgb(style.textHex)) line.style.color = style.textHex;
+    else if (TEXT_COLORS[style.textColor]) line.style.color = TEXT_COLORS[style.textColor];
     // Fork: TV'deki gibi saydama yakın zeminde yazıya kontur.
     var alpha = typeof bg === 'number' && !isNaN(bg) ? bg : 60;
     document.body.classList.toggle('thin-bg', alpha < 50 && !pageColor);
@@ -320,36 +357,39 @@
     for (var id in regions) styleRegion(regions[id]);
   }
 
-  /// Ek alanın kutusu yazının karedeki yerine (box: 0-1 kesirler) oturur; yeri bilinmiyorsa üstte ortadadır.
+  /// Kutunun sayıları geçerli mi (0–1 arası, sağ soldan, alt üstten büyük; TV'deki validBox ile aynı).
+  function validBox(b) {
+    if (!b || typeof b !== 'object' ||
+        ![b.left, b.top, b.right, b.bottom].every(function (n) { return typeof n === 'number' && n >= 0 && n <= 1; })) return null;
+    return b.right > b.left && b.bottom > b.top ? b : null;
+  }
+
+  /// Ek alanın kutusu yazının karedeki yerine (box: 0-1 kesirler) oturur. Yeri bilinmeyen alan çizilmez (showRegion):
+  /// önceden üstte ortaya, sıfır alanlı kutuda ekranın ortasına çiziliyordu (TV ile aynı).
   function styleRegion(node) {
-    if (node.className === 'phone-blocks') return;
+    if (node.className === 'phone-blocks' || !node.box) return;
     var box = node.box;
     delete node.dataset.baseTransform;
     node.style.fontSize = pixels(Math.max(12, baseSize * 0.55));
     if (regionFont) node.style.fontFamily = regionFont;
     node.style.color = line.style.color || '#fff';
     if (pageColor) node.style.background = '#000';
-    if (box) {
-      node.style.left = (box.left * 100) + '%';
-      node.style.top = (box.top * 100) + '%';
-      node.style.transform = '';
-      node.style.minWidth = ((box.right - box.left) * 100) + 'vw';
-      node.style.maxWidth = (Math.max(box.right - box.left, Math.min(0.45, 1 - box.left)) * 100) + 'vw';
-    } else {
-      node.style.left = '50%';
-      node.style.top = '4%';
-      node.style.transform = 'translateX(-50%)';
-      node.style.minWidth = '';
-      node.style.maxWidth = '60vw';
-    }
+    node.style.left = (box.left * 100) + '%';
+    node.style.top = (box.top * 100) + '%';
+    node.style.transform = '';
+    node.style.minWidth = ((box.right - box.left) * 100) + 'vw';
+    node.style.maxWidth = (Math.max(box.right - box.left, Math.min(0.45, 1 - box.left)) * 100) + 'vw';
   }
 
-  /// Ek alan olayı: metin boşsa alanın kutusu kalkar (TV ve uygulama pencereleriyle aynı).
+  /// Ek alan olayı: metin boşsa ya da yeri bilinmiyorsa (geçersiz kutu) alanın kutusu kalkar; çeviri asla ortaya
+  /// çizilmez (TV ve uygulama pencereleriyle aynı).
   function showRegion(id, text, box, blocks) {
     if (!id) return;
     var node = regions[id];
-    if (!text) {
+    box = validBox(box);
+    if (!text || !box) {
       if (node) { regionsBox.removeChild(node); delete regions[id]; }
+      resolveLayers();
       avoidRegions();
       return;
     }
@@ -360,18 +400,25 @@
       regionsBox.appendChild(node);
       regions[id] = node;
     }
-    var auto = setApart && id.indexOf('auto-') === 0;
+    // Otomatik ekran yazısı ve özgün görünüşü taşıyan bloklar (oyunun hazır alanı, #856): her blok kendi yerinde, özgün
+    // renginde (TV ile aynı kural).
+    var auto = setApart && (id.indexOf('auto-') === 0 || (Array.isArray(blocks) && blocks.some(function (b) {
+      return b && b.style && typeof b.style === 'object';
+    })));
+    node.stamp = ++regionStamp;
     if ((id === 'game-phone' || auto) && Array.isArray(blocks) && blocks.length) {
       node.textContent = '';
       node.style.cssText = '';
       node.className = 'phone-blocks';
       for (var i = 0; i < blocks.length; i++) placePhoneBlock(node, blocks[i], auto);
+      resolveLayers();
       avoidRegions();
       if (node.firstChild) return;
     }
     node.className = 'region';
     node.textContent = text;
-    node.box = box || null;
+    resolveLayers();
+    node.box = box;
     styleRegion(node);
     avoidRegions();
   }
@@ -386,7 +433,8 @@
     var surface = item.surface;
     function rgb(value) { return typeof value === 'string' && value.length === 7 && /^#[0-9a-f]{6}$/i.test(value); }
     if (surface && rgb(surface.background) && rgb(surface.foreground)) {
-      el.style.backgroundColor = auto && surface.flat === false ? surface.background + 'f0' : surface.background;
+      // Zemin her yüzeyde tam opak: özgün yazı arasından görünmez (#827; TV ile aynı).
+      el.style.backgroundColor = surface.background;
       el.style.color = surface.foreground;
     }
     var look = auto && item.style && typeof item.style === 'object' ? item.style : null;
@@ -409,6 +457,7 @@
       el.appendChild(image); at = icon.at;
     });
     el.appendChild(document.createTextNode(item.text.slice(at)));
+    el.box = b;
     var h = window.innerHeight || 1080, pad = 0.001;
     var left = Math.max(0, b.left - pad), top = Math.max(0, b.top - pad);
     var height = (b.bottom - b.top + 2 * pad) * h;
@@ -434,15 +483,69 @@
     }
   }
 
+  // Aynı yerde tek çizim (#827; TV resolveLayers ile aynı): iki otomatik ekran yazısı alanı aynı yazıyı çizerse (kutuları
+  // küçüğünün alanının en az %25'i kadar örtüşür) en son gelenin bloğu kalır, eskisi gizlenir. Oyun telefonu girmez.
+  var COVER_SHARE = 0.25, regionStamp = 0;
+  function overlapShare(a, b) {
+    var w = Math.min(a.right, b.right) - Math.max(a.left, b.left), hgt = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+    if (!(w > 0) || !(hgt > 0)) return 0;
+    var smaller = Math.min((a.right - a.left) * (a.bottom - a.top), (b.right - b.left) * (b.bottom - b.top));
+    return smaller > 0 ? Math.min(1, w * hgt / smaller) : 0;
+  }
+  function resolveLayers() {
+    var parts = [];
+    for (var id in regions) {
+      if (id === 'game-phone' || regions[id].className !== 'phone-blocks') continue;
+      Array.prototype.forEach.call(regions[id].children, function (el) {
+        if (el.box) parts.push({ el: el, box: el.box, rank: regions[id].stamp || 0, id: id });
+      });
+    }
+    parts.forEach(function (part) {
+      var covered = parts.some(function (other) {
+        return other.id !== part.id && other.rank > part.rank && overlapShare(part.box, other.box) >= COVER_SHARE;
+      });
+      part.el.style.visibility = covered ? 'hidden' : '';
+    });
+  }
+
   // Ekran yazısı (görev satırı, ek alan) ile altyazı üst üste binmesin. Altyazının yeri kullanıcının seçimidir, değişmez:
   // çakışan ekran yazısı kutusu yalnız gerektiği kadar (küçük boşlukla) altyazıdan uzağa kayar (TV: avoidRegions).
-  // Oyun telefonu bilerek altyazının altında kalır, kaydırılmaz.
+  // Oyun telefonu kaydırılmaz; altyazı telefonun üstüne binmez, kendisi telefonun yanına (sığmazsa üstüne/altına) kayar
+  // (avoidPhone; TV ile aynı).
   var setApart = true;
   function shiftBox(el, dy) {
     var base = el.dataset.baseTransform !== undefined ? el.dataset.baseTransform : (el.dataset.baseTransform = el.style.transform || '');
     el.style.transform = dy ? (base + ' translateY(' + Math.round(dy) + 'px)').trim() : base;
   }
+  function avoidPhone() {
+    wrap.style.transform = '';
+    var phone = regions['game-phone'];
+    if (!phone || !line.classList.contains('on')) return;
+    var rect = null;
+    Array.prototype.forEach.call(phone.className === 'phone-blocks' ? phone.children : [phone], function (el) {
+      var r = el.getBoundingClientRect();
+      if (!(r.width > 0) || !(r.height > 0)) return;
+      rect = rect ? { left: Math.min(rect.left, r.left), top: Math.min(rect.top, r.top), right: Math.max(rect.right, r.right),
+        bottom: Math.max(rect.bottom, r.bottom) } : { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    });
+    var sub = line.getBoundingClientRect();
+    if (!rect || !(sub.width > 0) || !(sub.height > 0)) return;
+    var w = window.innerWidth || 1920, h = window.innerHeight || 1080, gap = Math.max(4, Math.round(w * 0.01));
+    if (sub.right + gap <= rect.left || sub.left - gap >= rect.right || sub.bottom + gap <= rect.top || sub.top - gap >= rect.bottom) return;
+    var margin = Math.round(w * 0.02), roomLeft = rect.left - gap - margin, roomRight = w - margin - rect.right - gap;
+    var fitsLeft = sub.width <= roomLeft, fitsRight = sub.width <= roomRight, dx = 0, dy = 0;
+    if (fitsLeft || fitsRight) {
+      dx = fitsLeft && (!fitsRight || roomLeft >= roomRight) ? rect.left - gap - sub.right : rect.right + gap - sub.left;
+    } else if (sub.top + rect.top - gap - sub.bottom >= 0) {
+      dy = rect.top - gap - sub.bottom;
+    } else if (sub.bottom + rect.bottom + gap - sub.top <= h) {
+      dy = rect.bottom + gap - sub.top;
+    }
+    if (dx || dy) wrap.style.transform = 'translate(' + Math.round(dx) + 'px, ' + Math.round(dy) + 'px)';
+  }
+
   function avoidRegions() {
+    avoidPhone();
     var parts = Array.prototype.slice.call(regionsBox.querySelectorAll('.region:not(#phone-region), .phone.auto'));
     parts.forEach(function (el) { shiftBox(el, 0); });
     if (!line.classList.contains('on') || !parts.length) return;
@@ -487,39 +590,56 @@
     return map;
   }
 
-  // Metnin renkli parçaları: [{text, color}] (renksiz parçada color null). Ad yalnız satır başında aranır; bölünmüş
-  // satırda ("ARTHUR: Gitmeliyiz\nhemen.") renk sonraki satıra da sürer.
-  function speakerSegments(text, map) {
+  // Metnin parçaları: [{text, color}] (renksiz parçada color null). Ad yalnız satır başında aranır ve yalnız "Ad:"
+  // boyanır; cümle ve bölünmüş devam satırları kullanıcının yazı renginde kalır (TV 0.9.79; önceden bütün satır
+  // boyanıyor, "Yazı rengi" beyazken altyazı renkli görünüyordu).
+  // wholeLine (Karakter Adı › "Tüm Satır", style.wholeLine): ad ve cümle, devam satırlarıyla birlikte sonraki konuşanın
+  // adına dek o konuşanın renginde (Mac, iPhone, Windows ve Android ile aynı).
+  function speakerSegments(text, map, wholeLine) {
     if (!map) return [{ text: text, color: null }];
     var segments = [];
-    var color = null;
     var start = 0;
     var lineStart = 0;
+    var running = null;
     while (lineStart <= text.length) {
       var found = null;
+      var end = 0;
       for (var name in map) {
         if (!Object.prototype.hasOwnProperty.call(map, name)) continue;
-        var after = text.charAt(lineStart + name.length);
-        if (text.substr(lineStart, name.length) === name && (after === ':' || after === '\uFF1A' ||
-            (after === ' ' && /[:\uFF1A]/.test(text.charAt(lineStart + name.length + 1))))) {
-          if (!found || name.length > found.length) found = name;
+        if (text.substr(lineStart, name.length) !== name) continue;
+        var at = lineStart + name.length;
+        if (text.charAt(at) === ' ') at++;
+        var after = text.charAt(at);
+        if ((after === ':' || after === '\uFF1A') && (!found || name.length > found.length)) {
+          found = name;
+          end = at + 1;
         }
       }
-      if (found && map[found] !== color) {
-        if (lineStart > start) segments.push({ text: text.slice(start, lineStart), color: color });
-        start = lineStart;
-        color = map[found];
+      if (found) {
+        if (lineStart > start) segments.push({ text: text.slice(start, lineStart), color: running });
+        if (wholeLine) {
+          running = map[found];
+          start = lineStart;
+        } else {
+          segments.push({ text: text.slice(lineStart, end), color: map[found] });
+          start = end;
+        }
       }
       var next = text.indexOf('\n', lineStart);
       if (next < 0) break;
       lineStart = next + 1;
     }
-    if (start < text.length || !segments.length) segments.push({ text: text.slice(start), color: color });
+    if (start < text.length || !segments.length) segments.push({ text: text.slice(start), color: running });
     return segments;
   }
 
+  // Konuşan rengi yalnız adı boyar (style.nameOnly; TV uygulamasıyla aynı).
+  var speakerNameOnly = false;
+  // Karakter Adı › Tüm Satır (style.wholeLine): cümle de konuşanın renginde. Alanı göndermeyen bilgisayarda yalnız ad.
+  var speakerWholeLine = false;
+
   function paintSpeakers(el, text, map) {
-    var segments = speakerSegments(text, map);
+    var segments = speakerSegments(text, map, speakerWholeLine);
     if (segments.length === 1 && !segments[0].color) return;
     el.textContent = '';
     for (var i = 0; i < segments.length; i++) {
@@ -527,11 +647,21 @@
         el.appendChild(document.createTextNode(segments[i].text));
         continue;
       }
+      var colored = segments[i].text;
+      var rest = '';
+      if (speakerNameOnly && !speakerWholeLine) {
+        var colon = colored.search(/[:\uFF1A]/);
+        if (colon >= 0) {
+          rest = colored.slice(colon + 1);
+          colored = colored.slice(0, colon + 1);
+        }
+      }
       var span = document.createElement('span');
       span.className = 'speaker';
       span.style.color = segments[i].color;
-      span.textContent = segments[i].text;
+      span.textContent = colored;
       el.appendChild(span);
+      if (rest) el.appendChild(document.createTextNode(rest));
     }
   }
 
@@ -539,8 +669,12 @@
     clearTimeout(timer);
     if (!text) return hide();
     hideHint();
+    // Oyundaki altyazının yeri gelmezse son bilinen yer kullanılır (TV ile aynı): "Örtsün"de örtülür, "Üstünde"/"Altında"da
+    // çeviri onun üstünde/altında kalır, alttaki İngilizce satırın üstüne inmez.
+    if (placement !== 'fixed' && !box) box = lastBox;
+    if (box) lastBox = box;
     var covering = box && !fixed.bottom && placement === 'cover' && !(lastStyle && lastStyle.backgroundShape === 'band');
-    var wrapped = (covering && wrapToCover(text, box)) || wrapSubtitle(text);
+    var wrapped = covering ? coverWrap(text, box) : wrapSubtitle(text);
     textScale = wrapped.scale;
     line.textContent = wrapped.text;
     paintSpeakers(line, wrapped.text, speakerMap(speakers));
@@ -562,14 +696,28 @@
       line.style.left = band ? '50%' : ((box.left + box.right) / 2 * 100) + '%';
       line.style.maxWidth = band ? '100vw' : '';
       line.style.top = ((box.top + box.bottom) / 2 * 100) + '%';
-      // Bant: zemin sayfanın tüm genişliğini kaplar (eski sürümler alanı göndermez, yazı kadar kalır).
-      line.style.minWidth = band ? '100vw' : ((box.right - box.left) * 100) + 'vw';
+      // Bant: zemin sayfanın tüm genişliğini kaplar (eski sürümler alanı göndermez, yazı kadar kalır). Kutu İngilizce
+      // altyazıyı genişlikte ve yükseklikte (iki satırlık altyazı dahil) her yana payla örter; dar kalan kutunun
+      // yanlarından ya da altından/üstünden oyunun yazısı görünüyordu. Yazı kutunun dikey ortasında kalır.
+      var viewWidth = window.innerWidth || 1920, viewHeight = window.innerHeight || 1080;
+      var margin = COVER_MARGIN * viewHeight / 1080;
+      line.style.boxSizing = 'border-box';
+      line.style.minWidth = band ? '100vw' : Math.ceil((box.right - box.left) * viewWidth + 2 * margin) + 'px';
+      line.style.paddingTop = '';
+      line.style.paddingBottom = '';
+      var coverHeight = (box.bottom - box.top) * viewHeight + 2 * margin;
       // Örtü de "Arka plan koyuluğu"na uyar (eskiden hep %97'ydi, kaydırıcı örtüde işe yaramıyordu); %100 tamamen
       // opaktır. Koyuluğu göndermeyen eski sürümlerde örtü %97 kalır.
       var bg = fixed.bg !== null ? Number(fixed.bg) : (lastStyle && lastStyle.background);
       line.style.background = typeof bg === 'number' && !isNaN(bg) ? (bg >= 100 ? '#000' : boxColor(bg)) : 'rgba(0, 0, 0, 0.97)';
       if (pageColor) line.style.background = '#000';
       line.className = 'on cover';
+      var natural = line.offsetHeight;
+      if (natural > 0 && natural < coverHeight) {
+        var extra = (coverHeight - natural) / 2, padded = window.getComputedStyle(line);
+        line.style.paddingTop = (parseFloat(padded.paddingTop) + extra) + 'px';
+        line.style.paddingBottom = (parseFloat(padded.paddingBottom) + extra) + 'px';
+      }
       if (!band) {
         // Genişleyen kutu ekranın kenarından taşmasın: ortası kutunun yarısı kadar içeride kalır.
         var pageWidth = window.innerWidth || 1920, half = line.offsetWidth / 2;
@@ -581,13 +729,18 @@
       line.style.top = '';
       line.style.minWidth = '';
       line.style.maxWidth = '';
+      line.style.boxSizing = '';
+      line.style.paddingTop = '';
+      line.style.paddingBottom = '';
       line.className = 'on';
       apply(lastStyle);
       // apply() may restore a fixed bottom from the previous subtitle. Pick the new mode first,
       // then position the wrapper without carrying stale vertical coordinates forward.
       wrap.style.top = '';
       wrap.style.bottom = '';
-      var gap = 1.2;
+      // Çevirinin kutusu ile İngilizce satır arasında ekran yüksekliğinin %2,4'ü boşluk (TV ile aynı; eskiden %1,2, zemin
+      // İngilizce yazıya değiyormuş gibi görünüyordu).
+      var gap = 2.4;
       if (mode !== 'fixed') {
         // Kap İngilizce satırın hemen üstüne ya da altına oturur, yatayda satırın ortasına hizalanır.
         var center = (box.left + box.right) / 2;
@@ -632,7 +785,7 @@
   events.addEventListener('style', function (e) { try { apply(JSON.parse(e.data)); } catch (err) {} });
   events.addEventListener('look', function (e) { try { applyLook(JSON.parse(e.data)); } catch (err) {} });
   events.addEventListener('subtitle', function (e) {
-    try { var d = JSON.parse(e.data); show(d.text, d.duration, d.box, d.speakers); } catch (err) {}
+    try { var d = JSON.parse(e.data); show(d.text, d.duration, d.box, d.speakerNames || d.speakers); } catch (err) {}
   });
   events.addEventListener('clear', hide);
   // Sürekli okunan ek alanlar (Ayarlar > Altyazı alanı > Alan 1-3 > "Sürekli oku").

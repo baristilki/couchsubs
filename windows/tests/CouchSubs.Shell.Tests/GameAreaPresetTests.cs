@@ -22,14 +22,14 @@ public class GameAreaPresetTests
     [Fact]
     public void UserAreaOffSettingFullScreenAndProfileTurnThemOff()
     {
-        var own = On.WithExtraRegion(1, ExtraAreaPreset.Quest.Region()).WithExtraLive(1, true);
+        var own = On.WithArea(ExtraAreaPreset.Quest.Region(), live: true);
         Assert.Empty(own.PresetAreas("GTA 6", false));
         Assert.Empty((On with { GameAreaPresets = false }).PresetAreas("GTA 6", false));
         Assert.Empty(On.WithAreaPreset(AreaPreset.Full).PresetAreas("GTA 6", false));
         Assert.Empty((On with { ActiveAreaProfile = "gta 6|window" }).PresetAreas("GTA 6", false));
         Assert.Empty(On.PresetAreas("Red Dead Redemption 2", false));
         // Kapalı (sürekli okunmayan) kullanıcı alanı hazır alanları engellemez.
-        Assert.Equal(2, On.WithExtraRegion(1, ExtraAreaPreset.Quest.Region()).PresetAreas("GTA 6", false).Count);
+        Assert.Equal(2, On.WithArea(ExtraAreaPreset.Quest.Region()).PresetAreas("GTA 6", false).Count);
     }
 
     [Fact]
@@ -47,15 +47,15 @@ public class GameAreaPresetTests
     }
 
     [Fact]
-    public void MigrationTurnsPresetsAndPhoneOffOnceWhenAutoScreenTextIsOff()
+    public void MigrationTurnsPresetsOffOnceWhenAutoScreenTextIsOff()
     {
         // beta.63–68 ayar dosyası: hazır alanlar açık (eski varsayılan), otomatik ekran yazısı kapalı.
         var beta68 = JsonSerializer.Deserialize<UserSettings>(
             """{"AutoScreenText":false,"AutoScreenTextReset":true,"GameAreaPresets":true,"AutoReadGamePhone":true}""")!;
         var migrated = ScreenTextExtrasMigration.Apply(AutoScreenTextMigration.Apply(beta68).Settings);
         Assert.False(migrated.GameAreaPresets);
-        Assert.False(migrated.AutoReadGamePhone);
-        Assert.False(migrated.ReadsGamePhone);
+        // GTA 6 telefonuna artık dokunulmaz (#1202).
+        Assert.True(migrated.AutoReadGamePhone);
         Assert.True(migrated.ScreenTextExtrasReset);
         Assert.Empty(migrated.PresetAreas("GTA 6", false));
         // Kullanıcı sonra bilerek açarsa göç tekrarlanmaz.
@@ -147,7 +147,7 @@ public class GameAreaPresetTests
         // Hazır alanlar kullanıcının altyazı alanını, ek alanlarını ve altyazı penceresinin yerini değiştirmez.
         Assert.Equal(userRegion, controller.Settings.Region);
         Assert.Equal(AreaPreset.Custom, controller.Settings.AreaPreset);
-        Assert.Null(controller.Settings.ExtraRegion1);
+        Assert.Empty(controller.Settings.ExtraAreas);
         Assert.Equal(overlay, controller.Settings.Overlay);
         Assert.Equal(userRegion, settings.Load().Region);
         events.Clear();

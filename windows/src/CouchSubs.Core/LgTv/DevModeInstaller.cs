@@ -42,6 +42,15 @@ public enum DevModeError
     ConnectionLost,
     /// <summary>Samsung: TV'deki "Host PC IP" bu bilgisayarın adresi değil; sdb denenmez (#343).</summary>
     HostPcMismatch,
+    /// <summary>TV'de CouchSubs'ın kimliğiyle başka bir uygulama kurulu; kaldırıp CouchSubs'ı kurmak için kullanıcı onayı gerekir.</summary>
+    ForeignApp,
+    /// <summary>LG: SSH (9922) bağlanmıyor ama Key Server (9991) yanıt veriyor; geliştirici modu açık görünüyor, TV kurulum
+    /// bağlantısını reddediyor (TV yeniden başlamamış ya da webOS Hub'lı TV'nin yazılımında bu kapı kapalı; #200, #1116).
+    /// Mac'teki devConnectionClosed, iPhone/Android'deki restartNeeded ile aynı durum ve metin.</summary>
+    DevConnectionClosed,
+    /// <summary>Kayıtlı adreste TV hiç yanıt vermiyor (kapılar zaman aşımında) ve TV ağda yeniden aranınca da bulunamadı
+    /// (TvReach). "Geliştirici modu kapalı" ya da "Key Server kapalı" denmez: TV'de ikisi açık olabilir. Mac tvNotResponding.</summary>
+    TvNotResponding,
 }
 
 /// <param name="detail">Sorunu bulmak için ayrıntı (komut çıktısı gibi); hata günlüğüne yazılır, kullanıcıya gösterilmez.</param>
@@ -111,7 +120,7 @@ public sealed class DevModeInstaller(IRemoteShell shell, TimeSpan? pollInterval 
         return checks[0] || checks[1];
     }
 
-    private static async Task<bool> IsPortOpenAsync(string host, int port, TimeSpan? timeout)
+    public static async Task<bool> IsPortOpenAsync(string host, int port, TimeSpan? timeout)
     {
         using var client = new TcpClient();
         using var cancellation = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(2));
@@ -199,6 +208,62 @@ public sealed class DevModeInstaller(IRemoteShell shell, TimeSpan? pollInterval 
     }
 
     /// <summary>
+    /// TV'deki sürüm (kurulu değilse null). TV'de com.couchsubs.tv kimliğiyle başka bir uygulama varsa (appinfo.json'daki ad
+    /// CouchSubs ya da üretici Enmera değil) <see cref="DevModeError.ForeignApp"/> fırlatır: sürümü bizimkinden yüksekse
+    /// "güncel" sayılıp o açılıyordu; kullanıcı onaylamadan üstüne kurulmaz.
+    /// </summary>
+    public async Task<string?> CheckInstalledVersionAsync()
+    {
+        var info = (await SshAsync($"cat {AppInfoPath}")).Output;
+        var version = VersionFromAppInfo(info);
+        if (version is not null && IsForeignAppInfo(info))
+            throw new DevModeException(DevModeError.ForeignApp, $"\"{AppInfoField(info, "title")}\" ({AppInfoField(info, "vendor")}) {version}");
+        return version;
+    }
+
+    /// <summary>CouchSubs'ın appinfo.json'ındaki ad ve üretici (tv-webos/appinfo.json).</summary>
+    public const string OurTitle = "CouchSubs", OurVendor = "Enmera";
+
+    /// <summary>appinfo.json'daki ad CouchSubs değil ya da üretici Enmera değil. Alan yoksa yabancı sayılmaz.</summary>
+    public static bool IsForeignAppInfo(string text) =>
+        (AppInfoField(text, "title") is { } title && !title.Trim().Equals(OurTitle, StringComparison.OrdinalIgnoreCase)) ||
+        (AppInfoField(text, "vendor") is { } vendor && !vendor.Trim().Equals(OurVendor, StringComparison.OrdinalIgnoreCase));
+
+    private static string? AppInfoField(string text, string key)
+    {
+        var match = Regex.Match(text, $"\"{key}\"\\s*:\\s*\"([^\"]*)\"");
+        return match.Success ? match.Groups[1].Value : null;
+    }
+
+    /// <summary>
+    /// TV'deki com.couchsubs.tv'yi kaldırır (ares-install --remove'un luna çağrısı). Yalnız kullanıcı "Kaldırıp Kur" deyince
+    /// çağrılır. TV'nin yanıtını döner (günlük için).
+    /// </summary>
+    public async Task<string> RemoveAppAsync() =>
+        (await SshAsync(RemoveCommand)).Output.Trim();
+
+    /// <summary>Kaldırma TV'de arka planda sürer: appinfo.json gidene kadar (en çok 20 sn) beklenir, kurulum ona çarpmasın.</summary>
+    public const string RemoveCommand =
+        "/usr/bin/luna-send-pub -n 1 'luna://com.webos.appInstallService/dev/remove' '{\"id\":\"com.couchsubs.tv\",\"subscribe\":false}'; " +
+        "i=0; while [ -f " + AppInfoPath + " ] && [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done";
+
+    /// <summary>
+    /// TV'de açık com.couchsubs.tv'yi kapatır (ares-launch --close'un luna çağrısı) ve webOS'un süreci bırakması için kısa
+    /// bekler. beta.89 (LG): 0.9.81'den 0.9.84'e güncellenen TV'de appinfo.json 0.9.84 diyordu, açık uygulama ise 0.9.81'in
+    /// kodunu çalıştırmayı sürdürüyordu: kurulumdan sonra uygulama kapatılmıyordu, açma komutu açık uygulamayı yalnız öne
+    /// getiriyor (webOSRelaunch), sayfa diskten yeniden okunmuyordu. Mac, iPhone ve Android'deki komutla aynı.
+    /// </summary>
+    public const string CloseCommand =
+        "/usr/bin/luna-send-pub -n 1 'luna://com.webos.applicationManager/closeByAppId' '{\"id\":\"com.couchsubs.tv\"}'; sleep 2";
+
+    /// <summary>Uygulamayı kapatır; açık değilse ya da TV reddederse kurulum yine başarılıdır. TV'nin yanıtını döner.</summary>
+    public async Task<string> CloseAppAsync()
+    {
+        try { return (await SshAsync(CloseCommand)).Output.Trim(); }
+        catch (Exception error) when (error is not OperationCanceledException) { return error.Message; }
+    }
+
+    /// <summary>
     /// Paketi TV'ye yükler ve ares-install'un yaptığı gibi kurar: kurulum aboneliği TV "installed" ya da hata diyene kadar
     /// açık kalır, paket ancak bundan sonra silinir. Eskiden <c>luna-send -n 1</c> ilk yanıttan sonra çıkıyordu; abonelik
     /// kapanınca bazı webOS sürümleri kurulumu yarıda bırakıyor, biz de sürüm görünmeyince "boş alan" hatası veriyorduk.
@@ -235,6 +300,8 @@ public sealed class DevModeInstaller(IRemoteShell shell, TimeSpan? pollInterval 
             if (await InstalledVersionAsync() == version)
             {
                 await RemoveAsync(remote);
+                // Açık (eski) uygulama kapatılır; sonra açılan uygulama yeni sürümü diskten yükler (bkz. CloseCommand).
+                await CloseAppAsync();
                 return;
             }
             if (timer.Elapsed >= limit) break;
@@ -392,16 +459,17 @@ public sealed class ProcessRunner : ICommandRunner
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
 
-        using var process = new Process { StartInfo = start };
+        Process? started;
         try
         {
-            process.Start();
+            started = ChildProcessGuard.Start(start);
         }
         catch (Win32Exception)
         {
             // Windows'un OpenSSH istemcisi (ssh-keygen) kaldırılmış olabilir.
             throw new DevModeException(DevModeError.ToolMissing);
         }
+        using var process = started ?? throw new DevModeException(DevModeError.InstallFailed, "CouchSubs is shutting down for an update");
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
         if (inputFile is not null)

@@ -9,6 +9,7 @@ import com.couchsubs.mobile.account.MeasurementPolicy
 import com.couchsubs.mobile.account.Meta
 import com.couchsubs.mobile.core.GamePackLibrary
 import com.couchsubs.mobile.packs.HttpPackServer
+import com.couchsubs.mobile.packs.PackSigning
 import com.couchsubs.mobile.packs.PackStore
 import com.couchsubs.mobile.settings.AppSettings
 import kotlinx.coroutines.CoroutineScope
@@ -34,7 +35,11 @@ object Services {
     lateinit var packStore: PackStore
         private set
     /** Paket sunucusu: workers.dev, ulaşılamazsa yedek adres (couchsubs-packs.enmeraapps.com); çalışan adres hatırlanır. */
-    private val packServer by lazy { HttpPackServer(listOf(BuildConfig.PACKS_URL, BuildConfig.PACKS_FALLBACK_URL)) }
+    private val packServer by lazy {
+        HttpPackServer(listOf(BuildConfig.PACKS_URL, BuildConfig.PACKS_FALLBACK_URL), secret = PackSigning.secretOrNull(BuildConfig.PACKS_APP_SECRET))
+    }
+    /** Uygulama sırrı yoksa (yerel geliştirici derlemesi) sunucu imzasız isteği reddeder: paket indirme sessizce kapalı. */
+    val packDownloadsEnabled: Boolean get() = PackSigning.secretOrNull(BuildConfig.PACKS_APP_SECRET) != null
     /** Ayarlar › Oyun paketleri'nden içe aktarılan topluluk paketleri (yalnız bu telefonda; sunucuya gitmez). */
     lateinit var importedPacksDirectory: File
         private set
@@ -90,7 +95,15 @@ object Services {
         historyWriter.execute { runCatching { history.save(file) } }
     }
 
+    /** Türkçe dublaj (telefonun kendi sesi; iPhone PhoneDubber ile aynı). Ayarlardaki "Dinle" çeviri dışında da çalar. */
+    private val dubberHolder = lazy { com.couchsubs.mobile.service.PhoneDubber(application) }
+    val dubber: com.couchsubs.mobile.service.PhoneDubber by dubberHolder
+    /** Dublaj hiç kullanılmadıysa ses motoru kurulmaz (oturum sonunda durdurmak için kurulmasın). */
+    val dubberIfCreated: com.couchsubs.mobile.service.PhoneDubber? get() = if (dubberHolder.isInitialized()) dubber else null
+    private lateinit var application: Application
+
     fun init(app: Application) {
+        application = app
         historyFile = File(app.filesDir, "history.json").also { file ->
             historyWriter.execute {
                 history = com.couchsubs.mobile.core.SubtitleHistory.load(file)
@@ -157,7 +170,7 @@ object Services {
      * [onChanged] çağrılır (çalışan çeviri hizmeti kendi kitaplığını yeniden okur).
      */
     fun refreshPacks(force: Boolean, maxAgeMs: Long = PackStore.REFRESH_INTERVAL_MS, onChanged: (() -> Unit)? = null) {
-        if (BuildConfig.PACKS_URL.isBlank()) return
+        if (BuildConfig.PACKS_URL.isBlank() || !packDownloadsEnabled) return
         if (force) packStatus.value = PackStatus.DOWNLOADING
         scope.launch(Dispatchers.IO) { runRefresh(force, maxAgeMs, onChanged) }
     }
@@ -168,7 +181,7 @@ object Services {
      * Paket sunucusu yapılandırılmamışsa null.
      */
     suspend fun updatePacksNow(before: List<Pair<String, Int>>): com.couchsubs.mobile.packs.PackUpdateOutcome? {
-        if (BuildConfig.PACKS_URL.isBlank()) return null
+        if (BuildConfig.PACKS_URL.isBlank() || !packDownloadsEnabled) return null
         packStatus.value = PackStatus.DOWNLOADING
         val (result, error) = kotlinx.coroutines.withContext(Dispatchers.IO) {
             // Çalışan çeviri hizmeti de yeni paketleri okusun (TranslationService'teki yenilemede olduğu gibi).
@@ -182,6 +195,10 @@ object Services {
         try {
             val result = packStore.refresh(force, maxAgeMs)
             if (result.downloaded.isNotEmpty() || result.removed.isNotEmpty()) onChanged?.invoke()
+            // "Yeni bir paket geldiğinde" (Profil; iPhone ile aynı): yeni ya da güncellenen paket bildirilir.
+            if (com.couchsubs.mobile.packs.PackNotice.shouldNotify(settings.notifyNewPacks, result.firstCheck, result.downloadedPacks.size,
+                    com.couchsubs.mobile.service.ConnectionAlert.appVisible()))
+                application.let { app -> com.couchsubs.mobile.packs.PackNotice.post(app, result.downloadedPacks.map { it.title }) }
             if (!result.skipped) {
                 packStatus.value = packStatus(result)
                 if (result.failed.isNotEmpty()) Log.w(TAG, "paketler inemedi: ${result.failed}")
@@ -204,7 +221,7 @@ object Services {
     /** Bu telefondaki paketler ve sunucuda olup henüz inmemiş olanlar (bloklar). Sunucu listesi alınamazsa durum yazılır. */
     fun catalog(context: Context): List<CatalogEntry> {
         val local = packLibrary(context).infos
-        val remote = if (BuildConfig.PACKS_URL.isBlank()) emptyList()
+        val remote = if (BuildConfig.PACKS_URL.isBlank() || !packDownloadsEnabled) emptyList()
         else try {
             packServer.list()
         } catch (error: Exception) {

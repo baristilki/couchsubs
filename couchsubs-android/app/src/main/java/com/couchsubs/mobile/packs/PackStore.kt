@@ -7,6 +7,8 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 /** Sunucudaki bir paket (server/packs: GET /v1/packs). */
@@ -63,6 +65,8 @@ class PackStore(
         val offline: Boolean = false,
         /** İnen paketler (sunucudaki başlık ve satır sayısıyla); "Paketleri güncelle" özeti için ([PackUpdateSummary]). */
         val downloadedPacks: List<RemotePack> = emptyList(),
+        /** Bu kurulumda sunucuya ilk bakış: inen paketler "yeni" sayılmaz (bildirim gösterilmez). */
+        val firstCheck: Boolean = false,
     )
 
     private val lock = Any()
@@ -125,10 +129,18 @@ class PackStore(
                 continue
             }
             val temporary = File(directory, "${pack.id}.download")
-            temporary.writeBytes(data)
-            if (!temporary.renameTo(file)) {
-                file.delete()
-                if (!temporary.renameTo(file)) throw IOException("cannot store ${pack.id}")
+            try {
+                temporary.writeBytes(data)
+                // A failed rename must never delete the last good package. The old
+                // renameTo fallback removed the installed pack before retrying.
+                Files.move(temporary.toPath(), file.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (error: IOException) {
+                if (temporary.isFile) temporary.delete()
+                retry = true
+                failed.add(pack.id)
+                if (existing != null && file.isFile) kept.add(existing.copy(version = -1))
+                continue
             }
             kept.add(Local(pack.id, pack.title, pack.version, pack.sha256.lowercase()))
             downloaded.add(pack.id)
@@ -139,7 +151,7 @@ class PackStore(
         // Başarısız indirme ya da checksum doğrulaması sonraki yenilemede yeniden denensin diye kontrol zamanı ilerletilmez.
         writeManifest(if (retry) checked else clock(), kept)
         Refresh(downloaded, removed, failed = failed, offline = failed.isNotEmpty() && networkFailures == failed.size,
-            downloadedPacks = downloadedPacks)
+            downloadedPacks = downloadedPacks, firstCheck = checked == 0L && current.isEmpty())
     }
 
     /** Ayarlardan "indirilen paketleri sil". */
@@ -171,10 +183,15 @@ class PackStore(
             JSONObject().put("id", it.id).put("title", it.title).put("version", it.version).put("sha256", it.sha256)
         }))
         val temporary = File(directory, "$MANIFEST.tmp")
-        temporary.writeText(json.toString())
-        if (!temporary.renameTo(File(directory, MANIFEST))) {
-            File(directory, MANIFEST).delete()
-            temporary.renameTo(File(directory, MANIFEST))
+        try {
+            temporary.writeText(json.toString())
+            // The manifest is the only index of installed packs. Never delete
+            // the last good state before attempting the replacement, and do not
+            // report success when a filesystem move fails.
+            Files.move(temporary.toPath(), File(directory, MANIFEST).toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            if (temporary.isFile) temporary.delete()
         }
     }
 }
@@ -184,10 +201,13 @@ class PackStore(
  * (DNS, reklam engelleyici, operatör) *.workers.dev'e ulaşamıyor (#583). Her istek son çalışan adresten başlar; ağ hatası,
  * zaman aşımı ya da 5xx olursa sıradakini dener. 4xx (404, 429) sunucunun gerçek cevabıdır, başka adres denenmez. Çalışan
  * adres bu nesne yaşadıkça (uygulama açıkken) hatırlanır; o da düşerse sıra yeniden baştan dolaşılır.
+ * [secret] verilirse her istek imzalanır ([PackSigning]); uygulama sır yoksa indirmeyi hiç başlatmaz.
  */
 class HttpPackServer(
     baseUrls: List<String>,
-    private val fetch: (String) -> ByteArray = ::httpGet,
+    private val fetch: (String, Map<String, String>) -> ByteArray = ::httpGet,
+    private val secret: String? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : PackServer {
     constructor(baseUrl: String) : this(listOf(baseUrl))
 
@@ -221,7 +241,9 @@ class HttpPackServer(
         for (step in baseUrls.indices) {
             val index = (start + step) % baseUrls.size
             try {
-                val data = fetch(baseUrls[index] + path)
+                val url = baseUrls[index] + path
+                val headers = secret?.let { PackSigning.headers(it, "GET", URL(url).path, clock() / 1000) } ?: emptyMap()
+                val data = fetch(url, headers)
                 preferred = index
                 return data
             } catch (error: PackDownloadException) {
@@ -239,9 +261,10 @@ class HttpPackServer(
 }
 
 /** Düz GET; 2xx değilse [PackDownloadException] (ağ hatasında status null). */
-private fun httpGet(url: String): ByteArray {
+private fun httpGet(url: String, headers: Map<String, String>): ByteArray {
     val connection = URL(url).openConnection() as HttpURLConnection
     try {
+        headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
         connection.connectTimeout = 15_000
         connection.readTimeout = 60_000
         // Liste sunucudan `max-age=300` ile geliyor: bir HTTP önbelleği kurulsa bile "Paketleri güncelle" eski listeyi

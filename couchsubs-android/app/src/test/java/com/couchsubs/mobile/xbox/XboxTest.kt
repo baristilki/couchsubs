@@ -315,6 +315,38 @@ class XboxHomeTest {
         assertEquals(1, sent.getJSONArray("candidate").length())
     }
 
+    /** Wi-Fi'daki Xbox SDP/ICE yanıtını geç verince 7,5 sn'de bırakılıyordu; artık 30 sn beklenir (iPhone/Mac ile aynı). */
+    @Test fun exchangeWaitsThirtySeconds() {
+        assertEquals(30_000L, (0 until XboxHome.EXCHANGE_ATTEMPTS).sumOf { XboxHome.exchangeDelayMs(it) })
+        assertEquals(250L, XboxHome.exchangeDelayMs(0))
+        assertEquals(1000L, XboxHome.exchangeDelayMs(XboxHome.EXCHANGE_ATTEMPTS - 1))
+    }
+
+    /** Hizmet jetonu süresinden önce reddedilince bir kez yenilenip istek yinelenir; yeniden giriş istenmez. */
+    @Test fun unauthorizedRefreshesTokenOnce() {
+        var logins = 0
+        var keepalives = 0
+        val http = FakeHttp { _, url, _ ->
+            if (url.contains("/v2/login/user")) logins++
+            tokens(url) ?: if (++keepalives == 1) XboxHttpResponse(401, "") else XboxHttpResponse(204, "")
+        }
+        XboxHome(auth(http), http, {}).keepalive("S")
+        assertEquals(2, logins)
+        assertEquals(2, keepalives)
+    }
+
+    /** Kapatma isteği bir kez başarısız olunca oturum Xbox'ta açık kalıyordu; yinelenir, 404 kapanmış sayılır. */
+    @Test fun closeRetriesAndTreatsMissingAsClosed() {
+        var deletes = 0
+        val flaky = FakeHttp { method, url, _ -> tokens(url) ?: if (method == "DELETE" && ++deletes < 3) XboxHttpResponse(500, "") else XboxHttpResponse(204, "") }
+        assertNull(XboxHome(auth(flaky), flaky, {}).close("S"))
+        val gone = FakeHttp { _, url, _ -> tokens(url) ?: XboxHttpResponse(404, "") }
+        assertNull(XboxHome(auth(gone), gone, {}).close("S"))
+        val down = FakeHttp { _, url, _ -> tokens(url) ?: XboxHttpResponse(503, "") }
+        assertNotNull(XboxHome(auth(down), down, {}).close("S"))
+        assertEquals(XboxHome.CLOSE_DELAYS_MS.size, down.calls.count { it.first == "DELETE" })
+    }
+
     @Test fun serviceErrorsAreClassified() {
         val http = FakeHttp { _, url, _ -> tokens(url) ?: XboxHttpResponse(400, """{"code":"ServerInUse","message":"busy"}""") }
         try {
@@ -440,6 +472,40 @@ class XboxSessionMachineTest {
         assertFalse(m.streaming())
     }
 
+    /**
+     * "Bir kez kopunca tekrar bağlanmıyor": görüntü gelmiş yayın koptuktan sonra Xbox eski oturumu bırakmadan yenisini
+     * reddedebiliyor. Bu ret bir kez, uzun beklenip denenir; ikinci ret yayını durdurur (iPhone/Mac, Windows ile aynı).
+     */
+    @Test fun refusalAfterDropIsRetriedOnce() {
+        val m = XboxSessionMachine()
+        m.start(); m.played(); m.status("Provisioned", null); m.streaming()
+        assertEquals(XboxSessionMachine.Action.Retry(5000), m.fail(XboxError.NETWORK, "kopma"))
+        m.start(); m.played()
+        val serviceTimeout = """{"message":"Agent : -2147019873 : Timed out waiting for Cloud Streaming Service to be ready."}"""
+        assertEquals(XboxSessionMachine.Action.Retry(XboxSessionMachine.RECONNECT_GRACE_MS), m.status("Failed", serviceTimeout))
+        m.start(); m.played()
+        assertEquals(XboxSessionMachine.Action.Retry(null), m.status("Failed", """{"code":"Conflict"}"""))
+        // Görüntü hiç gelmeden gelen ret eskisi gibi denenmez.
+        val fresh = XboxSessionMachine()
+        fresh.start(); fresh.played()
+        assertEquals(XboxSessionMachine.Action.Retry(null), fresh.status("Failed", """{"code":"Conflict"}"""))
+    }
+
+    @Test fun endCauseAndKeepalive() {
+        assertEquals(XboxEndCause.SERVER, XboxEndCause.of(XboxError.SERVER_CLOSED))
+        assertEquals(XboxEndCause.TIMEOUT, XboxEndCause.of(XboxError.TIMEOUT))
+        assertEquals(XboxEndCause.TIMEOUT, XboxEndCause.of(XboxError.NO_FIRST_FRAME))
+        assertEquals(XboxEndCause.NETWORK, XboxEndCause.of(XboxError.NETWORK))
+        assertEquals(XboxEndCause.NETWORK, XboxEndCause.of(XboxError.NO_PICTURE))
+        assertEquals("kapanma nedeni: sunucu kapattı (Xbox görüntü kanalını kapattı)", XboxEndCause.line(XboxError.SERVER_CLOSED, "Xbox görüntü kanalını kapattı"))
+        assertTrue(XboxKeepalive.sessionGone("Xbox service HTTP 404: "))
+        assertFalse(XboxKeepalive.sessionGone("Xbox service HTTP 500: "))
+        val keepalive = XboxKeepalive()
+        assertFalse(keepalive.failed()); assertFalse(keepalive.failed())
+        keepalive.succeeded()
+        assertFalse(keepalive.failed()); assertFalse(keepalive.failed()); assertTrue(keepalive.failed())
+    }
+
     @Test fun timesOutAfterMaxPolls() {
         val m = XboxSessionMachine(maxPolls = 3)
         m.start(); m.played()
@@ -471,6 +537,64 @@ class XboxSessionMachineTest {
             XboxSessionMachine.stopKind(XboxError.CONSOLE_UNAVAILABLE, "Xbox'tan 20 sn içinde görüntü gelmedi"))
     }
 
+    /** #871: Xbox kartında Xbox'ın JSON hata nesnesi olduğu gibi görünüyordu. */
+    private val cloudServiceTimeout =
+        """{"message":"Agent : -2147019873 : Timed out waiting for Cloud Streaming Service to be ready. at xbox\\streaming\\manager"}"""
+
+    @Test fun cloudStreamingServiceTimeoutIsReadableAndNotRetried() {
+        assertEquals("0x8007139F", XboxSessionMachine.errorCode(cloudServiceTimeout))
+        assertEquals(XboxSessionMachine.StopKind.SERVICE_NOT_READY,
+            XboxSessionMachine.stopKind(XboxError.CONSOLE_UNAVAILABLE, cloudServiceTimeout))
+        assertEquals(XboxSessionMachine.StopKind.SERVICE_NOT_READY,
+            XboxSessionMachine.stopKind(XboxError.SERVICE, "Xbox service HTTP 500: $cloudServiceTimeout"))
+        assertTrue(XboxSessionMachine.errorMessage(cloudServiceTimeout)!!
+            .startsWith("""Agent : -2147019873 : Timed out waiting for Cloud Streaming Service to be ready. at xbox\streaming"""))
+        // errorDetails olarak da HTTP hatası olarak da gelse yeniden denenmez.
+        val fromState = XboxSessionMachine()
+        fromState.start(); fromState.played()
+        assertEquals(XboxSessionMachine.Action.Retry(null), fromState.status("Provisioning", cloudServiceTimeout))
+        val fromHttp = XboxSessionMachine()
+        assertEquals(XboxSessionMachine.Action.Retry(null), fromHttp.fail(XboxError.SERVICE, "Xbox service HTTP 500: $cloudServiceTimeout"))
+        assertFalse((fromHttp.phase as XboxSessionMachine.Phase.Failed).willRetry)
+    }
+
+    @Test fun unknownXboxErrorShowsOnlyTheCode() {
+        val reason = """{"message":"Agent : -2147024891 : Access is denied."}"""
+        val kind = XboxSessionMachine.stopKind(XboxError.CONSOLE_UNAVAILABLE, reason)
+        assertEquals(XboxSessionMachine.StopKind.START_FAILED, kind)
+        assertEquals("0x80070005", XboxSessionMachine.displayReason(reason, kind, "x"))
+        assertEquals("Conflict", XboxSessionMachine.displayReason("""{"code":"Conflict","message":"x"}""",
+            XboxSessionMachine.StopKind.START_FAILED, "x"))
+        assertEquals("0x8007139F", XboxSessionMachine.errorCode("hr 0x8007139f"))
+        assertEquals(null, XboxSessionMachine.errorCode("""{"code":null,"message":"x"}"""))
+        assertEquals(XboxSessionMachine.StopKind.OTHER, XboxSessionMachine.stopKind(XboxError.SERVICE, """{"message":"something odd"}"""))
+        assertEquals("something odd", XboxSessionMachine.displayReason("""{"message":"something odd"}""", XboxSessionMachine.StopKind.OTHER, "x"))
+        assertEquals("Xbox service HTTP 500", XboxSessionMachine.displayReason("""Xbox service HTTP 500: {"x":1}""", XboxSessionMachine.StopKind.OTHER, "x"))
+        // Bilinmeyen hata yeniden deneme kuralını değiştirmez.
+        assertEquals(XboxSessionMachine.Action.Retry(5000), XboxSessionMachine().fail(XboxError.SERVICE, reason))
+    }
+
+    @Test fun connectionsWithoutPictureStopAfterTwoAttempts() {
+        // Eskiden görüntüsüz her bağlantı ~60 sn sürüp dört kez açılıp kapanıyordu (Xbox'ta "uzaktan oynatma başlatıldı / durduruldu").
+        val m = XboxSessionMachine()
+        assertEquals(XboxSessionMachine.Action.Retry(5000), m.fail(XboxError.NO_FIRST_FRAME, "Xbox'tan 30 sn içinde görüntü gelmedi"))
+        assertEquals(XboxSessionMachine.Action.Retry(null), m.fail(XboxError.NO_FIRST_FRAME, "Xbox WebRTC bağlantısı kesildi (CLOSED)"))
+        assertFalse((m.phase as XboxSessionMachine.Phase.Failed).willRetry)
+        assertEquals(XboxSessionMachine.StopKind.NO_PICTURE,
+            XboxSessionMachine.stopKind(XboxError.NO_FIRST_FRAME, "Xbox WebRTC bağlantısı kesildi (CLOSED)"))
+    }
+
+    @Test fun pictureResetsTheNoPictureStreak() {
+        var now = 1_000L
+        val m = XboxSessionMachine(clock = { now })
+        assertEquals(XboxSessionMachine.Action.Retry(5000), m.fail(XboxError.NO_FIRST_FRAME, "görüntü yok"))
+        m.start(); m.played(); m.status("Provisioned", null); m.streaming()
+        now += 60_000
+        // Görüntü geldi: görüntüsüz bağlantı dizisi baştan sayılır, bu görüntüsüz bağlantı durdurmaz.
+        assertEquals(XboxSessionMachine.Action.Retry(5000), m.fail(XboxError.NO_FIRST_FRAME, "görüntü yok"))
+        assertEquals(30_000L, XboxFirstFrameWatch.FIRST_FRAME_LIMIT_MS)
+    }
+
     @Test fun shortReasonIsOneLineAndBounded() {
         assertEquals("NETWORK", XboxSessionMachine.shortReason("  ", "NETWORK"))
         assertEquals("a b", XboxSessionMachine.shortReason("a\n  b", "x"))
@@ -487,26 +611,63 @@ class XboxSessionMachineTest {
         assertEquals(XboxSessionMachine.Action.Retry(null), m.status("Provisioning", """{"code":"Conflict","message":"x"}"""))
     }
 
-    @Test fun retriesBackOffThenStop() {
-        val m = XboxSessionMachine()
+    /**
+     * Oynanan (görüntü gelmiş) yayın koparsa kullanıcıya sormadan en çok üç kez, geri çekilerek (5, 15, 30 sn) yeniden
+     * bağlanılır; üçü de kısa sürede koparsa durulur. Eskiden tek deneme vardı: ilk deneme tutmayınca kullanıcı birkaç
+     * dakikada bir "Yeniden bağlan"a basmak zorunda kalıyordu (#1185, #1190). Görüntü hiç gelmediyse yine tek deneme.
+     * iPhone/Mac ve Windows'taki aynı adlı testle aynı.
+     */
+    @Test fun realDropReconnectsSilentlyUpToThreeTimes() {
+        var now = 1_000L
+        val m = XboxSessionMachine(clock = { now })
+        m.start(); m.played(); m.status("Provisioned", null); m.streaming()
+        now += 120_000
+        assertEquals(3, m.maxRetries)
         assertEquals(XboxSessionMachine.Action.Retry(5000), m.fail(XboxError.NETWORK, "kopma"))
-        assertEquals(XboxSessionMachine.Action.Retry(15000), m.fail(XboxError.NETWORK, "kopma"))
-        assertEquals(XboxSessionMachine.Action.Retry(45000), m.fail(XboxError.NETWORK, "kopma"))
-        assertEquals(3, (m.phase as XboxSessionMachine.Phase.Failed).attempt)
-        assertEquals(XboxSessionMachine.Action.Retry(null), m.fail(XboxError.NETWORK, "kopma"))
+        assertEquals(1, (m.phase as XboxSessionMachine.Phase.Failed).attempt)
+        // Yeniden bağlanmalar da kısa sürede koptu: 15 ve 30 sn sonra yine denenir, dördüncü kopmada durulur.
+        for ((attempt, delay) in listOf(2 to 15_000L, 3 to 30_000L)) {
+            m.start(); m.played(); m.status("Provisioned", null); m.streaming()
+            now += 10_000
+            assertEquals(XboxSessionMachine.Action.Retry(delay), m.fail(XboxError.SERVER_CLOSED, "Xbox görüntü kanalını kapattı"))
+            assertEquals(attempt, (m.phase as XboxSessionMachine.Phase.Failed).attempt)
+        }
+        m.start(); m.played(); m.status("Provisioned", null); m.streaming()
+        now += 10_000
+        assertEquals(XboxSessionMachine.Action.Retry(null), m.fail(XboxError.SERVER_CLOSED, "Xbox görüntü kanalını kapattı"))
+        assertFalse((m.phase as XboxSessionMachine.Phase.Failed).willRetry)
+        // Bağlanırken hata (görüntü hiç gelmedi): eskisi gibi en çok bir deneme.
+        val fresh = XboxSessionMachine()
+        assertEquals(1, fresh.maxRetries)
+        assertEquals(XboxSessionMachine.Action.Retry(5000), fresh.fail(XboxError.NETWORK, "kopma"))
+        assertEquals(XboxSessionMachine.Action.Retry(null), fresh.fail(XboxError.NETWORK, "kopma"))
+    }
+
+    @Test fun retryLine() {
+        assertEquals("sessiz yeniden bağlanma 2/3: 15 sn sonra", XboxEndCause.retryLine(2, 3, 15_000))
+        assertEquals("sessiz yeniden bağlanma ek deneme: 15 sn sonra", XboxEndCause.retryLine(4, 3, 15_000))
     }
 
     @Test fun healthyStreamResetsRetries() {
         var now = 1_000L
         val m = XboxSessionMachine(clock = { now })
-        m.fail(XboxError.NETWORK, "kopma"); m.fail(XboxError.NETWORK, "kopma")
+        m.fail(XboxError.NETWORK, "kopma")
         m.start(); m.played(); m.status("Provisioned", null); m.streaming()
         now += 60_000
         assertEquals(XboxSessionMachine.Action.Retry(5000), m.fail(XboxError.NETWORK, "kopma"))
-        // Kısa süren yayın sayacı sıfırlamaz.
+        // Kısa süren yayın sayacı sıfırlamaz: ikinci deneme daha uzun bekler.
         m.start(); m.played(); m.status("Provisioned", null); m.streaming()
         now += 1_000
-        assertEquals(XboxSessionMachine.Action.Retry(15000), m.fail(XboxError.NETWORK, "kopma"))
+        assertEquals(XboxSessionMachine.Action.Retry(15_000), m.fail(XboxError.NETWORK, "kopma"))
+    }
+
+    /** Görüntü akarken başarısız canlı tutma (404 dahil) yayını kapatmaz; görüntü durmuşsa eskisi gibi kapatır. */
+    @Test fun keepaliveFailureDoesNotEndAFlowingStream() {
+        assertFalse(XboxKeepalive.shouldEnd(gone = true, exhausted = false, pictureFlowing = true))
+        assertFalse(XboxKeepalive.shouldEnd(gone = false, exhausted = true, pictureFlowing = true))
+        assertTrue(XboxKeepalive.shouldEnd(gone = true, exhausted = false, pictureFlowing = false))
+        assertTrue(XboxKeepalive.shouldEnd(gone = false, exhausted = true, pictureFlowing = false))
+        assertFalse(XboxKeepalive.shouldEnd(gone = false, exhausted = false, pictureFlowing = false))
     }
 
     @Test fun signInErrorsDoNotRetry() {

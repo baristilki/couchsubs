@@ -40,12 +40,20 @@ public partial class SubtitleOutputCard : UserControl
     internal void Attach(AppController attached)
     {
         controller = attached;
+        SecondScreenView.Attach(attached);
         Subscribe();
+    }
+
+    private void OnSecondScreen(object sender, RoutedEventArgs e)
+    {
+        SecondScreenView.Refresh();
+        SecondScreenPopup.IsOpen = true;
     }
 
     private void OnChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(AppController.Settings) or nameof(AppController.OverlayAdjusting)) Refresh();
+        if (e.PropertyName is nameof(AppController.Settings) or nameof(AppController.OverlayAdjusting)
+            or nameof(AppController.ObsAddress) or nameof(AppController.NetworkObsAddress)) Refresh();
     }
 
     private void Refresh()
@@ -53,9 +61,27 @@ public partial class SubtitleOutputCard : UserControl
         if (controller is null) return;
         loading = true;
         var settings = controller.Settings;
-        (settings.Output switch { SubtitleOutput.Computer => OutputComputer, SubtitleOutput.Both => OutputBoth, _ => OutputTv }).IsChecked = true;
+        (settings.Output switch
+        {
+            SubtitleOutput.Computer => OutputComputer, SubtitleOutput.Both => OutputBoth, SubtitleOutput.Obs => OutputObs, _ => OutputTv,
+        }).IsChecked = true;
         ComputerPanel.Visibility = controller.ShowsOnComputer ? Visibility.Visible : Visibility.Collapsed;
+        // Kısa etiketlerin anlamı seçicinin altındaki cümlede (Mac outputHint); bilgisayar ekranında açıklamayı alttaki birim verir.
+        OutputHint.Text = settings.Output switch
+        {
+            SubtitleOutput.Tv => CouchSubs.Core.Localizer.Current["Subtitles are shown on the TV."],
+            SubtitleOutput.Computer => CouchSubs.Core.Localizer.Current["Subtitles are shown in a window on this PC's screen."],
+            SubtitleOutput.Both => CouchSubs.Core.Localizer.Current["Subtitles are shown on the TV and on this PC's screen."],
+            SubtitleOutput.Obs => CouchSubs.Core.Localizer.Current["Only for streaming: subtitles go to the OBS overlay."],
+            _ => "",
+        };
+        OutputHint.Visibility = OutputHint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ObsPanel.Visibility = settings.Output == SubtitleOutput.Obs ? Visibility.Visible : Visibility.Collapsed;
+        OutputObsAddress.Text = controller.ObsAddress;
+        OutputNetworkObsAddress.Text = controller.NetworkObsAddress ?? "";
+        OutputNetworkObsPanel.Visibility = controller.NetworkObsAddress is null ? Visibility.Collapsed : Visibility.Visible;
         WindowHint.Visibility = Detailed ? Visibility.Visible : Visibility.Collapsed;
+        SecondScreenEntry.Visibility = Detailed ? Visibility.Collapsed : Visibility.Visible;
         ClickThrough.IsChecked = settings.OverlayClickThrough;
         ClickThroughHint.Visibility = Detailed || settings.OverlayClickThrough ? Visibility.Visible : Visibility.Collapsed;
         ClickThroughHint.Text = HotkeyText.Sentence(settings, HotkeyAction.ClickThrough,

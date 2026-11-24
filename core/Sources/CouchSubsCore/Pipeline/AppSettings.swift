@@ -78,12 +78,16 @@ public enum TranslationEngine: String, Codable, CaseIterable {
     }
 }
 
-/// Altyazının gösterileceği yer (Windows'taki `SubtitleOutput` ile aynı).
+/// Altyazının gösterileceği yer (Windows'taki `SubtitleOutput` ile aynı). `obs`: yalnız OBS katmanı (`/obs`, yayın); TV
+/// aranmaz ve açılmaz, bilgisayar ekranında (telefonda: bu telefonun ekranında) pencere açılmaz. OBS katmanı her seçimde
+/// altyazıyı alır; `obs` yalnız öbür yerleri kapatır. Bu seçeneği tanımayan eski sürüm kaydı varsayılanla (TV) açar.
 public enum SubtitleOutput: String, Codable, CaseIterable {
-    case tv, computer, both
+    case tv, computer, both, obs
 
-    public var showsOnTV: Bool { self != .computer }
-    public var showsOnComputer: Bool { self != .tv }
+    public var showsOnTV: Bool { self == .tv || self == .both }
+    public var showsOnComputer: Bool { self == .computer || self == .both }
+    /// Altyazının gideceği bir yer var mı: TV seçiliyse TV eşleşmiş olmalı; bilgisayar ekranı ve OBS TV istemez.
+    public func hasDestination(hasTV: Bool) -> Bool { showsOnComputer || self == .obs || hasTV }
 }
 
 /// Görüntünün nereden okunduğu. `ps5`: CouchSubs PS5'e kendisi bağlanır (ikinci hesap). `remotePlayWindow`: oyun bu
@@ -92,6 +96,15 @@ public enum SubtitleOutput: String, Codable, CaseIterable {
 /// (bkz. `WindowCaptureTarget`; Windows'taki `CaptureWindow`). Eski kayıtlar `ps5` ile açılır.
 public enum FrameSource: String, Codable, CaseIterable {
     case ps5, remotePlayWindow, captureWindow
+}
+
+/// Xbox seçiliyken görüntünün nereden okunduğu (#853). `xbox`: CouchSubs Xbox'a kendisi bağlanır (Microsoft girişi ve
+/// seçilmiş Xbox). `captureWindow`: oyun bu bilgisayardaki Xbox uygulamasında, play.xbox.com'da ya da capture card ile
+/// OBS'te oynanır; CouchSubs Xbox'a hiç bağlanmaz, yalnız seçilen pencereyi (`captureWindow`) okur. Xbox aynı anda tek
+/// uzaktan oynatma bağlantısına izin verdiği için CouchSubs bağlanırsa kullanıcının oturumu düşerdi. Yalnız masaüstü:
+/// telefonda okunacak pencere yoktur. Eski kayıtlar `xbox` ile açılır.
+public enum XboxFrameSource: String, Codable, CaseIterable {
+    case xbox, captureWindow
 }
 
 /// Görüntü pencereden okunurken hangi Remote Play uygulamasının penceresi: hangisi açıksa (Sony'nin PS Remote Play'i ya
@@ -114,8 +127,14 @@ public struct UserSettings: Codable, Equatable {
     /// kalır (oyunların çoğu altyazıyı ortalar). Kapalıysa yalnız tutulan kenar oynar (sola yaslı ya da köşedeki altyazı).
     /// Eski kayıtlarda yoktur; açık başlar (Windows: KeepAreaCentered, Android: keepAreaCentered).
     public var keepAreaCentered = true
-    /// Altyazının yanında sürekli okunan ek alanlar (görev, bildirim, telefon). Varsayılan: hiç yok.
+    /// Altyazının yanındaki ek alanlar (görev, bildirim, telefon; en çok üç). Sıra kısayolu belirler: 1. alan
+    /// "1. alanı çevir" (Num 1). Varsayılan: hiç yok.
     public var extraAreas: [ExtraArea] = []
+    /// Serbest alan çevirisinin (Num 5) sonucu nerede gösterilir (Windows: FreeAreaTarget).
+    public var freeAreaTarget = ResultTarget.tv
+    /// Kullanıcının değiştirdiği kısayollar (yalnız varsayılandan farklı olanlar; bkz. `HotkeyTable.assign`). Eski
+    /// kayıtlarda yoktur: bütün kısayollar varsayılanla açılır (Windows: Hotkeys).
+    public var hotkeys: [HotkeyChoice] = []
     public var style = SubtitleStyle()
     public var sourceLanguage = "en"
     public var targetLanguage = "tr"
@@ -148,16 +167,40 @@ public struct UserSettings: Codable, Equatable {
     public var sharePool = LinePool.enabledByDefault
     /// Oynanan oyun paketle tanınmazsa çeviri başladıktan iki dakika sonra bir kez sorulur (bkz. `GameSense`).
     public var askGame = true
+    /// Kullanım verisi: telefonlardaki gibi kimliğe bağlanmayan kullanım istatistikleri gönderilir (bkz. `UsageStats`).
+    public var usageData = UsageStats.enabledByDefault
+    /// Kullanım verisi bilgi notu gösterildi (ilk açılışta bir kez). Eski kayıtlarda yoktur (false).
+    public var usageNoticeSeen = false
     /// Altyazıdaki konuşan adı ("ARTHUR: …") çeviride gösterilir; kapalıysa yalnız Türkçe cümle görünür.
     public var showSpeakerNames = true
-    /// Konuşana göre renk: "Mattia: …" satırında ad ve satır o konuşanın sabit renginde görünür (bkz. `SpeakerColors`).
+    /// Konuşan adını renklendir: "Mattia: …" satırında yalnız ad o konuşanın renginde, cümle `textColor`'da (bkz. `SpeakerColors`).
     public var speakerColors = true
     /// Mac'te değişmeyen altyazı bölgesini en fazla iki kare yeniden kullan; varsayılan kapalı.
     public var fastSubtitleDetection = false
-    /// Yalnız GTA 6'nın lacivert altyazı zemini üstündeki yazıyı oku. Varsayılan kapalı.
-    public var watchSubtitleBackground = false
-    /// Mac'te GTA 6 telefonu açıkken mesajları yerinde gösterir. Varsayılan kapalı; kullanıcı açmadıkça telefon okunmaz.
-    public var autoReadGamePhone = false
+    /// "Bozuk okunan satır için bekleme" (ms): sözlükte olmayan sözcüklerle okunan satırın daha iyi okuması için en çok bu
+    /// kadar beklenir (Windows: MisreadWaitMs). Eski kayıtlarda yoktur; önerilen 800 ile açılır.
+    public var misreadWaitMs = SubtitlePipeline.packWaitMs
+    /// "Yarım okunan satır için bekleme" (ms): yarım görünen satırın tamamı için en çok bu kadar beklenir (Windows:
+    /// PartialWaitMs). Önerilen 300.
+    public var partialWaitMs = SubtitlePipeline.cleanWaitMs
+    /// Ayarlardaki bekleme kaydırıcılarının üst sınırı (ms); kayıttaki değer hatta en çok `maxWaitMs` olarak uygulanır.
+    public static let waitSliderMaxMs = 1000
+    public static let maxWaitMs = 2000
+    /// "GTA 6 telefonunu otomatik çevir": oyun GTA 6 seçiliyken telefon açılınca mesajları çevrilir (izleyici yalnız GTA 6'da
+    /// çalışır). Varsayılan açık (#1202, #1197, #1193, #1170: telefon okuyucusu hiç çalışmıyordu, telefon listesi altyazı
+    /// yolunda sahne yazısı sayılıp atılıyordu). Eski kayıtlarda kapalı kalan ayar bir kez açılır (`migratingGamePhone()`).
+    public var autoReadGamePhone = true
+    /// "GTA 6 Telefon Mesajları": açıkken (Yanda Panel, varsayılan) telefonun mesajları telefonun yanındaki sohbet
+    /// panelinde (karşı taraf solda, oyuncu sağda; `ScreenPhoneCard.layout`), kapalıyken (Balonların Üstünde) her mesajın
+    /// çevirisi kendi balonunun üstünde, balonun renginde gösterilir. Otomatik telefon okuması ve "Ekranı çevir" aynı
+    /// ayarı kullanır. Kullanıcı bildirimi (X, monitörde oynayan): balonların üstündeki çeviriler kayıyor, küçük kalıyor,
+    /// kimin ne dediği belli olmuyordu. Eski `phoneChatCard` kaydı (varsayılanı kapalıydı) okunmaz; herkes panelle başlar.
+    public var phoneMessagesPanel = true
+    /// "Ekranı yerinde Türkçe çiz (deneysel)": GTA 6 telefonunun yazıları zeminden silinir, Türkçesi aynı yere çizilir ve
+    /// telefonun görüntüsüne çapayla yapışık, oyun penceresinin üstünde gösterilir (`PhoneAnchorSession`, `PhoneTwin`;
+    /// docs/ekran-capasi.md). Telefon sarsılsa da kaysa da çizim onunla gider; OCR yalnız yazı değişince çalışır. Önce
+    /// yalnız Mac'te (Sinan Bey kararı, 24 Kas): Mac'te varsayılan açık, öbür platformlar bu ayarı henüz okumaz.
+    public var drawScreenInPlace = false
     /// Bilinen oyunlarda hazır ek alanlar (bkz. `GameAreaPresets`); kullanıcının kendi ek alanı varsa o kullanılır.
     /// Varsayılan kapalı (beta.63–68'de açık geliyordu: otomatik ekran yazısı kapalıyken de GTA 6'nın sol üstünde menüyü,
     /// sağda bildirimleri çeviriyordu). Kullanıcı açmadıkça altyazı alanı dışında hiçbir şey çevrilmez.
@@ -173,6 +216,8 @@ public struct UserSettings: Codable, Equatable {
     public var autoScreenTextReset = false
     /// Hazır alanlar ve GTA 6 telefonu bir kerelik göçü yapıldı (bkz. `migratingScreenTextExtras()`). Eski kayıtlarda yoktur.
     public var screenTextExtrasReset = false
+    /// GTA 6 telefonu bir kerelik açıldı (bkz. `migratingGamePhone()`). Eski kayıtlarda yoktur (false).
+    public var gamePhoneReenabled = false
     /// Otomatik ekran yazısında hangi türler çevrilir (bkz. `ScreenTextKind`); yalnız `autoScreenText` açıkken geçerli.
     /// Eski kayıtlarda yoktur; varsayılanla gelir: telefon, görev, yardım/eylemler açık; menüler ve diğerleri kapalı
     /// (kullanıcı isteği: "menülerde olmasını istemiyorum").
@@ -186,8 +231,14 @@ public struct UserSettings: Codable, Equatable {
     public var xboxAudioOnDevice = true
     /// Koyu, açık ya da sistemle aynı. Eski kayıtlarda yoktur; onlar da koyu açılır.
     public var appearance = AppAppearance.dark
+    /// Ayarlar › Temel › Açılış Sesi: ilk kurulumun açılış adımındaki marka sesi (yalnız orada çalar). Eski kayıtlarda yoktur; açık.
+    public var startupSound = true
+    /// Ayarlar › Temel › Geçiş Animasyonları: kapalıyken yeni arayüzde yalnız kısa solma kullanılır. Eski kayıtlarda yoktur; açık.
+    public var transitionAnimations = true
     /// Görüntü PS5 bağlantısından mı, bu bilgisayardaki PS Remote Play penceresinden mi okunur.
     public var frameSource = FrameSource.ps5
+    /// Xbox seçiliyken görüntü Xbox bağlantısından mı, seçilen pencereden mi okunur (bkz. `XboxFrameSource`).
+    public var xboxFrameSource = XboxFrameSource.xbox
     /// Pencereden okunurken hangi Remote Play uygulaması (bkz. `RemotePlayApp`).
     public var remotePlayApp = RemotePlayApp.automatic
     /// OBS ya da başka bir açık pencere seçildiyse yalnız bu pencere okunur (varsayılan nil; masaüstünde).
@@ -226,19 +277,28 @@ public struct UserSettings: Codable, Equatable {
         aiInstruction = (try? values.decodeIfPresent(String.self, forKey: .aiInstruction)) ?? defaults.aiInstruction
         output = (try? values.decodeIfPresent(SubtitleOutput.self, forKey: .output)) ?? defaults.output
         overlayClickThrough = try values.decodeIfPresent(Bool.self, forKey: .overlayClickThrough) ?? defaults.overlayClickThrough
+        freeAreaTarget = (try? values.decodeIfPresent(ResultTarget.self, forKey: .freeAreaTarget)) ?? defaults.freeAreaTarget
+        // Bozuk tek bir kayıt bütün kısayolları silmesin: okunamayan seçimler atlanır.
+        hotkeys = ((try? values.decodeIfPresent([LossyHotkeyChoice].self, forKey: .hotkeys)) ?? []).compactMap(\.choice)
         gamePacks = try values.decodeIfPresent(Bool.self, forKey: .gamePacks) ?? defaults.gamePacks
         sharePool = try values.decodeIfPresent(Bool.self, forKey: .sharePool) ?? defaults.sharePool
         askGame = try values.decodeIfPresent(Bool.self, forKey: .askGame) ?? defaults.askGame
+        usageData = try values.decodeIfPresent(Bool.self, forKey: .usageData) ?? defaults.usageData
+        usageNoticeSeen = try values.decodeIfPresent(Bool.self, forKey: .usageNoticeSeen) ?? defaults.usageNoticeSeen
         showSpeakerNames = try values.decodeIfPresent(Bool.self, forKey: .showSpeakerNames) ?? defaults.showSpeakerNames
         speakerColors = try values.decodeIfPresent(Bool.self, forKey: .speakerColors) ?? defaults.speakerColors
         fastSubtitleDetection = try values.decodeIfPresent(Bool.self, forKey: .fastSubtitleDetection) ?? defaults.fastSubtitleDetection
-        watchSubtitleBackground = try values.decodeIfPresent(Bool.self, forKey: .watchSubtitleBackground) ?? defaults.watchSubtitleBackground
+        misreadWaitMs = (try? values.decodeIfPresent(Int.self, forKey: .misreadWaitMs)) ?? defaults.misreadWaitMs
+        partialWaitMs = (try? values.decodeIfPresent(Int.self, forKey: .partialWaitMs)) ?? defaults.partialWaitMs
         autoReadGamePhone = try values.decodeIfPresent(Bool.self, forKey: .autoReadGamePhone) ?? defaults.autoReadGamePhone
+        phoneMessagesPanel = try values.decodeIfPresent(Bool.self, forKey: .phoneMessagesPanel) ?? defaults.phoneMessagesPanel
+        drawScreenInPlace = try values.decodeIfPresent(Bool.self, forKey: .drawScreenInPlace) ?? defaults.drawScreenInPlace
         gameAreaPresets = try values.decodeIfPresent(Bool.self, forKey: .gameAreaPresets) ?? defaults.gameAreaPresets
         setTextApart = try values.decodeIfPresent(Bool.self, forKey: .setTextApart) ?? defaults.setTextApart
         autoScreenText = try values.decodeIfPresent(Bool.self, forKey: .autoScreenText) ?? defaults.autoScreenText
         autoScreenTextReset = try values.decodeIfPresent(Bool.self, forKey: .autoScreenTextReset) ?? defaults.autoScreenTextReset
         screenTextExtrasReset = try values.decodeIfPresent(Bool.self, forKey: .screenTextExtrasReset) ?? defaults.screenTextExtrasReset
+        gamePhoneReenabled = try values.decodeIfPresent(Bool.self, forKey: .gamePhoneReenabled) ?? defaults.gamePhoneReenabled
         screenTextPhone = try values.decodeIfPresent(Bool.self, forKey: .screenTextPhone) ?? defaults.screenTextPhone
         screenTextMission = try values.decodeIfPresent(Bool.self, forKey: .screenTextMission) ?? defaults.screenTextMission
         screenTextHelp = try values.decodeIfPresent(Bool.self, forKey: .screenTextHelp) ?? defaults.screenTextHelp
@@ -246,7 +306,10 @@ public struct UserSettings: Codable, Equatable {
         screenTextOther = try values.decodeIfPresent(Bool.self, forKey: .screenTextOther) ?? defaults.screenTextOther
         xboxAudioOnDevice = try values.decodeIfPresent(Bool.self, forKey: .xboxAudioOnDevice) ?? defaults.xboxAudioOnDevice
         appearance = (try? values.decodeIfPresent(AppAppearance.self, forKey: .appearance)) ?? defaults.appearance
+        startupSound = (try? values.decodeIfPresent(Bool.self, forKey: .startupSound)) ?? defaults.startupSound
+        transitionAnimations = (try? values.decodeIfPresent(Bool.self, forKey: .transitionAnimations)) ?? defaults.transitionAnimations
         frameSource = (try? values.decodeIfPresent(FrameSource.self, forKey: .frameSource)) ?? defaults.frameSource
+        xboxFrameSource = (try? values.decodeIfPresent(XboxFrameSource.self, forKey: .xboxFrameSource)) ?? defaults.xboxFrameSource
         remotePlayApp = (try? values.decodeIfPresent(RemotePlayApp.self, forKey: .remotePlayApp)) ?? defaults.remotePlayApp
         captureWindow = try? values.decodeIfPresent(WindowCaptureTarget.self, forKey: .captureWindow)
         areaProfiles = Array(((try? values.decodeIfPresent([AreaProfile].self, forKey: .areaProfiles)) ?? defaults.areaProfiles)
@@ -338,10 +401,20 @@ public enum DubbingOutput: String, Codable, CaseIterable, Sendable {
     case computer
 }
 
+/// Dublajın sesi (Windows DubbingEngine ile aynı): Pocket TTS'in doğal sesleri ya da cihazın kendi Türkçe sesi.
+public enum DubbingEngine: String, Codable, CaseIterable, Sendable {
+    /// İndirilen doğal sesler (Pocket TTS Turkish).
+    case natural
+    /// Cihazın kendi Türkçe sesi (`SystemSpeech`): indirme yok, anında konuşur, daha mekanik.
+    case fast
+}
+
 public struct DubbingSettings: Codable, Equatable {
     public var enabled = false
     public var output = DubbingOutput.tv
     public var cast = VoiceCast()
+    /// "Ses: Doğal / Hızlı". Eski kayıtlarda yoktur; doğal sesle açılır (Windows ile aynı).
+    public var engine = DubbingEngine.natural
 
     public init() {}
 
@@ -351,10 +424,17 @@ public struct DubbingSettings: Codable, Equatable {
         enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? defaults.enabled
         output = (try? values.decodeIfPresent(DubbingOutput.self, forKey: .output)) ?? defaults.output
         cast = (try? values.decodeIfPresent(VoiceCast.self, forKey: .cast)) ?? defaults.cast
+        engine = (try? values.decodeIfPresent(DubbingEngine.self, forKey: .engine)) ?? defaults.engine
     }
 }
 
 extension UserSettings {
+    /// Eski adı (`phoneMessagesPanel`); kayda yazılmaz.
+    public var phoneChatCard: Bool {
+        get { phoneMessagesPanel }
+        set { phoneMessagesPanel = newValue }
+    }
+
     /// "Ekran yazılarını otomatik çevir" bir kerelik göçü (Windows AutoScreenTextMigration, Android aynı kural): göç
     /// işareti olmayan kayıtta ayar kapatılır, işaret konur. Dönüş true ise ayar açıktı (beta.63 varsayılanı); kullanıcıya
     /// bir kez "deneysel; Ayarlar'dan açabilirsiniz" bilgisi gösterilir.
@@ -367,19 +447,46 @@ extension UserSettings {
         return wasOn
     }
 
-    /// Hazır alanlar ("Bilinen oyunlarda hazır alanları kullan") ve "GTA 6 telefonunu otomatik çevir" bir kerelik göçü
-    /// (Windows ScreenTextExtrasMigration, Android aynı kural). `migratingAutoScreenText()`'ten sonra çağrılır. Hazır
-    /// alanlar beta.63–68'de varsayılan açık geliyordu ve otomatik ekran yazısı kapalıyken de GTA 6'da menüyü ve
-    /// bildirimleri çeviriyordu. İşaret yoksa: otomatik ekran yazısı kapalıysa ikisi de kapatılır; kullanıcı otomatik ekran
-    /// yazısını açmışsa dokunulmaz. Sonra işaret konur; kullanıcı ikisini bilerek yeniden açabilir. Dönüş: ayar değişti.
+    /// Hazır alanlar ("Bilinen oyunlarda hazır alanları kullan") bir kerelik göçü (Windows ScreenTextExtrasMigration,
+    /// Android aynı kural). `migratingAutoScreenText()`'ten sonra çağrılır. Hazır alanlar beta.63–68'de varsayılan açık
+    /// geliyordu ve otomatik ekran yazısı kapalıyken de GTA 6'da menüyü ve bildirimleri çeviriyordu. İşaret yoksa: otomatik
+    /// ekran yazısı kapalıysa kapatılır; kullanıcı otomatik ekran yazısını açmışsa dokunulmaz. Sonra işaret konur. GTA 6
+    /// telefonuna artık dokunulmaz (önceden o da kapatılıyordu; #1202: telefon hiç çevrilmiyordu). Dönüş: ayar değişti.
     @discardableResult
     public mutating func migratingScreenTextExtras() -> Bool {
         guard !screenTextExtrasReset else { return false }
         screenTextExtrasReset = true
         guard !autoScreenText else { return false }
-        let changed = gameAreaPresets || autoReadGamePhone
+        let changed = gameAreaPresets
         gameAreaPresets = false
-        autoReadGamePhone = false
         return changed
     }
+
+    /// "GTA 6 telefonunu otomatik çevir" bir kerelik açılır (Windows GamePhoneMigration, Android aynı kural;
+    /// `migratingScreenTextExtras()`'ten sonra çağrılır). Eski göç otomatik ekran yazısı kapalıyken telefonu da kapatıyordu;
+    /// GTA 6 oynayanların telefonu hiç çevrilmiyordu (#1202, #1197, #1193, #1170). İşaret konur; kullanıcı sonra bilerek
+    /// kapatabilir. Dönüş: ayar değişti.
+    @discardableResult
+    public mutating func migratingGamePhone() -> Bool {
+        guard !gamePhoneReenabled else { return false }
+        gamePhoneReenabled = true
+        let changed = !autoReadGamePhone
+        autoReadGamePhone = true
+        return changed
+    }
+}
+
+extension SubtitlePipeline {
+    /// Ayarlardaki iki bekleme süresini hatta uygular (Windows AppController.ApplyWaits ile aynı sınırlar: 0–2 sn).
+    /// Hat yeniden kurulmaz; bekleyen satır yeni süreyle sınanır.
+    public func applyWaits(from settings: UserSettings) {
+        packWait = min(max(settings.misreadWaitMs, 0), UserSettings.maxWaitMs)
+        cleanWait = min(max(settings.partialWaitMs, 0), UserSettings.maxWaitMs)
+    }
+}
+
+/// Kısayol seçimini okur; okunamıyorsa (bilinmeyen iş, bozuk kayıt) nil, liste bozulmaz.
+private struct LossyHotkeyChoice: Decodable {
+    let choice: HotkeyChoice?
+    init(from decoder: Decoder) throws { choice = try? HotkeyChoice(from: decoder) }
 }

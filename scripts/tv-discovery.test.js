@@ -66,8 +66,11 @@ function element() {
 // hello: adrese göre /hello yanıtındaki kimlik ve bağlı TV sayısı ({ id, tvs }); verilmeyen adres eski sürüm gibi yalnız
 // {"app":"couchsubs"} döner. savedId: TV'nin kayıtlı CouchSubs kimliği. params: başlatma parametreleri.
 // auth: sunucunun eşleştirme durumu; storedKeys/identities: TV'de kayıtlı anahtarlar ve sunucu kimlikleri.
+// noPicture: görüntü vermeyen girişler; noPictureHelp: görüntü gelmezse app.js kutuyu açar (LG, Samsung gibi);
+// labels: platform.inputLabel'ın verdiği giriş adları.
 function startTv({ saved, alive, localIp, hasLocalAddress, consolePort, savedHdmi, resolution, closeWhenHidden, panelTips, hello, savedId, params,
-                   auth = null, storedKeys = null, identities = null }) {
+                   auth = null, storedKeys = null, identities = null, noPicture = [], noPictureHelp = false, labels = null,
+                   subtitleBand = 0 }) {
   const clock = makeClock();
   const storage = new Map();
   if (saved) storage.set('couchsubs.server', saved);
@@ -82,6 +85,7 @@ function startTv({ saved, alive, localIp, hasLocalAddress, consolePort, savedHdm
   // index.html'de gizli başlayan öğeler.
   for (const id of ['panel-tip', 'source-tip', 'no-picture']) elements.set(id, Object.assign(element(), { className: 'hidden' }));
   let exits = 0;
+  const shownPorts = [];
   const opened = [];
   const streams = [];
   let relaunchCallback = null;
@@ -91,7 +95,10 @@ function startTv({ saved, alive, localIp, hasLocalAddress, consolePort, savedHdm
       // Bildirilen HDMI girişi (?hdmi=2) ayrı tutulur; adres karşılaştırmaları onsuz yapılır.
       const parsed = new URL(url);
       this.hdmi = parsed.searchParams.get('hdmi');
+      // TV uygulamasının sürümü (?v=0.9.69) de ayrı tutulur (GitHub #884, #891).
+      this.version = parsed.searchParams.get('v');
       parsed.searchParams.delete('hdmi');
+      parsed.searchParams.delete('v');
       url = parsed.toString().replace(/\/events\?$/, '/events');
       this.url = url;
       this.readyState = 0;
@@ -127,7 +134,9 @@ function startTv({ saved, alive, localIp, hasLocalAddress, consolePort, savedHdm
       probes.push(this.url);
       const target = new URL(this.url);
       const base = target.origin;
-      if (alive.has(base)) {
+      // auth.unanswered: telefon eşleştirme isteğine yanıt vermiyor (/hello yanıt verir; #1058).
+      const unanswered = auth && auth.unanswered && target.pathname === '/pair' && this.method === 'POST';
+      if (alive.has(base) && !unanswered) {
         clock.setTimeout(() => {
           this.status = 200;
           let data = Object.assign({ app: 'couchsubs' }, (hello || {})[base]);
@@ -137,6 +146,7 @@ function startTv({ saved, alive, localIp, hasLocalAddress, consolePort, savedHdm
               if (auth.reject) { this.status = 409; data = {}; }
               else data = { id: 'abcdefghijklmnopqrstuv', code: '123456' };
             } else if (target.searchParams.has('validate')) data = { state: target.searchParams.get('k') === auth.key ? 'valid' : 'expired' };
+            else if (auth.rejected) data = { state: 'expired', rejected: true };
             else if (auth.expired) data = { state: 'expired' };
             else data = auth.approved ? { state: 'approved', key: auth.key } : { state: 'pending' };
           }
@@ -156,7 +166,10 @@ function startTv({ saved, alive, localIp, hasLocalAddress, consolePort, savedHdm
     launchParams: () => params || null,
     onRelaunch(cb) { relaunchCallback = cb; },
     // TV görüntüyü kısa süre sonra verir (Samsung TVWindow'un yanıtı gibi).
-    showHdmi(port, host, onStatus) { clock.setTimeout(() => onStatus('playing'), 30); },
+    showHdmi(port, host, onStatus) {
+      shownPorts.push(port);
+      if (noPicture.indexOf(port) < 0) clock.setTimeout(() => onStatus('playing'), 30);
+    },
     findConsolePort(cb) { clock.setTimeout(() => cb.apply(null, consolePort || [1, 'PS5']), 20); }
   };
   let resolutionCallback = null;
@@ -165,6 +178,9 @@ function startTv({ saved, alive, localIp, hasLocalAddress, consolePort, savedHdm
   }
   if (hasLocalAddress) platform.localAddress = (cb) => clock.setTimeout(() => cb(localIp || null), 10);
   if (closeWhenHidden) platform.closeWhenHidden = true;
+  if (noPictureHelp) platform.noPictureHelp = true;
+  if (labels) platform.inputLabel = (port) => labels[port] || '';
+  if (subtitleBand) platform.subtitleBand = subtitleBand;
 
   const document = {
     hidden: false,
@@ -218,6 +234,8 @@ function startTv({ saved, alive, localIp, hasLocalAddress, consolePort, savedHdm
     lastOpened: () => opened[opened.length - 1],
     // Son açılan akışın bildirdiği HDMI girişi (yoksa null).
     lastHdmi: () => streams[streams.length - 1].hdmi,
+    // Son açılan akışın bildirdiği TV uygulaması sürümü (?v=).
+    lastVersion: () => streams[streams.length - 1].version,
     streamCount: () => streams.length,
     // Açık akış arka planda kopar ve tarayıcı yeniden denemeye düşer (readyState 0) ya da tümüyle kapanır (2).
     dropStream(state) { const s = streams[streams.length - 1]; s.readyState = state; if (s.onerror) s.onerror({}); },
@@ -229,11 +247,13 @@ function startTv({ saved, alive, localIp, hasLocalAddress, consolePort, savedHdm
     },
     server: () => elements.get('st-server') && elements.get('st-server').textContent,
     savedHdmi: () => storage.get('couchsubs.hdmi'),
+    // platform.showHdmi'ye sırayla verilen girişler.
+    shownPorts: () => shownPorts.slice(),
     stored: (key) => storage.get('couchsubs.' + key),
     // Sorulan /hello adresleri (tarama ve kimlik sorusu).
     probed: () => probes.slice(),
     exits: () => exits,
-    pickServer: (found, savedId) => window.__pickServer(found, savedId),
+    pickServer: (found, savedId, current) => window.__pickServer(found, savedId, current),
     // Bilgisayar açık uygulamayı yeniden açar (Samsung DEEP_LINK, parametreler PAYLOAD'da).
     relaunch(params) { relaunchCallback(params); },
     // Açık (kapatılmamış) bağlantılar.
@@ -243,6 +263,8 @@ function startTv({ saved, alive, localIp, hasLocalAddress, consolePort, savedHdm
       document.hidden = hidden;
       for (const fn of documentListeners.visibilitychange || []) fn({});
     },
+    // Android TV: Activity onStop/onStart (document.hidden değişmeden; tv-android/platform.js __onBackground).
+    pageHidden(hidden) { window.__pageHidden(hidden); },
     // TV çözünürlük değişikliği bildirir (Samsung addVideoResolutionChangeListener).
     changeResolution(info) { resolutionCallback(info); },
     // Kumanda tuşu.
@@ -264,6 +286,25 @@ test('LG: kayıtlı adres yanıt vermezse aynı ağda yeni kaynak bulunur, kayı
   assert.strictEqual(tv.lastOpened(), 'http://192.168.1.42:8787/events');
   assert.strictEqual(tv.saved(), 'http://192.168.1.42:8787');
   assert.strictEqual(tv.server(), 'http://192.168.1.42:8787');
+});
+
+// #884, #891: LG'de geliştirici modu kapalıyken ya da anahtar bu bilgisayarda değilken CouchSubs TV'deki sürümü
+// okuyamıyor, TV uygulaması eski kalıyor ve hiç uyarı çıkmıyordu. TV sürümünü altyazı akışıyla kendisi bildirir.
+test('altyazı akışı TV uygulamasının sürümünü (appinfo.json ile aynı) bildirir', () => {
+  const tv = startTv({
+    saved: 'http://192.168.1.42:8787',
+    alive: new Set(['http://192.168.1.42:8787']),
+    hasLocalAddress: true,
+    localIp: null
+  });
+  tv.clock.advance(5000);
+  assert.strictEqual(tv.lastOpened(), 'http://192.168.1.42:8787/events');
+  const appinfo = JSON.parse(fs.readFileSync(path.join(root, 'appinfo.json'), 'utf8'));
+  assert.strictEqual(tv.lastVersion(), appinfo.version);
+  const tizen = fs.readFileSync(path.join(root, '..', 'tv-tizen', 'config.xml'), 'utf8');
+  assert.ok(tizen.includes('version="' + appinfo.version + '"'), 'tv-tizen/config.xml sürümü');
+  const gradle = fs.readFileSync(path.join(root, '..', 'tv-android', 'app', 'build.gradle'), 'utf8');
+  assert.ok(gradle.includes("versionName '" + appinfo.version + "'"), 'tv-android versionName');
 });
 
 test('platform adres söyleyemiyorsa (localAddress yok) da kayıtlı adresin ağı taranır', () => {
@@ -434,6 +475,41 @@ test('kendi CouchSubs\'ı kapalıyken boştaki tek CouchSubs kullanılır, kendi
   assert.strictEqual(tv.saved(), back);
 });
 
+// X (beta.79): TV "bağlı" ama altyazı gelmiyor. Kayıtlı CouchSubs (bilgisayar) açık ama boşta, çeviri telefondan:
+// TV eskiden kayıtlı kimliğe bağlı kalıyordu. /hello "live" ile çeviren CouchSubs'a geçilir, kendisi çevirince dönülür.
+test('kayıtlı CouchSubs boştayken çeviren CouchSubs\'a geçilir, kayıtlı çevirmeye başlayınca ona dönülür', () => {
+  const hello = { [A]: { id: 'id-a', tvs: 0, live: 1 }, [B]: { id: 'id-b', tvs: 0, live: 0 } };
+  const tv = startTv({
+    saved: B, savedId: 'id-b', alive: new Set([A, B]), hello,
+    hasLocalAddress: true, localIp: '192.168.1.30'
+  });
+  tv.clock.advance(1000);
+  assert.strictEqual(tv.lastOpened(), B + '/events');
+  tv.clock.advance(60000);
+  assert.strictEqual(tv.lastOpened(), A + '/events');
+  // Kayıtlı kimlik değişmez: kendi CouchSubs'ı çevirmeye başlayınca ona dönülür.
+  assert.strictEqual(tv.stored('serverId'), 'id-b');
+  hello[A] = { id: 'id-a', tvs: 1, live: 1 };
+  tv.clock.advance(120000);
+  assert.strictEqual(tv.lastOpened(), A + '/events');
+  hello[B] = { id: 'id-b', tvs: 0, live: 1 };
+  tv.clock.advance(120000);
+  assert.strictEqual(tv.lastOpened(), B + '/events');
+});
+
+test('çeviren ama başka TV\'ye hizmet eden CouchSubs\'a geçilmez; kayıtlı ve çeviren CouchSubs\'ta kalınır', () => {
+  const pick = startTv({ alive: new Set(), hasLocalAddress: false }).pickServer;
+  const idleSaved = { address: B, id: 'id-b', tvs: 1, live: 0 };
+  assert.strictEqual(pick([{ address: A, id: 'id-a', tvs: 1, live: 1 }, idleSaved], 'id-b', B), idleSaved);
+  assert.strictEqual(pick([{ address: A, id: 'id-a', tvs: 0, live: 1 }, idleSaved], 'id-b', B).address, A);
+  // Şu an bağlı olunan çeviren CouchSubs (tvs bizi de sayar) seçili kalır.
+  assert.strictEqual(pick([{ address: A, id: 'id-a', tvs: 1, live: 1 }, idleSaved], 'id-b', A).address, A);
+  // İki yabancı çeviren CouchSubs arasından tahminle seçilmez: kayıtlı olanda kalınır.
+  assert.strictEqual(pick([{ address: A, id: 'id-a', tvs: 0, live: 1 }, { address: 'http://192.168.1.70:8787', id: 'id-c', tvs: 0, live: 1 }, idleSaved], 'id-b', B), idleSaved);
+  // Kayıtlı CouchSubs çeviriyorsa başkasına bakılmaz.
+  assert.strictEqual(pick([{ address: A, id: 'id-a', tvs: 0, live: 1 }, { address: B, id: 'id-b', tvs: 1, live: 1 }], 'id-b', B).address, B);
+});
+
 test('kimlik vermeyen eski CouchSubs sürümleri eskisi gibi bulunur', () => {
   const pick = startTv({ alive: new Set(), hasLocalAddress: false }).pickServer;
   assert.strictEqual(pick([{ address: A, id: null, tvs: null }], 'id-b').address, A);
@@ -602,6 +678,24 @@ test('Samsung: arka plana düşen uygulama bağlantıyı kapatır, yeniden bağl
   tv.clock.advance(1000);
   assert.strictEqual(tv.openStreams().length, 1);
   assert.strictEqual(tv.lastOpened(), 'http://192.168.1.109:8787/events');
+});
+
+// X (TCL Q6C Google TV): PS5 60 Hz'e geçince TV kendi HDMI oynatıcısını öne çekiyor, CouchSubs arka planda kalıyordu;
+// bağlantı açık kaldığı için telefon "TV bağlı" görüyor, deneme yazısı bile görünmeyen sayfaya gidiyordu.
+test('Android TV uygulama içi: Activity arka plana düşünce bağlantı bırakılır, öne gelince kurulur', () => {
+  const tv = startTv({ saved: 'http://192.168.1.109:8787', alive: new Set(['http://192.168.1.109:8787']),
+    hasLocalAddress: false, closeWhenHidden: true });
+  tv.clock.advance(1000);
+  assert.strictEqual(tv.openStreams().length, 1);
+  tv.pageHidden(true);
+  assert.strictEqual(tv.openStreams().length, 0);
+  // Telefon adresi bildirse de (AddressReceiver) arka plandayken bağlanılmaz.
+  tv.relaunch({ server: 'http://192.168.1.109:8787' });
+  tv.clock.advance(60000);
+  assert.strictEqual(tv.openStreams().length, 0);
+  tv.pageHidden(false);
+  tv.clock.advance(1000);
+  assert.strictEqual(tv.openStreams().length, 1);
 });
 
 test('arka plandayken yeni adres gelirse öne gelince o adrese bağlanılır', () => {
@@ -824,14 +918,28 @@ test('discovery does not restart pairing while waiting for human approval', () =
   assert.strictEqual(tv.lastOpened(), secureAddress + '/events?k=' + secureKey);
 });
 
-test('süresi dolan eşleştirme kendiliğinden yeniden başlamaz, Tamam ile yeniden istenir', () => {
+// GitHub #737: istek telefonda düştü (çeviri durdurulup başlatıldı, iki dakikada onaylanmadı). Eskiden TV "Eşleştirme
+// tamamlanmadı, Tamam'a basın"da kalıyor, yeni istek göndermiyordu; telefonda onay penceresi hiç çıkmıyordu.
+test('süresi dolan ya da düşen eşleştirme isteği kendiliğinden yeniden gönderilir, onaylanınca bağlanır', () => {
   const auth = { key: secureKey, id: secureId, expired: true };
+  const tv = startTv({ saved: secureAddress, alive: new Set([secureAddress]), auth });
+  tv.clock.advance(1000);
+  assert.doesNotMatch(tv.element('pairing').textContent, /Tamam/);
+  tv.clock.advance(4000);
+  assert(tv.requests.filter(r => r.method === 'POST').length >= 2);
+  auth.expired = false; auth.approved = true;
+  tv.clock.advance(5000);
+  assert.strictEqual(tv.lastOpened(), secureAddress + '/events?k=' + secureKey);
+});
+
+test('reddedilen eşleştirme kendiliğinden yeniden başlamaz, Tamam ile yeniden istenir', () => {
+  const auth = { key: secureKey, id: secureId, rejected: true };
   const tv = startTv({ saved: secureAddress, alive: new Set([secureAddress]), auth });
   tv.clock.advance(5000);
   assert.match(tv.element('pairing').textContent, /Tamam/);
   tv.clock.advance(60000);
   assert.strictEqual(tv.requests.filter(r => r.method === 'POST').length, 1);
-  auth.expired = false; auth.approved = true;
+  auth.rejected = false; auth.approved = true;
   // Gerçek sayfada kaynak ipucu ve görüntü yok ekranı başta gizlidir.
   tv.element('source-tip').className = 'hidden';
   tv.element('no-picture').className = 'hidden';
@@ -860,6 +968,43 @@ test('eşleştirmeye kapalı sunucu (409): yönlendirme gösterilir, kendiliğin
   auth.approved = true;
   tv.clock.advance(2000);
   assert.strictEqual(tv.lastOpened(), secureAddress + '/events?k=' + secureKey);
+});
+
+// GitHub #1058 (LG UK6470 + iPhone): eşleştirme isteği yanıtsız kalınca TV sessizce yeniden deniyor, bu arada kod
+// olmadan "Bu kodu telefon/bilgisayarda karşılaştırıp onaylayın" yazıyordu. Kod gelmeden o yazı çıkmaz; yanıtsız
+// denemeler sürerse ne yapılacağı ve nedeni görünür; istek ulaşınca kod çıkar, onayla bağlanır.
+test('eşleştirme isteği yanıtsızken kodsuz "bu kodu karşılaştırın" yazılmaz; yönerge çıkar, yanıt gelince kod görünür', () => {
+  const auth = { key: secureKey, id: secureId, unanswered: true };
+  const tv = startTv({ saved: secureAddress, alive: new Set([secureAddress]), auth });
+  const seen = [];
+  for (let i = 0; i < 400; i++) {
+    tv.clock.advance(50);
+    seen.push(tv.element('pairing').textContent);
+  }
+  for (const text of seen) {
+    if (/karşılaştırıp/.test(text)) assert.match(text, /[0-9]{6}/, 'kodsuz karşılaştırma yazısı: ' + text);
+  }
+  assert(seen.some((text) => /isteniyor/.test(text)));
+  assert.match(tv.element('pairing').textContent, /yanıt vermiyor/);
+  assert.match(tv.element('pairing').textContent, /pair 0/);
+  assert(tv.requests.filter(r => r.method === 'POST').length >= 2);
+  assert.strictEqual(tv.lastOpened(), undefined);
+  auth.unanswered = false;
+  tv.clock.advance(12000);
+  assert.match(tv.element('pairing').textContent, /123456/);
+  assert.match(tv.element('pairing').textContent, /karşılaştırıp/);
+  auth.approved = true;
+  tv.clock.advance(2000);
+  assert.strictEqual(tv.lastOpened(), secureAddress + '/events?k=' + secureKey);
+  assert.strictEqual(tv.element('pairing').className, 'hidden');
+});
+
+test('süresi dolan kodun yerine yenisi istenirken yönerge değil "kod isteniyor" yazar', () => {
+  const auth = { key: secureKey, id: secureId, expired: true };
+  const tv = startTv({ saved: secureAddress, alive: new Set([secureAddress]), auth });
+  tv.clock.advance(1000);
+  assert.match(tv.element('pairing').textContent, /isteniyor/);
+  assert.doesNotMatch(tv.element('pairing').textContent, /karşılaştırıp|yanıt vermiyor/);
 });
 
 test('eski sunucu (auth bildirmeyen, ör. Android telefon beta.62): yeni TV eşleştirme istemeden anahtarsız bağlanır', () => {
@@ -981,4 +1126,48 @@ test('"temizle" gelen ya da süresi dolan satır öne gelişte yeniden çizilmez
   tv.setHidden(false);
   tv.clock.advance(1000);
   assert.strictEqual(tv.element('subtitle').className, 'hidden');
+});
+
+// 0.9.54, LG OLED C2 (PS5 soundbar üzerinden): otomatik seçilen girişte görüntü gelmezse TV'nin giriş listesindeki
+// sıradaki aday denenir, saklanmaz; elle seçimde denenmez. Bilgi panelinde giriş adı ve elle seçim görünür.
+test('LG: otomatik seçilen girişte görüntü gelmezse sıradaki aday denenir; elle seçim saklanır ve panelde görünür', () => {
+  const tv = startTv({ alive: new Set(), hasLocalAddress: false, consolePort: [3, 'PS5', undefined, [3, 2]],
+    noPicture: [3], noPictureHelp: true, labels: { 2: 'Soundbar', 3: 'PS5' } });
+  tv.clock.advance(1000);
+  assert.match(tv.element('st-hdmi').textContent, /^3 — PS5 \(otomatik\)$/);
+  // HDMI 3'te 10 sn görüntü yok: HDMI 2 denenir, kutu açılmaz, saklanmaz.
+  tv.clock.advance(10000);
+  assert.strictEqual(tv.shownPorts().at(-1), 2);
+  assert.match(tv.element('st-hdmi').textContent, /^2 — Soundbar \(önceki girişte görüntü yok, bu deneniyor\)$/);
+  assert.notStrictEqual(tv.element('no-picture').className, '');
+  assert.strictEqual(tv.savedHdmi(), undefined);
+  // Sayı tuşuyla elle seçim: saklanır, panelde "elle seçildi".
+  tv.key(51);
+  assert.strictEqual(tv.savedHdmi(), '3');
+  assert.match(tv.element('st-hdmi').textContent, /^3 — PS5 \(elle seçildi, hatırlanır\)$/);
+  // Elle seçilen girişte görüntü gelmezse başka giriş denenmez, giriş kutusu açılır.
+  tv.clock.advance(11000);
+  assert.strictEqual(tv.shownPorts().at(-1), 3);
+  assert.strictEqual(tv.element('no-picture').className, '');
+});
+
+test('LG: adaylar tükenince giriş kutusu açılır', () => {
+  const tv = startTv({ alive: new Set(), hasLocalAddress: false, consolePort: [3, 'PS5', undefined, [3, 2]],
+    noPicture: [2, 3], noPictureHelp: true });
+  tv.clock.advance(1000);
+  tv.clock.advance(10000);
+  assert.strictEqual(tv.shownPorts().at(-1), 2);
+  assert.notStrictEqual(tv.element('no-picture').className, '');
+  tv.clock.advance(10500);
+  assert.strictEqual(tv.element('no-picture').className, '');
+  assert.match(tv.element('no-picture-text').textContent, /HDMI 2/);
+});
+
+// #761: Tizen 2.3'te HDMI penceresi sayfanın önünde, ekranın üst %75'inde; çeviri alttaki şeritte kalmalı.
+test('Tizen 2.3 şeridi: kumandayla altyazı şeridin dışına çıkmaz; şeritsiz platformda yukarı çıkar', () => {
+  const press = (tv) => { for (let i = 0; i < 12; i++) tv.key(38); return parseFloat(tv.element('subtitle').style.bottom); };
+  const band = startTv({ alive: new Set(), subtitleBand: 25 });
+  assert.ok(press(band) <= 10, band.element('subtitle').style.bottom);
+  const free = startTv({ alive: new Set() });
+  assert.ok(press(free) > 30, free.element('subtitle').style.bottom);
 });

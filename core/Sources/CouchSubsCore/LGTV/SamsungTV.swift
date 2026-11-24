@@ -216,6 +216,10 @@ public final class SamsungAppKnowledge: @unchecked Sendable {
     private let defaults: UserDefaults?
     private var hosts: Set<String>
     private var probed = false
+    /// Listeye bakılmadan DEEP_LINK gönderilen ama TV uygulaması o günden beri bağlanmayan TV'ler (yalnız bellekte).
+    private var unconfirmed: Set<String> = []
+    /// Bayat bilgi günlüğe yazıldı (bekçi her 30 sn'de denediği için bir kez).
+    private var staleReported: Set<String> = []
 
     /// `defaults` nil ise bilgi yalnız bellekte tutulur (testler).
     init(defaults: UserDefaults? = .standard) {
@@ -228,15 +232,23 @@ public final class SamsungAppKnowledge: @unchecked Sendable {
         return text
     }
 
+    /// İki adres aynı TV mi (boşluk ve büyük/küçük harf gözetmeden; bilgi bu biçimde saklanır).
+    public static func sameHost(_ a: String?, _ b: String?) -> Bool {
+        guard let a = normalized(a), let b = normalized(b) else { return false }
+        return a == b
+    }
+
     public func isKnown(host: String?) -> Bool {
         guard let host = Self.normalized(host) else { return false }
         return lock.withLock { hosts.contains(host) }
     }
 
-    /// TV uygulaması bu TV'de kurulu: bağlandı ya da kuruldu.
+    /// TV uygulaması bu TV'de kurulu: bağlandı ya da kuruldu. Listesiz açma hakkı da yenilenir (`allowsDirect`).
     public func mark(host: String?) {
         guard let host = Self.normalized(host) else { return }
         lock.withLock {
+            unconfirmed.remove(host)
+            staleReported.remove(host)
             guard hosts.insert(host).inserted else { return }
             defaults?.set(hosts.sorted(), forKey: Self.storeKey)
         }
@@ -254,9 +266,62 @@ public final class SamsungAppKnowledge: @unchecked Sendable {
     public func forget(host: String?) {
         guard let host = Self.normalized(host) else { return }
         lock.withLock {
+            unconfirmed.remove(host)
+            staleReported.remove(host)
             guard hosts.remove(host) != nil else { return }
             defaults?.set(hosts.sorted(), forKey: Self.storeKey)
         }
+    }
+
+    /// TV, CouchSubs'ın artık kurulu olmadığını söyledi; uygulama katmanı kendi "kurulu" kaydını siler (Mac'te
+    /// tvAppVersion, iPhone'da installedTVApp). Bağlanmazsa yalnız bu bilgi silinir.
+    public static var onMissing: (@Sendable (String) -> Void)?
+
+    /// Kurulu olduğu bilinen TV'de son listesiz açmadan sonra uygulama bağlanmadı ve TV'nin kurulu uygulama listesi de
+    /// CouchSubs yok diyor: uygulama TV'den silinmiş (güncelleme sırasında ya da elle, #1158). "Kurulu" bilgisi kalınca
+    /// telefon/bilgisayar uygulamayı kurulu gösteriyor, kurulum adımı hiç önerilmiyordu. Bilgi silinir, `onMissing`
+    /// çağrılır; true: bilgi silindi. Windows ve Android ile aynı.
+    @discardableResult
+    public func appMissing(host: String?) -> Bool {
+        guard let key = Self.normalized(host), isKnown(host: key) else { return false }
+        forget(host: key)
+        let line = Self.missingLine(host: key)
+        SubtitleLog.write(line)
+        Self.installLog?(line)
+        Self.onMissing?(key)
+        return true
+    }
+
+    /// Listede "CouchSubs yok" kurulu bilgisini siler mi: yalnız liste okunduysa ve kesin "yok" dediyse (yanıtsız liste,
+    /// zaman aşımı silmez). Windows ve Android ile aynı.
+    static func forgetsOnList(_ presence: SamsungAppPresence?) -> Bool { presence == .missing }
+
+    static func missingLine(host: String) -> String {
+        "Samsung \(host): TV'nin kurulu uygulama listesinde CouchSubs yok; TV uygulaması silinmiş, \"kurulu\" bilgisi silindi (kurulum adımı önerilecek)."
+    }
+
+    /// Bilinen TV'de listeye bakmadan DEEP_LINK gönderilebilir mi. Hak, TV uygulaması her bağlandığında (`mark`) bir kez
+    /// verilir: bir önceki listesiz DEEP_LINK'ten sonra uygulama bağlanmadıysa bilgi bayat sayılır ve TV'nin kurulu
+    /// uygulama listesine bakılır. Uygulama TV'den silinince (Smart Hub sıfırlaması, kaldırılıp yeniden kurulamayan
+    /// güncelleme, TV yazılım güncellemesi) "kurulu" bilgisi kalıyordu; bekçi her 30 sn'de DEEP_LINK gönderiyor, Smart Hub
+    /// uygulamayı mağazada arıyor, TV her seferinde "Sunucu bakım altında (1544007)" diyordu (22 Kas). Windows ve Android ile aynı.
+    func allowsDirect(host: String?) -> Bool {
+        guard let host = Self.normalized(host) else { return false }
+        let (allowed, firstStale) = lock.withLock { () -> (Bool, Bool) in
+            guard hosts.contains(host) else { return (false, false) }
+            if unconfirmed.insert(host).inserted { return (true, false) }
+            return (false, staleReported.insert(host).inserted)
+        }
+        if firstStale {
+            let line = Self.unconfirmedLine(host: host)
+            SubtitleLog.write(line)
+            Self.installLog?(line)
+        }
+        return allowed
+    }
+
+    static func unconfirmedLine(host: String) -> String {
+        "Samsung \(host): son doğrudan açma komutundan sonra TV uygulaması bağlanmadı; kurulu uygulama listesine bakılıyor (kurulu olmayan uygulamaya DEEP_LINK \"Sunucu bakım altında\" uyarısı çıkarır)."
     }
 
     /// Sahadan öğrenmek için yapılan liste sorgusu çalışma boyunca bir kez yapılır.
@@ -272,20 +337,45 @@ public final class SamsungAppKnowledge: @unchecked Sendable {
     static func checksList(knownInstalled: Bool) -> Bool { !knownInstalled }
 
     /// Açma kararı. Kurulu olduğu bilinen TV'de liste ne derse desin eski yol (DEEP_LINK) gönderilir; bilinmeyen TV'de
-    /// listede yoksa gönderilmez (#637), liste yanıtsızsa DEEP_LINK. Dönen değer gönderilecek tür, gönderilmeyecekse nil.
+    /// listede yoksa (#637) ya da liste 3 saniyede gelmezse gönderilmez: kurulu olmayan uygulamaya giden DEEP_LINK Smart
+    /// Hub'ı mağaza aramasına yolluyor, Samsung'a ulaşamayan TV'de "Samsung sunucusuna bağlanılamıyor (AS400)" çıkıyordu
+    /// (Samsung 7 Series 2018, 21 Kas). Dönen değer gönderilecek tür, gönderilmeyecekse nil (Windows ve Android ile aynı).
     static func action(knownInstalled: Bool, presence: SamsungAppPresence?) -> String? {
         if knownInstalled { return "DEEP_LINK" }
         switch presence {
-        case .missing: return nil
+        case .missing, nil: return nil
         case .installed(let type): return SamsungMessages.actionType(appType: type)
-        case nil: return SamsungMessages.actionType(appType: nil)
         }
+    }
+
+    /// Açma isteği gönderilmediğinde tvinstall.log satırı (Mac'te TVInstallLog, iPhone'da InstallLog bağlar).
+    public static var installLog: (@Sendable (String) -> Void)?
+
+    private var lastNotSent: String?
+
+    /// Gönderilmeyen açma isteği günlüklere yazılır; bekçi her 30 sn'de denediği için aynı satır yinelenmez.
+    func reportNotSent(host: String?, presence: SamsungAppPresence?) {
+        let line = Self.notSentLine(host: host, presence: presence)
+        lock.lock()
+        let repeated = lastNotSent == line
+        lastNotSent = line
+        lock.unlock()
+        if repeated { return }
+        SubtitleLog.write(line)
+        Self.installLog?(line)
+    }
+
+    static func notSentLine(host: String?, presence: SamsungAppPresence?) -> String {
+        let tv = host ?? "?"
+        return presence == nil
+            ? "Samsung \(tv): uygulama listesi 3 sn'de gelmedi; açma isteği gönderilmedi (kurulu olmayan uygulamaya DEEP_LINK Smart Hub'ı mağazaya yollar)."
+            : "Samsung \(tv): kurulu uygulama listesinde CouchSubs yok; açma isteği gönderilmedi."
     }
 }
 
 /// Samsung TV ile uzaktan kumanda WebSocket'i üzerinden konuşur. İlk bağlantıda TV izin sorar.
 public final class SamsungClient: NSObject, TVControlling, URLSessionDelegate, @unchecked Sendable {
-    /// `notInstalled`: TV'nin kurulu uygulama listesinde CouchSubs yok; açma komutu gönderilmedi.
+    /// `notInstalled`: TV'nin kurulu uygulama listesinde CouchSubs yok ya da liste yanıtsız; açma komutu gönderilmedi.
     public enum SamsungError: Error { case cannotConnect, rejected, notInstalled }
 
     private let url: URL?
@@ -351,8 +441,9 @@ public final class SamsungClient: NSObject, TVControlling, URLSessionDelegate, @
     /// 2. Bu yöntem: önce `ed.installedApp.get` ile uygulamanın kurulu olduğuna bakılır, sonra `ed.apps.launch` TV'nin
     ///    bildirdiği türle (web uygulamasında DEEP_LINK) gönderilir; 2016 ve sonrası Tizen TV'lerde çalışır. Uygulama
     ///    kurulu değilken DEEP_LINK gönderilirse Smart Hub appId'yi mağazada arıyor ve mağazada olmayan CouchSubs için TV'de
-    ///    "Sunucu bakım altında (1544007)" çıkıyordu (#402'de kurulum 118 hatasıyla düşmüştü; #511, #637). Bu yüzden
-    ///    listede yoksa hiçbir şey gönderilmez. Liste 3 saniyede gelmezse (bazı yazılımlar yanıtlamıyor) eski yol, DEEP_LINK.
+    ///    "Sunucu bakım altında (1544007)" ya da "Samsung sunucusuna bağlanılamıyor (AS400)" çıkıyordu (#402'de kurulum 118
+    ///    hatasıyla düşmüştü; #511, #637). Bu yüzden listede yoksa ya da liste 3 saniyede gelmezse hiçbir şey gönderilmez
+    ///    (`SamsungError.notInstalled`); kurulum adımı önerilir.
     /// REST `POST http://TV:8001/api/v2/applications/<id>` kullanılmaz: PAYLOAD taşımaz ve 2019 sonrası yazılımlarda
     /// izinsiz istekleri reddediyor.
     public func launch(appId: String, params: [String: Any]) async throws {
@@ -361,7 +452,8 @@ public final class SamsungClient: NSObject, TVControlling, URLSessionDelegate, @
         // listenin geliştirici moduyla kurulan uygulamayı içerdiği gerçek TV'de doğrulanmadı (beta.63'te içermeyen TV'de
         // bekçi uygulamayı hiç açmıyordu).
         let host = url?.host
-        let known = knownInstalled ?? SamsungAppKnowledge.shared.isKnown(host: host)
+        // Bilinen TV'de listesiz açma, uygulama her bağlandığında bir kez: bayat bilgi "Sunucu bakım altında" çıkarmasın.
+        let known = knownInstalled ?? SamsungAppKnowledge.shared.allowsDirect(host: host)
         if !SamsungAppKnowledge.checksList(knownInstalled: known) {
             let direct = SamsungMessages.launch(appId: appId, params: params, actionType: "DEEP_LINK")
             try await socket.send(.string(String(decoding: direct, as: UTF8.self)))
@@ -369,7 +461,12 @@ public final class SamsungClient: NSObject, TVControlling, URLSessionDelegate, @
             return
         }
         let presence = await installedApp(appId: appId, socket: socket)
-        guard let action = SamsungAppKnowledge.action(knownInstalled: false, presence: presence) else { throw SamsungError.notInstalled }
+        // Bilinen TV'de bayat bilgi yüzünden listeye bakıldıysa ve liste "yok" diyorsa uygulama silinmiş (#1158).
+        if knownInstalled == nil, SamsungAppKnowledge.forgetsOnList(presence) { SamsungAppKnowledge.shared.appMissing(host: host) }
+        guard let action = SamsungAppKnowledge.action(knownInstalled: false, presence: presence) else {
+            SamsungAppKnowledge.shared.reportNotSent(host: host, presence: presence)
+            throw SamsungError.notInstalled
+        }
         let message = SamsungMessages.launch(appId: appId, params: params, actionType: action)
         try await socket.send(.string(String(decoding: message, as: UTF8.self)))
     }
@@ -436,6 +533,40 @@ public final class SamsungClient: NSObject, TVControlling, URLSessionDelegate, @
             return (.performDefaultHandling, nil)
         }
         return (.useCredential, URLCredential(trust: trust))
+    }
+}
+
+/// Bekçinin Samsung'da TV uygulamasını açma yolu: önce geliştirici bağlantısı (sdb `0 was_execute`), olmazsa uzaktan kumanda
+/// bağlantısı (8002, ilk bağlantıda TV izin sorar). Samsung önplandaki uygulamayı söylemez; bekçi yalnız açar.
+///
+/// Mac ve Windows sdb'yi Tizen 9.0'da uzaktan kumandayla açma sessizce çalışmadığı için (#412) önce deniyordu; iPhone
+/// (ve Android telefon) yalnız uzaktan kumanda yolunu kullanıyordu: TV komutu alıp açmayınca kullanıcı CouchSubs'ı
+/// kumandayla açmak zorunda kalıyordu (iPhone, TestFlight build 27, 21 Kas). sdb yalnız TV'nin geliştirici modu açık ve
+/// Host PC IP bu cihazsa çalışır (telefondan kurulduysa öyledir); değilse hemen uzaktan kumandaya geçilir.
+public final class SamsungLauncher: TVControlling, @unchecked Sendable {
+    private let openWithSdb: () async -> Bool
+    private let connectRemote: () async throws -> TVControlling
+
+    public init(openWithSdb: @escaping () async -> Bool, connectRemote: @escaping () async throws -> TVControlling) {
+        self.openWithSdb = openWithSdb
+        self.connectRemote = connectRemote
+    }
+
+    public func launch(appId: String, params: [String: Any]) async throws {
+        if await openWithSdb() { return }
+        let remote = try await connectRemote()
+        defer { remote.close() }
+        try await remote.launch(appId: appId, params: params)
+    }
+
+    public func foregroundAppId() async throws -> String { "" }
+
+    public func close() {}
+
+    /// `0 was_execute` yanıtı uygulamanın açıldığını söylüyor mu ("app_id[…] launched"); Windows'taki
+    /// SamsungTvInstaller.Launched ile aynı.
+    public static func sdbLaunched(_ reply: String) -> Bool {
+        reply.contains("] launched") && reply.range(of: "fail", options: .caseInsensitive) == nil
     }
 }
 

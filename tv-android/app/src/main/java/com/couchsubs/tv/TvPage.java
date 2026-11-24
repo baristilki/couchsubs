@@ -68,6 +68,14 @@ final class TvPage {
     private String launchParams;
 
     TvPage(Context context, Host host, String launchParams, boolean overlay) {
+        this(context, host, launchParams, overlay, false);
+    }
+
+    /**
+     * software: sayfa yazılımla çizilen pencerede (katman, bkz. OverlayDrawing) duruyor; WebView kendi katmanını da
+     * yazılımla çizer, GPU yüzeyi istemez (#1074).
+     */
+    TvPage(Context context, Host host, String launchParams, boolean overlay, boolean software) {
         this.context = context;
         this.host = host;
         this.launchParams = launchParams;
@@ -75,7 +83,7 @@ final class TvPage {
 
         webView = new WebView(context);
         webView.setBackgroundColor(Color.TRANSPARENT);
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        webView.setLayerType(software ? View.LAYER_TYPE_SOFTWARE : View.LAYER_TYPE_HARDWARE, null);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -171,14 +179,23 @@ final class TvPage {
     // --- Görüntü modu tercihi ---
 
     static String storedDisplayMode(Context context) {
-        String mode = DisplayMode.normalize(prefs(context).getString(KEY_DISPLAY_MODE, null));
-        return mode == null ? DisplayMode.IN_APP : mode;
+        return DisplayMode.orAuto(prefs(context).getString(KEY_DISPLAY_MODE, null));
     }
 
     /** Yeni modu kaydeder; kayıtlı olandan farklıysa true döner. */
     static boolean storeDisplayMode(Context context, String mode) {
         if (!DisplayMode.isChange(storedDisplayMode(context), mode)) return false;
         prefs(context).edit().putString(KEY_DISPLAY_MODE, DisplayMode.normalize(mode)).apply();
+        return true;
+    }
+
+    private static final String KEY_AUTO_OVERLAY_TOLD = "autoOverlayTold";
+
+    /** Otomatik tercihle ilk kez katmanda açılıyor mu (bilgi bir kez gösterilir); işaret burada konur. */
+    static boolean firstAutoOverlay(Context context) {
+        SharedPreferences prefs = prefs(context);
+        if (prefs.getBoolean(KEY_AUTO_OVERLAY_TOLD, false)) return false;
+        prefs.edit().putBoolean(KEY_AUTO_OVERLAY_TOLD, true).apply();
         return true;
     }
 

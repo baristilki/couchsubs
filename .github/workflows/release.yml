@@ -9,6 +9,15 @@
 #   MACOS_CERT_PASSWORD     .p12 dosyasının parolası
 #   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8   App Store Connect API anahtarı (notarytool için; .p8 içeriği)
 #   SPARKLE_ED_PRIVATE_KEY  Sparkle güncelleme imzası için ed25519 özel anahtarı (PEM)
+# Kullanım verisi (Ayarlar › Oyun paketleri › Kullanım verisi; GA4 Measurement Protocol, web veri akışı):
+#   GA_MEASUREMENT_ID       Ölçüm kimliği (G-…)
+#   GA_API_SECRET           Aynı akışın Measurement Protocol API sırrı
+# Oyun paketleri (server/packs):
+#   PACKS_APP_SECRET        Paket isteklerinin imza sırrı; yoksa paketlerde paket indirme kapalı
+#   PACKS_R2_ACCESS_KEY_ID, PACKS_R2_SECRET_ACCESS_KEY, PACKS_R2_ENDPOINT
+#                           Uygulamayla gelen paketlerin özel R2 erişimi (scripts/fetch-packs.py); yoksa sürüm durur
+# İkisi de tanımlıysa GitHub/Sparkle Mac paketinde ve Windows paketinde ölçüm açılır; yoksa ölçüm kapalı (no-op).
+# Mac App Store sürümü bunları hiç almaz (APP_STORE derlemesinde ölçüm kapalı).
 # Sırlar eksikse Mac paketi imzasız çıkar (uyarı verilir); imzalı paket eskisi gibi scripts/release-mac.sh ile elle
 # yüklenir. Sürüm önce taslak açılır, bütün dosyalar yüklenip denetlenince "en son sürüm" yapılır. Her dosyaya
 # derleme kanıtı (build provenance) eklenir: gh attestation verify <dosya> -R yorulmazsinan/couchsubs
@@ -22,13 +31,47 @@ permissions:
   contents: write
 
 jobs:
+  # Zorunlu kapı: gerçek kare gerileme seti (scripts/regression-frames.sh) bu etiketin çekirdeğini önceki etiketle aynı
+  # gerçek oyun karelerinde karşılaştırır (gerçek Apple Vision). Altyazı yakalama oranı önceki etiketin altına düşerse ya
+  # da yanlış kabul, telefon/harita sınıflaması, kutu örtme, telefon çevirisi gerilerse kırmızı; bütün derleme işleri
+  # buna bağlı, kırmızıysa sürüm çıkmaz.
+  frames:
+    name: Gerçek kare gerileme seti
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Önceki etiketle karşılaştır
+        shell: bash
+        env:
+          REGRESSION_OUT: ${{ runner.temp }}/regression-frames
+        run: scripts/regression-frames.sh
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: regression-frames
+          path: ${{ runner.temp }}/regression-frames/*.json
+          if-no-files-found: warn
+          retention-days: 30
+
   windows:
     needs: android
     uses: ./.github/workflows/windows.yml
     with:
       with-android: true
+    secrets:
+      GA_MEASUREMENT_ID: ${{ secrets.GA_MEASUREMENT_ID }}
+      GA_API_SECRET: ${{ secrets.GA_API_SECRET }}
+      PACKS_APP_SECRET: ${{ secrets.PACKS_APP_SECRET }}
+      PACKS_R2_ACCESS_KEY_ID: ${{ secrets.PACKS_R2_ACCESS_KEY_ID }}
+      PACKS_R2_SECRET_ACCESS_KEY: ${{ secrets.PACKS_R2_SECRET_ACCESS_KEY }}
+      PACKS_R2_ENDPOINT: ${{ secrets.PACKS_R2_ENDPOINT }}
 
   android:
+    needs: frames
     uses: ./.github/workflows/tv-android.yml
     secrets: inherit
     # TV paketi TV_KEYSTORE_* sırlarıyla imzalanmalı; yoksa sürüm durur (geliştirme anahtarına düşmez).
@@ -69,6 +112,14 @@ jobs:
 
       - name: chiaki-ng
         run: git submodule update --init --depth 1 third-party/chiaki-ng
+
+      # Uygulamayla gelen oyun paketleri depoda değil (özel R2); inmezse sürüm durur.
+      - name: Oyun paketleri (özel R2)
+        env:
+          PACKS_R2_ACCESS_KEY_ID: ${{ secrets.PACKS_R2_ACCESS_KEY_ID }}
+          PACKS_R2_SECRET_ACCESS_KEY: ${{ secrets.PACKS_R2_SECRET_ACCESS_KEY }}
+          PACKS_R2_ENDPOINT: ${{ secrets.PACKS_R2_ENDPOINT }}
+        run: python3 scripts/fetch-packs.py --require
 
       - uses: actions/setup-node@v4
         with:
@@ -133,6 +184,14 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Paketle
+        env:
+          GA_MEASUREMENT_ID: ${{ secrets.GA_MEASUREMENT_ID }}
+          GA_API_SECRET: ${{ secrets.GA_API_SECRET }}
+          PACKS_APP_SECRET: ${{ secrets.PACKS_APP_SECRET }}
+          # package-mac.sh paketleri yeniden doğrular (fetch-packs --require); R2 erişimi burada da gerekli.
+          PACKS_R2_ACCESS_KEY_ID: ${{ secrets.PACKS_R2_ACCESS_KEY_ID }}
+          PACKS_R2_SECRET_ACCESS_KEY: ${{ secrets.PACKS_R2_SECRET_ACCESS_KEY }}
+          PACKS_R2_ENDPOINT: ${{ secrets.PACKS_R2_ENDPOINT }}
         run: |
           APKS=(android-apk/*.apk)
           ANDROID_APK="${APKS[0]}" ./scripts/package-mac.sh
@@ -162,6 +221,7 @@ jobs:
           rm -f "$RUNNER_TEMP/sparkle-ed25519.pem" "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/cert.p12"
 
   tv:
+    needs: frames
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -185,7 +245,7 @@ jobs:
 
   publish:
     runs-on: ubuntu-latest
-    needs: [windows, mac, tv, android]
+    needs: [frames, windows, mac, tv, android]
     permissions:
       contents: write
       id-token: write

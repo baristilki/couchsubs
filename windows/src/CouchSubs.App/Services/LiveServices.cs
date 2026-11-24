@@ -112,12 +112,19 @@ public sealed class LiveServices : IAppServices
     public LinePool? Pool { get; } = new(Path.Combine(AppPaths.Data, "pool.json"),
         AppVersion.Current(System.Reflection.Assembly.GetEntryAssembly() ?? typeof(LiveServices).Assembly));
     public string? HistoryFile { get; } = Path.Combine(AppPaths.Data, "history.json");
-    public Task<RunningGame?> RunningGameAsync(string host) => ConsoleDiscovery.RunningGameAsync(host);
-    // Paket sunucusu yapılandırıldıysa (COUCHSUBS_PACKS_URL ya da derlemedeki CouchSubsPacksUrl) indirilen paketler
-    // kullanıcının paket klasörüne gider; adres yoksa kapalı.
-    public PackUpdater? PackUpdates { get; } = PackUpdater.ConfiguredBaseUrl() is { } url
+    // Kullanım verisi: ölçüm kimliği ve API sırrı derlemeden (CouchSubsGaMeasurementId, CouchSubsGaApiSecret); yoksa kapalı.
+    public UsageStats? Usage { get; } = UsageStats.Config.FromBuild() is { } usage
+        ? new UsageStats(usage, Path.Combine(AppPaths.Data, "usage-id"),
+            AppVersion.Current(System.Reflection.Assembly.GetEntryAssembly() ?? typeof(LiveServices).Assembly),
+            "Windows " + Environment.OSVersion.Version)
+        : null;
+    public Task<RunningGame?> RunningGameAsync(ConsoleFinder finder) => ConsoleDiscovery.RunningGameAsync(finder);
+    // Paket sunucusu ve uygulama sırrı yapılandırıldıysa (COUCHSUBS_PACKS_URL ya da derlemedeki CouchSubsPacksUrl;
+    // CouchSubsPacksSecret) indirilen paketler kullanıcının paket klasörüne gider. Adres ya da sır yoksa (yerel geliştirici
+    // derlemesi; sunucu imzasız isteği reddeder) kapalı.
+    public PackUpdater? PackUpdates { get; } = PackUpdater.ConfiguredBaseUrl() is { } url && PackSigning.ConfiguredSecret() is { } secret
         ? new PackUpdater(url, GamePackLibrary.UserDirectory, Path.Combine(AppPaths.Data, "packs-remote.json"),
-            fallbackUrls: PackUpdater.ConfiguredFallbackUrl() is { } fallback ? [fallback] : null)
+            fallbackUrls: PackUpdater.ConfiguredFallbackUrl() is { } fallback ? [fallback] : null, secret: secret)
         : null;
 
     public async Task<IReadOnlyList<ConsoleInfo>> DiscoverConsolesAsync()
@@ -146,6 +153,7 @@ public sealed class LiveServices : IAppServices
         if (tv.Brand == TvBrand.AndroidTv) return new TvPairing("", true);
         if (tv.Brand == TvBrand.Samsung)
         {
+            SamsungAppKnowledge.InstallLog = new TvInstall.InstallLog(TvInstallLogPath).Write;
             using var samsung = new SamsungClient(tv, key);
             string token;
             try { token = await samsung.ConnectAsync(); }
@@ -160,6 +168,9 @@ public sealed class LiveServices : IAppServices
                 return new TvPairing(key ?? "", true);
             }
             try { await samsung.LaunchAsync(SamsungClient.AppId, new Dictionary<string, string> { ["server"] = server, ["key"] = accessKey }); }
+            // TV uygulamanın kurulu olduğunu doğrulamadıysa (listede yok ya da liste 3 sn'de gelmedi) açma komutu gitmez:
+            // kurulum adımları görünür (Smart Hub mağaza aramasına gidip "AS400" demesin; Mac ve iPhone ile aynı).
+            catch (SsapException error) when (error.Reason == SamsungClient.NotInstalledReason) { return new TvPairing(token, false); }
             catch (Exception) { /* TV uygulaması bilgisayarı kendisi de bulabilir */ }
             return new TvPairing(token, true);
         }
@@ -193,11 +204,23 @@ public sealed class LiveServices : IAppServices
     public bool RemotePlayInstalled(RemotePlayApp app) => RemotePlayWindowStream.IsInstalled(app);
 
     public IKeeper MakeKeeper(LgTv tv, string? key, IReadOnlyDictionary<string, string> parameters, Func<bool> appConnected, Action<LgTv> onMoved,
-                              Action<string> onKey, Func<int?>? consolePort = null)
+                              Action<string> onKey, Func<int?>? consolePort = null,
+                              Action<TvOpenProblem?>? onOpenResult = null)
     {
-        if (tv.Brand == TvBrand.AndroidTv) return new IdleKeeper();
+        if (tv.Brand == TvBrand.AndroidTv)
+        {
+            // Android TV: ADB açıksa (uygulama bu bilgisayardan kurulduysa) CouchSubs TV bilgisayarın adresiyle açılır ve
+            // bağlanana kadar arada bir yeniden açılır (iPhone ve Android telefonla aynı). Eskiden bilgisayar Android TV'ye
+            // hiç dokunmuyordu. TV yine ekrandaki kodun onayıyla (/pair) eşleşir; erişim anahtarı gitmez.
+            var host = tv.Host;
+            var launch = parameters.TryGetValue("server", out var address)
+                ? JsonSerializer.Serialize(new Dictionary<string, string> { ["server"] = address }) : null;
+            return new AndroidKeeper(new AndroidTvKeeper(() => AndroidTvInstaller.OpenAsync(host, DataDirectory("adb"), launch),
+                appConnected, AndroidOpenProblem, onOpenResult, new TvInstall.InstallLog(TvInstallLogPath).Write));
+        }
         if (tv.Brand == TvBrand.Samsung)
         {
+            SamsungAppKnowledge.InstallLog = new TvInstall.InstallLog(TvInstallLogPath).Write;
             var token = new SamsungTokenHolder(key, onKey);
             var samsungLocator = new TvLocator(tv, async target =>
             {
@@ -218,7 +241,7 @@ public sealed class LiveServices : IAppServices
             // Önce geliştirici bağlantısı (sdb) denenir; uzaktan kumanda bağlantısıyla açma bazı TV'lerde sessizce çalışmıyordu.
             var host = tv.Host;
             return new Keeper(new TvKeeper(() => Task.FromResult<ITvControl>(new SamsungLauncher(() => OpenSamsungAppAsync(host), samsungLocator.ConnectAsync)),
-                SamsungClient.AppId, parameters, appConnected));
+                SamsungClient.AppId, parameters, appConnected, onOpenResult: onOpenResult));
         }
         var locator = new TvLocator(tv, async target =>
         {
@@ -234,8 +257,14 @@ public sealed class LiveServices : IAppServices
                 throw;
             }
         }, () => LgDiscovery.SearchAsync(), onMoved);
-        return new Keeper(new TvKeeper(locator.ConnectAsync, AppController.TvAppId, parameters, consolePort: consolePort));
+        // Açık ve bağlı TV uygulamasına yeni bağlantıda açma komutu gitmez (#1055; Mac, iPhone ve Android ile aynı).
+        return new Keeper(new TvKeeper(locator.ConnectAsync, AppController.TvAppId, parameters, consolePort: consolePort, onOpenResult: onOpenResult,
+                                       tvConnected: appConnected));
     }
+
+    /// <summary>Android TV'de açılamamanın nedeni: TV hata ayıklama iznini onaylamadıysa ayrı, gerisi "ulaşılamıyor".</summary>
+    internal static TvOpenProblem AndroidOpenProblem(Exception error) =>
+        error is AndroidInstallException { Error: AndroidInstallError.NotApproved } ? TvOpenProblem.DebugNotApproved : TvOpenProblem.DebugOff;
 
     // --- TV uygulamasını kurma ---
 
@@ -253,17 +282,23 @@ public sealed class LiveServices : IAppServices
 
     public Task<bool> IsDevModeOnAsync(string host) => DevModeInstaller.IsDevModeOnAsync(host);
 
+    public Task<bool> TvRespondsAsync(string host, TvBrand brand) => TvReach.RespondsAsync(host, brand);
+
     // LG kurulumunun adımları da tvinstall.log'a telefonlardaki satırlarla yazılır (LgInstallLog); önceden yalnız Samsung
     // ve Android TV kurulumu günlük tutuyordu.
     private static LgInstallLog LgLog => new(new TvInstall.InstallLog(TvInstallLogPath).Write);
+
+    public void WriteTvInstallLog(string line) => new TvInstall.InstallLog(TvInstallLogPath).Write(line);
 
     public Task<string> FetchDevKeyAsync(string host, string passphrase) =>
         LgLog.KeyAsync(host, () => DevModeInstaller.FetchKeyAsync(host, passphrase, new ProcessRunner(), DevModeTools.ForThisSystem()));
 
     public Task<string?> InstalledTvAppVersionAsync(string host, string devKey) =>
-        LgLog.InstalledVersionAsync(host, BundledTvAppVersion, () => WithKeyFileAsync(devKey, file => Installer(host, file).InstalledVersionAsync()));
+        LgLog.InstalledVersionAsync(host, BundledTvAppVersion, () => WithKeyFileAsync(devKey, file => Installer(host, file).CheckInstalledVersionAsync()));
 
-    public async Task InstallTvAppAsync(string host, string devKey)
+    public Task InstallTvAppAsync(string host, string devKey) => InstallTvAppAsync(host, devKey, replaceForeign: false);
+
+    public async Task InstallTvAppAsync(string host, string devKey, bool replaceForeign)
     {
         try
         {
@@ -271,6 +306,9 @@ public sealed class LiveServices : IAppServices
             {
                 if (BundledTvPackage is not { } package || BundledTvAppVersion is not { } version)
                     throw new DevModeException(DevModeError.InstallFailed, "uygulamanın yanında LG paketi (tv-app/*.ipk) yok");
+                // Kullanıcı "Kaldırıp Kur" dedi: CouchSubs'ın kimliğini kullanan başka uygulama önce kaldırılır.
+                if (replaceForeign)
+                    WriteTvInstallLog($"LG: kullanıcı onayıyla TV'deki com.couchsubs.tv kaldırıldı: {await Installer(host, file).RemoveAppAsync()}");
                 await Installer(host, file).InstallAsync(package, version);
                 return null;
             }));
@@ -279,6 +317,19 @@ public sealed class LiveServices : IAppServices
         {
             StartupGuard.Log("LG TV kurulumu", error);
             throw;
+        }
+    }
+
+    public async Task CloseTvAppAsync(string host, string devKey)
+    {
+        try
+        {
+            var reply = await WithKeyFileAsync(devKey, file => Installer(host, file).CloseAppAsync());
+            WriteTvInstallLog($"LG: TV'deki CouchSubs kapatıldı: {reply}");
+        }
+        catch (DevModeException error)
+        {
+            WriteTvInstallLog($"LG: TV'deki CouchSubs kapatılamadı: {error.Message}");
         }
     }
 
@@ -299,7 +350,7 @@ public sealed class LiveServices : IAppServices
 
     /// <summary>Kalıcı dosyalar: ADB anahtarı ve Samsung sertifikaları.</summary>
     private static string DataDirectory(string name) =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CouchSubs", name);
+        Path.Combine(AppDataPaths.Root, name);
 
     public BundledTvApp? BundledApp(TvBrand brand)
     {
@@ -357,7 +408,11 @@ public sealed class LiveServices : IAppServices
         return new SamsungPreflight(info, AppController.LocalAddress(host));
     }
 
-    public async Task<(string Version, bool Installed)> InstallSamsungAppAsync(string host, BundledTvApp app, bool openIfInstalled, Action<TvInstallEvent> onEvent)
+    public Task<(string Version, bool Installed)> InstallSamsungAppAsync(string host, BundledTvApp app, bool openIfInstalled, Action<TvInstallEvent> onEvent) =>
+        InstallSamsungAppAsync(host, app, openIfInstalled, replaceForeign: false, onEvent);
+
+    public async Task<(string Version, bool Installed)> InstallSamsungAppAsync(string host, BundledTvApp app, bool openIfInstalled, bool replaceForeign,
+        Action<TvInstallEvent> onEvent)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(1) };
         var log = new TvInstall.InstallLog(TvInstallLogPath);
@@ -365,6 +420,7 @@ public sealed class LiveServices : IAppServices
         {
             Log = log,
             OpenIfInstalled = openIfInstalled,
+            ReplaceForeign = replaceForeign,
             Progress = step => onEvent(new TvInstallEvent(TvInstallEventKind.Progress, Step: step)),
             SignIn = token => SamsungLogin.SignInAsync(url => onEvent(new TvInstallEvent(TvInstallEventKind.SignIn, new Uri(url))),
                 TimeSpan.FromMinutes(10), token),
@@ -401,6 +457,7 @@ public sealed class LiveServices : IAppServices
         SamsungInstallError.TvClockWrong => DevModeError.TvClockWrong,
         SamsungInstallError.PackageBlocked => DevModeError.PackageBlocked,
         SamsungInstallError.ConnectionLost => DevModeError.ConnectionLost,
+        SamsungInstallError.ForeignApp => DevModeError.ForeignApp,
         _ => DevModeError.InstallFailed,
     };
 
@@ -411,14 +468,19 @@ public sealed class LiveServices : IAppServices
     public Task<string> InstallAndroidAppAsync(string host, BundledTvApp app, bool openIfInstalled, Action<TvInstallEvent> onEvent) =>
         InstallAndroidAppAsync(host, app, openIfInstalled, null, onEvent);
 
+    public Task<string> InstallAndroidAppAsync(string host, BundledTvApp app, bool openIfInstalled, string? launchParams,
+                                               Action<TvInstallEvent> onEvent) =>
+        InstallAndroidAppAsync(host, app, openIfInstalled, launchParams, replaceForeign: false, onEvent);
+
     public async Task<string> InstallAndroidAppAsync(string host, BundledTvApp app, bool openIfInstalled, string? launchParams,
-                                                     Action<TvInstallEvent> onEvent)
+                                                     bool replaceForeign, Action<TvInstallEvent> onEvent)
     {
         void Approve() => onEvent(new TvInstallEvent(TvInstallEventKind.ApproveOnTv));
         var installer = new AndroidTvInstaller(host, DataDirectory("adb"))
         {
             OnApprovalNeeded = Approve,
             LaunchParams = launchParams,
+            ReplaceForeign = replaceForeign,
             // CouchSubs TV Play'de ve TV'de Play Store varsa TV'de Play sayfası açılır (PlayStoreRedirect.cs).
             PlayListed = AndroidTvInstaller.IsListedOnPlayAsync,
             OnPlayOpened = () => onEvent(new TvInstallEvent(TvInstallEventKind.Progress, Step: "play")),
@@ -438,6 +500,7 @@ public sealed class LiveServices : IAppServices
             {
                 AndroidInstallError.Unreachable => DevModeError.Unreachable,
                 AndroidInstallError.NotApproved => DevModeError.NotApproved,
+                AndroidInstallError.ForeignApp => DevModeError.ForeignApp,
                 _ => DevModeError.InstallFailed,
             }, error.Message);
         }
@@ -509,6 +572,14 @@ public sealed class LiveServices : IAppServices
     }
 
     private sealed class Keeper(TvKeeper keeper) : IKeeper
+    {
+        public void Start(TimeSpan interval) => keeper.Start(interval);
+        public void Stop() => keeper.Stop();
+        public void Reconnect() => keeper.Reconnect();
+        public void ReopenApp() => keeper.ReopenApp();
+    }
+
+    private sealed class AndroidKeeper(AndroidTvKeeper keeper) : IKeeper
     {
         public void Start(TimeSpan interval) => keeper.Start(interval);
         public void Stop() => keeper.Stop();
@@ -641,7 +712,7 @@ public sealed class FileSettingsStore : ISettingsStore
 
     public UserSettings Load()
     {
-        try { return JsonSerializer.Deserialize<UserSettings>(File.ReadAllText(FilePath)) ?? new UserSettings(); }
+        try { return ExtraAreaMigration.Load(File.ReadAllText(FilePath)); }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { return new UserSettings(); }
     }
 

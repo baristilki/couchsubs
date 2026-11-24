@@ -52,12 +52,32 @@ targets:
       - path: ../mac/CouchSubs/UI/PackUpdateText.swift
       # DeepL anahtarının bu ayki kullanım satırı Mac uygulamasıyla ortak.
       - path: ../mac/CouchSubs/UI/DeepLUsageText.swift
+      # Dublaj seslerinin adları Mac uygulamasıyla ortak.
+      - path: ../mac/CouchSubs/UI/DubbingVoiceText.swift
+      # Yerel model sunucusunun durum iletileri Mac uygulamasıyla ortak.
+      - path: ../mac/CouchSubs/UI/LocalAIText.swift
       # Altyazı bölgesinin canlı önizlemesi (sürüklenen çerçeve).
       - path: ../mac/CouchSubs/UI/RegionPreview.swift
+      # Ayarların ortak değerleri: hız ön ayarları, altyazı renk listeleri, açılış sesi (Mac ile aynı).
+      - path: ../mac/CouchSubs/UI/Yeni/SubtitlePalette.swift
+      # Perde tasarım dili: tasarim.json'un okunuşu, hareket kapısı, efektler, yeni bileşenler ve bileşen kataloğu (Mac ile
+      # aynı kod; platforma özgü küçük farklar dosyaların içinde).
+      - path: ../mac/CouchSubs/UI/Yeni/DSTokens.swift
+      - path: ../mac/CouchSubs/UI/Yeni/Perde.swift
+      - path: ../mac/CouchSubs/UI/Yeni/PerdeCatalog.swift
       # Ekran metinleri Mac uygulamasıyla aynı katalogda (Türkçe).
       - path: ../mac/CouchSubs/Resources/Localizable.xcstrings
         buildPhase: resources
       - path: ../design/tokens.json
+        buildPhase: resources
+      # Yeni arayüzün tasarım değerleri, alt reklam şeridinin reklamları ve uygulama simgeleri (Mac ve Windows aynı
+      # dosyaları okur).
+      - path: ../design/yeni-arayuz/tasarim.json
+        buildPhase: resources
+      - path: ../design/yeni-arayuz/reklamlar.json
+        buildPhase: resources
+      - path: ../design/yeni-arayuz/reklam
+        type: folder
         buildPhase: resources
       - path: Config
         buildPhase: none
@@ -108,7 +128,7 @@ targets:
         LSApplicationCategoryType: public.app-category.utilities
         # Yalnız standart şifreleme (TLS, Remote Play'in standart AES'i): ihracat beyanı her yüklemede sorulmasın.
         ITSAppUsesNonExemptEncryption: false
-        NSLocalNetworkUsageDescription: CouchSubs connects to your PS5 and TV on the home network to read and send translated subtitles, and installs and updates its TV app on your TV.
+        NSLocalNetworkUsageDescription: CouchSubs connects to your PS5 and TV on the home network to read and send translated subtitles, installs and updates its TV app on your TV, and reaches the local model server (Ollama, LM Studio) on your computer if you choose it.
         # WebRTC kitaplığı kamera ve mikrofon arayüzlerini içerir; kamera hiç açılmaz. Xbox oyun sesi çalınırken WebRTC ses birimi mikrofon iznini sorabilir; yerel ses parçası olmadığından ses gönderilmez.
         NSMicrophoneUsageDescription: CouchSubs never records or sends your voice. To play the Xbox game sound on this iPhone, the streaming library opens the audio system, which may ask for microphone access; you can decline and the sound still plays.
         NSCameraUsageDescription: CouchSubs does not use the camera. The video library used for Xbox streaming includes camera support, which stays off.
@@ -131,10 +151,13 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        UIUserInterfaceStyle: Dark
+        # Yeni arayüz açık ve koyu görünümü sistemden alır (eskiden hep koyuydu).
+        UIUserInterfaceStyle: Automatic
         # Config/App.xcconfig + Secrets.xcconfig'ten (bkz. AppConfig.swift).
         CSPacksBaseURL: $(PACKS_API_BASE_URL)
         CSPacksFallbackURL: $(PACKS_API_FALLBACK_URL)
+        # İstek imzası (PackSigning); Secrets.xcconfig ya da derlemede PACKS_APP_SECRET=… Boşsa paket indirme kapalı.
+        CSPacksAppSecret: $(PACKS_APP_SECRET)
         FacebookAppID: $(FACEBOOK_APP_ID)
         FacebookClientToken: $(FACEBOOK_CLIENT_TOKEN)
         FacebookDisplayName: CouchSubs

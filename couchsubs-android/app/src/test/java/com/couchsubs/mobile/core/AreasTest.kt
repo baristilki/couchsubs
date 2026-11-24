@@ -37,12 +37,28 @@ class AreasTest {
 
     @Test
     fun extraAreasRoundTripAndAreCapped() {
-        val areas = (1..5).map { ExtraArea(name = "Alan $it", region = ExtraAreaPreset.QUEST.region, enabled = it % 2 == 1) }
+        // Sınır Mac/iPhone ve Windows ile aynı: 50.
+        assertEquals(50, ExtraArea.MAX_COUNT)
+        val areas = (1..ExtraArea.MAX_COUNT + 2).map { ExtraArea(name = "Alan $it", region = ExtraAreaPreset.QUEST.region, enabled = it % 2 == 1) }
         val read = ExtraArea.listFromJson(ExtraArea.listToJson(areas))
         assertEquals(ExtraArea.MAX_COUNT, read.size)
-        assertEquals(areas.take(3), read)
-        assertEquals(listOf("Alan 1", "Alan 3"), read.active().map { it.name })
+        assertEquals(areas.take(ExtraArea.MAX_COUNT), read)
+        assertEquals(listOf("Alan 1", "Alan 3"), read.active().take(2).map { it.name })
         assertEquals(emptyList<ExtraArea>(), ExtraArea.listFromJson("bozuk"))
+    }
+
+    /** Hedef seçimi kaydedilir; eski kayıtta (ve bilinmeyen değerde) TV sayılır, diğer alanlar kaybolmaz (Mac/Windows ile aynı). */
+    @Test
+    fun extraAreaTargetRoundTripsAndOldRecordsShowOnTheTv() {
+        val areas = listOf(ExtraArea(id = "q", name = "Görev", region = ExtraAreaPreset.QUEST.region, enabled = false, target = ResultTarget.BOTH))
+        assertEquals(areas, ExtraArea.listFromJson(ExtraArea.listToJson(areas)))
+        val old = ExtraArea.listFromJson("""[{"id":"q","name":"Görev","region":{"top":0.03,"bottom":0.3,"left":0.66,"right":0.98},"enabled":false}]""")
+        assertEquals(ResultTarget.TV, old.single().target)
+        assertEquals("Görev", old.single().name)
+        assertFalse(old.single().enabled)
+        val unknown = ExtraArea.listFromJson("""[{"id":"q","name":"","region":{"top":0.03,"bottom":0.3,"left":0.66,"right":0.98},"target":"watch"}]""")
+        assertEquals(ResultTarget.TV, unknown.single().target)
+        assertEquals(ResultTarget.TV, ExtraArea(name = "Yeni", region = ExtraAreaPreset.QUEST.region).target)
     }
 
     /** Altyazı alanı Tam ekranken ek alan okunmaz; ayarlar değişmez, başka alana dönünce eskisi gibi okunur (Mac/iPhone ile aynı). */
@@ -62,6 +78,9 @@ class AreasTest {
         assertEquals(listOf("NEW OBJECTIVE", "Meet Lamar at the garage.", "Bring the car."), ScreenText.paragraphs(lines))
         assertTrue(ScreenText.isWords("Go home"))
         assertFalse(ScreenText.isWords("23m 9"))
+        // Haritadaki uzaklık göstergedir (X: chiaki); içinde sözcük olan ayrıntı satırı yazıdır.
+        for (distance in listOf("124 ft", "4 ft", "2.4 mi", "1,2 km", "50 yd")) assertFalse(distance, ScreenText.isWords(distance))
+        assertTrue(ScreenText.isWords("Distance 2.4 mi"))
     }
 
     private class Recorder : RegionSender {
@@ -549,6 +568,160 @@ class AreasTest {
         watcher.reset()
         queued.single().run()
         assertEquals(listOf("Board the train"), calls)
+    }
+    /**
+     * Arkaplanı [background] olan iz; ortadaki satırlarda sabit, parlak "yazı" örnekleri. Yazının izi her karede aynıdır
+     * ([RegionWatcher.traceGone] yanlış), ama izin çoğu değişir ([RegionWatcher.BIG_CHANGE_SHARE] üstü).
+     */
+    private fun lettered(background: Int) = ByteArray(RegionSignature.WIDTH * RegionSignature.HEIGHT) { index ->
+        val x = index % RegionSignature.WIDTH
+        val y = index / RegionSignature.WIDTH
+        (if (y in 4..7 && x % 2 == 0) 255 else background).toByte()
+    }
+
+    /** Otomatik ekran yazısı gibi 500 ms'de bir tur atan saat ve izleyici; "Talk to Arthur at the camp" gösterilmiş olarak. */
+    private inner class Camp {
+        var text = "Talk to Arthur at the camp"
+        var now = 0L
+        val calls = mutableListOf<String>()
+        val log = mutableListOf<String>()
+        val recorder = Recorder()
+        val watcher = RegionWatcher({ Reading.fromText(text) }, { calls.add(it); "TR: $it" }, recorder, clock = { now })
+            .apply { onLog = { log.add(it) } }
+        val sent: List<String> get() = recorder.sent.map { it.second }
+
+        init {
+            watcher.pass(setOf(quest.id), listOf(quest to RegionWatcher.Crop(Unit, lettered(10))))
+            now += 500
+            watcher.pass(setOf(quest.id), listOf(quest to RegionWatcher.Crop(Unit, lettered(10))))
+            assertEquals(listOf("TR: Talk to Arthur at the camp"), sent)
+        }
+
+        fun pass(text: String, signature: ByteArray) {
+            now += 500
+            this.text = text
+            watcher.pass(setOf(quest.id), listOf(quest to RegionWatcher.Crop(Unit, signature)))
+        }
+    }
+
+    /**
+     * Yazı sabit, arkasında sahne oynuyor: okumalar yarım, bozuk, arada boş ya da ilgisiz. Çeviri kalır; kutu 10 sn boyunca
+     * hiç kalkıp geri gelmez (önceden 3 tur = 1,5 sn'de kalkıp önbellekten geri geliyordu; Samsung'da parlaklık sıçraması).
+     */
+    @Test
+    fun steadyTextOverAMovingSceneKeepsItsTranslationWithoutBlinking() {
+        val camp = Camp()
+        val reads = listOf("Talk to Arthur at the cam", "", "Wind noise", "Arthur at tho camp", "Tlk t0 Arthr", "Grss camp",
+            "", "Talk to Arthur", "Birds flying", "Talk Arthur at camp.")
+        repeat(20) { step -> camp.pass(reads[step % reads.size], lettered(40 + step % 4 * 40)) }
+        assertEquals(listOf("TR: Talk to Arthur at the camp"), camp.sent)
+        assertEquals(listOf("Talk to Arthur at the camp"), camp.calls)
+    }
+
+    /**
+     * #1198: yazı gidip yerinde sahne oynayınca okuma hiç kararlı olmuyordu; eski çeviri TV'de kalıyordu. Gösterilene
+     * benzemeyen okumalar [RegionWatcher.UNSTEADY_TURNS] tur ve [RegionWatcher.UNSTEADY_MS] sürünce çeviri kalkar: ~3 sn
+     * içinde, daha önce değil.
+     */
+    @Test
+    fun textThatReallyLeavesLosesItsTranslationWithinThreeSeconds() {
+        val camp = Camp()
+        val start = camp.now + 500
+        var clearedAt: Long? = null
+        listOf("Grass and trees", "Sky above hills", "Dust road ahead", "Rocky cliffs", "Blue river", "Green pines", "Old fence",
+            "Wet stones", "Dark clouds").forEachIndexed { step, text ->
+            camp.pass(text, signature(40 + step * 20))
+            if (clearedAt == null && camp.sent.size > 1) clearedAt = camp.now
+        }
+        assertEquals(listOf("TR: Talk to Arthur at the camp", ""), camp.sent)
+        val after = clearedAt!! - start
+        assertTrue("$after", after in RegionWatcher.UNSTEADY_MS..3000L)
+        assertTrue(camp.log.toString(), camp.log.any { it.contains("kararlı okunmadı, çevirisi kaldırıldı") })
+    }
+
+    /**
+     * Yazı ve izi birlikte gitti (boş okuma, yazısız kare): çeviri beklemeden kalkar. Boş okumada izi yerinde duran yazının
+     * çevirisi ise hemen kalkmaz.
+     */
+    @Test
+    fun emptyReadRemovesTheTranslationAtOnceOnlyWhenTheTraceIsGone() {
+        val camp = Camp()
+        camp.pass("", lettered(200))
+        assertEquals(1, camp.sent.size)
+        camp.pass("", signature(100))
+        assertEquals(listOf("TR: Talk to Arthur at the camp", ""), camp.sent)
+    }
+
+    /**
+     * Kaldırılan yazı kısa sürede yeniden okunursa yerindeydi: çeviri önbellekten geri gelir, günlüğe yazılır ve o alanın
+     * kaldırma eşiği uzar (aynı kararsızlık bu kez 3 sn'de çeviriyi kaldırmaz, uzamış eşikte kaldırır).
+     */
+    @Test
+    fun sameTextReturningAfterRemovalExtendsTheThreshold() {
+        val camp = Camp()
+        val names = listOf("alpha", "bravo", "delta", "omega", "kappa", "sigma")
+        fun unrelated(count: Int) = repeat(count) { step ->
+            camp.pass("Noise ${names[step % names.size]} $step", signature(40 + step % 8 * 20))
+        }
+        unrelated(7)
+        assertEquals(listOf("TR: Talk to Arthur at the camp", ""), camp.sent)
+        camp.pass("Talk to Arthur at the camp", lettered(10))
+        camp.pass("Talk to Arthur at the camp", lettered(10))
+        assertEquals(listOf("TR: Talk to Arthur at the camp", "", "TR: Talk to Arthur at the camp"), camp.sent)
+        assertEquals(listOf("Talk to Arthur at the camp"), camp.calls)
+        assertTrue(camp.log.toString(), camp.log.any { it.contains("kaldırılan yazı geri geldi") })
+        unrelated(8)
+        assertEquals(3, camp.sent.size)
+        unrelated(13)
+        assertEquals(listOf("TR: Talk to Arthur at the camp", "", "TR: Talk to Arthur at the camp", ""), camp.sent)
+    }
+
+    @Test
+    fun partlyVisibleReadingsAreNotUnsteady() {
+        assertTrue(RegionWatcher.partlyVisible("tlk t0 arthr", "talk to arthur at the camp"))
+        assertTrue(RegionWatcher.partlyVisible("grss camp", "talk to arthur at the camp"))
+        assertFalse(RegionWatcher.partlyVisible("sky above the hills", "talk to arthur at the camp"))
+        assertFalse(RegionWatcher.partlyVisible("", "talk to arthur at the camp"))
+        assertFalse(RegionWatcher.unsteadyLong(3, 5000, 0))
+        assertFalse(RegionWatcher.unsteadyLong(7, 2500, 0))
+        assertTrue(RegionWatcher.unsteadyLong(7, 3000, 0))
+        assertFalse(RegionWatcher.unsteadyLong(7, 3000, 1))
+    }
+
+    /**
+     * #1198: asılı çeviri isteği turu kilitlemez; süre dolunca tur biter (bir şey gösterilmez), sonraki turda çalışan
+     * çevirmenle çeviri gösterilir.
+     */
+    @Test
+    fun hangingTranslatorTimesOutAndALaterPassShowsTheTranslation() {
+        val release = CountDownLatch(1)
+        var hang = true
+        val recorder = Recorder()
+        var now = 0L
+        val watcher = RegionWatcher({ Reading.fromText("Board the train") }, {
+            // Kesilmeyi dinlemeyen çevirmen: yalnız test bırakınca döner.
+            while (hang && release.count > 0) try { release.await() } catch (error: InterruptedException) {}
+            "TR: $it"
+        }, recorder, clock = { now }).apply { translationTimeoutMs = 200 }
+        val crop = RegionWatcher.Crop(Unit, signature(10))
+        fun offer() {
+            assertTrue(watcher.offer(listOf(quest), { crop }) { it.run() })
+            now += 1000
+        }
+        try {
+            offer()
+            val started = System.currentTimeMillis()
+            offer()
+            assertTrue(System.currentTimeMillis() - started < 3000)
+            assertFalse(watcher.isBusy)
+            assertTrue(recorder.sent.isEmpty())
+            hang = false
+            release.countDown()
+            offer()
+            assertEquals(listOf("q" to "TR: Board the train"), recorder.sent)
+        } finally {
+            release.countDown()
+        }
     }
 
     @Test

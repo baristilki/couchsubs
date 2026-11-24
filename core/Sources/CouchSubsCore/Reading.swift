@@ -140,12 +140,22 @@ public struct Reading: Equatable, Sendable {
     /// tanıma cümleden ayrı okuyor; parçalar yalnız üst kenarlarına göre dizilince ad cümlenin sonuna düşüyor ya da ayrı
     /// blok sayılıp atılıyordu. Yatayda aralarında en çok `rowGap` (alan genişliğine oranla) olan parçalar birleşir;
     /// uzaktaki köşe yazısı ayrı kalır (Android: Reading.joiningRows, Windows: Reading.JoiningRows).
+    ///
+    /// Tek başına okunan konuşan adı ("Lucia:", `SpeakerPrefix.nameOnly`) cümlesine katılır: aynı satırdaysa daha gevşek
+    /// ölçüyle (renkli adın kutusu cümleninkinden kaymış ya da biraz uzak okunabiliyor; `nameRowOverlap`, `nameRowGap`),
+    /// cümlenin hemen üstündeyse (`nameAboveGap`) altındaki satırın başına. Kullanıcı bildirimi (X): konuşan adı
+    /// diyalogların yalnız ~%20'sinde görünüyordu. Ayrı satır kalan ad, aynı kişi konuşmayı sürdürdükçe değişmeden durduğu
+    /// için görev/HUD satırı sayılıp (`StickyRows`) atılıyor, ad yalnız konuşan değişince görünüyordu; aynı satırda ama
+    /// ayrı okunan ad ise ayrı blok sayılıp hiç gösterilmiyordu. Yerleri bilinmeyen satırlarda ad alttaki satıra katılır.
     public func joiningRows() -> Reading {
-        guard lines.count > 1, lines.allSatisfy({ $0.box != nil }) else { return self }
+        guard lines.count > 1 else { return self }
+        guard lines.allSatisfy({ $0.box != nil }) else { return joiningSpeakerNames() }
         var rows: [TextLine] = []
         for line in lines.sorted(by: { $0.box!.left < $1.box!.left }) {
             let box = line.box!
-            if let index = rows.firstIndex(where: { Self.sameRow(box, $0.box!) }) {
+            if let index = rows.firstIndex(where: {
+                Self.sameRow(box, $0.box!) || (SpeakerPrefix.nameOnly($0.text) != nil && Self.nameRow(box, $0.box!))
+            }) {
                 let row = rows[index]
                 let confidence = [row.confidence, line.confidence].compactMap { $0 }.min()
                 rows[index] = TextLine(row.text + " " + line.text, box: row.box!.union(box), confidence: confidence)
@@ -153,10 +163,16 @@ public struct Reading: Equatable, Sendable {
                 rows.append(line)
             }
         }
-        return Reading(lines: rows.sorted { $0.box!.top < $1.box!.top })
+        return Reading(lines: rows.sorted { $0.box!.top < $1.box!.top }).joiningSpeakerNames()
     }
 
     static let rowGap = 0.05
+    /// Tek başına okunan adın sağındaki cümle aynı satırda sayılır: dikeyde küçük yüksekliğin en az bu kadarı örtüşür,
+    static let nameRowOverlap = 0.3
+    /// ve aralarındaki boşluk en çok bu kadar (alan genişliğine oranla).
+    static let nameRowGap = 0.12
+    /// Tek başına okunan adın altındaki cümle ona aittir: aradaki boşluk en çok satır yüksekliğinin bu katı.
+    static let nameAboveGap = 1.5
 
     /// `next` (solda başlayan `row`'un sağında) aynı satırda mı: dikeyde küçük yüksekliğin en az %60'ı örtüşür.
     private static func sameRow(_ next: TextBox, _ row: TextBox) -> Bool {
@@ -166,13 +182,77 @@ public struct Reading: Equatable, Sendable {
         return next.left - row.right <= rowGap
     }
 
+    /// `next`, solundaki tek başına ad (`name`) ile aynı satırda mı (`nameRowOverlap`, `nameRowGap`).
+    private static func nameRow(_ next: TextBox, _ name: TextBox) -> Bool {
+        let overlap = min(next.bottom, name.bottom) - max(next.top, name.top)
+        let smaller = min(next.bottom - next.top, name.bottom - name.top)
+        guard smaller > 0, overlap >= smaller * nameRowOverlap else { return false }
+        return next.left - name.right <= nameRowGap
+    }
+
+    /// Tek başına okunan ad, altındaki cümle satırının başına katılır (bkz. `joiningRows`). Satırın kutusu cümleninkidir,
+    /// yatayda adı da kapsar: yükseklik cümle satırınınki kalır, blok ayırma ve yazı boyu karşılaştırması bozulmaz.
+    private func joiningSpeakerNames() -> Reading {
+        var result = lines
+        var index = 0
+        while index < result.count {
+            guard let name = SpeakerPrefix.nameOnly(result[index].text),
+                  let partner = Self.sentenceBelow(index, in: result) else {
+                index += 1
+                continue
+            }
+            let line = result[partner], label = result[index]
+            var box = line.box
+            if let own = line.box, let named = label.box {
+                box = TextBox(left: min(own.left, named.left), top: own.top, right: max(own.right, named.right), bottom: own.bottom)
+            }
+            let confidence = [label.confidence, line.confidence].compactMap { $0 }.min()
+            result[partner] = TextLine(name + ": " + line.text.trimmingCharacters(in: .whitespaces), box: box, confidence: confidence)
+            result.remove(at: index)
+        }
+        return result.count == lines.count ? self : Reading(lines: result)
+    }
+
+    /// `index`teki tek başına adın cümlesi: altındaki (üst kenarı adın ortasının altında), aradaki boşluğu satır
+    /// yüksekliğinin en çok `nameAboveGap` katı olan, yatayda adla örtüşen en yakın satır. Satır kendisi adla başlamaz,
+    /// harf taşır. Yerler bilinmiyorsa hemen sonraki satır.
+    private static func sentenceBelow(_ index: Int, in lines: [TextLine]) -> Int? {
+        func sentence(_ text: String) -> Bool {
+            text.contains(where: \.isLetter) && SpeakerPrefix.nameOnly(text) == nil && SpeakerPrefix.split(text) == nil
+        }
+        guard let name = lines[index].box else {
+            let next = index + 1
+            return next < lines.count && lines[next].box == nil && sentence(lines[next].text) ? next : nil
+        }
+        let height = name.bottom - name.top
+        return lines.indices.filter { other in
+            guard other > index, let box = lines[other].box, sentence(lines[other].text) else { return false }
+            let gap = box.top - name.bottom
+            return box.top >= name.top + height / 2 && gap <= nameAboveGap * max(height, box.bottom - box.top)
+                && min(box.right, name.right) - max(box.left, name.left) > 0
+        }.min { lines[$0].box!.top < lines[$1].box!.top }
+    }
+
     /// Alandaki altyazı bloğu. Seçilen alanda altyazının yanında menü ("MAP / HELP / SETTINGS" alt alta), köşedeki
     /// gösterge ("9", "PHOTO MODE") da okunuyordu; hepsi tek cümle gibi çevrilip TV'de bütün alanı kaplayan kutuyla
     /// gösteriliyordu. Satırlar yerlerine göre bloklara ayrılır; ortalanmış ve menü olmayan en alttaki blok altyazıdır.
     /// Ortalanmış blok yoksa en az üç sözcüklü, menü olmayan en alttaki blok alınır. Satırların yeri bilinmiyorsa
     /// okuma olduğu gibi kalır. `area`, okunan alanın karedeki yeridir (ortalanmışlık karenin ortasına göre ölçülür).
-    /// Tek satırlık etkileşim/HUD etiketi ("TAKE AMMO PACK (0/3)", `ButtonPrompts.isActionLabel`) altyazı bloğu sayılmaz.
-    public func subtitleBlock(in area: TextBox) -> Reading {
+    /// Tek satırlık etkileşim/HUD etiketi ("TAKE AMMO PACK (0/3)", `ButtonPrompts.isActionLabel`) ve sahne yazısı
+    /// (tabela, tişört; `SceneText`) altyazı bloğu sayılmaz. `band`: bu oturumda altyazının okunduğu yükseklikler
+    /// (`SubtitleBand`); `dropped`: sahne yazısı sayılıp atılan her blok ve nedeni (altyazı günlüğü için).
+    /// "Tam ekran" alanda ekranın kenarındaki bildirim kartı (`ScreenNotices.isNotice`) altyazı bloğu sayılmaz, `notices`
+    /// ile bildirilir (satır kutuları alana oranlı); kendi yerinde çevrilir. Önceden ortalanmış blok yokken altyazı seçilip
+    /// ekranın ortasında çiziliyordu. `age`: satırın ne kadar süredir değişmeden okunduğu (`StickyRows.unchangedMs`);
+    /// verilirse `staleMs`'dir değişmeyen ortalı blok, yanında yeni beliren ortalı blok varken seçilmez (`withoutStale`),
+    /// atlanan blok `stale` ile bildirilir. `darkInk`: satır kutusu açık zeminde koyu yazı mı (`InkTone.sampler`; kâğıt ilan
+    /// sahne yazısıdır, GitHub #1124); verilmezse renge bakılmaz.
+    public func subtitleBlock(in area: TextBox, band: SubtitleBand = SubtitleBand(),
+                              darkInk: ((TextBox) -> Bool)? = nil,
+                              dropped: ((Reading, String) -> Void)? = nil,
+                              notices: ((Reading) -> Void)? = nil,
+                              age: ((String) -> Int?)? = nil,
+                              stale: ((Reading) -> Void)? = nil) -> Reading {
         guard !lines.isEmpty, lines.allSatisfy({ $0.box != nil }) else { return isActionLabel ? .empty : self }
         var blocks: [[TextLine]] = []
         for line in lines.sorted(by: { $0.box!.top < $1.box!.top }) {
@@ -183,11 +263,23 @@ public struct Reading: Equatable, Sendable {
                 blocks.append([line])
             }
         }
-        let candidates = blocks.map { Reading(lines: $0) }.filter { !$0.isMenu && !$0.isActionLabel }
-        let centered = candidates.filter { reading in
+        // Tabela, tişört, plaka gibi sahne yazısı (`SceneText`) altyazı alanına düşse de altyazı değildir.
+        let candidates = blocks.flatMap(Self.withoutSignLines).map { Reading(lines: $0) }.filter { block in
+            guard !block.isMenu, !block.isActionLabel else { return false }
+            guard let reason = SceneText.reason(block, in: area, band: band, darkInk: darkInk) else { return true }
+            dropped?(block, reason)
+            return false
+        }.filter { block in
+            guard ScreenNotices.isWholeScreen(area), let box = block.box?.placed(in: area), ScreenNotices.isNotice(box)
+            else { return true }
+            notices?(block)
+            return false
+        }
+        let middle = candidates.filter { reading in
             guard let box = reading.box?.placed(in: area) else { return false }
             return abs((box.left + box.right) / 2 - 0.5) <= 0.12
         }
+        let centered = Self.withoutStale(middle, age: age, skipped: stale)
         // Görev satırı altyazıyla aynı anda belirince ayrı blok olur (aralık ya da yazı boyu farkı): konuşan adı taşıyan
         // blok altyazıdır ("Lucia: …" görevin üstünde de dursa).
         if let spoken = centered.first(where: { SpeakerPrefix.split($0.lines[0].text) != nil }) { return spoken }
@@ -218,8 +310,57 @@ public struct Reading: Equatable, Sendable {
 
     private static func letters(_ text: String) -> Int { text.filter(\.isLetter).count }
 
+    /// Konuşmayla aynı bloğa düşen plaka/tabela satırları ayrı blok olur (sonra `SceneText` ya da `isActionLabel` ile
+    /// atılır). Kullanıcı bildirimi (GitHub #1052, GTA 6, beta.84): plaka konuşmanın hemen üstünde durunca aynı bloğa
+    /// katılıyor, "FLORIANA / Dunk: Yo. How you know that was me?" diye çevriliyor, plaka okundukça aynı replik yeniden
+    /// işleniyordu. Ayrılan: konuşan adlı satırın üstündeki kısa büyük harfli satırlar (`SceneText.isSignLine`; konuşan
+    /// adı yeni konuşmanın ilk satırıdır) ve küçük harfli konuşmanın altında, cümlenin devamı olmayan, rakam taşıyan kısa
+    /// büyük harfli satır ("AKB 51"). Tümü büyük harfli altyazının devamı ("LUCIA: GET / DOWN!", "I'm with the / FBI.")
+    /// ayrılmaz (Windows: Reading.WithoutSignLines, Android: Reading.withoutSignLines).
+    static func withoutSignLines(_ block: [TextLine]) -> [[TextLine]] {
+        if let speaker = block.indices.dropFirst().first(where: { SpeakerPrefix.split(block[$0].text) != nil }),
+           block[..<speaker].allSatisfy({ SceneText.isSignLine($0.text) }) {
+            return [Array(block[..<speaker])] + withoutSignLines(Array(block[speaker...]))
+        }
+        guard block.count >= 2, let first = block.first, SpeakerPrefix.split(first.text) != nil,
+              first.text.contains(where: \.isLowercase),
+              let cut = block.indices.dropFirst().first(where: { index in
+                  let text = block[index].text
+                  return SceneText.isSignLine(text) && text.contains(where: \.isNumber)
+                      && !continues(block[index - 1].text, with: text)
+              }) else { return [block] }
+        return [Array(block[..<cut]), Array(block[cut...])]
+    }
+
+    /// Ortalı blok bu kadar süredir hiç değişmediyse ve yanında ondan en az `StickyRows.youngerByMs` daha yeni (kırıntı
+    /// olmayan) ortalı blok varsa altyazı sayılmaz. Kullanıcı bildirimi (GitHub #933, GTA 6): karakter TV izlerken haber
+    /// programının alt bandı konuşma altyazısının altında duruyor, en alttaki ortalı blok olarak her karede bant seçiliyor,
+    /// konuşma hiç çevrilmiyordu. Bant çoğu zaman "EXCLUSIVE: …", "BREAKING NEWS: …" diye başlıyor, konuşan adı sanılıp
+    /// her zaman altyazı seçiliyordu. Tek ortalı blok (değişmeyen uzun cümle) seçilmeye devam eder. Konuşan adlı sabit
+    /// blok yalnız yanındaki yeni blok en az üç sözcüklü bir cümleyse atlanır: kısa görev/HUD yazısı uzun konuşmayı
+    /// geçmez (Windows: Reading.StaleMs, Android: Reading.STALE_MS).
+    static let staleMs = 5000
+
+    /// `centered` blokların sabit olanları (`staleMs`) çıkarılmış hali; satır yaşı bilinmiyorsa olduğu gibi kalır.
+    private static func withoutStale(_ centered: [Reading], age: ((String) -> Int?)?,
+                                     skipped: ((Reading) -> Void)?) -> [Reading] {
+        guard let age, centered.count >= 2 else { return centered }
+        let ages = centered.map { block in block.lines.compactMap { age($0.text) }.min() ?? 0 }
+        let fresh = centered.indices.filter { ages[$0] < staleMs && !OcrNoise.isCrumb(centered[$0].text) }
+        guard let youngest = fresh.map({ ages[$0] }).min() else { return centered }
+        let sentence = fresh.filter { wordCount(centered[$0].text) >= 3 }.map { ages[$0] }.min()
+        let stale = Set(centered.indices.filter { index in
+            guard ages[index] >= staleMs else { return false }
+            let rival = SpeakerPrefix.split(centered[index].lines[0].text) == nil ? youngest : sentence
+            return rival.map { ages[index] - $0 >= StickyRows.youngerByMs } ?? false
+        })
+        guard !stale.isEmpty else { return centered }
+        stale.sorted().forEach { skipped?(centered[$0]) }
+        return centered.indices.filter { !stale.contains($0) }.map { centered[$0] }
+    }
+
     /// Bloğun son satırının hemen altında ve yatayda onunla üst üste binen satır o bloğa aittir. Aradaki boşluk satır
-    /// yüksekliğinin 0,6'sından büyükse ya da yazı boyları 1,25 kattan çok farklıysa ayrı bloktur (altyazıya bitişik görev
+    /// yüksekliğinin `lineGap` katından (devam satırında `continuationGap`) büyükse ya da yazı boyları 1,25 kattan çok farklıysa ayrı bloktur (altyazıya bitişik görev
     /// satırı ayrılır; Windows ile aynı). Yazı boyu yalnız iki satır da en az üç sözcükken karşılaştırılır ve alttaki satır
     /// üsttekinin devamıysa (`continues`) hiç karşılaştırılmaz: satır kutusu harflere göre ölçülür, "now." gibi kısa ve
     /// büyük harfsiz/kuyruksuz satırın kutusu daha alçak çıkıyor, cümlenin devamı ayrı blok sayılıp tek başına
@@ -228,13 +369,28 @@ public struct Reading: Equatable, Sendable {
         let last = block.last!.box!.placed(in: area)
         let own = box.bottom - box.top, previous = last.bottom - last.top
         let height = max(own, previous)
-        guard box.top - last.bottom <= height * 0.6, box.top >= last.top else { return false }
-        let comparable = wordCount(text) >= 3 && wordCount(block.last!.text) >= 3 && !continues(block.last!.text, with: text)
+        let continuing = continues(block.last!.text, with: text)
+        let wide = continuing && wordCount(block.last!.text) >= continuationMinWords
+        guard box.top - last.bottom <= height * (wide ? continuationGap : lineGap), box.top >= last.top else { return false }
+        let comparable = wordCount(text) >= 3 && wordCount(block.last!.text) >= 3 && !continuing
         guard !comparable || max(own, previous) <= 1.25 * min(own, previous) else { return false }
         let overlap = min(box.right, last.right) - max(box.left, last.left)
         let narrower = min(box.right - box.left, last.right - last.left)
         return overlap > 0 && overlap >= narrower * 0.5
     }
+
+    /// Aynı bloğun satırları arasındaki en büyük boşluk (satır yüksekliğine oranla). GTA 6 gibi geniş satır aralıklı
+    /// altyazılarda iki satırın arası 0,6'yı aşıyor; beta.67'deki 0,6 eşiği iki satırlı altyazıyı iki bloğa bölüyor, yalnız
+    /// biri çevriliyordu (GitHub #822: "5-6 cümlede bir çeviri", çevirilerin bir kısmı cümlenin ikinci yarısı). beta.66'ya
+    /// kadarki 0,8 geri geldi; görev satırı yazı boyu farkıyla ve `StickyRows` ile ayrılır.
+    static let lineGap = 0.8
+    /// Alttaki satır üsttekinin devamıysa (`continues`: cümle bitmemiş, küçük harfle sürüyor) daha geniş boşluk da aynı
+    /// bloktur: yarım cümle tek başına altyazı değildir.
+    static let continuationGap = 1.3
+    /// `continuationGap` yalnız üstteki satır en az bu kadar sözcükken geçerlidir: altyazının sarılmış ilk satırı uzundur.
+    /// Tek sözcüklük üst satır (GTA 6 telefon bildiriminde gönderenin adı "Cal", altında "Checked th…") geniş boşlukla
+    /// alttakine katılınca üç sözcüklü blok olup altyazı seçiliyordu (gerçek kare gta6-n4-bildirim, beta.78'de gerileme).
+    static let continuationMinWords = 3
 
     private static func wordCount(_ text: String) -> Int { text.split(whereSeparator: \.isWhitespace).count }
 
@@ -250,12 +406,22 @@ public struct Reading: Equatable, Sendable {
         return top.hasSuffix(",") || top.hasSuffix("-") || top.hasSuffix("—") || wordCount(below) <= 3
     }
 
-    /// Alt alta kısa ve noktalamasız satırlar ("MAP", "HELP", "SOCIAL CLUB") menüdür, konuşma değil.
+    /// Alt alta kısa ve noktalamasız satırlar ("MAP", "HELP", "SOCIAL CLUB") menüdür, konuşma değil. Satırların yeri
+    /// biliniyorsa sol ya da sağ kenarları hizalı olmalı (`menuEdge` içinde): ortalanmış kısa konuşma satırları ("No /
+    /// Wait / Go on") menü sanılıp atılmasın. Konuşan adıyla başlayan satır menü değildir (Windows, Android ile aynı).
     var isMenu: Bool {
-        lines.count >= 3 && lines.allSatisfy { line in
+        guard lines.count >= 3, lines.allSatisfy({ line in
             line.text.split(whereSeparator: \.isWhitespace).count <= 3 && !SubtitleStabilizer.endsSentence(line.text)
-        }
+                && SpeakerPrefix.split(line.text) == nil
+        }) else { return false }
+        let boxes = lines.compactMap(\.box)
+        guard boxes.count == lines.count else { return true }
+        func aligned(_ edges: [Double]) -> Bool { edges.max()! - edges.min()! <= Self.menuEdge }
+        return aligned(boxes.map(\.left)) || aligned(boxes.map(\.right))
     }
+
+    /// Menü satırlarının sol ya da sağ kenarı bu kadar içinde hizalı (okunan alana oranla).
+    static let menuEdge = 0.012
 
     /// Tek başına okunan etkileşim/HUD etiketi (GTA 6: "SIT", "• ADD TO TRUNK").
     var isActionLabel: Bool { lines.count == 1 && ButtonPrompts.isActionLabel(lines[0].text) }
@@ -286,17 +452,19 @@ public enum ButtonPrompts {
     /// Her zaman kumanda düğmesi olan simgeler ve adlar (yazı tanıma bazen köşeli parantezle okur).
     private static let buttons: Set<String> = [
         "R1", "R2", "R3", "L1", "L2", "L3", "OPTIONS", "TOUCHPAD",
-        "✕", "×", "⨯", "✖", "○", "◯", "●", "□", "▢", "◻", "■", "△", "▲", "⨂",
+        "✕", "×", "⨯", "✖", "○", "◯", "●", "□", "▢", "◻", "■", "△", "▲", "Δ", "⨂",
     ]
     /// Simge yazı tanımada harfe dönüşebilir; yalnız ipucu kalıbında düğme sayılır.
     private static let lookalikes: Set<String> = ["X", "O"]
     private static let verbs: Set<String> = ["press", "hold", "tap", "push", "use", "mash", "release"]
     private static let brackets = CharacterSet(charactersIn: "()[]{}<>「」")
+    /// Yalnız ayraçtan oluşan sözcük okunmuş simgedir: □ "[]", ○ "()".
+    private static let bracketIcons: [String: String] = ["[]": "□", "()": "○"]
 
     public static func isPrompt(_ line: String) -> Bool {
         let tokens = line
             .components(separatedBy: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "+/")))
-            .map { $0.trimmingCharacters(in: brackets) }
+            .map { bracketIcons[$0] ?? $0.trimmingCharacters(in: brackets) }
             .filter { !$0.isEmpty }
         guard let first = tokens.first else { return false }
 
@@ -310,6 +478,12 @@ public enum ButtonPrompts {
         // "X Interact", "O Back": ardından kısa, büyük harfle başlayan, noktalamasız bir eylem gelir.
         if lookalikes.contains(first), tokens.count >= 2, tokens.count <= 4,
            tokens[1].first?.isUppercase == true, !SubtitleStabilizer.endsSentence(line) {
+            return true
+        }
+        // "A Turn Off": △ "A" diye okunur (#1203). Artikel "A" ile karışmasın diye ardındaki bütün sözcükler büyük harfle
+        // başlamalı ("A little help" konuşmadır); BÜYÜK HARFLİ satır ("A LIBERTY CITY MEMOIR" kitap adı) ipucu değildir.
+        if first == "A", tokens.count >= 2, tokens.count <= 4, !SubtitleStabilizer.endsSentence(line),
+           tokens.dropFirst().allSatisfy({ $0.first?.isUppercase == true }), line.contains(where: \.isLowercase) {
             return true
         }
         // "Press ✕ to jump", "Hold R2 to aim"

@@ -10,15 +10,20 @@ final class PhoneRegionSessionTests: XCTestCase {
         private let lock = NSLock()
         private var lines: [TextLine] = []
         private var reads = 0
+        /// Her okumada (OCR sürerken) çağrılır: elde sallanan telefonun yeni karesi gibi.
+        private var hook: (@Sendable () -> Void)?
         var count: Int { lock.withLock { reads } }
         func set(_ lines: [TextLine]) { lock.withLock { self.lines = lines } }
+        func onRead(_ hook: (@Sendable () -> Void)?) { lock.withLock { self.hook = hook } }
         func read(_ image: CGImage) throws -> String { try readLines(image, deep: false).text }
         func read(_ image: CGImage, deep: Bool) throws -> String { try read(image) }
         func readLines(_ image: CGImage, deep: Bool) throws -> Reading {
-            lock.withLock {
+            let (reading, hook) = lock.withLock {
                 reads += 1
-                return Reading(lines: lines)
+                return (Reading(lines: lines), self.hook)
             }
+            hook?()
+            return reading
         }
     }
 
@@ -82,6 +87,8 @@ final class PhoneRegionSessionTests: XCTestCase {
         let reader = Reader(), translator = Translator(), server = Server()
         var clock = 0
         let watcher = RegionWatcher(reader: reader, translator: translator, server: server, clock: { clock })
+        // Bu sınamalar balonların üstündeki düzeni (kararlılık) ölçer; panel ayrı sınanır.
+        watcher.phonePanel = { PhonePanelOptions(enabled: false) }
         let a = GamePhoneTestFrame.phone(), b = GamePhoneTestFrame.phone(patch: edit)
         let pose = try XCTUnwrap(GamePhoneGeometry.locate(a))
         let unchanged = TextLine("Meet me tomorrow.", box: second)
@@ -115,6 +122,8 @@ final class PhoneRegionSessionTests: XCTestCase {
         let reader = Reader(), translator = Translator(), server = Server()
         var clock = 0
         let watcher = RegionWatcher(reader: reader, translator: translator, server: server, clock: { clock })
+        // Bu sınamalar balonların üstündeki düzeni (kararlılık) ölçer; panel ayrı sınanır.
+        watcher.phonePanel = { PhonePanelOptions(enabled: false) }
         let a = GamePhoneTestFrame.phone(), b = GamePhoneTestFrame.phone(patch: edit)
         let pose = try XCTUnwrap(GamePhoneGeometry.locate(a))
         await translator.delay("Reply today.")
@@ -132,10 +141,48 @@ final class PhoneRegionSessionTests: XCTestCase {
         XCTAssertEqual(server.sent.map(\.text), ["Kamerayı aç."])
     }
 
+    /// GTA 6'nın telefonu elde durur, her karede birkaç piksel sallanır: okuma sürerken gelen her yeni karenin yazı
+    /// pikselleri değişir. Okuma sonraki karede yeniden okunur ve kabul edilir; o okuma sürerken bir kare daha geldi diye
+    /// atılmaz. Önceden yeniden okuma da her seferinde "doğrulanamadı" sayılıyordu: mesajlar ancak telefon tam durduğu
+    /// nadir anlarda çevriliyor, ilk çeviriden sonra yeni mesaj gelmiyordu (#1202, #1197, #1193, #1170; Windows ve Android
+    /// ile aynı).
+    func testSwayingPhoneStillTranslatesAndShowsNewMessages() async throws {
+        let reader = Reader(), translator = Translator(), server = Server()
+        var clock = 0
+        let watcher = RegionWatcher(reader: reader, translator: translator, server: server, clock: { clock })
+        watcher.phonePanel = { PhonePanelOptions(enabled: false) }
+        let still = GamePhoneTestFrame.phone()
+        let pose = try XCTUnwrap(GamePhoneGeometry.locate(still))
+        // Sallanan telefonun kareleri: yazının pikselleri her karede biraz başka yerde.
+        let frames = (0..<4).map { GamePhoneTestFrame.phone(patch: CGRect(x: 170 + 12 * $0, y: 94, width: 10, height: 12)) }
+        final class Sway: @unchecked Sendable { var next = 0 }
+        let sway = Sway()
+        reader.onRead {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    sway.next += 1
+                    watcher.offer(frames[sway.next % frames.count], areas: [], phone: pose)
+                }
+            }
+        }
+        reader.set([TextLine("Reply today.", box: first)])
+        watcher.offer(frames[0], areas: [], phone: pose)
+        try await wait { !watcher.isBusy }
+        XCTAssertEqual(server.sent.last?.items.map(\.translation), ["Bugün yanıtla."])
+
+        reader.set([TextLine("Reply today.", box: first), TextLine("Meet me tomorrow.", box: second)])
+        clock = 450
+        watcher.offer(frames[sway.next % frames.count], areas: [], phone: pose)
+        try await wait { !watcher.isBusy }
+        XCTAssertEqual(server.sent.last?.items.map(\.translation), ["Bugün yanıtla.", "Yarın buluşalım."])
+    }
+
     func testClosingPhoneWhileTranslationIsPendingLeavesManualRegionAlone() async throws {
         let reader = Reader(), translator = Translator(), server = Server()
         var clock = 0
         let watcher = RegionWatcher(reader: reader, translator: translator, server: server, clock: { clock })
+        // Bu sınamalar balonların üstündeki düzeni (kararlılık) ölçer; panel ayrı sınanır.
+        watcher.phonePanel = { PhonePanelOptions(enabled: false) }
         let a = GamePhoneTestFrame.phone(), b = GamePhoneTestFrame.phone(patch: edit)
         let pose = try XCTUnwrap(GamePhoneGeometry.locate(a))
         let quest = ExtraArea(id: "q", name: "Quest", region: ExtraAreaPreset.quest.region)
@@ -167,8 +214,9 @@ final class PhoneRegionSessionTests: XCTestCase {
         XCTAssertEqual(watcher.passes, passes)
     }
 
-    /// Uzun mesajda yan yana iki sözcükte harf oynaması bir tur bekletilir: aynı okuma sürerse gerçek değişikliktir ve
-    /// çevrilir, eski hâline dönerse çeviri ve ekran yerinde kalır (Windows ile aynı).
+    /// Uzun mesajda yan yana iki sözcükte harf oynaması bekletilir; aynı okuma sürse de aynı mesajın OCR'la biraz farklı
+    /// okunuşudur (`PhoneSteady`): yeniden çevrilmez, ekrandaki çeviri değişmez. Önceden ikinci okumada yeniden çevriliyor,
+    /// çeviri gidip geliyordu (Windows ile aynı).
     func testLongPhoneMessageConfirmsAdjacentOcrTyposOnce() async throws {
         let original = "Cool. I'll check it out. Would be nice to clear my head for a second."
         let alternate = "Cool. I'll check ct ocut. Would be nice to clear my head for a second."
@@ -176,6 +224,8 @@ final class PhoneRegionSessionTests: XCTestCase {
             let reader = Reader(), translator = Translator(), server = Server()
             var clock = 0
             let watcher = RegionWatcher(reader: reader, translator: translator, server: server, clock: { clock })
+            // Bu sınamalar balonların üstündeki düzeni (kararlılık) ölçer; panel ayrı sınanır.
+            watcher.phonePanel = { PhonePanelOptions(enabled: false) }
             let a = GamePhoneTestFrame.phone()
             // Değişen piksel balonun dışında: OCR yeniden çalışır, balonun yüzeyi aynı kalır.
             let b = GamePhoneTestFrame.phone(patch: CGRect(x: 183, y: 160, width: 36, height: 12))
@@ -198,12 +248,61 @@ final class PhoneRegionSessionTests: XCTestCase {
             watcher.offer(b, areas: [], phone: pose)
             try await wait { !watcher.isBusy }
             let calls = await translator.calls
-            XCTAssertEqual(calls.count, realChange ? 2 : 1)
-            XCTAssertEqual(server.sent.last?.text, "Çevrildi: " + (realChange ? alternate : original))
+            XCTAssertEqual(calls.count, 1)
+            XCTAssertEqual(server.sent.last?.text, "Çevrildi: " + original)
         }
     }
 
-    /// İki komşu arasından bir tur düşen balon ekrandan silinmez; ikinci okumada da yoksa silinir.
+    /// Telefonun tek karede bulunamaması çevirileri silmez (önceden silinip bir sonraki turda geri geliyordu); art arda
+    /// `PhoneSteady.missTurns` turda bulunamazsa silinir (Windows ve Android ile aynı).
+    func testBriefPhoneMissKeepsTheTranslations() async throws {
+        let reader = Reader(), translator = Translator(), server = Server()
+        var clock = 0
+        let watcher = RegionWatcher(reader: reader, translator: translator, server: server, clock: { clock })
+        // Bu sınamalar balonların üstündeki düzeni (kararlılık) ölçer; panel ayrı sınanır.
+        watcher.phonePanel = { PhonePanelOptions(enabled: false) }
+        let a = GamePhoneTestFrame.phone(), gone = GamePhoneTestFrame.phone(camera: false)
+        let pose = try XCTUnwrap(GamePhoneGeometry.locate(a))
+        reader.set([TextLine("Where are you man", box: first)])
+        watcher.offer(a, areas: [], phone: pose)
+        try await wait { !watcher.isBusy }
+        XCTAssertEqual(server.sent.map(\.text), ["Çevrildi: Where are you man"])
+        for turn in 1...PhoneSteady.missTurns {
+            clock = 450 * turn
+            watcher.offer(gone, areas: [], phone: pose)
+            try await wait { !watcher.isBusy }
+            XCTAssertEqual(server.sent.last?.text, turn < PhoneSteady.missTurns ? "Çevrildi: Where are you man" : "", "\(turn)")
+        }
+        XCTAssertEqual(server.sent.count, 2)
+    }
+
+    /// GitHub #822 / X (beta.76, GTA 6 telefonu): çeviri motordayken telefon bir karede doğrulanamadı (el titredi, kare
+    /// geçişi). #801'den beri bu tur çevirileri silmiyor, ama okunan sayfa da bırakılmıyordu: telefon aynı görünüşe
+    /// dönünce sayfa "değişmedi" sayılıyor, hazır çeviri hiç gösterilmiyordu (sonraki mesaja kadar "çeviri gelmiyor").
+    func testTranslationArrivingDuringBriefPhoneMissIsShownOnTheNextTurn() async throws {
+        let reader = Reader(), translator = Translator(), server = Server()
+        var clock = 0
+        let watcher = RegionWatcher(reader: reader, translator: translator, server: server, clock: { clock })
+        // Bu sınamalar balonların üstündeki düzeni (kararlılık) ölçer; panel ayrı sınanır.
+        watcher.phonePanel = { PhonePanelOptions(enabled: false) }
+        let a = GamePhoneTestFrame.phone(), gone = GamePhoneTestFrame.phone(camera: false)
+        let pose = try XCTUnwrap(GamePhoneGeometry.locate(a))
+        reader.set([TextLine("Reply today.", box: first)])
+        await translator.delay("Reply today.")
+        watcher.offer(a, areas: [], phone: pose)
+        try await wait { await translator.waiting }
+        watcher.offer(gone, areas: [], phone: pose)
+        await translator.resume()
+        try await wait { !watcher.isBusy }
+        clock = 450
+        watcher.offer(a, areas: [], phone: pose)
+        try await wait { !watcher.isBusy }
+        XCTAssertEqual(server.sent.last?.text, "Bugün yanıtla.")
+        let calls = await translator.calls
+        XCTAssertEqual(calls, ["Reply today."])
+    }
+
+    /// İki komşu arasından düşen balon ekrandan hemen silinmez (`PhoneSteady.holdTurns` tur); sonra da yoksa silinir.
     func testOmittingOneBubbleBetweenUnchangedNeighborsRequiresASecondRead() async throws {
         let rows = [TextBox(left: 0.15, top: 0.20, right: 0.85, bottom: 0.26), TextBox(left: 0.15, top: 0.40, right: 0.85, bottom: 0.46),
                     TextBox(left: 0.15, top: 0.60, right: 0.85, bottom: 0.66), TextBox(left: 0.15, top: 0.80, right: 0.85, bottom: 0.86)]
@@ -212,6 +311,8 @@ final class PhoneRegionSessionTests: XCTestCase {
             let reader = Reader(), translator = Translator(), server = Server()
             var clock = 0
             let watcher = RegionWatcher(reader: reader, translator: translator, server: server, clock: { clock })
+            // Bu sınamalar balonların üstündeki düzeni (kararlılık) ölçer; panel ayrı sınanır.
+            watcher.phonePanel = { PhonePanelOptions(enabled: false) }
             let a = GamePhoneTestFrame.phone(), b = GamePhoneTestFrame.phone(patch: edit)
             let pose = try XCTUnwrap(GamePhoneGeometry.locate(a))
             reader.set(full)
@@ -228,7 +329,61 @@ final class PhoneRegionSessionTests: XCTestCase {
             clock = 900
             watcher.offer(b, areas: [], phone: pose)
             try await wait { !watcher.isBusy }
+            XCTAssertEqual(server.sent.last?.items.count, 4)
+            clock = 1350
+            watcher.offer(b, areas: [], phone: pose)
+            try await wait { !watcher.isBusy }
             XCTAssertEqual(server.sent.last?.items.count, stillMissing ? 3 : 4)
         }
+    }
+
+    /// Yanda Panel (varsayılan; X'teki bildirim: monitörde balonların üstündeki çeviriler kayıyor, kimin ne dediği belli
+    /// olmuyor): mesajlar telefonun yanındaki panelde, telefonun üstüne binmeden; üstte kişinin adı aslıyla (çevirmene
+    /// gitmez), karşı tarafın mesajı solda açık zeminde, oyuncunun mesajı sağda amber zeminde, sırası telefondaki gibi.
+    func testSidePanelShowsTheChatNextToThePhone() async throws {
+        let reader = Reader(), translator = Translator(), server = Server()
+        var clock = 0
+        let watcher = RegionWatcher(reader: reader, translator: translator, server: server, clock: { clock })
+        let a = GamePhoneTestFrame.phone()
+        let pose = try XCTUnwrap(GamePhoneGeometry.locate(a))
+        reader.set([TextLine("Lucia", box: TextBox(left: 0.40, top: 0.05, right: 0.60, bottom: 0.09)),
+                    TextLine("Reply today.", box: TextBox(left: 0.05, top: 0.30, right: 0.55, bottom: 0.36)),
+                    TextLine("Open the camera.", box: TextBox(left: 0.45, top: 0.50, right: 0.95, bottom: 0.56))])
+        watcher.offer(a, areas: [], phone: pose)
+        try await wait { !watcher.isBusy }
+        let items = try XCTUnwrap(server.sent.last?.items)
+        XCTAssertEqual(items.map(\.panel), [.card, .title, .theirs, .mine])
+        XCTAssertEqual(items.map { SubtitleServer.json($0, phone: true)["panel"] as? String }, ["card", "title", "theirs", "mine"])
+        XCTAssertEqual(items.map(\.translation), [ScreenPhoneCard.backdropText, "Lucia", "Bugün yanıtla.", "Kamerayı aç."])
+        let calls = await translator.calls
+        XCTAssertFalse(calls.contains("Lucia"), "kişinin adı çevrilmez")
+        XCTAssertEqual(server.sent.last?.text, "Lucia\nBugün yanıtla.\nKamerayı aç.")
+        let card = items[0].box, phone = pose.bounds
+        XCTAssertTrue(card.left >= phone.right || card.right <= phone.left || card.top >= phone.bottom, "panel telefonun yanında")
+        for item in items.dropFirst() {
+            XCTAssertTrue(item.box.left >= card.left - 1e-9 && item.box.right <= card.right + 1e-9
+                          && item.box.top >= card.top - 1e-9 && item.box.bottom <= card.bottom + 1e-9)
+        }
+        XCTAssertEqual(items[2].style, ScreenPhoneCard.incomingColor)
+        XCTAssertEqual(items[3].style, ScreenPhoneCard.outgoingColor)
+        XCTAssertLessThan(items[2].box.left, items[3].box.left, "karşı taraf solda, oyuncu sağda")
+        XCTAssertLessThan(items[2].box.top, items[3].box.top)
+        XCTAssertGreaterThanOrEqual(items[2].lineHeight, ScreenPhoneCard.minLine - 1e-9)
+
+        // Balonların Üstünde: her çeviri kendi balonunun yerinde, adı aslıyla aynı olduğu için çizilmez.
+        watcher.phonePanel = { PhonePanelOptions(enabled: false) }
+        clock = 450
+        watcher.offer(a, areas: [], phone: pose)
+        try await wait { !watcher.isBusy }
+        let bubbles = try XCTUnwrap(server.sent.last?.items)
+        XCTAssertEqual(bubbles.map(\.translation), ["Bugün yanıtla.", "Kamerayı aç."])
+        XCTAssertTrue(bubbles.allSatisfy { $0.panel == nil && $0.box.left >= phone.left && $0.box.right <= phone.right })
+    }
+
+    /// Panelin yazısı altyazı boyutu ayarıyla büyür.
+    func testSidePanelTextFollowsSubtitleSize() {
+        XCTAssertEqual(ScreenPhoneCard.textScale(fontSize: 46), 1, accuracy: 1e-9)
+        XCTAssertEqual(ScreenPhoneCard.textScale(fontSize: 69), 1.5, accuracy: 1e-9)
+        XCTAssertEqual(ScreenPhoneCard.textScale(fontSize: 10), ScreenPhoneCard.minScale, accuracy: 1e-9)
     }
 }

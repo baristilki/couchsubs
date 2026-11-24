@@ -53,11 +53,19 @@ class GamePhoneTrackerTest {
         assertNull(tracker.sample(image, 0).pose)
         assertFalse(tracker.sample(image, 250).sampled)
         assertNotNull(tracker.sample(image, 330).pose)
-        assertNull(tracker.sample(TestPhoneImage.phone(camera = false), 660).pose)
-        assertNull(tracker.sample(image, 1000).pose)
-        assertNotNull(tracker.sample(image, 1330).pose)
+        // Açık telefon kısa süre bulunamayınca kapanmaz (panel kaybolup gelmesin); art arda dördüncü ıskada (~1,3 sn) kapanır.
+        val missing = TestPhoneImage.phone(camera = false)
+        assertNotNull(tracker.sample(missing, 660).pose)
+        assertNotNull(tracker.sample(image, 990).pose)
+        assertNotNull(tracker.sample(missing, 1320).pose)
+        assertNotNull(tracker.sample(missing, 1650).pose)
+        assertNotNull(tracker.sample(missing, 1980).pose)
+        assertNull(tracker.sample(missing, 2310).pose)
+        // Kapandıktan sonra yeniden açılış yine iki gözlem ister.
+        assertNull(tracker.sample(image, 2640).pose)
+        assertNotNull(tracker.sample(image, 2970).pose)
         tracker.reset()
-        assertNull(tracker.sample(image, 1331).pose)
+        assertNull(tracker.sample(image, 2971).pose)
     }
 
     @Test
@@ -88,6 +96,38 @@ class GamePhoneTrackerTest {
         val small = TestPhoneImage.phone()
         val large = TestPhoneImage(1600, 900) { x, y -> small.rgb(x / 4, y / 4) }
         assertEquals(GamePhoneGeometry.locate(small), GamePhoneGeometry.locate(large))
+    }
+
+    /**
+     * PS Remote Play / chiaki-ng / OBS penceresinden okunan kare 16:9 değildir (başlık çubuğu, siyah şeritler). Telefon
+     * önceden yalnız tam 16:9 karede aranıyordu; pencerede hiç bulunmuyordu. Şimdi oyun görüntüsü karenin içinde bulunur,
+     * telefonun yeri karenin tamamına göre verilir (Mac ve Windows'ta aynı deneme).
+     */
+    @Test
+    fun phoneIsFoundInsideARemotePlayWindow() {
+        val phone = TestPhoneImage.phone()
+        val direct = GamePhoneGeometry.locate(phone)!!
+        // Başlık çubuğu + tam oturan görüntü; başlık çubuğu + üstte/altta siyah şerit; başlık çubuğu + yanlarda şerit.
+        for (layout in listOf(intArrayOf(400, 256, 31, 0, 31), intArrayOf(400, 300, 31, 0, 56), intArrayOf(470, 256, 31, 35, 31))) {
+            val (width, height, title, left) = layout
+            val top = layout[4]
+            fun window(picture: PhoneImage) = TestPhoneImage(width, height) { x, y ->
+                when {
+                    y < title -> TestPhoneImage.gray(if (x in 8 until 120 && y in title / 3 until title * 2 / 3 && x % 4 < 2) 30 else 220)
+                    x in left until left + 400 && y in top until top + 225 -> picture.rgb(x - left, y - top)
+                    else -> 0
+                }
+            }
+            val frame = window(phone)
+            assertEquals(layout.toList().toString(), GamePhoneGeometry.Area(left, top, 400, 225),
+                GamePhoneGeometry.picture(width, height) { x, y -> frame.tone(x, y) shr 8 })
+            val pose = GamePhoneGeometry.locate(frame)!!
+            assertEquals(left + direct.topX * 400, pose.topX * width, 0.5)
+            assertEquals(top + direct.topY * 225, pose.topY * height, 0.5)
+            assertEquals(top + direct.bottomY * 225, pose.bottomY * height, 0.5)
+            // Telefonsuz görüntü pencerede de telefon sayılmaz.
+            assertNull(GamePhoneGeometry.locate(window(TestPhoneImage(400, 225) { _, _ -> TestPhoneImage.gray(85) })))
+        }
     }
 }
 
@@ -272,9 +312,18 @@ class GamePhoneTextTest {
 class PhoneRegionSessionTest {
     private class Reader {
         @Volatile var lines: List<TextLine> = emptyList()
+        /** Sonraki okuma hata verir (okunamayan kare). */
+        @Volatile var failNext = false
         val count = java.util.concurrent.atomic.AtomicInteger()
+        /** Her okumada (OCR sürerken) çağrılır: elde sallanan telefonun yeni karesi gibi. */
+        @Volatile var onRead: (() -> Unit)? = null
         fun read(): Reading {
             count.incrementAndGet()
+            onRead?.invoke()
+            if (failNext) {
+                failNext = false
+                throw IllegalStateException("okunamadı")
+            }
             return Reading(lines)
         }
     }
@@ -337,8 +386,10 @@ class PhoneRegionSessionTest {
         }
     }
 
+    // Bu sınamalar balonların üstündeki düzeni (kararlılık) ölçer; Yanda Panel ScreenPhoneCardTest'te sınanır.
     private fun watcher(reader: Reader, translator: Translator, server: Server) =
         RegionWatcher({ reader.read() }, translator, server, clock = { clock }, readPhone = { reader.read() })
+            .apply { phonePanel = { PhonePanelOptions(enabled = false) } }
 
     private fun RegionWatcher.offer(areas: List<ExtraArea> = emptyList()) = offer(areas, {
         RegionWatcher.Crop(Unit, ByteArray(RegionSignature.WIDTH * RegionSignature.HEIGHT))
@@ -411,6 +462,36 @@ class PhoneRegionSessionTest {
         assertEquals(listOf("Kamerayı aç."), server.sent.map { it.text })
     }
 
+    /**
+     * GTA 6'nın telefonu elde durur, her karede birkaç piksel sallanır: okuma sürerken gelen her yeni karenin yazı
+     * pikselleri değişir. Okuma son karede yeniden okunur ve kabul edilir; o okuma sürerken bir kare daha geldi diye
+     * atılmaz. Önceden mesajlar ancak telefon tam durduğu nadir anlarda çevriliyordu (#1202, #1197, #1193, #1170; Mac/iPhone
+     * ve Windows ile aynı).
+     */
+    @Test
+    fun swayingPhoneStillTranslatesAndShowsNewMessages() {
+        val reader = Reader()
+        val translator = Translator()
+        val server = Server()
+        val watcher = watcher(reader, translator, server)
+        val pose = GamePhoneGeometry.locate(TestPhoneImage.phone())!!
+        val frames = (0 until 4).map { TestPhoneImage.phone(patch = intArrayOf(170 + 12 * it, 94, 10, 12)) }
+        val sway = java.util.concurrent.atomic.AtomicInteger()
+        reader.onRead = { watcher.observePhone(PhoneCapture(frames[sway.incrementAndGet() % frames.size], pose)) }
+        reader.lines = listOf(TextLine("Reply today.", first))
+        watcher.observePhone(PhoneCapture(frames[0], pose))
+        watcher.offer()
+        wait { !watcher.isBusy }
+        assertEquals(listOf("Bugün yanıtla."), server.sent.lastOrNull()?.items?.map { it.translation })
+
+        reader.lines = listOf(TextLine("Reply today.", first), TextLine("Meet me tomorrow.", second))
+        clock = 450
+        watcher.observePhone(PhoneCapture(frames[sway.get() % frames.size], pose))
+        watcher.offer()
+        wait { !watcher.isBusy }
+        assertEquals(listOf("Bugün yanıtla.", "Yarın buluşalım."), server.sent.lastOrNull()?.items?.map { it.translation })
+    }
+
     @Test
     fun closingPhoneWhileTranslationIsPendingLeavesManualRegionAlone() {
         val reader = Reader()
@@ -453,7 +534,11 @@ class PhoneRegionSessionTest {
         assertEquals(passes, watcher.passes)
     }
 
-    /** Uzun mesajda yan yana iki sözcükteki OCR sapması bir kez daha okunur; ikinci okumada da varsa gerçek değişikliktir. */
+    /**
+     * Uzun mesajda yan yana iki sözcükteki OCR sapması bekletilir; ikinci okumada da sürse aynı mesajın OCR'la biraz farklı
+     * okunuşudur ([PhoneSteady]): yeniden çevrilmez, ekrandaki çeviri değişmez. Önceden yeniden çevriliyor, çeviri gidip
+     * geliyordu (Mac ve Windows ile aynı).
+     */
     private fun adjacentTypo(realChange: Boolean) {
         val original = "Cool. I'll check it out. Would be nice to clear my head for a second."
         val alternate = "Cool. I'll check ct ocut. Would be nice to clear my head for a second."
@@ -483,17 +568,17 @@ class PhoneRegionSessionTest {
         watcher.offer()
         wait { !watcher.isBusy }
         assertEquals(3, reader.count.get())
-        assertEquals(if (realChange) 2 else 1, translator.calls.size)
-        assertEquals(if (realChange) "Çevrildi: $alternate" else "Çevrildi: $original", server.sent.last().text)
+        assertEquals(1, translator.calls.size)
+        assertEquals("Çevrildi: $original", server.sent.last().text)
     }
 
     @Test
     fun longMessageConfirmsAdjacentOcrTyposOnce() = adjacentTypo(realChange = false)
 
     @Test
-    fun longMessageRealChangeIsShownOnTheSecondRead() = adjacentTypo(realChange = true)
+    fun longMessageOcrVariantKeepsItsTranslation() = adjacentTypo(realChange = true)
 
-    /** İki komşusu yerinde dururken tek okumada düşen balon ekrandan silinmez; ikinci okumada da yoksa silinir. */
+    /** İki komşusu yerinde dururken düşen balon ekrandan hemen silinmez ([PhoneSteady.HOLD_TURNS] tur); sonra da yoksa silinir. */
     private fun missingBubble(stillMissing: Boolean) {
         val reader = Reader()
         val translator = Translator()
@@ -521,13 +606,71 @@ class PhoneRegionSessionTest {
         watcher.observePhone(PhoneCapture(b, pose))
         watcher.offer()
         wait { !watcher.isBusy }
+        assertEquals(3, server.sent.last().items.size)
+        clock = 1350
+        watcher.observePhone(PhoneCapture(b, pose))
+        watcher.offer()
+        wait { !watcher.isBusy }
         assertEquals(if (stillMissing) 2 else 3, server.sent.last().items.size)
         assertTrue(stillMissing || server.sent.none { it.items.size == 2 })
+    }
+
+    /**
+     * GitHub #822 / X (beta.76): çeviri motordayken telefon bir karede doğrulanamadı. Okunan sayfa bırakılmıyordu; telefon
+     * aynı görünüşe dönünce sayfa "değişmedi" sayılıyor, hazır çeviri hiç gösterilmiyordu (Mac PhoneRegionSessionTests ile aynı).
+     */
+    @Test
+    fun translationArrivingDuringBriefPhoneMissIsShownOnTheNextTurn() {
+        val reader = Reader()
+        val translator = Translator()
+        val server = Server()
+        val watcher = watcher(reader, translator, server)
+        val a = TestPhoneImage.phone()
+        val blurred = TestPhoneImage.phone(patch = edit)
+        val pose = GamePhoneGeometry.locate(a)!!
+        reader.lines = listOf(TextLine("Reply today.", first))
+        translator.delayed = "Reply today."
+        watcher.observePhone(PhoneCapture(a, pose))
+        watcher.offer()
+        wait { translator.waiting }
+        // Android'de doğrulama okuması telefonu aramaz: yazısı değişmiş görünen ama okunamayan kare doğrulanamaz.
+        watcher.observePhone(PhoneCapture(blurred, pose))
+        reader.failNext = true
+        translator.resume()
+        wait { !watcher.isBusy }
+        clock = 450
+        watcher.observePhone(PhoneCapture(a, pose))
+        watcher.offer()
+        wait { !watcher.isBusy }
+        assertEquals("Bugün yanıtla.", server.sent.lastOrNull()?.text)
+        assertEquals(listOf("Reply today."), translator.calls.toList())
     }
 
     @Test
     fun omittedInteriorBubbleWaitsForASecondRead() = missingBubble(stillMissing = false)
 
     @Test
-    fun interiorBubbleStillMissingOnTheSecondReadIsRemoved() = missingBubble(stillMissing = true)
+    fun interiorBubbleStillMissingAfterTheHoldIsRemoved() = missingBubble(stillMissing = true)
+}
+
+/** Mac GamePhoneStabilityTests ve Windows PhoneSteadyTests ile aynı deneme. */
+class PhoneSteadyTest {
+    private val known = mapOf(
+        "Did you hear back from the guy at the marina?" to "Marinadaki adamdan haber aldın mı?",
+        "Meet me at 5 by the docks" to "Benimle 5'te rıhtımda buluş",
+        "I can do that tonight" to "Bunu bu gece yapabilirim",
+        "Ok" to "Tamam",
+    )
+
+    /** Aynı mesajın OCR'la biraz farklı okunuşu bilinen çevirisini alır; sayı/olumsuzluk değişen okuma ve kısa satır almaz. */
+    @Test
+    fun sameMessageReadSlightlyDifferentlyKeepsItsTranslation() {
+        assertEquals("Marinadaki adamdan haber aldın mı?", PhoneSteady.translation("Did you hear back from the guy at the rnarina?", known))
+        assertEquals("Marinadaki adamdan haber aldın mı?", PhoneSteady.translation("Did you hear back frorn the guy at the marina", known))
+        assertNull(PhoneSteady.translation("Meet me at 6 by the docks", known))
+        assertNull(PhoneSteady.translation("I can't do that tonight", known))
+        assertNull(PhoneSteady.translation("On", known))
+        assertNull(PhoneSteady.translation("Where are you going tonight?", known))
+        assertEquals("Tamam", PhoneSteady.translation("Ok", known))
+    }
 }

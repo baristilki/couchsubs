@@ -109,7 +109,13 @@ struct AreaProfileTile: View {
                 Text("Areas can be saved for a game while translating, once the game being played is known.").font(Mobile.TypeScale.body)
                 hint(String(localized: "The played game is shown on the home screen; you can choose it there."))
             }
-            if let target, active == nil || unsaved {
+            if let target, areas.targetHasOtherProfile {
+                // Oynanan oyunun kayıtlı alanları uygulanmadı: üzerine yazılmaz, istenirse kullanılır.
+                Button(String(format: String(localized: "Use the saved areas for %@"), target)) {
+                    if let key = AreaProfiles.key(target, source: model.settings.areaSource) { areas.use(key) }
+                }
+                .buttonStyle(.mobileSecondary)
+            } else if let target, active == nil || unsaved {
                 Button(active == nil ? String(format: String(localized: "Save for %@"), target) : String(localized: "Save to profile")) {
                     areas.save()
                 }
@@ -130,9 +136,127 @@ struct AreaProfileTile: View {
     }
 }
 
+/// Ayarlar › Oyun profilleri: her oyunun kendi alanları. Listede olmayan oyun adı yazılarak eklenir; profil seçilir,
+/// yeniden adlandırılır, çoğaltılır, silinir. Profil seçmek oynanan oyunu da o yapar (Mac, Windows ve Android ile aynı).
+struct GameProfilesTile: View {
+    @ObservedObject var areas: GameAreas
+    @EnvironmentObject private var model: PhoneModel
+    @State private var editing: Editing?
+    @State private var name = ""
+    @State private var problem: String?
+    @State private var deleting: AreaProfile?
+
+    private enum Editing: Equatable { case new, rename(String), duplicate(String) }
+
+    var body: some View {
+        Tile {
+            Text("Game profiles").font(Mobile.TypeScale.headline)
+            Text("Each game keeps its own subtitle area and extra areas. A game that isn't in the list can be added by typing its name; one profile never overwrites another.")
+                .font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(model.settings.gameProfiles, id: \.key) { profile in
+                if editing == .rename(profile.key) || editing == .duplicate(profile.key) {
+                    editor
+                } else {
+                    row(profile)
+                }
+                RowDivider()
+            }
+            if editing == .new {
+                editor
+            } else {
+                Button("New game profile") { begin(.new, name: model.gameChoice.game?.name ?? "") }.buttonStyle(.mobileSecondary)
+            }
+        }
+        .confirmationDialog(String(format: String(localized: "Delete the saved areas for %@?"), deleting?.game ?? ""),
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+            Button("Delete profile", role: .destructive) { if let deleting { areas.delete(deleting.key) } }
+        }
+    }
+
+    private func row(_ profile: AreaProfile) -> some View {
+        HStack(spacing: Mobile.Space.inline) {
+            VStack(alignment: .leading, spacing: Mobile.Space.micro) {
+                Text(verbatim: profile.game).font(Mobile.TypeScale.body).lineLimit(1)
+                if model.settings.activeAreaProfile == profile.key {
+                    Text("In use").font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
+                }
+            }
+            Spacer(minLength: Mobile.Space.inline)
+            if model.settings.activeAreaProfile != profile.key {
+                Button("Use") { areas.use(profile.key) }
+                    .font(Mobile.TypeScale.caption.weight(.semibold))
+                    .foregroundStyle(Mobile.Palette.accentText)
+            }
+            Menu {
+                Button("Rename") { begin(.rename(profile.key), name: profile.game) }
+                Button("Duplicate") { begin(.duplicate(profile.key), name: "") }
+                Button("Delete profile", role: .destructive) { deleting = profile }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .frame(width: Mobile.Control.icon, height: Mobile.Control.icon)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text("More"))
+        }
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: Mobile.Space.inline) {
+            TextField("Game name", text: $name)
+                .textFieldStyle(MobileFieldStyle())
+                .textInputAutocapitalization(.words)
+                .autocorrectionDisabled()
+                .submitLabel(.done)
+                .onSubmit(commit)
+            if let problem {
+                Text(verbatim: problem).font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: Mobile.Space.inline) {
+                Button(commitTitle) { commit() }
+                    .buttonStyle(.mobileSecondary)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel") { editing = nil }
+                    .font(Mobile.TypeScale.caption.weight(.semibold))
+                    .foregroundStyle(Mobile.Palette.secondary)
+            }
+        }
+    }
+
+    private var commitTitle: LocalizedStringKey {
+        switch editing {
+        case .rename?: "Rename"
+        case .duplicate?: "Duplicate"
+        case .new?, nil: "Save current areas"
+        }
+    }
+
+    private func begin(_ mode: Editing, name: String) {
+        editing = mode
+        self.name = name
+        problem = nil
+    }
+
+    private func commit() {
+        guard let editing else { return }
+        let edit: AreaProfiles.Edit = switch editing {
+        case .new: areas.saveAs(name)
+        case .rename(let key): areas.rename(key, to: name)
+        case .duplicate(let key): areas.duplicate(key, as: name)
+        }
+        switch edit {
+        case .done: self.editing = nil
+        case .exists: problem = String(format: String(localized: "There is already a profile for %@."), name.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .empty, .missing: problem = String(localized: "Type the game's name.")
+        }
+    }
+}
+
 /// Ayarlar › Altyazı alanı: hazır seçimler, son kareyle canlı önizleme (çerçeve sürüklenir), Özel'de kaydırıcılar.
 struct AreaTile: View {
     @EnvironmentObject private var model: PhoneModel
+    var resetTitle: LocalizedStringKey?
 
     var body: some View {
         Tile {
@@ -162,31 +286,30 @@ struct AreaTile: View {
                 }
             }
             .font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
+            // Mac'teki Alanları Sıfırla: altyazı alanı Alt hazır seçimine döner (başlık Ayarlar › Altyazı Alanı'ndan gelir).
+            if let resetTitle {
+                Button(resetTitle) { model.settings.selectAreaPreset(.bottom) }
+                    .buttonStyle(DSButtonStyle(kind: .secondary, fullWidth: true))
+            }
         }
     }
 
     private func sliderRow(_ title: LocalizedStringKey, value: Double, range: ClosedRange<Double>,
                            set: @escaping (Double) -> Void) -> some View {
-        VStack(alignment: .leading, spacing: Mobile.Space.hair) {
-            HStack {
-                Text(title).font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
-                Spacer()
-                Text(verbatim: percentText(value)).font(Mobile.TypeScale.caption.monospacedDigit()).foregroundStyle(Mobile.Palette.secondary)
-            }
-            Slider(value: Binding(get: { value }, set: set), in: range).tint(Mobile.Palette.accent)
-        }
+        DSSliderRow(title: title, valueText: percentText(value), value: Binding(get: { value }, set: set), range: range)
     }
 }
 
-/// Ayarlar › Ek alanlar: altyazının yanında sürekli okunan en çok üç küçük alan (görev, bildirim, telefon mesajı). Her biri
-/// adlandırılır, açılıp kapatılır; çerçevesi canlı önizlemede sürüklenir (Mac'teki ExtraAreasCard ile aynı).
+/// Ayarlar › Ek alanlar: altyazının yanında sürekli okunan küçük alanlar (görev, bildirim, telefon mesajı; en çok
+/// `ExtraArea.maxCount`, Mac ile aynı sınır). Her biri adlandırılır, açılıp kapatılır; çerçevesi canlı önizlemede sürüklenir
+/// (Mac'teki ExtraAreasCard ile aynı).
 struct ExtraAreasTile: View {
     @EnvironmentObject private var model: PhoneModel
 
     var body: some View {
         Tile {
             Text("Extra areas").font(Mobile.TypeScale.headline)
-            Text("Besides the subtitle, CouchSubs can keep reading up to three small areas, like a quest, a phone message or a notification. Each area is read about once a second and translated again only when its text changes. The translation shows on the TV next to the original text.")
+            Text("Also reads small text next to the subtitle, such as objectives, phone messages or notifications. Each area is read once a second and translated again when the text changes; the translation appears on the TV next to that text.")
                 .font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             // Tam ekranda ek alanlar okunmaz (bkz. activeExtraAreas); ayarları korunur, düzenlenebilir.
@@ -205,7 +328,7 @@ struct ExtraAreasTile: View {
                         Button(preset.title) { model.settings.addExtraArea(preset, name: preset.defaultName) }
                     }
                 } label: {
-                    Label("Add extra area", systemImage: "plus")
+                    Label("Add Extra Area", systemImage: "plus")
                 }
                 .buttonStyle(.mobileSecondary)
             }
@@ -216,18 +339,22 @@ struct ExtraAreasTile: View {
 private struct ExtraAreaEditor: View {
     let id: String
     @Binding var settings: UserSettings
-    @ObservedObject var preview: PhoneFramePreview
+    /// Önizleme ayrı görünümde izlenir: her yeni karede yalnız önizleme yeniden çizilir, ad alanı ve seçimler değil.
+    let preview: PhoneFramePreview
 
     var body: some View {
         if let area = settings.extraAreas.first(where: { $0.id == id }) {
             VStack(alignment: .leading, spacing: Mobile.Space.inline) {
                 HStack(spacing: Mobile.Space.inline) {
                     TextField("Area name", text: Binding(get: { area.name }, set: { name in settings.updateExtraArea(id: id) { $0.name = name } }))
-                        .font(Mobile.TypeScale.headline.weight(.regular))
-                    Toggle("Read this area", isOn: Binding(get: { area.enabled },
-                                                           set: { on in settings.updateExtraArea(id: id) { $0.enabled = on } }))
-                        .labelsHidden()
-                        .tint(Mobile.Palette.accent)
+                        .textFieldStyle(DSTextFieldStyle())
+                    // Yalnız anahtar (adı yanındaki alan); yeni dildeki anahtar, kendi düğmesiyle.
+                    Button { settings.updateExtraArea(id: id) { $0.enabled.toggle() } } label: {
+                        DSSwitch(isOn: .constant(area.enabled)).frame(minWidth: Mobile.Control.icon, minHeight: Mobile.Control.icon)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Read this area"))
+                    .accessibilityValue(Text(area.enabled ? "On" : "Off"))
                     Button { settings.removeExtraArea(id: id) } label: {
                         Image(systemName: "trash")
                             .frame(width: Mobile.Control.icon, height: Mobile.Control.icon)
@@ -239,14 +366,26 @@ private struct ExtraAreaEditor: View {
                 SegmentedTabs(options: [ExtraAreaPreset.quest: "Quest", .notification: "Notification", .phone: "Phone"],
                               selection: Binding(get: { ExtraAreaPreset.matching(area.region) ?? .quest },
                                                  set: { preset in settings.updateExtraArea(id: id) { $0.region = preset.region } }))
-                RegionPreview(region: area.region, frame: preview.image) { region in
+                ExtraAreaPreview(region: area.region, preview: preview) { region in
                     settings.updateExtraArea(id: id) { $0.region = region }
                 }
                 .opacity(area.enabled ? 1 : 0.5)
             }
             .padding(Mobile.Space.gap)
-            .background(Mobile.Palette.surface2, in: RoundedRectangle(cornerRadius: Mobile.Radius.control))
+            .background(Mobile.Palette.bg, in: RoundedRectangle(cornerRadius: DS.radius("tile"), style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: DS.radius("tile"), style: .continuous).strokeBorder(Mobile.Palette.border))
         }
+    }
+}
+
+/// Ek alanın önizlemesi, son PS5 karesiyle (kare değişince yalnız bu görünüm yeniden çizilir).
+private struct ExtraAreaPreview: View {
+    let region: CropRegion
+    @ObservedObject var preview: PhoneFramePreview
+    let onChange: (CropRegion) -> Void
+
+    var body: some View {
+        RegionPreview(region: region, frame: preview.image, onChange: onChange)
     }
 }
 

@@ -66,9 +66,10 @@ actor PackStore {
     /// `directory`: paket önbelleği (Application Support/CouchSubs/Packs); `files` alt klasörü paketleri, `manifest.json`
     /// son listeyi tutar. `fallbackURLs`: `baseURL`'e (workers.dev) ulaşılamazsa (ağ hatası, zaman aşımı, 5xx) sırayla
     /// denenen yedek adresler (#583); çalışan adres uygulama açıkken hatırlanır (`PackMirrors`).
-    init(baseURL: URL, fallbackURLs: [URL] = [], directory: URL, session: URLSession = .shared,
+    /// `secret`: isteklerin imzası (`PackSigning`, server/packs).
+    init(baseURL: URL, fallbackURLs: [URL] = [], secret: String? = nil, directory: URL, session: URLSession = .shared,
          now: @escaping @Sendable () -> Date = { Date() }) {
-        mirrors = PackMirrors(primary: baseURL, fallbacks: fallbackURLs)
+        mirrors = PackMirrors(primary: baseURL, fallbacks: fallbackURLs, secret: secret, clock: now)
         self.directory = directory
         self.session = session
         self.now = now
@@ -109,6 +110,8 @@ actor PackStore {
     private(set) var lastDownloadCount = 0
     /// Son yenilemede inen paketler (sunucudaki başlık ve satır sayısıyla); "Paketleri şimdi güncelle" özeti için.
     private(set) var lastDownloaded: [PackManifest.Entry] = []
+    /// Son yenileme bu kurulumdaki ilk paket indirmesiydi: inenler "yeni paket" diye bildirilmez (Android ile aynı).
+    private(set) var lastWasFirstCheck = false
 
     /// Listeyi alır, eksik ya da değişmiş paketleri indirir, listede olmayanları siler. `force` false ise son bakıştan
     /// `maxAge` geçmeden hiçbir şey yapmaz. Dönen değer: indirilen (yeni ya da güncellenen) paket sayısı.
@@ -123,6 +126,7 @@ actor PackStore {
         let manager = FileManager.default
         try manager.createDirectory(at: filesDirectory, withIntermediateDirectories: true)
         let previous = cachedManifest()
+        lastWasFirstCheck = previous?.packs.isEmpty ?? true
         var downloaded = 0
         // Bir paket inmeyince (ağ, 429, SHA-256) ötekiler yine iner; eskiden ilk hatada bütün yenileme bırakılıyor, liste
         // kaydedilmediği için her açılışta hepsi baştan indiriliyor ve sıradaki paketler (ör. gta-6) hiç gelmiyordu.
@@ -131,7 +135,14 @@ actor PackStore {
         for entry in manifest.packs {
             let file = packFile(entry.id)
             let old = previous?.packs.first { $0.id == entry.id }
-            let unchanged = old?.sha256 == entry.sha256 && manager.fileExists(atPath: file.path)
+            let unchanged: Bool
+            if old?.sha256 == entry.sha256, manager.fileExists(atPath: file.path),
+               let cached = try? Data(contentsOf: file) {
+                // The manifest can still match after the cached archive is corrupted or truncated.
+                unchanged = Self.sha256(cached) == entry.sha256.lowercased()
+            } else {
+                unchanged = false
+            }
             if unchanged {
                 saved.append(entry)
                 continue

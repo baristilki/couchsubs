@@ -6,10 +6,52 @@ CouchSubs'ın yeni deneme sürümü. Türkçe dil desteği olmayan PS5 oyunları
 
 **Bu sürümde yeni**
 
-- **LG'de siyah ekran (TV uygulaması 0.9.53):** Son güncellemeden sonra bazı LG TV'lerde çeviri başlayınca PS5 görüntüsü gelmeyip ekran siyah kalabiliyordu. Önceki sürümde eklenen ses önlemleri artık görüntü gelmeden hiçbir şey yapmıyor; görüntüyü bozarlarsa kendiliğinden kapanıp eski yola dönülüyor.
-- **Samsung'da parlaklığın sürekli bir an oynaması (TV uygulaması 0.9.52):** 4K Samsung TV'lerde ve ultra geniş monitörlerde PS5 penceresi birkaç saniyede bir boşuna yeniden isteniyordu. Düzeltildi.
-- **Samsung ultra geniş monitörde küçük görüntü (#304, TV uygulaması 0.9.51):** Monitör ekranını 1920x1080 bildirse de panelin gerçek ölçüsü okunuyor; görüntü dolmazsa kumandadaki Sarı tuş sıradaki yolu deniyor.
-- **GTA 6 telefon mesajları:** "Ekranı çevir"in mesaj kartı eğik telefonda, kesik ve uzun mesajlarda daha sağlam; otomatik telefon okumasında mesajlar artık birleşmiyor, kısa yanıtlar kaybolmuyor. (Windows tarafındaki düzeltme katkısı: @erayslyrt00, #773)
+- **GTA 6 telefon mesajları:** Elde hafifçe sallanan oyun içi telefonun mesajları artık her seferinde çevriliyor; "bir kez çeviriyor, sonra takılıyor" sorunu giderildi, yeni gelen mesaj da hemen gösteriliyor (Windows, Mac, iPhone, Android).
+- **Yanıp sönen çeviri kutusu:** Arkasında sahne oynayan sabit tabela, ipucu ve menü yazısının çeviri kutusu artık birkaç saniyede bir kalkıp geri gelmiyor; yazı gerçekten kalkınca çevirisi de hemen kalkıyor (Windows, Mac, iPhone, Android).
+- **Reklam şeridinin boşluğu:** Çeviri sürerken gizlenen reklam şeridi düğmelerin altında boş koyu alan bırakmıyor; içerik pencerenin altına kadar uzanıyor (Mac, Windows).
+- **TV kartı metinleri:** TV kartındaki düğme ve bekleme metinleri dört platformda aynı; eşli olmayan TV için hepsinde "TV'yi Eşleştir" yazıyor (Windows, Mac, iPhone, Android).
+
+**beta.94'te gelenler:** koyu zeminin OLED'de tam siyah olması (TV uygulaması 0.9.97), Mac'te yanlış "yazı okuma yanıt vermiyor" uyarısı, her replikte konuşan adı ve on ad rengi, TV'de ses durumu (TV uygulaması 0.9.98), tuş simgelerini örtmeyen ekran yazısı çevirisi (TV uygulaması 0.9.99), Xbox yayınının kendiliğinden yeniden bağlanması, PS5'in adresi değişince kimliğiyle yeniden bulunması, Mac'te altyazı önizlemesinin ince şerit olmaması, TV kartında doğru eşleştirme düğmeleri ve süren iş göstergesi, yumuşatılmayan küfür, çevrimdışı kuyruk.
+
+**beta.93'te gelenler:** GTA 6 telefonu çevirisinin varsayılan açık gelmesi, oyundan kalkan ekran yazısı çevirisinin TV'de kalmaması (TV uygulaması 0.9.96), eski TV uygulaması için çeviri ekranında güncelleme önerisi (TV uygulaması 0.9.95), altyazı günlüğü.
+
+**beta.92'de gelenler:** Karakter Adı "Tüm Satır" (TV uygulaması 0.9.93), kare sayacı olmayan LG'lerde kararma (TV uygulaması 0.9.94), telefonda "Çevirileri kaldır", Windows hata pencereleri.
+
+**beta.91'de gelenler:** "Üstünde"de çevirinin İngilizce satıra binmemesi (TV uygulaması 0.9.89–0.9.91), ekran yazısı çevirisinin oturum boyunca aynı boy ve renkte kalması, Windows yayın penceresinde yerinde çizim, oyun takılması, Samsung'da silinen TV uygulaması, PS5'in IP'si değişince bulunması, sıkışık altyazı, reklam şeridi, Windows'ta PS5/Xbox akışı.
+
+**beta.90'da gelenler:** ekran yazısı çevirisinin özgün yazının yerinde çizilmesi (TV uygulaması 0.9.85), TV'nin adresi değişince yeniden bulunması, LG'de güncellemeden sonra eski sürüm (TV uygulaması 0.9.88) ve ilk oturumda kararma (TV uygulaması 0.9.87), PS5 Türkçe menü yazıları, açık mavi kâğıttaki ilan, GTA 6 telefon paneli, dublajda ses cinsiyeti.
+
+**beta.89'da gelenler:** LG'de 2 sn aralıkla kararma (TV uygulaması 0.9.82), Android TV'de çökme ve "Uygulama içinde" modu, LG "TV bağlantıyı reddetti" uyarısı, Xbox'ta oyun seçimi, açık zeminde koyu yazı, eksik Türkçe metinler.
+
+**beta.88'de gelenler:** yeni tasarım (Mac, Windows), Xbox'ta "Uzaktan yürütme başlatıldı / durdu" döngüsü, PS5'te bağlan-kop döngüsü, Windows'ta nadir çökmeye karşı önlem.
+
+**beta.87'de gelenler:** Windows'ta yeni arayüz, GTA 6 telefon mesajlarının yerinde durması, konuşan adı renginin yalnız adı boyaması, LG'de aralıklı kararma (TV uygulaması 0.9.80), TV'de eşleştirme kodu (TV uygulaması 0.9.81).
+
+**beta.86'da gelenler:** Mac'te yeni arayüz, TV bağlantısı koptuğunda "Yeniden bağlanılıyor…" ve TV uygulamasının kendiliğinden yeniden açılması, yapay zekâ çevirisinde kaybolan satırlar (#893), GTA 6 telefon mesajlarının yanda panelde gösterilmesi, plaka ve tabela yazılarının çevrilmemesi, Samsung "Sunucu bakım altında" uyarısı, Windows'ta güncelleme döngüsü.
+
+**beta.84'te gelenler:** Android TV'de siyah ekran düzeltmesi (varsayılan Otomatik görüntü modu, TV uygulaması 0.9.74), güncelleme penceresinde yalnız yeni sürümün notları, imzalı paket indirme.
+
+**beta.83'te gelenler:** GTA 6 telefon mesajlarının kendi balonunda çevrilmesi, haber bandının konuşmanın önüne geçmemesi (#933), Samsung'da AS400 uyarısı düzeltmesi.
+
+**beta.82'de gelenler:** Mac'te Remote Play penceresinden ~10 sn'de bir okuma (#822), LG'de dakikada bir kararma ve "HDR" yazısı (TV uygulaması 0.9.73), görev satırının TV'de yerinde kalması, konuşan adıyla başlayan satırların atılmaması, sessizlik bekçisi.
+
+**beta.81'de gelenler:** çevirinin durması (menü durumu) düzeltmesi, "Altyazı zeminini izle"nin kaldırılması, "TV uygulamasını güncelle"nin ana ekranda çalışması, DeepL hata nedenleri, eski TV'lerde altyazının kaybolmaması.
+
+**beta.80'de gelenler:** PS5'te kullanıcı değiştirince yeniden bağlanma, altyazının iki kez çıkmaması, GTA 6 telefon/harita/menü düzeltmeleri, TV'ye altyazı gelmemesi (Samsung açma, Android TV), LG siyah ekran, Samsung ultra geniş, Xbox ve OBS düzeltmeleri, Mac'te 10 sn bekleme (#822).
+
+**beta.79'da gelenler:** kısa ve iki satırlı altyazı düzeltmeleri, GTA 6 bildirimlerinin yerinde çizilmesi, LG ses ayarları ve eşleşme, Android TV eski adres, Mac/iPhone PS5 kare boyu çökmesi.
+
+**beta.78'de gelenler:** iki satırlı altyazının yarım okunması (çevirilerin çoğunun gelmemesi) düzeltmesi, menü/harita çevirilerinin üst üste binmemesi, Android TV izin istemi ve Ayarlar tuşu.
+
+**beta.77'de gelenler:** kısa altyazıların atılmaması, GTA 6 telefon kartının sohbeti izlemesi, altyazıyı tam örtme, "Yalnız OBS (yayın)", Mac kısayolları, 2015 Samsung TV'ler.
+
+**beta.76'da gelenler:** Android TV'de CouchSubs'ın öne gelip kaybolması ve HDR/bildirimde HDMI'a geçme düzeltmesi (TV uygulaması 0.9.56), GTA 6 telefon çevirisinin gidip gelmemesi, telefonlarda Türkçe dublaj.
+
+**beta.75'te gelenler:** Samsung 4K/8K'da görüntünün sol üstte küçük kalmasının asıl nedeninin giderilmesi (TV uygulaması 0.9.55), tabela/tişört yazılarının çevrilmemesi, "Yeniden bağlan", oyun profilleri, GTA 6 telefon ana ekranı ve Remote Play penceresi.
+
+**beta.74'te gelenler:** QR ile başka cihazda altyazı, "Altyazıyı konumlandır", GTA 6 harita kartı, TV uygulamasının kendiliğinden açılması, LG'de giriş seçimi (1–4 tuşları).
+
+**beta.73'te gelenler:** LG'de çeviri başlayınca siyah ekrana karşı önlem, Samsung parlaklık oynaması ve ultra geniş monitör düzeltmesi, GTA 6 telefon kartı iyileştirmesi.
 
 **beta.72'de gelenler:** "Ekranı çevir" çevirilerinin yazının kendi yerinde ve stilinde çizilmesi, GTA 6 telefon mesaj kartı, Xbox'ta görüntü kesilince yeniden bağlanma, PS5 "bulunamadı" düzeltmesi.
 

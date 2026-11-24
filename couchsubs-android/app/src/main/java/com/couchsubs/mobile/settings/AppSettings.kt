@@ -10,6 +10,7 @@ import com.couchsubs.mobile.core.AreaProfile
 import com.couchsubs.mobile.core.AreaProfiles
 import com.couchsubs.mobile.core.AreaSet
 import com.couchsubs.mobile.core.AreaStore
+import com.couchsubs.mobile.core.SubtitlePipeline
 import com.couchsubs.mobile.core.SubtitlePlacement
 import com.couchsubs.mobile.core.toJson
 import com.couchsubs.mobile.core.SubtitleStyle
@@ -27,20 +28,27 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Uygulamanın görünümü (Mac/iPhone AppAppearance, Windows AppAppearance ile aynı); varsayılan koyu. */
+enum class AppAppearance { DARK, LIGHT, SYSTEM }
+
 /** Okunan konsol: PlayStation (varsayılan, Remote Play) ya da Xbox (Beta, ev yayını). */
 enum class ConsolePlatform { PLAYSTATION, XBOX }
 
-/** Altyazının gösterileceği yer. */
-/** Altyazının gösterildiği yer; [BOTH]: TV'de ve bu telefonda (Mac ve Windows'taki "İkisi de", iPhone ile aynı). */
+/**
+ * Altyazının gösterildiği yer; [BOTH]: TV'de ve bu telefonda (Mac ve Windows'taki "İkisi de", iPhone ile aynı). [OBS]: yalnız
+ * OBS katmanı (Mac ve Windows'taki "Yalnız OBS (yayın)"): TV aranmaz ve açılmaz, bu telefonda altyazı ekranı açılmaz; aynı
+ * ağdaki bilgisayarda OBS'in tarayıcı kaynağı telefonun /obs adresini açar.
+ */
 enum class SubtitleTarget {
-    TV, PHONE, BOTH;
+    TV, PHONE, BOTH, OBS;
 
-    val showsOnTv: Boolean get() = this != PHONE
-    val showsOnPhone: Boolean get() = this != TV
+    val showsOnTv: Boolean get() = this == TV || this == BOTH
+    val showsOnPhone: Boolean get() = this == PHONE || this == BOTH
 }
 
 /** Çeviri motoru: ücretsiz cihaz üstü (ML Kit) ya da kullanıcının anahtarıyla çevrimiçi hizmet. */
-enum class EngineChoice { FREE, DEEPL, GEMINI, OPENAI, CLAUDE }
+/** LOCAL: aynı ağdaki bilgisayarda Ollama / LM Studio (Mac ve Windows'taki "Yerel model"). */
+enum class EngineChoice { FREE, DEEPL, GEMINI, OPENAI, CLAUDE, LOCAL }
 
 /**
  * "Ekran yazılarını otomatik çevir" bir kerelik göçü (Windows AutoScreenTextMigration, Mac/iPhone
@@ -57,15 +65,32 @@ object AutoScreenTextMigration {
 }
 
 /**
- * "Bilinen oyunlarda hazır alanları kullan" ve "GTA 6 telefonunu otomatik çevir" bir kerelik göçü (Windows
- * ScreenTextExtrasMigration, Mac/iPhone migratingScreenTextExtras ile aynı kural); [AutoScreenTextMigration]'dan sonra
- * uygulanır. Hazır alanlar beta.63–68'de varsayılan açık geliyordu ve otomatik ekran yazısı kapalıyken de GTA 6'da menüyü
- * ve bildirimleri çeviriyordu. İşaret varsa null (bir şey yapılmaz); yoksa işaret konur ve otomatik ekran yazısı
- * kapalıysa ikisi de kapatılır (true); kullanıcı onu açmışsa dokunulmaz (false).
+ * "Bilinen oyunlarda hazır alanları kullan" bir kerelik göçü (Windows ScreenTextExtrasMigration, Mac/iPhone
+ * migratingScreenTextExtras ile aynı kural); [AutoScreenTextMigration]'dan sonra uygulanır. Hazır alanlar beta.63–68'de
+ * varsayılan açık geliyordu ve otomatik ekran yazısı kapalıyken de GTA 6'da menüyü ve bildirimleri çeviriyordu. İşaret
+ * varsa null (bir şey yapılmaz); yoksa işaret konur ve otomatik ekran yazısı kapalıysa hazır alanlar kapatılır (true);
+ * kullanıcı onu açmışsa dokunulmaz (false). GTA 6 telefonuna artık dokunmaz ([GamePhoneMigration]).
  */
 object ScreenTextExtrasMigration {
     /** [reset]: göç işareti; [autoScreenText]: otomatik ekran yazısı (önceki göçten sonraki) değeri. */
     fun apply(reset: Boolean, autoScreenText: Boolean): Boolean? = if (reset) null else !autoScreenText
+}
+
+/**
+ * "GTA 6 telefonunu otomatik çevir" bir kerelik açılışı (Windows GamePhoneMigration, Mac/iPhone migratingGamePhone ile
+ * aynı kural); [ScreenTextExtrasMigration]'dan hemen sonra uygulanır. Eski göç otomatik ekran yazısı kapalıyken telefonu
+ * da kapatıyordu; GTA 6 oyuncularının telefonu hiç çevrilmiyordu (#1202, #1197, #1193, #1170). Telefon yalnız GTA 6'da
+ * okunur; varsayılan açıktır. İşaret ("gamePhoneReenabled") varsa false (bir şey yapılmaz); yoksa ayar açılır, işaret
+ * konur (true).
+ */
+object GamePhoneMigration {
+    fun apply(reenabled: Boolean): Boolean = !reenabled
+}
+
+/** Oturum başı günlük satırının ayar kısmı (Mac/iPhone SubtitleLog.areaSummary'nin sonu, Windows ile aynı). */
+object SessionLogSummary {
+    fun of(autoScreenText: Boolean, readsGamePhone: Boolean): String =
+        "otomatik ekran yazısı: ${if (autoScreenText) "açık" else "kapalı"}, telefon: ${if (readsGamePhone) "açık" else "kapalı"}"
 }
 
 /**
@@ -175,7 +200,25 @@ class AppSettings(context: Context) : AreaStore {
         AiProvider.GEMINI -> "geminiModel"
         AiProvider.OPENAI -> "openAIModel"
         AiProvider.CLAUDE -> "claudeModel"
+        AiProvider.LOCAL -> "localAIModel"
     }
+
+    /**
+     * Yerel model sunucusunun adresi ("http://192.168.1.20:11434/v1"; Mac/iPhone localAIBaseURL). Telefonda varsayılan
+     * yoktur: 127.0.0.1 telefonun kendisidir, sunucu aynı ağdaki bir bilgisayardadır.
+     */
+    var localAiBaseUrl: String
+        get() = prefs.getString("localAIBaseURL", null).orEmpty()
+        set(value) = prefs.edit().putString("localAIBaseURL", value.trim()).apply()
+
+    /** Yerel modelin adı (Mac/iPhone localAIModel); varsayılan qwen2.5:7b. */
+    var localAiModel: String
+        get() = prefs.getString("localAIModel", null)?.takeIf { it.isNotBlank() } ?: com.couchsubs.mobile.translation.LocalAiServer.DEFAULT_MODEL
+        set(value) = prefs.edit().putString("localAIModel", value.trim()).apply()
+
+    /** Geçerli adres ve model varsa sunucu; yoksa null (yerel model seçilemez). */
+    val localAiServer: com.couchsubs.mobile.translation.LocalAiServer?
+        get() = com.couchsubs.mobile.translation.LocalAiServer.of(localAiBaseUrl, localAiModel)
 
     var packsEnabled: Boolean
         get() = prefs.getBoolean("packsEnabled", true)
@@ -255,14 +298,21 @@ class AppSettings(context: Context) : AreaStore {
     init {
         migrateAutoScreenText()
         migrateScreenTextExtras()
+        migrateGamePhone()
     }
 
-    /** Hazır alanlar ve GTA 6 telefonu bir kerelik göçü ([ScreenTextExtrasMigration]). */
+    /** Hazır alanlar bir kerelik göçü ([ScreenTextExtrasMigration]). */
     private fun migrateScreenTextExtras() {
         val turnOff = ScreenTextExtrasMigration.apply(prefs.getBoolean("screenTextExtrasReset", false), autoScreenText) ?: return
         val edit = prefs.edit().putBoolean("screenTextExtrasReset", true)
-        if (turnOff) edit.putBoolean("gameAreaPresets", false).putBoolean("autoReadGamePhone", false)
+        if (turnOff) edit.putBoolean("gameAreaPresets", false)
         edit.apply()
+    }
+
+    /** GTA 6 telefonu bir kez açılır ([GamePhoneMigration]). */
+    private fun migrateGamePhone() {
+        if (!GamePhoneMigration.apply(gamePhoneReenabled)) return
+        prefs.edit().putBoolean("gamePhoneReenabled", true).putBoolean("autoReadGamePhone", true).apply()
     }
 
     /**
@@ -286,7 +336,10 @@ class AppSettings(context: Context) : AreaStore {
         get() = prefs.getBoolean("setTextApart", true)
         set(value) = prefs.edit().putBoolean("setTextApart", value).apply()
 
-    /** "Konuşana göre renk": konuşan adlı satır (ad ve cümle) o konuşanın renginde görünür. Eski kayıtlarda yoktur; açık başlar. */
+    /**
+     * "Konuşan adını renklendir": satır başındaki konuşan adı o konuşanın renginde görünür; cümle her zaman "Yazı rengi"nde
+     * kalır. Eski kayıtlarda yoktur; açık başlar.
+     */
     var speakerColors: Boolean
         get() = prefs.getBoolean("speakerColors", true)
         set(value) = prefs.edit().putBoolean("speakerColors", value).apply()
@@ -304,21 +357,56 @@ class AppSettings(context: Context) : AreaStore {
         get() = prefs.getBoolean("fastSubtitleDetection", false)
         set(value) = prefs.edit().putBoolean("fastSubtitleDetection", value).apply()
 
-    /**
-     * "GTA 6'daki telefonu otomatik çevir (deneysel)": GTA 6 oynanırken oyun içi telefon açılınca ekranı okunup çevrilir
-     * (Mac/Windows autoReadGamePhone); varsayılan kapalı.
-     */
-    var autoReadGamePhone: Boolean
-        get() = prefs.getBoolean("autoReadGamePhone", false)
-        set(value) = prefs.edit().putBoolean("autoReadGamePhone", value).apply()
+    /** "Çeviriyi Türkçe seslendir" (Türkçe dublaj; Mac/iPhone settings.dubbing.enabled); varsayılan kapalı. */
+    var dubbingEnabled: Boolean
+        get() = prefs.getBoolean("dubbing.enabled", false)
+        set(value) = prefs.edit().putBoolean("dubbing.enabled", value).apply()
+
+    /** "Sesi çal": TV ya da bu telefon; varsayılan TV (masaüstüyle aynı). */
+    var dubbingOutput: com.couchsubs.mobile.core.DubbingOutput
+        get() = com.couchsubs.mobile.core.DubbingOutput.of(prefs.getString("dubbing.output", null))
+        set(value) = prefs.edit().putString("dubbing.output", value.id).apply()
+
+    /** Karakter sesleri (JSON, bkz. VoiceCast.toJson). */
+    var dubbingCast: String?
+        get() = prefs.getString("dubbing.cast", null)
+        set(value) = prefs.edit().putString("dubbing.cast", value).apply()
 
     /**
-     * "Altyazı zeminini izle (GTA 6, deneysel)": yalnız GTA 6'nın koyu lacivert opak altyazı zeminindeki yazı çevrilir
-     * (Mac/Windows watchSubtitleBackground); varsayılan kapalı.
+     * "Bozuk okunan satır için bekleme" (ms): sözlükte olmayan sözcüklerle okunan satırın daha iyi okuması için en çok bu
+     * kadar beklenir (Windows MisreadWaitMs, Mac/iPhone misreadWaitMs); önerilen 800.
      */
-    var watchSubtitleBackground: Boolean
-        get() = prefs.getBoolean("watchSubtitleBackground", false)
-        set(value) = prefs.edit().putBoolean("watchSubtitleBackground", value).apply()
+    var misreadWaitMs: Int
+        get() = prefs.getInt("misreadWaitMs", SubtitlePipeline.PACK_WAIT_MS)
+        set(value) = prefs.edit().putInt("misreadWaitMs", value).apply()
+
+    /** "Yarım okunan satır için bekleme" (ms): yarım görünen satırın tamamı için en çok bu kadar beklenir; önerilen 300. */
+    var partialWaitMs: Int
+        get() = prefs.getInt("partialWaitMs", SubtitlePipeline.CLEAN_WAIT_MS)
+        set(value) = prefs.edit().putInt("partialWaitMs", value).apply()
+
+    /**
+     * "GTA 6'daki telefonu otomatik çevir (deneysel)": GTA 6 oynanırken oyun içi telefon açılınca ekranı okunup çevrilir
+     * (Mac/Windows autoReadGamePhone); varsayılan açık (telefon yalnız GTA 6'da okunur).
+     */
+    var autoReadGamePhone: Boolean
+        get() = prefs.getBoolean("autoReadGamePhone", true)
+        set(value) = prefs.edit().putBoolean("autoReadGamePhone", value).apply()
+
+    /** GTA 6 telefonu bir kerelik açıldı ([GamePhoneMigration]; Mac/iPhone gamePhoneReenabled). Eski kurulumlarda false. */
+    var gamePhoneReenabled: Boolean
+        get() = prefs.getBoolean("gamePhoneReenabled", false)
+        set(value) = prefs.edit().putBoolean("gamePhoneReenabled", value).apply()
+
+    /**
+     * "GTA 6 Telefon Mesajları": açıkken (Yanda Panel, varsayılan) telefonun mesajları telefonun yanındaki sohbet panelinde
+     * (karşı taraf solda, oyuncu sağda), kapalıyken (Balonların Üstünde) her mesajın çevirisi kendi balonunun üstünde
+     * gösterilir. Otomatik telefon okuması ve "Ekranı çevir" aynı ayarı kullanır. Eski "phoneChatCard" kaydı (varsayılanı
+     * kapalıydı) okunmaz; herkes panelle başlar (Mac/Windows phoneMessagesPanel).
+     */
+    var phoneMessagesPanel: Boolean
+        get() = prefs.getBoolean("phoneMessagesPanel", true)
+        set(value) = prefs.edit().putBoolean("phoneMessagesPanel", value).apply()
 
     /** Bu PS5'te son seçilen oyun ("Hangi oyunu oynuyorsunuz?" kartının ilk önerisi). */
     fun lastGame(console: String): String? = prefs.getString("lastGame.$console", null)
@@ -357,7 +445,8 @@ class AppSettings(context: Context) : AreaStore {
      * Katman'da TV, PS5'i kendi HDMI girişinde gösterir, altyazı üstte çıkar (Mac, Windows ve iPhone ile aynı seçim).
      */
     var tvDisplayMode: com.couchsubs.mobile.core.TvDisplayMode
-        get() = enumOr(prefs.getString("tvDisplayMode", null), com.couchsubs.mobile.core.TvDisplayMode.IN_APP)
+        // Eski kayıttaki "IN_APP" (eski varsayılan) artık yoktur: Otomatik olur (bkz. TvDisplayMode).
+        get() = enumOr(prefs.getString("tvDisplayMode", null), com.couchsubs.mobile.core.TvDisplayMode.AUTO)
         set(value) = prefs.edit().putString("tvDisplayMode", value.name).apply()
 
     /**
@@ -383,9 +472,96 @@ class AppSettings(context: Context) : AreaStore {
      * (iPhone ile aynı: %120 → 55); eskiden ölçek yalnız telefon ekranını değiştiriyor, TV hep 46 kalıyordu.
      */
     val style: SubtitleStyle
-        get() = SubtitleStyle(fontSize = scaledFontSize(tvFontSize, subtitleScale), placement = tvPlacement,
-            bottomPercent = tvBottomPercent, background = tvBackground, backgroundShape = tvBackgroundShape, textColor = textColor, stackPrevious = stackPrevious,
-            displayMode = tvDisplayMode)
+        get() = SubtitleStyle(fontSize = fontSize, placement = tvPlacement,
+            bottomPercent = tvBottomPercent, background = tvBackground, backgroundShape = tvBackgroundShape, bold = bold, textColor = textColor,
+            stackPrevious = stackPrevious, displayMode = tvDisplayMode, backgroundColor = backgroundColor, textHex = textHex,
+            nameColorMode = nameColorMode, nameHex = nameHex, characterColors = characterColors, nameOnly = nameOnly, hdmiInput = hdmiInput)
+
+    /**
+     * TV'deki yazı boyu (Mac/iPhone style.fontSize; Ayarlar › Altyazı Görünümü › Yazı Boyutu 16–50 px kaydırıcısı bunu
+     * [com.couchsubs.mobile.core.SubtitlePalette.fontSize] ile yazar). Eski kayıtta yoktur: eski ölçekten (%40–160 × 46) gelir.
+     */
+    var fontSize: Int
+        get() = if (prefs.contains("fontSize")) prefs.getInt("fontSize", 46).coerceIn(16, 90)
+            else scaledFontSize(tvFontSize, prefs.getInt("subtitleScale", 100))
+        set(value) = prefs.edit().putInt("fontSize", value.coerceIn(16, 90)).apply()
+
+    /** Kalın yazı (Mac/iPhone style.bold); varsayılan kapalı. */
+    var bold: Boolean
+        get() = prefs.getBoolean("bold", false)
+        set(value) = prefs.edit().putBoolean("bold", value).apply()
+
+    /** Zemin rengi ("#RRGGBB"; Mac/iPhone style.backgroundColor). Koyuluğu [tvBackground]. */
+    var backgroundColor: String
+        get() = com.couchsubs.mobile.core.SubtitleStyle.hex(prefs.getString("backgroundColor", null)) ?: com.couchsubs.mobile.core.SubtitleStyle.DEFAULT_BACKGROUND_COLOR
+        set(value) = prefs.edit().putString("backgroundColor", value).apply()
+
+    /** Yazı rengi ("#RRGGBB"; Mac/iPhone style.textHex). Eski kayıtta yoktur: [textColor] (beyaz/sarı) geçerli. */
+    var textHex: String?
+        get() = com.couchsubs.mobile.core.SubtitleStyle.hex(prefs.getString("textHex", null))
+        set(value) = prefs.edit().putString("textHex", value).apply()
+
+    /** Karakter adının rengi (Mac/iPhone style.nameColorMode). Eski kayıtta yoktur: "Konuşana göre renk" kapalıysa Yazıyla Aynı. */
+    var nameColorMode: com.couchsubs.mobile.core.NameColorMode
+        get() = enumOr(prefs.getString("nameColorMode", null), com.couchsubs.mobile.core.NameColorMode.SPEAKER)
+        set(value) = prefs.edit().putString("nameColorMode", value.name).apply()
+
+    /** "Tek Renk"te adların rengi. */
+    var nameHex: String?
+        get() = com.couchsubs.mobile.core.SubtitleStyle.hex(prefs.getString("nameHex", null))
+        set(value) = prefs.edit().putString("nameHex", value).apply()
+
+    /** "Karaktere Göre"de kullanıcının seçtiği renkler (küçük harfli ad → "#RRGGBB"). */
+    var characterColors: Map<String, String>
+        get() = prefs.getString("characterColors", null)?.let { text ->
+            runCatching {
+                val json = JSONObject(text)
+                json.keys().asSequence().mapNotNull { key -> com.couchsubs.mobile.core.SubtitleStyle.hex(json.optString(key))?.let { key to it } }.toMap()
+            }.getOrNull()
+        } ?: emptyMap()
+        set(value) = prefs.edit().putString("characterColors", JSONObject(value).toString()).apply()
+
+    /** Konuşan rengi yalnız adı boyar (Mac/iPhone style.nameOnly); Altyazı Görünümü'nde her değişiklikte açılır. */
+    var nameOnly: Boolean
+        get() = prefs.getBoolean("nameOnly", false)
+        set(value) = prefs.edit().putBoolean("nameOnly", value).apply()
+
+    /** Kurulumda seçilen TV girişi (HDMI 1–4; Mac/iPhone style.hdmiInput); seçilmediyse null. */
+    var hdmiInput: Int?
+        get() = prefs.getInt("hdmiInput", 0).takeIf { it in 1..4 }
+        set(value) = prefs.edit().putInt("hdmiInput", value ?: 0).apply()
+
+    /** TV girişi sorulur mu (Mac asksTVInput): TV seçili, altyazı TV'de ve TV Android TV değil (orada uygulama girişi kendisi açar). */
+    val asksTvInput: Boolean
+        get() = target.showsOnTv && installedTv?.let { it.brand != TvBrand.ANDROID_TV } == true
+
+    /** Ücretli Gemini API anahtarı (Mac/iPhone geminiPaidTier): istek bütçesi ücretsiz sınırla kısılmaz. Varsayılan kapalı. */
+    var geminiPaidTier: Boolean
+        get() = prefs.getBoolean("geminiPaidTier", false)
+        set(value) = prefs.edit().putBoolean("geminiPaidTier", value).apply()
+
+    /** Ayarlar › Temel › Açılış Sesi: karşılamanın ilk açılışındaki ses. Varsayılan açık (Mac/iPhone startupSound). */
+    var startupSound: Boolean
+        get() = prefs.getBoolean("startupSound", true)
+        set(value) = prefs.edit().putBoolean("startupSound", value).apply()
+
+    /** Ayarlar › Temel › Geçiş Animasyonları: kapalıyken yalnız kısa solma. Varsayılan açık (Mac/iPhone transitionAnimations). */
+    var transitionAnimations: Boolean
+        get() = prefs.getBoolean("transitionAnimations", true)
+        set(value) = prefs.edit().putBoolean("transitionAnimations", value).apply()
+
+    /** Ayarlar › Temel › Görünüm: açık, koyu ya da sisteme uy. Varsayılan koyu (Mac/iPhone appearance). */
+    var appearance: AppAppearance
+        get() = enumOr(prefs.getString("appearance", null), AppAppearance.DARK)
+        set(value) = prefs.edit().putString("appearance", value.name).apply()
+
+    /** Oyunun dili (Mac/iPhone sourceLanguage): en, ja, de, fr, es. Çevrimiçi motorlar yalnız İngilizceyi çevirir. */
+    var sourceLanguage: String
+        get() = prefs.getString("sourceLanguage", null)?.takeIf { it in GAME_LANGUAGES } ?: "en"
+        set(value) = prefs.edit().putString("sourceLanguage", value).apply()
+
+    /** Çeviri dili (Mac/iPhone targetLanguage): bu sürümde yalnız Türkçe. */
+    val targetLanguage: String get() = "tr"
 
     /** Altyazının arandığı bölge (Ayarlar › Altyazı alanı; iPhone ile aynı hazır seçimler ve Özel). */
     var region: com.couchsubs.mobile.core.CropRegion
@@ -470,12 +646,19 @@ class AppSettings(context: Context) : AreaStore {
         return listener
     }
 
+    /** "Xbox sesini bu cihazda çal" değişince çağrılır; çeviri sürerken yalnız yerel ses açılır/kısılır (#871). */
+    fun onXboxAudioChanged(action: () -> Unit): SharedPreferences.OnSharedPreferenceChangeListener {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "xboxAudioOnDevice") action()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return listener
+    }
+
     /** Görünüm ayarı değişince (ölçek, renk) çağrılır; çeviri sürerken TV'ye yeni görünüm gider. */
     fun onStyleChanged(action: () -> Unit): SharedPreferences.OnSharedPreferenceChangeListener {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == "subtitleScale" || key == "textColor" || key == "tvFontSize" ||
-                key == "tvBackground" || key == "tvBackgroundShape" || key == "stackPrevious" || key == "tvDisplayMode" ||
-                key == "tvPlacement" || key == "tvBottomPercent") action()
+            if (key in STYLE_KEYS) action()
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         return listener
@@ -495,6 +678,14 @@ class AppSettings(context: Context) : AreaStore {
         const val MIN_SUBTITLE_SCALE = 40
         const val MAX_SUBTITLE_SCALE = 160
 
+        /** Görünüm ayarlarının kayıt adları: biri değişince TV'ye yeni görünüm gider. */
+        val STYLE_KEYS = setOf("subtitleScale", "fontSize", "textColor", "textHex", "tvFontSize", "tvBackground", "backgroundColor",
+            "tvBackgroundShape", "bold", "stackPrevious", "tvDisplayMode", "tvPlacement", "tvBottomPercent", "nameColorMode", "nameHex",
+            "characterColors", "nameOnly", "hdmiInput", "speakerColors")
+
+        /** Oyunun dili seçenekleri (Mac/iPhone LanguageCard ile aynı sıra). */
+        val GAME_LANGUAGES = listOf("en", "ja", "de", "fr", "es")
+
         /** Yüzde ölçekle yazı boyu (yuvarlanır). */
         fun scaledFontSize(base: Int, percent: Int): Int =
             Math.round(base * percent.coerceIn(MIN_SUBTITLE_SCALE, MAX_SUBTITLE_SCALE) / 100.0).toInt()
@@ -506,22 +697,8 @@ class AppSettings(context: Context) : AreaStore {
         set(value) = secrets.put("accountId", value?.let { Base64.encodeToString(it, Base64.NO_WRAP) })
 
     var console: RegisteredConsole?
-        get() = secrets.get("console")?.let {
-            try {
-                val json = JSONObject(it)
-                RegisteredConsole(
-                    json.getString("host"), json.getString("name"),
-                    Base64.decode(json.getString("registKey"), Base64.NO_WRAP), Base64.decode(json.getString("morning"), Base64.NO_WRAP),
-                )
-            } catch (error: Exception) {
-                null
-            }
-        }
-        set(value) = secrets.put("console", value?.let {
-            JSONObject().put("host", it.host).put("name", it.name)
-                .put("registKey", Base64.encodeToString(it.registKey, Base64.NO_WRAP))
-                .put("morning", Base64.encodeToString(it.morning, Base64.NO_WRAP)).toString()
-        })
+        get() = secrets.get("console")?.let(RegisteredConsole::fromJson)
+        set(value) = secrets.put("console", value?.toJson())
 
     /** Konsol türü; seçilmediyse null (kurulumda sorulur). Eski kurulumlar PlayStation sayılır. */
     var platformChoice: ConsolePlatform?
@@ -571,10 +748,19 @@ class AppSettings(context: Context) : AreaStore {
         get() = prefs.getLong("lastExitReportAt", 0)
         set(value) = prefs.edit().putLong("lastExitReportAt", value).apply()
 
-    /** Altyazı yazı ölçeği, yüzde (40–160; tasarım: Ayarlar › Altyazı görünümü). */
-    var subtitleScale: Int
-        get() = prefs.getInt("subtitleScale", 100).coerceIn(MIN_SUBTITLE_SCALE, MAX_SUBTITLE_SCALE)
-        set(value) = prefs.edit().putInt("subtitleScale", value.coerceIn(MIN_SUBTITLE_SCALE, MAX_SUBTITLE_SCALE)).apply()
+    /** Telefon ekranındaki altyazının ölçeği, yüzde: TV yazı boyunun varsayılana (46) oranı (iPhone ile aynı). */
+    val subtitleScale: Int
+        get() = Math.round(fontSize * 100.0 / 46).toInt()
+
+    /** "Bu telefonda" ekranında iki parmakla verilen yazı boyu çarpanı (TV'ye dokunmaz; iPhone ile aynı sınırlar). */
+    var phoneSubtitleScale: Float
+        get() = com.couchsubs.mobile.core.PhoneSubtitleLayout.clampScale(prefs.getFloat("phoneSubtitleScale", 1f))
+        set(value) = prefs.edit().putFloat("phoneSubtitleScale", com.couchsubs.mobile.core.PhoneSubtitleLayout.clampScale(value)).apply()
+
+    /** "Bu telefonda" ekranında parmakla verilen yer: varsayılan yerden ekran yüksekliğine oranla kaydırma (negatif: yukarı). */
+    var phoneSubtitleOffset: Float
+        get() = com.couchsubs.mobile.core.PhoneSubtitleLayout.clampOffset(prefs.getFloat("phoneSubtitleOffset", 0f))
+        set(value) = prefs.edit().putFloat("phoneSubtitleOffset", com.couchsubs.mobile.core.PhoneSubtitleLayout.clampOffset(value)).apply()
 
     /** Profil › Kullanım verisi: hata ve kullanım istatistikleri (Firebase, Meta olay adları). Varsayılan açık. */
     var usageData: Boolean

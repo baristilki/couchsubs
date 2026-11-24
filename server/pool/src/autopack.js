@@ -229,7 +229,8 @@ Swearing: never censor. Every swear word in the English appears in the Turkish, 
 - "fuck!" = "Siktir!"; "fuck you" = "Siktir git" / "Sikeyim seni"; "fuck off" = "Siktir git"; "what the fuck" = "Ne oluyor amına koyayım?"; "holy shit" = "Ha siktir!" / "Vay amına koyayım!"; "shit" as an outburst = "Siktir" / "Hay sikeyim", as a thing = "bok"; "motherfucker" = "orospu çocuğu" / "ananı sikeyim" (as an outburst); "son of a bitch" = "orospu çocuğu"; "asshole" = "göt herif" / "şerefsiz"; "bitch" at a person = "orospu" / "kaltak", about a man = "karı kılıklı" / "amcık", about a thing ("this bitch") = "bu orospu"; "cunt" = "amcık" / "orospu"; "dick" = "yarak", "dickhead" = "yarrak kafalı"; "pussy" (coward) = "amcık".
 - "fuck with someone" meaning mess with = "birinin anasını sikmek" / "bulaşmak" with a swear kept ("Don't fuck with me" = "Bana bulaşma amına koyayım", "people to fuck with" = "anasını sikecek adamlar"); sexual "fuck" = "sikmek" / "sikişmek".
 - "damn" = "Hay aksi" / "Lanet olsun", admiring "damn" = "Vay be"; "hell" = "Hay Allah" / "Ne cehennem".
-- The n-word ("nigga", "niggas") between friends is an address: "kanka", "lan", "kardeşim" or drop it; about other people it means "guys/dudes": "herifler", "bunlar", "adamlar". Never translate it as "zenci".
+- The n-word ("nigga", "niggas") is crude street address and keeps its weight: between friends "lan piç" / "piç", about other people "o piç" / "piçler". Never soften it to "kanka", "kardeşim", "herifler" or "adamlar", never drop it. Never translate it as "zenci".
+- "whore" = "orospu"; "slut" = "sürtük" / "kaltak"; "prick" = "yarak kafalı"; "ass" = "göt" / "kıç".
 - "bro", "homie", "dawg" = "kanka" / "kardeşim"; "man" / "dude" as address = "dostum" / "lan" / "ahbap" or drop.
 - Street slang gets its meaning, not its words: "stay low" = "göze batma", "you got it fucked up" = "Yanlış anlamışsın amına koyayım", "on the flip" = "sonra görüşürüz", "boosting a car" = "araba çalmak", "get smoked" = "vurulmak".
 
@@ -369,7 +370,23 @@ export async function collectBatches(env, cache) {
       if (!res.ok) { keep.push(b); continue; }
       status = await res.json();
     } catch { keep.push(b); continue; }
-    if (status?.processing_status !== "ended" || typeof status.results_url !== "string") { keep.push(b); continue; }
+    if (status?.processing_status !== "ended") { keep.push(b); continue; }
+    if (typeof status.results_url !== "string" || !status.results_url) {
+      // A terminal batch with all requests errored/expired/canceled cannot
+      // produce translations. Release its queue slot instead of polling forever.
+      // Preserve batches claiming successes: their result URL may be delayed.
+      const counts = status.request_counts;
+      const failures = [counts?.errored, counts?.expired, counts?.canceled];
+      const requested = Object.keys(b.reqs).length;
+      if (counts?.succeeded === 0 && counts?.processing === 0
+        && failures.every((count) => Number.isSafeInteger(count) && count >= 0)
+        && failures.reduce((sum, count) => sum + count, 0) === requested) {
+        failLines(cache, Object.values(b.reqs).flat());
+        continue;
+      }
+      keep.push(b);
+      continue;
+    }
     let text;
     try {
       const res = await fetch(status.results_url, { headers: claudeHeaders(env) });
@@ -525,10 +542,10 @@ async function loadKnown(env) {
   const object = await env.PACKS.get(KNOWN);
   if (!object) return null;
   const buffer = await object.arrayBuffer();
-  // Yarım kalmış dosya (8'in katı olmayan boyut) bozuktur: elle hazırlanan çevirileri korumak için beklenir. Sıralama
+  // Boş veya yarım kalmış dosya (8'in katı olmayan boyut) bozuktur: elle hazırlanan çevirileri korumak için beklenir. Sıralama
   // her tetiklemede taranmaz (650 bin anahtar, Free planın 10 ms CPU sınırını aşar); dosyayı scripts/build-known.mjs
   // sıralı ve tekrarsız üretir.
-  if (buffer.byteLength % 8 !== 0) return null;
+  if (buffer.byteLength === 0 || buffer.byteLength % 8 !== 0) return null;
   return new BigUint64Array(buffer);
 }
 
@@ -602,6 +619,10 @@ async function buildPack(env, job, cache, known) {
   const title = packTitle(job, packs);
   const { body, count } = packBody(id, title, cache, known, job.titleId === GENERAL ? null : job.titleId);
   const previous = packs.find((p) => p.id === id);
+  // A syntactically valid but empty translation cache (or lines filtered into
+  // segments only) can produce a pack clients reject: GamePack requires entries.
+  // Never replace an already published working pack with that empty result.
+  if (previous && count === 0) return { id, built: false, preserved: true, entries: count };
   if (!previous && count < MIN_LINES) return { id, built: false, entries: count };
   const contentSha = await sha256Hex(new TextEncoder().encode(body));
   if (previous && cache.contentSha === contentSha) {
@@ -766,7 +787,17 @@ export async function runAutopack(env, now = new Date()) {
   const known = await loadKnown(env);
   if (!known) return { phase: "waiting", reason: "auto/known-keys.bin yok" };
   const cache = await loadCache(env, job);
-  if (!cache) return { phase: "waiting", reason: "auto/translation cache invalid" };
+  if (!cache) {
+    // A published pack must never be rebuilt from a missing or broken cache.
+    // Move the blocked job to the end so healthy games can still progress.
+    // When only this job remains, preserve the existing waiting behavior.
+    if (state.queue.length > 1) {
+      state.queue.push(state.queue.shift());
+      await putJson(env, STATE, state);
+      return { phase: "defer", titleId: job.titleId, reason: "auto/translation cache invalid" };
+    }
+    return { phase: "waiting", reason: "auto/translation cache invalid" };
+  }
   cache.fail ??= {};
   cache.batches ??= [];
   // Claude: önce bekleyen batch'lerden bitenleri topla (çeviri Batches ile gider, sonuç sonraki tetiklemelerde gelir).

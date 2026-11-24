@@ -14,6 +14,22 @@ on:
         description: Android TV APK'sı (tv-android iş akışının çıktısı) uygulamaya gömülsün
         type: boolean
         default: false
+    # Kullanım verisinin kimlikleri (release.yml geçirir); yoksa Windows paketinde ölçüm kapalı.
+    secrets:
+      GA_MEASUREMENT_ID:
+        required: false
+      GA_API_SECRET:
+        required: false
+      # Paket isteklerinin imzası (server/packs); yoksa Windows paketinde paket indirme kapalı.
+      PACKS_APP_SECRET:
+        required: false
+      # Uygulamayla gelen paketlerin özel R2 erişimi (scripts/fetch-packs.py); sürümde zorunlu.
+      PACKS_R2_ACCESS_KEY_ID:
+        required: false
+      PACKS_R2_SECRET_ACCESS_KEY:
+        required: false
+      PACKS_R2_ENDPOINT:
+        required: false
 
 env:
   FFMPEG_VERSION: "7.1.2"
@@ -134,6 +150,7 @@ jobs:
             grep -aq "lenmedi: evet" "$txt" || { echo "işlenmedi satırı yok"; exit 1; }
             grep -aq "m durumu: yaz" "$txt" || { echo "döküm yazılmadı"; exit 1; }
             grep -aiq "kernel32.dll" "$txt" || { echo "modül listesi yok"; exit 1; }
+            grep -aq "^Komut bayt" "$txt" || { echo "komut baytları yok"; exit 1; }
             if [ "$kind" -eq 2 ]; then
               grep -aq "^Mod.*l yok" "$txt" || { echo "adres bir modüle düştü"; exit 1; }
             else
@@ -155,7 +172,7 @@ jobs:
           allowed='^(kernel32|user32|advapi32|shell32|ole32|oleaut32|gdi32|ws2_32|wsock32|iphlpapi|bcrypt|bcryptprimitives|crypt32|secur32|normaliz|msvcrt|ntdll|api-ms-win-.*|ucrtbase)\.dll$'
           bad=$(awk '{print tolower($3)}' deps.txt | grep -Ev "$allowed" || true)
           if [ -n "$bad" ]; then echo "İzin verilmeyen bağımlılık: $bad"; exit 1; fi
-          for fn in cs_init cs_discover cs_discover_ex cs_wake cs_register cs_session_start cs_session_start_ex cs_session_stop cs_crash_install; do
+          for fn in cs_init cs_discover cs_discover_ex cs_discover_id cs_wake cs_register cs_session_start cs_session_start_ex cs_session_stop cs_crash_install; do
             objdump -p "$DLL" | grep -qw "$fn" || { echo "Dışa aktarılmamış: $fn"; exit 1; }
           done
           ls -l "$DLL"
@@ -199,6 +216,16 @@ jobs:
           name: couchsubs-native
           path: windows/native/bin
 
+      # Paketler depoda değil (özel R2); sürüm etiketinde zorunlu (paketsiz Windows paketi çıkmaz).
+      - name: Oyun paketleri (özel R2)
+        shell: bash
+        env:
+          PACKS_R2_ACCESS_KEY_ID: ${{ secrets.PACKS_R2_ACCESS_KEY_ID }}
+          PACKS_R2_SECRET_ACCESS_KEY: ${{ secrets.PACKS_R2_SECRET_ACCESS_KEY }}
+          PACKS_R2_ENDPOINT: ${{ secrets.PACKS_R2_ENDPOINT }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then python scripts/fetch-packs.py --require; else python scripts/fetch-packs.py; fi
+
       - name: Derle
         run: dotnet build windows/CouchSubs.Windows.slnx -c Release
 
@@ -221,13 +248,30 @@ jobs:
           if [ -d android-apk ]; then ./scripts/bundle-android-apk.sh "$(ls android-apk/*.apk | head -1)"; fi
 
       # Sürüm etiketten gelir (v0.1.0-beta.10 → 0.1.0-beta.10); uygulama içi güncelleme bununla karşılaştırır.
+      # Kullanım verisi (GA4 Measurement Protocol) yalnız sürüm etiketinde ve iki sır da tanımlıysa açılır; yoksa ölçüm kapalı.
       - name: Yayınla
         shell: bash
+        env:
+          GA_MEASUREMENT_ID: ${{ secrets.GA_MEASUREMENT_ID }}
+          GA_API_SECRET: ${{ secrets.GA_API_SECRET }}
+          PACKS_APP_SECRET: ${{ secrets.PACKS_APP_SECRET }}
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then VERSION="${GITHUB_REF_NAME#v}"; else VERSION=0.1.0-dev; fi
+          PACK_ARGS=()
+          if [[ -n "$PACKS_APP_SECRET" ]]; then
+            PACK_ARGS=(-p:CouchSubsPacksSecret="$PACKS_APP_SECRET")
+          else
+            echo "::warning title=Paket indirme kapalı::PACKS_APP_SECRET yok; Windows paketinde paket indirme kapalı."
+          fi
+          USAGE_ARGS=()
+          if [[ "$GITHUB_REF_TYPE" == tag && -n "$GA_MEASUREMENT_ID" && -n "$GA_API_SECRET" ]]; then
+            USAGE_ARGS=(-p:CouchSubsGaMeasurementId="$GA_MEASUREMENT_ID" -p:CouchSubsGaApiSecret="$GA_API_SECRET")
+          else
+            echo "::warning title=Kullanım verisi kapalı::GA_MEASUREMENT_ID/GA_API_SECRET yok ya da sürüm etiketi değil; Windows paketinde ölçüm kapalı."
+          fi
           dotnet publish windows/src/CouchSubs.App -c Release -r win-x64 --self-contained -o publish/CouchSubs -p:Version="$VERSION" \
             -p:CouchSubsPacksUrl=https://couchsubs-packs.enmera.workers.dev \
-            -p:CouchSubsPacksFallbackUrl=https://couchsubs-packs.enmeraapps.com -p:CouchSubsRepository="$GITHUB_REPOSITORY"
+            -p:CouchSubsPacksFallbackUrl=https://couchsubs-packs.enmeraapps.com "${USAGE_ARGS[@]}" "${PACK_ARGS[@]}" -p:CouchSubsRepository="$GITHUB_REPOSITORY"
 
       # CTranslate2'nin resmi Windows wheel'i CPU ve NVIDIA CUDA kodunu içerir. Python uygulamayla birlikte
       # gelir; kullanıcının Python kurması gerekmez. CUDA bulunmazsa uygulama CPU'ya döner.
@@ -371,7 +415,17 @@ jobs:
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "ekran görüntüsü aracı zamanında bitmedi" }
           if (Test-Path screens/errors.txt) { Get-Content screens/errors.txt; throw "ekranlardan biri hata verdi" }
           $count = (Get-ChildItem screens -Filter *.png).Count
-          if ($count -lt 22) { throw "beklenen 22 ekran görüntüsü, bulunan: $count" }
+          if ($count -lt 86) { throw "beklenen 86 ekran görüntüsü (ScreenRenderer.ExpectedCount), bulunan: $count" }
+
+      # Perde: boşta işlemci (hedef ≤ %2). Sanal makinede ekran kartı yok (WPF yazılımla çizer), değer gerçek bilgisayardakinden
+      # yüksek çıkar; bilgi amaçlıdır, adımı düşürmez. Aynı komut bir Windows bilgisayarda gerçek değeri verir.
+      - name: Boşta işlemci (bilgi)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $p = Start-Process publish/CouchSubs/CouchSubs.exe -ArgumentList "--olc-bosta", "10", "$PWD/bosta.txt" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); Write-Host "ölçüm zamanında bitmedi" }
+          if (Test-Path bosta.txt) { Get-Content bosta.txt -Encoding UTF8 } else { Write-Host "ölçüm sonucu yok" }
 
       # Antivirüs bir DLL'i karantinaya alınca uygulama sessizce kapanmamalı, eksik dosyayı söylemeli.
       - name: Eksik DLL ile açılış
@@ -458,7 +512,7 @@ jobs:
             if ($code -ne 0) { Get-Content $summary.FullName; throw "${kind}: sonraki açılış kaydı bulmadı (çıkış kodu $code)" }
             $text = Get-Content $report -Raw -Encoding UTF8
             $text
-            $expected = @('0xC0000005', 'Sürüm: 0\.1\.0', 'hiçbir yere göndermez', 'Yüklü modüller:', 'coreclr\.dll  \[\d+', 'kernel32\.dll  \[\d+',
+            $expected = @('0xC0000005', 'Sürüm: 0\.1\.0', 'İşlemci: ', 'Komut baytları \(RIP-16 \| RIP\+32\):', 'hiçbir yere göndermez', 'Yüklü modüller:', 'coreclr\.dll  \[\d+', 'kernel32\.dll  \[\d+',
                           'Son günlük satırları \(altyazi\.log\):', 'Windows olay günlüğü:', 'Döküm durumu: yazıldı', 'Tamamlandı:')
             $expected += switch ($kind) {
               'yerel' { 'Modül: couchsubs_native\.dll\+0x', 'Erişim: yazma 0x0000000012345678' }

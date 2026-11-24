@@ -3,8 +3,9 @@
 // XboxStreamSession.kt). iPhone ve Mac uygulamalarının ortak oturumu; protokol katmanı CouchSubsCore/Xbox'ta.
 // Görüntü yerel WebRTC'yle (stasel/WebRTC) alınır; VideoToolbox'ın verdiği kare CGImage olarak okuma hattına gider.
 // Oyun sesi ayar açıksa (varsayılan açık) bu cihazda çalınır: Xbox uzaktan oynatma sürerken sesi istemciye verip TV'yi
-// susturabilir. Yerel ses parçası eklenmez, Xbox'a ses gönderilmez. Ayar kapalıyken iPhone'da WebRTC ses birimi hiç
-// başlatılmaz, Mac'te ses parçası kapatılır. Kumanda girdisi gönderilmez.
+// susturabilir. Yerel ses parçası eklenmez, Xbox'a ses gönderilmez. iPhone'da ses mikrofonsuz, yalnız-çalma birimiyle
+// (XboxPlayoutDevice) medya sesi olarak seçili çıkıştan çalar; ayar kapalıyken birim hiç başlatılmaz, Mac'te ses
+// parçası kapatılır. Kumanda girdisi gönderilmez.
 // Sağlamlık kuralları Windows (#538, #611) ve Android ile aynı (CouchSubsCore XboxSessionHealth): ilk kare gelene kadar
 // anahtar kare istenir ve tanı satırı yazılır; tek başarısız canlı tutma isteği yayını bitirmez, ardışık üçü bitirir;
 // bağlantı bitince özet satırı yazılır; yayın durunca metin nedene göre seçilir. İlk kareden sonra görüntü kesilirse
@@ -28,7 +29,9 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
 
     private static let iceGatherMs = 5000
     private static let keepaliveSeconds: UInt64 = 30
-    private static let firstFrameSeconds: TimeInterval = 20
+    private static let firstFrameSeconds = TimeInterval(XboxFirstFrameWatch.firstFrameLimitMs / 1000)
+    private static let connectSeconds = TimeInterval(XboxConnectWatch.connectLimitMs / 1000)
+    private static let reconnectReason = "Yeniden bağlanılıyor"
     /// Okuma saniyede birkaç kez yapılır; her kareyi CGImage'a çevirmeye gerek yok.
     private static let frameInterval: TimeInterval = 0.066
     /// Kare onayları oynatıcıdaki gibi 16 ms'de bir paketlenir (Input.ts `_inputInterval`).
@@ -49,7 +52,12 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
     private var localCandidates: [XboxIceCandidate] = []
     private var gatheringComplete = false
     private var endReason: String?
+    /// Bağlantıyı bitiren olayın türü (`endReason` ile birlikte yazılır): kapanma nedenini ve ekrandaki metni seçer.
+    private var endKind: XboxErrorKind?
     private var sessionId: String?
+    /// Kapatılamayan (DELETE başarısız) oturum: bir sonraki `play`dan önce yeniden kapatılır. Kapatılmadan yenisi
+    /// açılınca Xbox eski oturumu açık sayıp yeni oturumu reddediyordu.
+    private var staleSessionId: String?
     private var lastConverted: TimeInterval = 0
     public private(set) var framesReceived = 0
     /// Kare onayı (Windows'taki xbox-xcloud-player her gösterilen karede yapar): Xbox onay gelmeyen yayını kısa sürede
@@ -70,8 +78,10 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
     /// İlk kareden sonra görüntü kesilirse uyarı ve yeniden kurma (kareler ve ICE olayları buraya yazılır).
     private var picture = XboxPictureWatch()
 
-    /// Oyun sesi bu cihazda çalınır (Android'deki `playAudio` ile aynı).
-    private let playAudio: Bool
+    /// Oyun sesi bu cihazda çalınır (Android'deki `playAudio` ile aynı). Çeviri sürerken `setPlayAudio` ile değişir.
+    private var playAudio: Bool
+    /// Xbox'tan gelen ses parçası; ayar değişince yalnız bu açılıp kapatılır.
+    private var audioTrack: RTCMediaStreamTrack?
 
     /// Ekran metinleri uygulamanın kataloğundan gelir. `describe`: yeniden denenirken gösterilen durum; `stopped`: yayın
     /// durunca (denemeler bitti ya da konsol reddetti) nedenin türüne göre gösterilen metin (ikinci değer kısaltılmış neden).
@@ -86,32 +96,29 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
         self.stopText = stopped
     }
 
+    #if os(iOS)
+    /// iPhone'da oyun sesi yalnız-çalma birimiyle çalınır (bkz. XboxPlayoutDevice, #907).
+    private static let playout = XboxPlayoutDevice()
+    #endif
+
     private static let factory: RTCPeerConnectionFactory = {
         RTCInitializeSSL()
         #if os(iOS)
-        // Ses birimi elle açılır: ayar kapalıyken hiç başlatılmaz (bkz. `setAudio`).
-        let audio = RTCAudioSession.sharedInstance()
-        audio.useManualAudio = true
-        audio.isAudioEnabled = false
-        #endif
+        return RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(), decoderFactory: RTCDefaultVideoDecoderFactory(),
+                                        audioDevice: playout)
+        #else
         return RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(), decoderFactory: RTCDefaultVideoDecoderFactory())
+        #endif
     }()
 
-    /// Oyun sesini açar ya da kapatır. Ses hoparlörden (ya da bağlı kulaklıktan) medya sesi gibi çalınır; WebRTC'nin
-    /// varsayılan görüşme ayarı (voiceChat) sesi kulaklık hoparlörüne verirdi. Yerel ses parçası olmadığından
-    /// mikrofondan Xbox'a hiçbir şey gönderilmez.
+    /// Oyun sesini açar ya da kapatır. Ses medya sesi gibi (.playback) kullanıcının seçtiği çıkıştan çalınır
+    /// (kulaklık, AirPods, Bluetooth hoparlör; yoksa hoparlör). WebRTC'nin varsayılan görüşme birimi (.playAndRecord +
+    /// .defaultToSpeaker, mikrofonlu VoiceProcessingIO) Bluetooth kulaklığı bırakıp sesi hoparlöre veriyordu (#907).
+    /// Mikrofon açılmaz, Xbox'a hiçbir şey gönderilmez.
     private static func setAudio(_ enabled: Bool) {
         // Mac'te ses oturumu yoktur: ses sistemin çıkışından çalınır, kapalıyken ses parçası kapatılır.
         #if os(iOS)
-        let session = RTCAudioSession.sharedInstance()
-        if enabled {
-            let config = RTCAudioSessionConfiguration.webRTC()
-            config.category = AVAudioSession.Category.playAndRecord.rawValue
-            config.categoryOptions = [.defaultToSpeaker, .allowBluetoothA2DP]
-            config.mode = AVAudioSession.Mode.default.rawValue
-            RTCAudioSessionConfiguration.setWebRTC(config)
-        }
-        session.isAudioEnabled = enabled
+        playout.setEnabled(enabled)
         #endif
     }
 
@@ -122,6 +129,21 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
     }
 
     private func log(_ text: String) { RemotePlayLog.write("Xbox: \(text)") }
+
+    /// "Xbox sesini bu cihazda çal" çeviri sürerken değişti: yalnız yerel ses açılır ya da kısılır, Xbox'a yeni oturum
+    /// açılmaz. Eskiden ayar değişince yayın kapatılıp hemen yeniden açılıyordu; Xbox eski oturumu kapatmadan gelen yeni
+    /// istekte uzaktan oynatma hizmetini başlatamıyor, bağlantı kopup geri gelmiyordu (#871).
+    public func setPlayAudio(_ enabled: Bool) {
+        let track = locked { () -> RTCMediaStreamTrack? in
+            guard playAudio != enabled else { return nil }
+            playAudio = enabled
+            return audioTrack
+        }
+        guard let track else { return }
+        track.isEnabled = enabled
+        Self.setAudio(enabled)
+        log(enabled ? "oyun sesi açıldı (ayar, oturum sürüyor)" : "oyun sesi kapatıldı (ayar, oturum sürüyor)")
+    }
 
     public func start() {
         guard task == nil else { return }
@@ -140,10 +162,19 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
 
     /// Uygulama öne gelince: süren el sıkışma ya da bağlantı kapatılıp baştan açılır.
     public func reconnectNow() {
-        locked { if endReason == nil { endReason = "Yeniden bağlanılıyor" } }
+        locked { if endReason == nil { endReason = Self.reconnectReason } }
     }
 
     private var stopped: Bool { locked { machine.phase == .stopped } }
+
+    /// Bağlantıyı bitiren ilk olay kaydedilir (neden ve türü); sonrakiler ilkinin yerine geçmez.
+    private func end(_ reason: String, _ kind: XboxErrorKind) {
+        locked {
+            guard endReason == nil else { return }
+            endReason = reason
+            endKind = kind
+        }
+    }
 
     private func run() async {
         log("konsol: \(console.name)")
@@ -153,6 +184,10 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
             var decided: XboxSessionMachine.Action?
             onState?(.connecting)
             do {
+                if let stale = locked({ () -> String? in defer { staleSessionId = nil }; return staleSessionId }) {
+                    log("önceki oturum Xbox'ta açık kalmış olabilir: yeni oturumdan önce kapatılıyor")
+                    await closeRemote(stale)
+                }
                 log("oturum açılıyor: \(console.name)")
                 let id = try await home.play(consoleId: console.id)
                 log("play yanıtı: oturum \(id.prefix(8))…")
@@ -181,43 +216,72 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
                         break loop
                     }
                 }
-                if !Task.isCancelled && !stopped { throw XboxError(.network, locked { endReason } ?? "Xbox görüntü bağlantısı kapandı") }
+                if !Task.isCancelled && !stopped {
+                    let (reason, kind, noFirstFrame) = locked { (endReason, endKind, connectedAt > 0 && framesReceived == 0 && endReason != Self.reconnectReason) }
+                    // Bağlantı kuruldu ama Xbox tek kare göndermeden kapattı: "görüntü gelmedi" sayılır (iki bağlantıda durulur).
+                    throw XboxError(noFirstFrame ? .noFirstFrame : kind ?? .network, reason ?? "Xbox görüntü bağlantısı kapandı")
+                }
             } catch is CancellationError {
             } catch let error as XboxError {
                 action = decided ?? locked { machine.fail(error.kind, error.message) }
-                report(error.kind, error.message)
+                report(error.kind, error.message, retryDelayMs: Self.delay(action))
             } catch {
                 action = locked { machine.fail(.service, error.localizedDescription) }
-                report(.service, error.localizedDescription)
+                report(.service, error.localizedDescription, retryDelayMs: Self.delay(action))
             }
             summarize()
             await teardown()
             guard !Task.isCancelled, !stopped, case let .retry(delay?) = action else { break }
             try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
         }
+        // Denemeler bitti ya da konsol reddetti: `reconnectNow` bundan sonra bir şey yapmaz, uygulama yeni oturum açar.
+        if !Task.isCancelled && !stopped { locked { gaveUp = true } }
     }
+
+    private static func delay(_ action: XboxSessionMachine.Action) -> Int? {
+        if case let .retry(delay) = action { return delay }
+        return nil
+    }
+
+    /// Yeniden denemeler bitti, yayın kendiliğinden durdu (kullanıcı durdurmadı).
+    public var hasGivenUp: Bool { locked { gaveUp } }
+    private var gaveUp = false
 
     /// Bağlantı bitince: kaç kare geldi, kaç onay gitti, ilk kareden kaç saniye sonra ve neden bitti.
     private func summarize() {
-        let (frames, sent, first, reason, error) = locked { (framesReceived, acksSent, firstFrameAt, endReason, lastError) }
+        let (frames, sent, first, reason, error, kind) = locked { (framesReceived, acksSent, firstFrameAt, endReason, lastError, lastKind) }
         guard frames > 0 || reason != nil || error != nil else { return }
         log(XboxStop.summary(reason: reason ?? error, frames: frames, acks: sent,
-                             secondsSinceFirstFrame: first > 0 ? Int(ProcessInfo.processInfo.systemUptime - first) : nil))
+                             secondsSinceFirstFrame: first > 0 ? Int(ProcessInfo.processInfo.systemUptime - first) : nil,
+                             cause: kind.map(XboxEndCause.of)))
     }
 
     private var lastError: String?
+    private var lastKind: XboxErrorKind?
 
-    private func report(_ kind: XboxErrorKind, _ detail: String) {
-        locked { lastError = "\(kind.rawValue): \(detail)" }
+    private func report(_ kind: XboxErrorKind, _ detail: String, retryDelayMs: Int?) {
+        locked {
+            lastError = "\(kind.rawValue): \(detail)"
+            lastKind = kind
+        }
         guard !stopped else { return }
+        // Durum bildirilmeden önce: ana ekran "Yeniden bağlan"ı bu bildirimle hemen gösterir (Android ile aynı).
+        if retryDelayMs == nil { locked { gaveUp = true } }
         log("kopma (\(kind.rawValue)): \(detail)")
-        let (phase, delays) = locked { (machine.phase, machine.retryDelaysMs) }
+        log(XboxEndCause.line(kind, detail))
+        if kind == .noFirstFrame {
+            log("Xbox görüntü göndermedi: bağlantı kuruldu ama tek kare gelmedi. Xbox'ta Ayarlar › Cihazlar ve bağlantılar › "
+                + "Uzak özellikler açık mı, Xbox kablolu mu? Tanı satırlarında video bayt 0 ise Xbox hiç görüntü kodlamıyor")
+        }
+        let (phase, maxRetries) = locked { (machine.phase, machine.maxRetries) }
         if case let .failed(_, _, true, attempt) = phase, attempt > 0 {
-            log("yeniden deneme \(attempt)/\(delays.count): \(delays[attempt - 1] / 1000) sn sonra")
+            log(XboxEndCause.retryLine(attempt: attempt, of: maxRetries, delayMs: retryDelayMs ?? 0))
         } else if case .failed = phase, !XboxSessionMachine.fatal.contains(kind) {
             // Denemeler bitti ya da konsol yayını reddetti: yayın durur, yeniden denenmez.
             log("yeniden denenmiyor, yayın durdu")
-            onState?(.disconnected(.other(stopText(XboxStop.classify(detail, kind: kind), XboxStop.shorten(detail, fallback: kind.rawValue)))))
+            // Ham neden (Xbox'ın JSON hata nesnesi) yukarıda günlüğe yazıldı; ekranda yalnız anlaşılır metin ve kod (#871).
+            let stop = XboxStop.classify(detail, kind: kind)
+            onState?(.disconnected(.other(stopText(stop, XboxStop.displayReason(detail, stop, fallback: kind.rawValue)))))
             return
         }
         onState?(.disconnected(.other(describe(kind))))
@@ -234,6 +298,7 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
             pendingAcks = []
             watch = nil
             videoTrack = nil
+            audioTrack = nil
         }
         let (peer, channels, id) = locked { () -> (RTCPeerConnection?, [RTCDataChannel], String?) in
             let result = (self.peer, Array(self.channels.values), self.sessionId)
@@ -246,7 +311,19 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
         channels.forEach { $0.delegate = nil; $0.close() }
         peer?.close()
         Self.setAudio(false)
-        if let id { try? await home.stop(id) }
+        if let id { await closeRemote(id) }
+    }
+
+    /// Oturumu Xbox hizmetinde kapatır (birkaç deneme). Kapanmazsa bir sonraki `play`dan önce yeniden denenir; sonuç
+    /// günlüğe yazılır (eskiden hata sessizce yutuluyordu).
+    private func closeRemote(_ id: String) async {
+        let result = await home.close(id)
+        if result.closed {
+            log("oturum kapatıldı: \(id.prefix(8))…")
+            return
+        }
+        locked { staleSessionId = id }
+        log("oturum kapatılamadı (\(XboxSessionClose.delaysMs.count) deneme): \(XboxStop.shorten(result.error)); yeni oturumdan önce yeniden denenecek")
     }
 
     // MARK: - WebRTC
@@ -254,6 +331,8 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
     private func negotiate(_ id: String) async throws {
         locked {
             endReason = nil
+            endKind = nil
+            lastKind = nil
             localCandidates = []
             gatheringComplete = false
             framesReceived = 0
@@ -297,6 +376,10 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
         videoInit.direction = .recvOnly
         let audio = connection.addTransceiver(of: .audio, init: audioInit)
         let video = connection.addTransceiver(of: .video, init: videoInit)
+        let playAudio = locked { () -> Bool in
+            audioTrack = audio?.receiver.track
+            return self.playAudio
+        }
         audio?.receiver.track?.isEnabled = playAudio
         Self.setAudio(playAudio)
         log(playAudio ? "oyun sesi bu cihazda çalınır" : "oyun sesi kapalı (ayar)")
@@ -333,11 +416,17 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
         }
         log("ICE: Xbox'tan \(remote.count) aday, \(added) eklendi")
 
-        let negotiatedAt = Date()
+        let negotiatedAt = ProcessInfo.processInfo.systemUptime
         while !Task.isCancelled && !stopped {
             if locked({ endReason }) != nil { return }
-            if locked({ framesReceived }) == 0 && Date().timeIntervalSince(negotiatedAt) > Self.firstFrameSeconds {
-                throw XboxError(.consoleUnavailable, "Xbox'tan \(Int(Self.firstFrameSeconds)) sn içinde görüntü gelmedi")
+            let (frames, connected) = locked { (framesReceived, connectedAt) }
+            let now = ProcessInfo.processInfo.systemUptime
+            // Görüntü kanalı açılmadı (ICE Wi-Fi'da kurulamadı): ilk kare sınırı kanal açılınca başlar.
+            if connected == 0 && now - negotiatedAt > Self.connectSeconds {
+                throw XboxError(.timeout, "Xbox ile görüntü bağlantısı \(Int(Self.connectSeconds)) sn içinde kurulamadı (ICE)")
+            }
+            if frames == 0 && connected > 0 && now - connected > Self.firstFrameSeconds {
+                throw XboxError(.noFirstFrame, "Xbox'tan \(Int(Self.firstFrameSeconds)) sn içinde görüntü gelmedi")
             }
             try checkPicture()
             try await Task.sleep(nanoseconds: 1_000_000_000)
@@ -383,7 +472,7 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
         case ("input", .open):
             startKeepalive()
             startWatch()
-        case ("input", .closed): locked { if endReason == nil { endReason = "Xbox görüntü bağlantısı kapandı" } }
+        case ("input", .closed): end("Xbox görüntü kanalını kapattı", .serverClosed)
         default: break
         }
     }
@@ -444,8 +533,8 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
         channel.sendData(RTCDataBuffer(data: data, isBinary: binary))
     }
 
-    /// Tek başarısız canlı tutma isteği yayını bitirmez (görüntü akarken ağ bir an takılabilir); ardışık
-    /// `XboxKeepalive.maxFailures` hata bitirir ve oturum baştan denenir.
+    /// Tek başarısız canlı tutma isteği yayını bitirmez (görüntü akarken ağ bir an takılabilir); görüntü durmuşken ardışık
+    /// `XboxKeepalive.maxFailures` hata ya da 404/410 bitirir ve oturum baştan denenir (bkz. `XboxKeepalive.shouldEnd`).
     private func startKeepalive() {
         keepaliveTask?.cancel()
         keepaliveTask = Task.detached { [weak self] in
@@ -464,10 +553,19 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
                     let end = keepalive.failed()
                     let detail = (error as? XboxError)?.message ?? error.localizedDescription
                     self.log("canlı tutma başarısız (\(keepalive.failures)/\(XboxKeepalive.maxFailures)): \(XboxStop.shorten(detail))")
-                    if end {
-                        self.locked { if self.endReason == nil { self.endReason = "Xbox canlı tutma isteklerine yanıt vermiyor" } }
-                        return
+                    // Oturum Xbox hizmetinde yok (404/410) ya da hatalar sınıra vardı; görüntü akıyorsa yayın sürer.
+                    let gone = XboxKeepalive.sessionGone(detail)
+                    let flowing = self.locked { self.picture.isFlowing(atMs: Self.nowMs()) }
+                    guard XboxKeepalive.shouldEnd(gone: gone, exhausted: end, pictureFlowing: flowing) else {
+                        if flowing && (gone || end) { self.log("görüntü akıyor: canlı tutma hatası yayını kapatmıyor") }
+                        continue
                     }
+                    if gone {
+                        self.end("Xbox oturumu kapattı (canlı tutma: \(XboxStop.shorten(detail, limit: 60)))", .serverClosed)
+                    } else {
+                        self.end("Xbox canlı tutma isteklerine yanıt vermiyor", .timeout)
+                    }
+                    return
                 }
             }
         }
@@ -600,9 +698,9 @@ extension XboxStreamSession: RTCPeerConnectionDelegate {
     public func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
     public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
         log("bağlantı: \(newState.rawValue)")
-        if newState == .failed || newState == .closed {
-            locked { if endReason == nil { endReason = "Xbox WebRTC bağlantısı kesildi" } }
-        }
+        guard locked({ peer === peerConnection }) else { return }
+        if newState == .failed { end("Xbox WebRTC bağlantısı kesildi (ICE failed)", .network) }
+        else if newState == .closed { end("Xbox WebRTC bağlantısını kapattı", .serverClosed) }
     }
 }
 

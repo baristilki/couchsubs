@@ -53,6 +53,9 @@ public sealed partial class StreamWindow : Window
     private double Scale => Math.Max(0.2, (linesHost.ActualHeight > 0 ? linesHost.ActualHeight : 720) / 1080);
 
     /// <summary>Pencereyi açar; zaten açıksa öne getirir.</summary>
+    /// <summary>Açık yayın penceresini kapatır (Ayarlar'daki "Yayın penceresini kapat").</summary>
+    public static void CloseIfOpen() => open?.Close();
+
     public static void Open(AppController controller)
     {
         if (open is { } window)
@@ -683,11 +686,13 @@ public sealed partial class StreamWindow : Window
             Effect = boxed ? null : new DropShadowEffect { Color = Colors.Black, ShadowDepth = 2 * scale, BlurRadius = 4 * scale, Opacity = 1, Direction = 270 },
         };
         // Konuşana göre renk: "Ad: …" satırı o konuşanın renginde (ayar kapalıysa düz metin).
-        SpeakerText.Fill(text, wrapped.Text, line.Text, controller.Settings.SpeakerColors, controller.SpeakerBook, color.A);
+        SpeakerText.Fill(text, wrapped.Text, line.Text, controller.Settings.SpeakerColors, controller.SpeakerBook, color.A, style.NameOnly,
+                         style.NameColorMode == NameColorMode.Line);
         return new Border
         {
             // Fork: TV ve OBS ile aynı hafif mavimsi siyah (#0c0e12).
-            Background = boxed ? TvBlack : Brushes.Transparent,
+            // Yeni arayüzün zemin rengi (TV ve OBS de aynı ayarı kullanır).
+            Background = boxed ? new SolidColorBrush(SpeakerText.Rgb(style.BackgroundRgb)) : Brushes.Transparent,
             CornerRadius = new CornerRadius(10 * scale),
             Padding = current ? new Thickness(26 * scale, 10 * scale, 26 * scale, 10 * scale) : new Thickness(20 * scale, 6 * scale, 20 * scale, 6 * scale),
             Margin = new Thickness(0, 14 * scale, 0, 0),
@@ -705,7 +710,7 @@ public sealed partial class StreamWindow : Window
         var size = Math.Max(12, OverlayPlacement.FontSize(style.FontSize) * scale * 0.55);
         // Otomatik bulunan ekran yazısı: çeviri özgün yazının stilinde.
         var apart = controller.Settings.SetTextApart;
-        if (apart && StyledRegionBox.Make(blocks, size, scale, translucent: false) is { } styled) return styled;
+        if (apart && StyledRegionBox.Make(blocks, size, scale) is { } styled) return styled;
         // Ayrık gösterim: stili bilinmeyen ek alan kutusu altyazı kutusuna benzemesin, zeminsiz ve koyu gölgeli.
         if (apart && StyledRegionBox.Plain(text, size, scale, area) is { } plain) return plain;
         var middle = area is { } box ? (box.Left + box.Right) / 2 : 0.5;

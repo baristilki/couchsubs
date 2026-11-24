@@ -17,51 +17,56 @@
   // 16:9 (ve dar) yüzeyde görünüm genişliği: ortak index.html'deki gibi.
   var NARROW_WIDTH = 1920;
 
-  // Ultrawide ekran (#304): Samsung yüzeyi config.xml'deki base_screen_resolution ile ve ancak sayfa
-  // "width=device-width" görünümüyle açılırsa ekranın tamamı yapar (Samsung "21:9 Aspect Ratio Support" belgesi);
-  // ortak index.html'in sabit "width=1920"si uygulamayı 16:9 kutuda tutuyordu. Samsung paketinde görünüm bu yüzden
-  // device-width'tir (scripts/package-tizen.sh) ve burada asıl değerine getirilir. Geniş yüzeyde genişlik yüksekliği 1080
-  // tutacak şekilde verilir (3440x1440 için 2580): yazı ve kutular 16:9 TV'dekiyle aynı boyda, app.js yerleşimi
-  // innerWidth/innerHeight'tan hesaplandığı için ekrana yayılır. 16:9 yüzeyde null döner, görünüm eskisi gibi 1920 olur.
+  // --- Uygulama yüzeyi ve koordinat uzayı (0.9.55) ---
+  // Samsung'un "Managing Screen Resolution" belgesi: UHD (4K, 8K) Samsung TV'de web uygulamasının standart çözünürlüğü
+  // 1920x1080'dir; TV uygulamayı ve TVWindow'un HDMI düzlemini panele kendisi büyütür. Sayfa ve TVWindow pikseli aynı
+  // 1920x1080 uzayındadır, '100%' penceresi paneli doldurur.
+  // 0.9.27–0.9.54 config.xml'de base_screen_resolution=fullscreen vardı. Bu değer Samsung'un base_screen_resolution
+  // belgesinde yok (belgede yalnız "extensive", yalnız 23TV_PREMIUM2 model grubunda); 4K/8K TV'de uygulama yüzeyini
+  // panelin kendi pikselinde açıyor (QE75QN900A: 'scr 3840x2160 ... vv 2'). TVWindow ise 1920x1080 uzayında kalıp
+  // büyütülmeden çiziliyordu: PS5 görüntüsü sol üst çeyrekte. 0.9.47–0.9.54'teki Sarı yöntemleri (görünümü genişletip
+  // daraltma, CSS zoom, 8K genişlik) bu yüzeyi düzeltemedi. Ayar kaldırıldı, paketin görünümü sabit width=1920
+  // (scripts/package-tizen.sh): Samsung belgesindeki standart yapı.
+  // Tanı satırı uzayı yazar: 'space std 1920x1080' (standart uzay) ya da 'space native 3840x2160 page 1920x1080'
+  // (yüzey panel pikselinde; olmaması gerekir).
   function viewportFor(width, height) {
     if (!(width > 0) || !(height > 0)) return null;
     var ratio = width / height;
     return ratio >= WIDE_RATIO ? 'width=' + Math.round(PAGE_HEIGHT * ratio) : null;
   }
 
+  // Yüzey 16:9'dan genişse (ultra geniş ekran, sabit 1920 görünümde 1920x804 ölçülür) sayfa 1080 yükseklikte ekran
+  // genişliğinde düzenlenir (3440x1440 için 2580); app.js yerleşimi innerWidth/innerHeight'tan hesaplar. 16:9'da 1920.
   function fitWideScreen() {
     try {
       var content = viewportFor(window.innerWidth, window.innerHeight) || 'width=' + NARROW_WIDTH;
       var meta = document.querySelector('meta[name="viewport"]');
+      if (meta && meta.getAttribute && meta.getAttribute('content') === content) return;
       if (meta) meta.setAttribute('content', content);
     } catch (e) {}
   }
 
-  // --- Geniş ekranda HDMI penceresi (#304) ---
+  // --- Geniş yüzeyde HDMI penceresi (#304) ---
   // Samsung TVWindow belgesi: show() dikdörtgeni görüntü alanının sınırları içinde olmalıdır, dışına taşan dikdörtgen
   // NotSupportedError ile reddedilir; başarı geri çağrısı da yalnız istenen dikdörtgeni aynen geri verir (gerçek ölçüyü
-  // söylemez). 0.9.32'deki düzeltme pencereyi sayfanın kökenine göre fiziksel ölçüde istiyordu (3440x1440'ta
-  // ['10px','-180px','2560px','1440px']): x ve y sayfa koordinatında, genişlik ve yükseklik fiziksel pikselde. Bu
-  // dikdörtgen görüntü alanının dışına taştığı için Samsung reddediyor, yedekler de ('0px','0px','2560px','1440px' yine
-  // taşıyor) sonunda eski '100%' penceresine düşüyordu: kullanıcının "değişen bir şey yok" demesinin nedeni.
-  // Artık dikdörtgen tek koordinat sisteminde, Samsung'un '100%' penceresi için bildirdiği alanın (getRect, 'px') ya da o
-  // yoksa sayfanın içinde istenir; hiçbir zaman eksi köken ya da alandan büyük ölçü istenmez.
+  // söylemez). Dikdörtgen tek koordinat sisteminde, Samsung'un '100%' penceresi için bildirdiği alanın (getRect, 'px')
+  // ya da o yoksa sayfanın içinde istenir; hiçbir zaman eksi köken ya da alandan büyük ölçü istenmez.
   // PS5 16:9 verir: varsayılan 'fit' alan yüksekliğinde 16:9 (yanlarda siyah), 'fill' alanın tamamı ('100%').
   // Her denemenin sonucu ve bildirilen ölçüler bilgi panelindeki "Pencere" satırına yazılır (pictureDiagnostics).
   var PICTURE_KEY = 'couchsubs.picture';
   var shownPort = null;
   var pictureLog = '';
   var pictureListener = null;
-  // Kabul edilen 16:9 kutu (Samsung koordinatında [x, y, w, h]); yoksa null ('100%' penceresi).
+  // Kabul edilen özel pencere (Samsung koordinatında [x, y, w, h]); yoksa null ('100%' penceresi).
   var acceptedRect = null;
   // PS5 menüden oyuna geçince HDMI sinyali değişir (çözünürlük, kare hızı, HDR) ve Samsung pencereyi kendiliğinden
-  // '100%'e döndürür; görüntü yeniden dört yandan çubuklu kalıyordu (#304). Sinyal değişince kutu kısa gecikmeyle yeniden
-  // istenir; ayrıca açık kutu birkaç saniyede bir getRect ile sınanır, başka ölçüye dönmüşse yeniden istenir.
+  // '100%'e döndürür (#304). Sinyal değişince pencere kısa gecikmeyle yeniden istenir; ayrıca açık özel pencere birkaç
+  // saniyede bir getRect ile sınanır, başka ölçüye dönmüşse yeniden istenir.
   var REWINDOW_DELAYS = [700, 2500];
   var WATCH_INTERVAL = 5000;
   var rewindowTimers = [];
   var watchTimer = null;
-  // getRect kabul edilen kutuyu geri vermiyorsa (TV gerçek ölçüyü söylemiyor) sınama yapılmaz: yoksa pencere boşuna
+  // getRect kabul edilen pencereyi geri vermiyorsa (TV gerçek ölçüyü söylemiyor) sınama yapılmaz: yoksa pencere boşuna
   // birkaç saniyede bir yeniden çizilirdi.
   var rectTrusted = true;
   // Son çözünürlük bildirimi; aynısı yeniden gelirse pencere yenilenmez.
@@ -117,6 +122,17 @@
     }
   }
 
+  // Uygulama yüzeyinin koordinat uzayı: ekran sayfadan belirgin büyük değilse standart (sayfa pikseli = TVWindow pikseli,
+  // TV panele büyütür), büyükse yüzey panel pikselinde ('native').
+  function spaceText() {
+    var page = [window.innerWidth, window.innerHeight];
+    var scr = screenSize();
+    if (scr && scr[0] > page[0] * 1.05 && scr[1] > page[1] * 1.05) {
+      return ' · space native ' + sizeText(scr) + ' page ' + sizeText(page);
+    }
+    return ' · space std ' + sizeText(page);
+  }
+
   // TV'nin bildirdiği ölçüler: hangi koordinat sisteminin geçerli olduğunu bir sonraki fotoğraftan okumak için.
   function reportedSizes() {
     var parts = [];
@@ -128,7 +144,7 @@
     try {
       if (window.visualViewport && window.visualViewport.scale) parts.push('vv ' + window.visualViewport.scale);
     } catch (e) {}
-    return parts.join(' ') + panelNote;
+    return parts.join(' ') + panelNote + spaceText();
   }
 
   // Samsung'un o an gösterdiği pencerenin piksel ölçüsü (getRect). API yoksa ya da hata verirse callback(null).
@@ -163,46 +179,117 @@
     return true;
   }
 
-  // '100%'ten başka bir pencere gerekiyor mu: geniş ekran, ekranın fiziksel ölçüsünde kabul edilmiş pencere ya da
-  // ölçeklenmiş 16:9 sayfa (4K).
+  // '100%'ten başka bir pencere gerekiyor mu: geniş yüzey, kabul edilmiş özel pencere ya da Sarı ile seçilmiş tam
+  // genişlik yöntemi. Tizen 2.3'te pencere hep sabit üst alandadır (aşağıda), yeniden istenmez.
   function customWindow() {
-    return isWide() || acceptedRect !== null || scaledScreen();
+    if (FRONT_ONLY) return false;
+    return isWide() || acceptedRect !== null || method() !== 'full';
   }
 
-  // --- 4K Samsung: ölçeklenmiş 16:9 sayfa ---
-  // X'te bildirilen 4K/8K Samsung'lar (QE75QN900A, Tizen 6.0): 'scr 3840x2160 dpr 1 page 1920x1080 vv 2 · 100% ok ·
-  // area 0,0,1920,1080 · fit 0,0,3840,2160 fail NotSupportedError · now 0,0,1920,1080'. Paketin "width=device-width"
-  // görünümü ve base_screen_resolution=fullscreen bu TV'de uygulama yüzeyini 3840x2160 açıyor; platform.js görünümü
-  // 1920'ye çekince Chromium sayfayı 2 kat büyütüyor (visualViewport 2). TVWindow ise dikdörtgeni sayfanın CSS
-  // pikselinde sınırlıyor (3840x2160 reddediliyor, '100%' = 1920x1080) ama yüzeye büyütmeden çiziyor: PS5 görüntüsü
-  // sol üst çeyrekte kalıyor. Ultra geniş G8'de 0.9.32'deki "her yönde %75" küçülme de aynı orandı (1080/1440).
-  // Bu çıkarım kanıta dayanıyor ama gerçek TV'de denenmedi; bu yüzden pencere sırayla şu yollarla istenir, her
-  // denemenin sonucu Pencere satırına yazılır, Sarı tuş sıradakine geçer ve seçim saklanır:
-  //   physical: ekranın fiziksel ölçüsünde px dikdörtgen (0.9.39; bu TV reddediyor, reddedilirse bir daha denenmez)
-  //   hold: görünüm kısa süre ekran genişliğine (device-width) açılır, '100%' o ölçüde istenir, görünüm 1920'ye döner
-  //         (Samsung pencereyi istendiği andaki ölçüde tutarsa sayfa değişmeden görüntü ekranı doldurur)
-  //   zoom: görünüm ekran genişliğinde kalır, sayfa CSS zoom ile 1920'lik ölçüye büyütülür, '100%' istenir
-  //   page: eski davranış, 1920'lik görünümde '100%'
-  var SCALED_KEY = 'couchsubs.picture4k';
-  var SCALED_MODES = ['hold', 'zoom', 'page'];
-  // Görünüm değişikliğinden sonra innerWidth'in yenilenmesi için beklenen süre (ms).
-  var VIEWPORT_DELAY = 300;
-  var zoomFactor = 1;
-  // Son başlatılan deneme dizisi: görünüm beklemesi sürerken yenisi başlarsa (sinyal, Sarı) eskisi bırakılır.
-  var scaledRun = 0;
+  // --- Tizen 2.3: HDMI penceresi hep sayfanın önünde (2015 Samsung TV'ler, #761) ---
+  // TVWindow show()'un zPosition değişkeni (BEHIND) Tizen 2.4'te geldi; 2.3'te pencere her zaman sayfanın ÖNÜNDE çizilir
+  // (Samsung TVWindow belgesi: "FRONT ... behaves in the same way as it did before Tizen 2.4"). '100%' pencere bu yüzden
+  // HDMI girişi açılır açılmaz (2-3 sn) sayfanın tamamını örtüyordu: uygulama "kayboluyor", çeviri TV'de görünmüyordu.
+  // 2.3'te pencere ekranın üst %75'ine 16:9 olarak açılır (ortada), çeviri alttaki boş şeritte gösterilir
+  // (subtitleBand; app.js altyazıyı bu şeride sabitler). Bekleme ekranı, panel, eşleştirme kodu, ipuçları ya da demo
+  // görünürken pencere gizlenir (tvwindow.hide), kapanınca yeniden açılır: yoksa pencere onları da örterdi.
+  var FRONT_RECT = ['12.5%', '0%', '75%', '75%'];
+  var FRONT_BAND = 25;
+  var FRONT_COVERS = ['waiting', 'panel', 'no-picture', 'pairing', 'source-tip', 'panel-tip', 'demo-badge'];
+  var FRONT_POLL = 500;
 
-  // --- Panelin gerçek ölçüsü (#304) ---
-  // Ultra geniş Samsung monitör (0.9.49, Odyssey G8 türü): 'scr 1920x1080 dpr 1 page 1920x1080 vv 1 · 100% ok · area
-  // 0,0,1920,1080 · fit'. Uygulamaya ekran 1920x1080 bildiriliyor, sayfa panelin ortasında tam yükseklikte 16:9 kutuda
-  // (fotoğrafta bilgi paneli o kutunun sol üstünde), PS5 görüntüsü de kutudan da küçük. Samsung belgesine göre
-  // base_screen_resolution ("extensive") yalnız 23TV_PREMIUM2 model grubunda (ve 32:9 için 23_OSCARS_GMT9) geçerli; bu
-  // monitörde yüzey 16:9 kalıyor, ekranın bildirdiği ölçüye bakan geniş ekran ve 4K yolları devreye girmiyordu.
-  // Panel bu yüzden başka kaynaklardan okunur, en büyüğü alınır:
+  // Önce Tizen'in kendi bildirdiği sürüm, okunamazsa tarayıcı kimliğindeki "Tizen 2.3".
+  function tizenVersion() {
+    var version = '';
+    try {
+      version = String(tizen.systeminfo.getCapability('http://tizen.org/feature/platform.version') || '');
+    } catch (e) {}
+    if (version) return version;
+    try {
+      var match = /Tizen\s+(\d+\.\d+)/.exec(navigator.userAgent || '');
+      return match ? match[1] : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  // '2.3', '2.3.1' → true; '2.4', '3.0', okunamayan → false (bugünkü davranış).
+  function versionBelow(text, major, minor) {
+    var match = /^(\d+)\.(\d+)/.exec(String(text || ''));
+    if (!match) return false;
+    var a = Number(match[1]);
+    var b = Number(match[2]);
+    return a < major || (a === major && b < minor);
+  }
+
+  var TIZEN_VERSION = tizenVersion();
+  var FRONT_ONLY = versionBelow(TIZEN_VERSION, 2, 4);
+  var frontWanted = false;
+  var frontShown = false;
+  var frontTimer = null;
+
+  // Pencerenin örteceği bir kutu (bekleme ekranı, panel, ipucu ...) görünüyor mu?
+  function pageCovered() {
+    try {
+      for (var i = 0; i < FRONT_COVERS.length; i++) {
+        var el = document.getElementById(FRONT_COVERS[i]);
+        if (el && !/(^|\s)hidden(\s|$)/.test(el.className || '')) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function frontShow(done, failed) {
+    try {
+      tizen.tvwindow.show(function () {
+        frontShown = true;
+        notePicture(reportedSizes() + ' · tizen ' + TIZEN_VERSION + ' front ' + rectText(FRONT_RECT) + ' ok');
+        if (done) done();
+      }, function (e) {
+        notePicture(reportedSizes() + ' · tizen ' + TIZEN_VERSION + ' front fail ' + errorText(e));
+        if (failed) failed(e);
+      }, FRONT_RECT, 'MAIN');
+    } catch (e) {
+      notePicture(reportedSizes() + ' · tizen ' + TIZEN_VERSION + ' front fail ' + errorText(e));
+      if (failed) failed(e);
+    }
+  }
+
+  function frontHide() {
+    frontShown = false;
+    try {
+      tizen.tvwindow.hide(function () {}, function () {}, 'MAIN');
+    } catch (e) {}
+    notePicture(pictureLog.replace(/ · hidden$/, '') + ' · hidden');
+  }
+
+  // Kutular açılıp kapandıkça pencere gizlenir ya da yeniden açılır.
+  function syncFront() {
+    if (!frontWanted) return;
+    var covered = pageCovered();
+    if (covered && frontShown) frontHide();
+    else if (!covered && !frontShown) frontShow(null, null);
+  }
+
+  function watchFront() {
+    if (frontTimer !== null) return;
+    try {
+      frontTimer = setInterval(syncFront, FRONT_POLL);
+    } catch (e) {
+      frontTimer = false;
+    }
+  }
+
+  // --- Panelin gerçek ölçüsü (#304, tanı ve tam genişlik yöntemi için) ---
+  // Ultra geniş Samsung monitör (0.9.53): 'scr 1920x1080 dpr 1 page 1920x1080 vv 1 · panel 1920x1080 1.78 scr (dsp
+  // 1920x1080 154x87mm cap 1920x1080)'. Her kaynak 1920x1080 diyebiliyor; panel bu yüzden birkaç kaynaktan okunur, en
+  // büyüğü alınır:
   //   dsp: Tizen SystemInfo DISPLAY resolutionWidth/Height (piksel) ve physicalWidth/Height (milimetre)
   //   cap: tizen.systeminfo.getCapability screen.width/screen.height
   //   model: webapis.productinfo getRealModel/getModel; Samsung monitörlerinde boy model adında (LS34…: 21:9 3440x1440,
   //          LS49…: 32:9 5120x1440, LS57…: 32:9 7680x2160)
   // Piksel ölçüsü 1920x1080 kalıp yalnız milimetre oranı genişse panel 1440 yükseklikte varsayılır ('~' ile yazılır).
+  // Panel okunamasa da Sarı tuş Samsung'da her zaman çalışır (aşağıda: yöntemler).
   var panel = null;
   var panelNote = '';
   var panelReading = null;
@@ -302,60 +389,6 @@
     if (!settled) later(function () { settle(null); }, PANEL_WAIT);
   }
 
-  // Panel okunmadıysa ekranın bildirdiği ölçü.
-  function knownPanel() {
-    if (panel) return panel;
-    var size = screenSize();
-    return size ? { w: size[0], h: size[1], ratio: size[0] / size[1], from: 'scr' } : null;
-  }
-
-  // Sayfa (16:9, 1920x1080) panelde kaç kat büyütülüyor: panelin içine sığan 16:9 kutunun 1920'ye oranı
-  // (4K: 2, 3440x1440: 1,33 → 2560x1440 kutu).
-  function panelScale() {
-    var p = knownPanel();
-    return p ? Math.min(p.w / NARROW_WIDTH, p.h / PAGE_HEIGHT) : 1;
-  }
-
-  // Sayfa 16:9 (geniş değil) ama panel 1920x1080'den belirgin büyük ya da geniş: 4K Samsung (ekran 3840x2160 bildirir)
-  // ve ekranı 1920x1080 bildiren ultra geniş monitör. Pencere yöntemleri sırayla denenir, Sarı sıradakine geçer.
-  function scaledScreen() {
-    var p = knownPanel();
-    if (!p) return false;
-    return p.w > NARROW_WIDTH * 1.05 || p.h > PAGE_HEIGHT * 1.05;
-  }
-
-  // Sarı tuşla seçilen yöntem; seçilmemişse null (önce physical, reddedilirse hold).
-  function scaledMode() {
-    try {
-      var stored = window.localStorage.getItem(SCALED_KEY);
-      return SCALED_MODES.indexOf(stored) >= 0 ? stored : null;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  function setViewport(content) {
-    try {
-      var meta = document.querySelector('meta[name="viewport"]');
-      if (meta) meta.setAttribute('content', content);
-    } catch (e) {}
-  }
-
-  function setZoom(factor) {
-    zoomFactor = factor > 1 ? factor : 1;
-    // app.js yerleşim ölçülerini buna böler.
-    window.COUCHSUBS_ZOOM = zoomFactor;
-    try {
-      document.documentElement.style.zoom = zoomFactor > 1 ? String(zoomFactor) : '';
-    } catch (e) {}
-  }
-
-  // Sayfa 1920'lik görünüme ve zoom'suz hâline döner.
-  function pageViewport() {
-    if (zoomFactor > 1) setZoom(1);
-    setViewport('width=' + NARROW_WIDTH);
-  }
-
   // Webapis ürün bilgisi: panel 4K/8K mı (tanı satırı için; API yoksa boş).
   function udText() {
     try {
@@ -366,6 +399,46 @@
     return '';
   }
 
+  // --- Görüntü yöntemleri (16:9 yüzey; Sarı tuş, #304) ---
+  // Samsung'da Sarı her zaman çalışır ve şu yöntemler arasında döner (seçim saklanır, panelde "Görüntü yöntemi n/3"):
+  //   full:   '100%' penceresi; varsayılan ve belgedeki yol (4K/8K/1080p TV'de görüntü paneli doldurur)
+  //   wide21: 21:9 tam genişlik (ultra geniş monitör uygulamaya 16:9 yüzey verdiğinde)
+  //   wide32: 32:9 tam genişlik
+  // Tam genişlik yöntemi önce pencereyi alan yüksekliğinde ve oranın genişliğinde ister (21:9: 2560x1080; panel okunduysa
+  // onun oranı, 3440x1440 için 2580x1080). Samsung alanın dışını reddederse (belge: NotSupportedError) sayfa kısa süre o
+  // genişlikte açılır, '100%' o ölçüde istenir ve görünüm 1920'ye döner. Samsung belgesine göre geniş uygulama yüzeyi
+  // yalnız 23TV_PREMIUM2 grubunda var; monitör yüzeyi 16:9 tutuyorsa iki deneme de reddedilir ya da '100%' kalır, sonuç
+  // Pencere satırında.
+  var METHOD_KEY = 'couchsubs.samsungPicture';
+  var METHODS = ['full', 'wide21', 'wide32'];
+  // Görünüm değişikliğinden sonra innerWidth'in yenilenmesi için beklenen süre (ms).
+  var VIEWPORT_DELAY = 300;
+  // Son başlatılan tam genişlik denemesi: görünüm beklemesi sürerken yenisi başlarsa (sinyal, Sarı) eskisi bırakılır.
+  var wideRun = 0;
+
+  function method() {
+    try {
+      var stored = window.localStorage.getItem(METHOD_KEY);
+      return METHODS.indexOf(stored) >= 0 ? stored : 'full';
+    } catch (e) {
+      return 'full';
+    }
+  }
+
+  // Tam genişlik yönteminin en-boy oranı: panel okunduysa ve yönteme uyuyorsa onunki, yoksa 21:9 (64:27) ya da 32:9.
+  function methodRatio(name) {
+    var ratio = panel ? panel.ratio : 0;
+    if (name === 'wide21') return ratio >= WIDE_RATIO && ratio < 2.9 ? ratio : 64 / 27;
+    return ratio >= 2.9 ? ratio : 32 / 9;
+  }
+
+  function setViewport(content) {
+    try {
+      var meta = document.querySelector('meta[name="viewport"]');
+      if (meta) meta.setAttribute('content', content);
+    } catch (e) {}
+  }
+
   function showFull(ok, fail) {
     try {
       tizen.tvwindow.show(ok, fail, FULL_SCREEN, 'MAIN', 'BEHIND');
@@ -374,97 +447,56 @@
     }
   }
 
-  // hold ve zoom'un görünümü: ekran genişliği (4K: device-width 3840) ya da ekran 1920 bildirip panel büyükse panelin
-  // içindeki 16:9 kutunun genişliği (3440x1440: 2560). İkincisi tahmin: sayfa o genişlikte açılınca '100%' penceresi
-  // kutunun tamamında çizilir mi, gerçek monitörde denenmedi; Sarı sıradakine geçer, sonuç Pencere satırında.
-  function wideViewport() {
-    var size = screenSize();
-    if (size && size[0] > NARROW_WIDTH * 1.05) return 'width=device-width';
-    var scale = panelScale();
-    return scale > 1.05 ? 'width=' + Math.round(NARROW_WIDTH * scale) : 'width=device-width';
-  }
-
-  // line: tanı satırının başı. Sırayla denenen yöntemler: seçilmişse o (reddedilirse sıradakiler), yoksa physical
-  // (bir kez reddedildiyse atlanır) ve hold. Her biri tried listesine yazılır; biri kabul edilince durulur.
-  function showScaled(line, done) {
-    var chosen = scaledMode();
-    var order = chosen ? SCALED_MODES.slice(SCALED_MODES.indexOf(chosen)).concat(SCALED_MODES.slice(0, SCALED_MODES.indexOf(chosen)))
-      : (physicalRejected ? [] : ['physical']).concat(SCALED_MODES);
+  // line: tanı satırının başı; area: '100%' penceresinin alanı.
+  function showWide(line, name, area, done) {
+    var run = ++wideRun;
+    var width = Math.round(area[3] * methodRatio(name));
+    var rect = [Math.round(area[0]) + 'px', Math.round(area[1]) + 'px', width + 'px', Math.floor(area[3]) + 'px'];
     var tried = [];
-    var run = ++scaledRun;
     acceptedRect = null;
     var finish = function () {
       readRect(function (now) {
-        // Fiziksel kutu kabul edildiyse TV'nin bildirdiği ölçü onunla karşılaştırılır (16:9 kutu yolundaki gibi): TV
-        // ölçüyü başka koordinatta söylüyorsa (4K'da sayfanın 1920x1080'i) 5 sn'lik sınama pencereyi boşuna yeniden
-        // istiyordu; her istek HDMI görüntüsünü yeniden kurup parlaklığı bir an oynatıyordu.
         var reported = parseRect(now);
         if (acceptedRect && reported) rectTrusted = sameRect(reported, acceptedRect);
-        notePicture(line + ' · ' + tried.join(' ') + (now ? ' · now ' + rectText(now) : '') +
-          ' · vw ' + window.innerWidth + (zoomFactor > 1 ? ' zoom ' + zoomFactor : ''));
+        notePicture(line + ' ' + tried.join(' ') + (now ? ' · now ' + rectText(now) : '') + ' · vw ' + window.innerWidth);
         done();
       });
     };
-    var attempt = function (index) {
-      if (index >= order.length) {
-        // Hepsi reddedildi: eski '100%' penceresi.
-        pageViewport();
-        return showFull(finish, finish);
-      }
-      var mode = order[index];
-      var next = function (e) {
-        tried.push(mode + ' fail ' + errorText(e));
-        attempt(index + 1);
-      };
-      if (mode === 'physical') {
-        pageViewport();
-        // Panelin piksel ölçüsünde; geniş panelde PS5'in 16:9 görüntüsü tam yükseklikte ortada.
-        var p = knownPanel();
-        var whole = [0, 0, Math.floor(p.w), Math.floor(p.h)];
-        var rect = pictureRect(whole, 'fit') || wholeRect(whole);
-        try {
-          tizen.tvwindow.show(function () {
-            acceptedRect = parseRect(rect);
-            tried.push('physical ' + rectText(rect) + ' ok');
-            finish();
-          }, function (e) {
-            physicalRejected = true;
-            tried.push('physical ' + rectText(rect) + ' fail ' + errorText(e));
-            attempt(index + 1);
-          }, rect, 'MAIN', 'BEHIND');
-        } catch (e) {
-          physicalRejected = true;
-          next(e);
-        }
-        return;
-      }
-      if (mode === 'page') {
-        pageViewport();
-        return showFull(function () { tried.push('page ok'); finish(); }, next);
-      }
-      // hold ve zoom: görünüm ekran genişliğinde açılır, yenilenmesi beklenir (zoom açıkken innerWidth değişmez).
-      if (zoomFactor > 1 && mode !== 'zoom') setZoom(1);
-      setViewport(wideViewport());
+    var byViewport = function () {
+      setViewport('width=' + width);
       later(function () {
-        if (run !== scaledRun) return done();
-        var width = window.innerWidth;
-        if (!(width > NARROW_WIDTH * 1.05)) {
-          // Görünüm genişlemedi: bu yöntem bu TV'de anlamsız.
-          pageViewport();
-          return next({ name: 'vw ' + width });
+        if (run !== wideRun) return done();
+        var seen = window.innerWidth;
+        if (!(seen > NARROW_WIDTH * 1.05)) {
+          // Görünüm genişlemedi: '100%' zaten açık.
+          tried.push('vw ' + seen + ' kept');
+          fitWideScreen();
+          return finish();
         }
-        if (mode === 'zoom') setZoom(width / NARROW_WIDTH);
         showFull(function () {
-          tried.push(mode + ' vw ' + width + ' ok');
-          if (mode === 'hold') pageViewport();
+          tried.push('vw ' + seen + ' ok');
+          fitWideScreen();
           finish();
         }, function (e) {
-          pageViewport();
-          next(e);
+          tried.push('vw ' + seen + ' fail ' + errorText(e));
+          fitWideScreen();
+          showFull(finish, finish);
         });
       }, VIEWPORT_DELAY);
     };
-    attempt(0);
+    try {
+      tizen.tvwindow.show(function () {
+        acceptedRect = parseRect(rect);
+        tried.push(rectText(rect) + ' ok');
+        finish();
+      }, function (e) {
+        tried.push(rectText(rect) + ' fail ' + errorText(e));
+        byViewport();
+      }, rect, 'MAIN', 'BEHIND');
+    } catch (e) {
+      tried.push(rectText(rect) + ' fail ' + errorText(e));
+      byViewport();
+    }
   }
 
   // HDMI açıkken pencere yeniden istenir (sinyal değişti ya da Samsung ölçüyü bozdu).
@@ -484,7 +516,7 @@
     }
   }
 
-  // Kabul edilen 16:9 kutu hâlâ duruyor mu? Samsung '100%'e döndürdüyse yeniden istenir. Her yeniden istek HDMI
+  // Kabul edilen özel pencere hâlâ duruyor mu? Samsung '100%'e döndürdüyse yeniden istenir. Her yeniden istek HDMI
   // görüntüsünü yeniden çizdirir (bazı TV'lerde parlaklık bir an oynar): dakikada RESET_LIMIT kezden fazla bozuluyorsa
   // sınama bırakılır, sinyal değişince ya da giriş yeniden açılınca yeniden başlar.
   var RESET_LIMIT = 3;
@@ -543,40 +575,43 @@
     }
   }
 
-  // Ekranın fiziksel ölçüsü '100%' penceresinin alanından belirgin büyükse (4K Samsung: scr 3840x2160, sayfa ve alan
-  // 1920x1080, visualViewport 2) o ölçü; değilse null. Böyle TV'lerde '100%' penceresi sayfanın CSS ölçüsüne göre
-  // çiziliyor, TV ise koordinatı fiziksel pikselde okuyor: PS5 görüntüsü sol üst çeyrekte küçük kalıyordu.
+  // Ekranın fiziksel ölçüsü '100%' penceresinin alanından belirgin büyükse (yüzey panel pikselinde, 'space native') o
+  // ölçü; değilse null. Böyle yüzeyde '100%' penceresi sayfanın CSS ölçüsünde çizilebilir: önce fiziksel ölçü istenir.
   function screenArea(area) {
-    try {
-      var width = window.screen && window.screen.width;
-      var height = window.screen && window.screen.height;
-      if (!(width > 0) || !(height > 0)) return null;
-      return width > area[2] * 1.05 && height > area[3] * 1.05 ? [0, 0, width, height] : null;
-    } catch (e) {
-      return null;
-    }
+    var size = screenSize();
+    return size && size[0] > area[2] * 1.05 && size[1] > area[3] * 1.05 ? [0, 0, size[0], size[1]] : null;
   }
 
   function wholeRect(area) {
     return [Math.round(area[0]) + 'px', Math.round(area[1]) + 'px', Math.floor(area[2]) + 'px', Math.floor(area[3]) + 'px'];
   }
 
-  // Pencereyi '100%' açar; geniş alanda seçime göre 16:9 kutuya küçültür. Ekran '100%' alanından büyükse önce ekranın
-  // fiziksel ölçüsünde istenir (Samsung sınır dışını reddeder; reddederse alan ölçüsüne düşülür). Hepsi reddedilirse
-  // '100%' kalır.
+  // Pencereyi '100%' açar. Geniş yüzeyde seçime göre 16:9 kutuya küçültür; 16:9 yüzeyde Sarı ile seçilen tam genişlik
+  // yöntemini dener. Ekran '100%' alanından büyükse önce ekranın fiziksel ölçüsünde istenir (Samsung sınır dışını
+  // reddeder; reddederse alan ölçüsüne düşülür). Hepsi reddedilirse '100%' kalır.
   // why: yeniden istemenin nedeni (tanı satırının başına yazılır; ilk açılışta yok).
   function showWindow(done, failed, why) {
-    var mode = pictureMode();
+    if (FRONT_ONLY) {
+      frontWanted = true;
+      watchFront();
+      return frontShow(function () {
+        syncFront();
+        done();
+      }, failed);
+    }
+    var wide = isWide();
+    var mode = wide ? pictureMode() : method();
     var prefix = why ? why + ' → ' : '';
+    wideRun++;
     tizen.tvwindow.show(function () {
       readRect(function (full) {
         var area = parseRect(full) || [0, 0, window.innerWidth, window.innerHeight];
         var line = prefix + reportedSizes() + ' · 100% ok · area ' + (parseRect(full) ? '' : 'page ') + rectText(area) + ' · ' + mode;
-        if (!isWide() && scaledScreen()) return showScaled(line.slice(0, line.length - mode.length) + (scaledMode() || 'auto'), done);
+        if (!wide && mode !== 'full') return showWide(line, mode, area, done);
         var targets = [];
         var physical = physicalRejected ? null : screenArea(area);
         if (physical) targets.push(pictureRect(physical, mode) || wholeRect(physical));
-        var boxed = pictureRect(area, mode);
+        var boxed = wide ? pictureRect(area, mode) : null;
         if (boxed) targets.push(boxed);
         if (!targets.length) {
           acceptedRect = null;
@@ -599,12 +634,7 @@
             if (physical && targets.length === 1) return finish(null, 'fail ' + errorText(lastError));
             // Reddedilen kutudan sonra pencere '100%' kalsın (Samsung son başarılı ölçüyü korur; yine de yeniden iste).
             var fail = 'fail ' + errorText(lastError);
-            try {
-              tizen.tvwindow.show(function () { finish(null, fail); }, function () { finish(null, fail); },
-                FULL_SCREEN, 'MAIN', 'BEHIND');
-            } catch (e2) {
-              finish(null, fail);
-            }
+            showFull(function () { finish(null, fail); }, function () { finish(null, fail); });
             return;
           }
           var target = targets[index];
@@ -676,7 +706,7 @@
 
   // app.js yerleşimi ölçmeden önce; platform.js ondan önce yüklenir.
   fitWideScreen();
-  // Panel ölçüsü erkenden okunur: app.js tuş listesinde Sarı'yı ona göre gösterir.
+  // Panel ölçüsü erkenden okunur: tam genişlik yönteminin oranı ve tanı satırı için.
   readPanel(function () {});
 
   window.COUCHSUBS_PLATFORM = {
@@ -694,23 +724,22 @@
       if (pictureLog) callback(pictureLog);
     },
 
-    // Geniş ekranda (21:9, 32:9) HDMI görüntüsü: 'fit' 16:9 tam yükseklik, 'fill' ekranı doldurur (gerer). Sarı tuş
-    // değiştirir (app.js); 16:9 TV'de yoktur.
-    // 4K Samsung'da (ölçeklenmiş 16:9 sayfa) Sarı tuş sıradaki pencere yöntemine geçer: 'hold' | 'zoom' | 'page'.
+    // Sarı tuş Samsung'da her zaman vardır (app.js tuş listesinde gösterir). Geniş yüzeyde (21:9, 32:9) HDMI görüntüsü:
+    // 'fit' 16:9 tam yükseklik, 'fill' ekranı doldurur (gerer). 16:9 yüzeyde görüntü yöntemi: 'full' | 'wide21' | 'wide32'.
     pictureModes: function () {
-      if (!isWide() && scaledScreen()) return scaledMode() || 'hold';
-      return viewportFor(window.innerWidth, window.innerHeight) ? pictureMode() : null;
+      // Tizen 2.3'te pencere sabit üst alanda: Sarı'nın yöntemleri yok.
+      if (FRONT_ONLY) return null;
+      return isWide() ? pictureMode() : method();
     },
-    // Sayfanın CSS zoom oranı (zoom yönteminde ekran genişliği / 1920, yoksa 1); app.js aynı değeri
-    // window.COUCHSUBS_ZOOM'dan okur.
-    pageZoom: function () {
-      return zoomFactor;
+    // Sarı'nın sırayla geçtiği görüntü yöntemleri; app.js "Görüntü yöntemi 2/3" yazar. Geniş yüzeyde null (sığdır/doldur).
+    pictureModeList: function () {
+      return isWide() ? null : METHODS.slice();
     },
     togglePicture: function (onStatus) {
       var next;
-      if (!isWide() && scaledScreen()) {
-        next = SCALED_MODES[(SCALED_MODES.indexOf(scaledMode() || 'hold') + 1) % SCALED_MODES.length];
-        try { window.localStorage.setItem(SCALED_KEY, next); } catch (e) {}
+      if (!isWide()) {
+        next = METHODS[(METHODS.indexOf(method()) + 1) % METHODS.length];
+        try { window.localStorage.setItem(METHOD_KEY, next); } catch (e) {}
       } else {
         next = pictureMode() === 'fill' ? 'fit' : 'fill';
         try { window.localStorage.setItem(PICTURE_KEY, next); } catch (e) {}
@@ -734,6 +763,11 @@
     // Arka plana düşen uygulama bağlantıyı kapatır: Samsung önplandaki uygulamayı söylemediği için bilgisayar
     // uygulamayı ancak bağlantı yoksa yeniden açar (TvKeeper).
     closeWhenHidden: true,
+    // Tizen 2.3: HDMI penceresi sayfanın önünde ve ekranın üst kısmında; çeviri alttaki bu yükseklikte (yüzde) şeritte
+    // kalmalı (app.js). Tizen 2.4 ve sonrasında 0: pencere sayfanın arkasında, çeviri her yerde görünür.
+    subtitleBand: FRONT_ONLY ? FRONT_BAND : 0,
+    // Birim testi için.
+    tizenVersion: TIZEN_VERSION,
 
     init: function () {
       // Renk ve sayı tuşları istenmezse TV kendisi kullanır.

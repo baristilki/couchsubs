@@ -43,8 +43,18 @@ final class InstallLog: @unchecked Sendable {
 }
 
 enum TVPaths {
-    static let root: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    /// Uygulamanın gerçek TV klasörü (kurulum günlüğü tvinstall.log, LG anahtarları, Samsung sertifikaları).
+    static let userRoot: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("CouchSubs", isDirectory: true).appendingPathComponent("tv", isDirectory: true)
+
+    /// Testler (sahte TV'lerle kurulum) gerçek günlüğe ve anahtarlara yazmaz: test süreci kendi geçici klasörünü kullanır
+    /// (Mac'te sahte "paket 0.6.1" satırları kullanıcının tvinstall.log'una karışıyordu).
+    static let root: URL = isTesting
+        ? FileManager.default.temporaryDirectory.appendingPathComponent("CouchSubsTests-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("tv", isDirectory: true)
+        : userRoot
+
+    static var isTesting: Bool { ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil || NSClassFromString("XCTestCase") != nil }
     static func directory(_ name: String) -> URL { root.appendingPathComponent(name, isDirectory: true) }
 }
 
@@ -70,6 +80,8 @@ enum SamsungInstallError: Equatable, Sendable {
     /// Geliştirici modu kapalı ya da Host PC IP bu telefonunki değil.
     case unreachable, loginFailed, certificateFailed, tooOld, installFailed, notEnoughSpace, certificateMismatch,
          certificateRejected, tvClockWrong, packageBlocked, connectionLost
+    /// TV'de CouchSubs kimliğiyle (CouchSubsT) başka bir uygulama kurulu; kullanıcı onaylamadan kaldırılmaz.
+    case foreignApp
 }
 
 struct SamsungInstallFailure: Error, CustomStringConvertible {
@@ -136,12 +148,28 @@ enum SamsungDiagnostics {
     private static func has(_ log: String, _ token: String) -> Bool { log.range(of: token, options: .caseInsensitive) != nil }
 
     /// `0 vd_applist` çıktısında CouchSubs'ın sürümü; satırlar `---- anahtar = değer ----` biçimindedir.
-    static func installedVersion(_ listing: String) -> String? {
+    static func installedVersion(_ listing: String) -> String? { couchSubsBlock(listing)?["app_version"] }
+
+    /// TV'de CouchSubs kimliğiyle (CouchSubsT) kurulu uygulamanın adı (`app_title`); yoksa nil.
+    static func installedTitle(_ listing: String) -> String? {
+        couchSubsBlock(listing)?["app_title"]?.trimmingCharacters(in: .whitespaces).nonEmpty
+    }
+
+    /// CouchSubs kimliğiyle kurulu uygulama bizim değil mi: adı CouchSubs değil. Ad yoksa bizim sayılır.
+    /// Samsung'da imza sertifikası her kullanıcının kendi Samsung hesabından gelir, ayırt etmeye yaramaz; ad bakılır.
+    /// Mac, Windows ve Android'deki denetimle aynı.
+    static func isForeign(_ listing: String) -> Bool {
+        guard let title = installedTitle(listing) else { return false }
+        return title.caseInsensitiveCompare("CouchSubs") != .orderedSame
+    }
+
+    /// `vd_applist`'te CouchSubs kimliğini (app_tizen_id/app_id) taşıyan ve sürümü olan ilk blok.
+    private static func couchSubsBlock(_ listing: String) -> [String: String]? {
         var fields: [String: String] = [:]
-        var found: String?
+        var found: [String: String]?
         func flush() {
             let ids = [fields["app_tizen_id"], fields["app_id"]]
-            if found == nil, ids.contains(where: isCouchSubs), let version = fields["app_version"], !version.isEmpty { found = version }
+            if found == nil, ids.contains(where: isCouchSubs), let version = fields["app_version"], !version.isEmpty { found = fields }
             fields.removeAll()
         }
         let pattern = try! NSRegularExpression(pattern: #"^[\s-]*([A-Za-z_]+)\s*=\s*(.*?)[\s-]*$"#)
@@ -174,6 +202,8 @@ struct SamsungTvInfo: Equatable, Sendable {
     let model: String?
     let developerMode: Bool?
     let developerIp: String?
+    /// Ekran çözünürlüğü ("3840x2160"; ultra geniş monitörde geniş yüzey için, #886).
+    var resolution: String? = nil
 
     static func parse(_ data: Data) -> SamsungTvInfo? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let device = json["device"] as? [String: Any] else { return nil }
@@ -183,7 +213,23 @@ struct SamsungTvInfo: Equatable, Sendable {
         }
         return SamsungTvInfo(name: text("name"), model: text("modelName"),
                              developerMode: text("developerMode").map { $0 == "1" || $0.lowercased() == "true" },
-                             developerIp: text("developerIP").flatMap { $0 == "0.0.0.0" ? nil : $0 })
+                             developerIp: text("developerIP").flatMap { $0 == "0.0.0.0" ? nil : $0 },
+                             resolution: text("resolution"))
+    }
+
+    /// Kurulumun eşzamanlı akışı için (bekler, en çok `timeout`); yanıt yoksa nil.
+    static func fetchNow(host: String, timeout: TimeInterval = 1.5) -> SamsungTvInfo? {
+        guard let url = URL(string: "http://\(host):8001/api/v2/") else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        let done = DispatchSemaphore(value: 0)
+        var reply: Data?
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            reply = data
+            done.signal()
+        }.resume()
+        guard done.wait(timeout: .now() + timeout + 0.5) == .success, let reply else { return nil }
+        return parse(reply)
     }
 
     static func fetch(host: String, timeout: TimeInterval = 1.5) async -> SamsungTvInfo? {
@@ -571,6 +617,8 @@ final class SamsungInstaller {
     private let log: InstallLog
     /// Son `vd_applist` okunabildi mi ("CouchSubs yok" ile "bilinmiyor" ayrılsın).
     private var lastListRead = false
+    /// Son okunan `vd_applist` çıktısı (TV'deki uygulamanın bizim olup olmadığına bakmak için).
+    private var lastListing = ""
 
     init(host: String, profiles: URL = TVPaths.directory("samsung"), adbKey: @escaping () throws -> AdbKey = { try AdbKey.loadOrCreate(TVPaths.directory("sdb").appendingPathComponent("adbkey")) },
          signIn: (() throws -> SamsungAccount)?, progress: @escaping (InstallStep) -> Void = { _ in }, log: InstallLog = .shared) {
@@ -585,6 +633,14 @@ final class SamsungInstaller {
     static func isTooOld(_ platform: String) -> Bool { !platform.isEmpty && Versions.isNewer(minimumTizen, than: platform) }
     static func needsDeviceProfile(_ platform: String) -> Bool {
         !platform.isEmpty && !isTooOld(platform) && !Versions.isNewer(platform, than: deviceProfileUpTo)
+    }
+    /// Tizen 2.x'te cihaz profilinin konduğu klasör (Tizen Studio ve Apps2Samsung ile aynı).
+    static let legacyDeviceProfileDirectory = "/home/developer"
+    /// Cihaz profilinin TV'deki yolu: Tizen 3.0–4.0'da `sdk_toolpath`, Tizen 2.x'te (2016) `/home/developer`. 2.4 TV profili
+    /// yalnız orada arar; #71'de çalışan kurulum (Apps2Samsung) oraya gönderiyordu, profili `/opt/usr/apps/tmp`'ye gönderen
+    /// her 2.4 kurulumu `install failed[118]` verdi (#890). Windows/Mac ve Android ile aynı.
+    static func deviceProfileRemotePath(_ platform: String, toolPath: String) -> String {
+        (LegacyTizenPackage.applies(platform) ? legacyDeviceProfileDirectory : toolPath) + "/device-profile.xml"
     }
     /// `0 getduid` yanıtının ilk dolu satırı geçerli DUID ise onu verir. TV satırı CRLF ile bitirebilir
     /// (ör. "XTCK7KNUEHTUM\r\nXTCK7KNUEHTUM"); `split(separator: "\n")` bunu bölmediği için `deviceLines`.
@@ -605,11 +661,46 @@ final class SamsungInstaller {
         return readInstalledVersion(device)
     }
 
+    /// TV'deki durum (kurmadan): sürüm, kesin "CouchSubs yok" ya da bilinmiyor (liste okunamadı, aynı kimlikle başka
+    /// uygulama). TV'ye bağlanılamazsa hata. Telefonun sessiz sürüm denetimi "yok"u ayırmıyordu; TV'den silinen uygulama
+    /// telefonda "kurulu" kalıyordu (#1158).
+    func installedPresence() throws -> TVAppVersionCheck.Outcome {
+        let device = try connect()
+        defer { device.close() }
+        let version = readInstalledVersion(device)
+        return Self.presence(version: version, listRead: lastListRead,
+                             foreign: version != nil && SamsungDiagnostics.isForeign(lastListing))
+    }
+
+    /// `vd_applist` sonucundan durum: yalnız okunan listede CouchSubs yoksa "yok" (Android ile aynı kural).
+    static func presence(version: String?, listRead: Bool, foreign: Bool) -> TVAppVersionCheck.Outcome {
+        if let version { return foreign ? .unknown : .version(version) }
+        return listRead ? .missing : .unknown
+    }
+
+    /// Kurulu TV uygulamasını geliştirici bağlantısıyla (sdb, `was_execute`) açar; arka plandaysa öne getirir (bekçi, bkz.
+    /// `SamsungLauncher`; Mac ve Windows'taki samsung-open ile aynı). sdb izin sormaz, TV'de bildirim çıkarmaz.
+    /// Geliştirici modu kapalıysa ya da Host PC IP başka cihazınsa false.
+    func openApp() -> Bool {
+        log.write("--- Samsung: TV uygulaması bağlı değil, açılıyor (TV \(host))")
+        do {
+            let device = try connect()
+            defer { device.close() }
+            let reply = try device.shell("0 was_execute \(Self.appId)")
+            log.write("Uygulama açılıyor: \(reply.trimmingCharacters(in: .whitespacesAndNewlines))")
+            return SamsungLauncher.sdbLaunched(reply)
+        } catch {
+            log.write("Uygulama açılamadı: \(error)")
+            return false
+        }
+    }
+
     /// TV'deki CouchSubs yoksa ya da `version`'dan eskiyse imzalayıp kurar, sonra açar.
-    func ensureInstalled(wgt: () throws -> [UInt8], version: String?) throws -> Result {
+    /// `replaceForeign`: TV'de CouchSubs kimliğiyle başka bir uygulama varsa kullanıcı onayladı; o kaldırılıp CouchSubs kurulur.
+    func ensureInstalled(wgt: () throws -> [UInt8], version: String?, replaceForeign: Bool = false) throws -> Result {
         log.write("--- Samsung kurulumu (iPhone) başlıyor: TV \(host), paket \(version ?? "?")")
         do {
-            let result = try installCore(wgt: wgt, version: version)
+            let result = try installCore(wgt: wgt, version: version, replaceForeign: replaceForeign)
             log.write(result.installed ? "Kurulum tamam." : "TV'de \(result.version) sürümü var; kurulum gerekmedi.")
             return result
         } catch let failure as SamsungInstallFailure {
@@ -624,7 +715,7 @@ final class SamsungInstaller {
         }
     }
 
-    private func installCore(wgt: () throws -> [UInt8], version: String?) throws -> Result {
+    private func installCore(wgt: () throws -> [UInt8], version: String?, replaceForeign: Bool) throws -> Result {
         progress(.connecting)
         let device = try connect()
         defer { device.close() }
@@ -636,9 +727,21 @@ final class SamsungInstaller {
         if Self.isTooOld(platform) { throw SamsungInstallFailure(error: .tooOld, detail: "Tizen \(platform)") }
         if !platform.isEmpty, Versions.isNewer("5.0", than: platform) { log.write("Tizen \(platform): 2016–2018 TV si, destek deneysel.") }
 
-        let onTv = readInstalledVersion(device)
+        var onTv = readInstalledVersion(device)
         // "CouchSubs yok" ile "liste okunamadı" ayrılsın (Tizen 2.x'te okunamayan listede kopya kaldırılmaz).
         let listRead = lastListRead
+        if onTv != nil, SamsungDiagnostics.isForeign(lastListing) {
+            // CouchSubs kimliğini taşıyan başka bir uygulama: onaysız hiçbir şey silinmez, ekran kullanıcıya sorar.
+            let other = "\(SamsungDiagnostics.installedTitle(lastListing) ?? "?") \(onTv ?? "")"
+            guard replaceForeign else { throw SamsungInstallFailure(error: .foreignApp, detail: "TV'de aynı kimlikle başka bir uygulama var: \(other)") }
+            progress(.uninstalling)
+            var removal = ""
+            for id in [Self.packageId, Self.appId] {
+                removal += "\(id): " + ((try? device.shell("0 vd_appuninstall \(id)").trimmingCharacters(in: .whitespacesAndNewlines)) ?? "?") + "\n"
+            }
+            log.write("TV'deki başka uygulama kaldırıldı (kullanıcı onayladı): \(other):\n\(removal)")
+            onTv = nil
+        }
         if let version, let onTv, !Versions.isNewer(version, than: onTv) {
             launch(device)
             return Result(version: onTv, installed: false)
@@ -660,34 +763,43 @@ final class SamsungInstaller {
             log.write("Yeni sertifika: \(profile.describe(duid))")
         }
 
-        if Self.needsDeviceProfile(platform) { pushDeviceProfile(device, profile, toolPath) }
+        if Self.needsDeviceProfile(platform) { pushDeviceProfile(device, profile, platform, toolPath) }
 
         progress(.signing)
         let key = try profile.privateKey()
-        // Tizen 2.x (2016): #71'de çalışan config.xml ve SHA-256 imza; TV yine yalın [118] derse yalın paket (#638).
+        // Tizen 2.x (2016): #71'de çalışan paket: o config.xml ve SHA-512 imza (Apps2Samsung'un TizenSdb'si, #890);
+        // TV yine yalın [118] derse SHA-256 imzalı yalın paket (#638).
         let legacy = LegacyTizenPackage.applies(platform)
         let author = WgtSigner.Signer(key: key, chain: SamsungCertificates.chain(try profile.author()))
         let distributor = WgtSigner.Signer(key: key, chain: SamsungCertificates.chain(try profile.distributor()))
         let original = try wgt()
-        func sign(_ unsigned: [UInt8]) throws -> [UInt8] {
-            try WgtSigner.sign(unsigned, author: author, distributor: distributor, digest: legacy ? .sha256 : .sha512)
+        func sign(_ unsigned: [UInt8], digest: WgtSigner.Digest = .sha512) throws -> [UInt8] {
+            try WgtSigner.sign(unsigned, author: author, distributor: distributor, digest: digest)
         }
-        let signed = try sign(legacy ? LegacyTizenPackage.adapt(original) : original)
+        // 21:9 / 32:9 Samsung monitör: geniş uygulama yüzeyi (#886; TV'lerde ve Tizen 2.x'te paket değişmez).
+        var wide = false
+        if !legacy {
+            let info = SamsungTvInfo.fetchNow(host: host)
+            log.write("Ekran: model \(info?.model ?? "?"), çözünürlük \(info?.resolution ?? "?")")
+            wide = WideScreenPackage.applies(model: info?.model, resolution: info?.resolution)
+            if wide { log.write("Ultra geniş monitör: paket geniş uygulama yüzeyiyle (base_screen_resolution, device-width) kuruluyor (#886).") }
+        }
+        let signed = try sign(legacy ? LegacyTizenPackage.adapt(original) : wide ? WideScreenPackage.adapt(original) : original)
         if legacy {
             log.write("Tizen \(platform): paketten network.public izni ve ultra geniş ekran ayarı çıkarıldı (#621).")
-            log.write("Tizen \(platform): imza SHA-256 ile üretildi (rsa-sha256, sha256 özet; yeni TV'lerde SHA-512).")
+            log.write("Tizen \(platform): imza SHA-512 ile üretildi (#71'de çalışan paketle aynı).")
         }
         log.write("Paket imzalandı (\(signed.count) bayt).")
         progress(.installing)
         do {
             var lean = false
             try installWithRecovery(device, signed, toolPath, alternative: !legacy ? nil : {
-                let package = try sign(LegacyTizenPackage.adapt(original, lean: true))
+                let package = try sign(LegacyTizenPackage.adapt(original, lean: true), digest: .sha256)
                 lean = true
                 self.log.write("Tizen \(platform): yalın paket hazırlandı (\(LegacyTizenPackage.leanRemovedNames) de çıkarıldı), imza SHA-256.")
                 return ("yalın paket", package)
             }, keepExisting: legacy && (onTv != nil || !listRead))
-            if legacy { log.write("Tizen \(platform): \(lean ? "yalın paket" : "tam paket") SHA-256 imzayla kuruldu.") }
+            if legacy { log.write("Tizen \(platform): \(lean ? "yalın paket SHA-256" : "tam paket SHA-512") imzayla kuruldu.") }
         } catch let failure as SamsungInstallFailure {
             if failure.error == .certificateRejected {
                 profile.discard()
@@ -777,11 +889,13 @@ final class SamsungInstaller {
 
     private func readInstalledVersion(_ device: SdbConnection) -> String? {
         lastListRead = false
+        lastListing = ""
         guard let listing = try? device.shell("0 vd_applist") else {
             log.write("vd_applist okunamadı")
             return nil
         }
         lastListRead = true
+        lastListing = listing
         let version = SamsungDiagnostics.installedVersion(listing)
         log.write("vd_applist: \(version.map { "CouchSubs \($0)" } ?? "CouchSubs yok") (\(listing.count) karakter)")
         return version
@@ -793,17 +907,23 @@ final class SamsungInstaller {
         log.write("Uygulama açılıyor: \(output.trimmingCharacters(in: .whitespacesAndNewlines))")
     }
 
-    private func pushDeviceProfile(_ device: SdbConnection, _ profile: SigningProfile, _ toolPath: String) {
+    /// Tizen 2.4–4.0: cihaz profili TV'ye gönderilir (`deviceProfileRemotePath`); Tizen 2.x'te `/home/developer`'a
+    /// gönderilemezse `sdk_toolpath` denenir.
+    private func pushDeviceProfile(_ device: SdbConnection, _ profile: SigningProfile, _ platform: String, _ toolPath: String) {
         guard let data = try? Data(contentsOf: profile.deviceProfileFile) else {
             log.write("Cihaz profili (device-profile.xml) yok; gönderilmeden kuruluyor.")
             return
         }
-        let remote = "\(toolPath)/device-profile.xml"
-        do {
-            try device.push(Array(data), to: remote)
-            log.write("Cihaz profili gönderildi: \(remote)")
-        } catch {
-            log.write("Cihaz profili gönderilemedi (\(remote)): \(error)")
+        let remote = Self.deviceProfileRemotePath(platform, toolPath: toolPath)
+        let fallback = "\(toolPath)/device-profile.xml"
+        for target in remote == fallback ? [remote] : [remote, fallback] {
+            do {
+                try device.push(Array(data), to: target)
+                log.write("Cihaz profili gönderildi: \(target)")
+                return
+            } catch {
+                log.write("Cihaz profili gönderilemedi (\(target)): \(error)")
+            }
         }
     }
 

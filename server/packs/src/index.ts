@@ -4,6 +4,10 @@
 // GET /v1/packs     : paket listesi ve sürümleri (R2'deki index.json).
 // GET /v1/packs/:id : paket dosyası (.json.gz), x-pack-sha256 başlığıyla.
 // Kötüye kullanıma karşı IP başına basit sınır: saatte RATE_LIMIT indirme (Worker örneği başına, bellekte).
+// Paketler yalnız uygulama içinden alınsın diye her istek imzalıdır: x-couchsubs-time (unix saniye) ve
+// x-couchsubs-signature = hex(HMAC-SHA256(APP_SECRET, "GET\n<yol>\n<zaman>")). Zaman ±5 dakika içinde olmalı. Geçişte
+// (UNSIGNED_UNTIL'e kadar) imzasız istek kabul edilip loglanır, sonra 403; yanlış ya da süresi geçmiş imza hep 403.
+// CORS başlığı gönderilmez: tarayıcıdaki başka bir site paketleri okuyamaz.
 
 export interface R2ObjectLike {
   body: ReadableStream | null;
@@ -19,6 +23,8 @@ export interface R2BucketLike {
 
 export interface Env {
   PACKS: R2BucketLike;
+  /** Uygulamalara derlemede gömülen paylaşılan sır (`wrangler secret put APP_SECRET`). */
+  APP_SECRET?: string;
 }
 
 export interface PackInfo {
@@ -41,12 +47,16 @@ function validPack(value: unknown): value is PackInfo {
     && typeof pack.title === "string" && pack.title.trim().length > 0
     && Number.isSafeInteger(pack.version) && (pack.version as number) >= 0
     && typeof pack.sha256 === "string" && SHA256_HEX.test(pack.sha256)
-    && Number.isSafeInteger(pack.size) && (pack.size as number) >= 0
-    && Number.isSafeInteger(pack.entries) && (pack.entries as number) >= 0;
+    && Number.isSafeInteger(pack.size) && (pack.size as number) > 0
+    && Number.isSafeInteger(pack.entries) && (pack.entries as number) > 0;
 }
 
-/** Bir IP'nin bir saatte indirebileceği paket dosyası (altı paketin tamamı birkaç kez sığar). */
-export const RATE_LIMIT = 60;
+/** Bir IP'nin bir saatte indirebileceği paket dosyası. */
+export const RATE_LIMIT = 30;
+/** İmzasız istekler bu ana kadar kabul edilir (eski uygulama sürümleri güncellensin diye), sonra 403. */
+export const UNSIGNED_UNTIL = Date.parse("2026-11-29T23:59:00Z");
+/** İmzadaki zamanın sunucu saatinden en çok sapması. */
+export const SIGNATURE_SKEW_MS = 5 * 60 * 1000;
 const WINDOW_MS = 60 * 60 * 1000;
 
 const json = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
@@ -74,6 +84,54 @@ export class RateLimiter {
 }
 
 const limiter = new RateLimiter();
+
+const encoder = new TextEncoder();
+const keys = new Map<string, Promise<CryptoKey>>();
+
+function hmacKey(secret: string): Promise<CryptoKey> {
+  let key = keys.get(secret);
+  if (!key) {
+    key = crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    keys.set(secret, key);
+  }
+  return key;
+}
+
+/** hex(HMAC-SHA256(secret, method + "\n" + path + "\n" + time)); istemcilerdeki imzayla aynı. */
+export async function sign(secret: string, method: string, path: string, time: string): Promise<string> {
+  const mac = await crypto.subtle.sign("HMAC", await hmacKey(secret), encoder.encode(`${method}\n${path}\n${time}`));
+  return [...new Uint8Array(mac)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function sameText(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/** null: istek geçer; yoksa 403 yanıtı. */
+async function authorize(request: Request, url: URL, env: Env, now: number): Promise<Response | null> {
+  const time = request.headers.get("x-couchsubs-time");
+  const signature = request.headers.get("x-couchsubs-signature");
+  if (!time && !signature) {
+    if (now <= UNSIGNED_UNTIL) {
+      console.log(JSON.stringify({ unsigned: url.pathname }));
+      return null;
+    }
+    return json({ error: "forbidden" }, 403, { "cache-control": "no-store" });
+  }
+  // Sır tanımlı değilse imza doğrulanamaz: geçişte geçer, sonra kapalı.
+  if (!env.APP_SECRET) {
+    console.log(JSON.stringify({ unverified: url.pathname, reason: "no_secret" }));
+    return now <= UNSIGNED_UNTIL ? null : json({ error: "forbidden" }, 403, { "cache-control": "no-store" });
+  }
+  const seconds = /^[0-9]{1,12}$/.test(time ?? "") ? Number(time) : NaN;
+  const fresh = Number.isFinite(seconds) && Math.abs(seconds * 1000 - now) <= SIGNATURE_SKEW_MS;
+  const expected = fresh ? await sign(env.APP_SECRET, request.method, url.pathname, time!) : "";
+  if (fresh && signature && sameText(signature.toLowerCase(), expected)) return null;
+  return json({ error: "forbidden" }, 403, { "cache-control": "no-store" });
+}
 
 async function readIndex(env: Env): Promise<PackInfo[] | null> {
   try {
@@ -112,9 +170,11 @@ async function download(request: Request, env: Env, id: string, rate: RateLimite
   if (sha) headers["x-pack-sha256"] = sha;
   // If-None-Match zayıf ETag, virgülle ayrılmış liste veya mevcut kaynak için * içerebilir.
   const condition = request.headers.get("if-none-match");
+  // If-None-Match uses weak ETag comparison: either side may carry W/.
+  const currentTag = object.httpEtag.replace(/^W\//, "");
   const matches = condition?.split(",").some((value) => {
     const tag = value.trim();
-    return tag === "*" || tag.replace(/^W\//, "") === object.httpEtag;
+    return tag === "*" || tag.replace(/^W\//, "") === currentTag;
   });
   if (matches) return new Response(null, { status: 304, headers });
   // Only a 200 response transfers a pack. Cache validation and missing IDs do not use download quota.
@@ -127,6 +187,8 @@ async function download(request: Request, env: Env, id: string, rate: RateLimite
 export async function handle(request: Request, env: Env, rate: RateLimiter = limiter, now: number = Date.now()): Promise<Response> {
   const url = new URL(request.url);
   if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+  const denied = await authorize(request, url, env, now);
+  if (denied) return denied;
   if (url.pathname === "/v1/packs") return list(env);
   const match = /^\/v1\/packs\/([^/]+)$/.exec(url.pathname);
   if (match) {

@@ -122,6 +122,52 @@ struct CrashRetryLimit {
     }
 }
 
+/// Yeniden bağlanma kaç kez denenir (Windows ve Android'deki ReconnectLimit ile aynı kural; GitHub #353).
+///
+/// PS5 akışı kendisi kapattıysa (`.consoleClosed`: kullanıcı PS5'te kolu açıp CouchSubs'ın giriş yaptığı ikinci hesabı
+/// seçti ya da PS5 başka bir uzaktan oynatmayı tercih etti) en çok `maxConsoleClosedRetries` kez yeniden denenir.
+/// Eskiden 8 sn'den 60 sn'ye büyüyen beklemeyle sınırsız deneniyordu: PS5'te durmadan "uzaktan oynatma bağlandı/koptu"
+/// bildirimi çıkıyor, kullanıcının oyunu bölünüyordu. Ağ kopmasında (ağ, bulunamadı, TCP reddi, görüntü yok, diğer)
+/// art arda en çok `maxNetworkRetries` kez denenir. Sonra durulur; kullanıcıya nedeni ve "Yeniden bağlan" düğmesi
+/// gösterilir. Sayaçlar çeviri başlayınca, ağ değişince ("Yeniden bağlan" dahil) ve `ReconnectPolicy.stableAfter` kadar
+/// süren oturumdan sonra sıfırlanır; kısa süren bağlantı sıfırlamaz (bağlan-kop döngüsü sayılsın diye).
+struct ReconnectLimit {
+    static let maxConsoleClosedRetries = 1
+    static let maxNetworkRetries = 5
+    /// Art arda PS5'in kendisinin kapattığı oturum sayısı.
+    private(set) var consoleClosed = 0
+    /// Art arda ağ kaynaklı kopma ya da açılamayan oturum sayısı.
+    private(set) var networkFailures = 0
+    private var connectedAt: Date?
+
+    mutating func reset() {
+        consoleClosed = 0
+        networkFailures = 0
+        connectedAt = nil
+    }
+
+    mutating func connected(at now: Date = Date()) { connectedAt = now }
+
+    /// Oturum kapandı ya da açılamadı: yeniden denenecekse nil, durulacaksa kullanıcıya gösterilecek neden.
+    mutating func ended(_ reason: DisconnectReason, at now: Date = Date()) -> DisconnectReason? {
+        if let connectedAt, now.timeIntervalSince(connectedAt) >= ReconnectPolicy.stableAfter {
+            consoleClosed = 0
+            networkFailures = 0
+        }
+        connectedAt = nil
+        switch reason {
+        case .consoleClosed:
+            consoleClosed += 1
+            return consoleClosed > Self.maxConsoleClosedRetries ? .consoleClosedRepeatedly : nil
+        case .network, .notFound, .refused, .other:
+            networkFailures += 1
+            return networkFailures > Self.maxNetworkRetries ? .reconnectGaveUp : nil
+        default:
+            return nil
+        }
+    }
+}
+
 /// Bağlantı sık kopuyorsa görüntü 720p'ye düşürülür (Windows ve Android'deki QualityFallback ile aynı kural).
 ///
 /// 1080p akış ~15 Mbit/sn, 720p ~10 Mbit/sn ister. Kablosuz ağda PS5 akışı birkaç dakikada bir kopuyor ya da görüntü
@@ -320,6 +366,18 @@ public enum DisconnectReason: Equatable, Sendable {
     /// PS5 tamamen kapatılıp açılana kadar her oturum isteği aynı yanıtı alır; eskiden İngilizce metinle sonsuza kadar
     /// "Yeniden bağlanılıyor…" deneniyordu (GitHub #519). `CrashRetryLimit.maxRetries` denemeden sonra durulur.
     case consoleRemotePlayCrashed
+    /// PS5 akışı kendisi kapattı: Takion bağlantısında "disconnect" iletisi gönderdi
+    /// (CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED / _REMOTE_SHUTDOWN). Ağ kopması değildir; ağ gidince PS5'ten
+    /// ileti gelmez, libchiaki STREAM_CONNECTION_UNKNOWN verir. Kullanıcılar bunu oyun sırasında PS5'te ana hesaba geçince
+    /// görüyor (X, 21 Kas: "ana hesaba geçtiğim zaman sürekli bağlantı kopuyor"); eskiden `.network` sayılıp "kabloyla
+    /// bağlayın" deniyor ve kopma görüntüyü 720p'ye düşürüyordu. Değer: PS5'in gönderdiği neden metni (günlükte görünsün
+    /// diye; boş olabilir). En çok `ReconnectLimit.maxConsoleClosedRetries` kez yeniden bağlanılır.
+    case consoleClosed(String)
+    /// PS5 yeniden bağlanmadan sonra da akışı kapattı; yeniden bağlanma durduruldu (GitHub #353). Kullanıcı PS5'te
+    /// CouchSubs'ın ikinci hesabıyla oynuyordur; eskiden sınırsız denenip PS5'te durmadan bildirim çıkıyordu.
+    case consoleClosedRepeatedly
+    /// Ağ kopmasından sonra art arda `ReconnectLimit.maxNetworkRetries` deneme tutmadı; yeniden bağlanma durduruldu.
+    case reconnectGaveUp
     case other(String)
 
     /// Altyazı günlüğüne (altyazi.log) yazılan kısa neden: adres ve ayrıntı olmadan, yalnız türü. Kullanıcılar çoğu zaman
@@ -338,6 +396,9 @@ public enum DisconnectReason: Equatable, Sendable {
         case .notFound: "notFound"
         case .rejected(let code): code.map { String(format: "rejected 0x%08x", $0) } ?? "rejected"
         case .consoleRemotePlayCrashed: "consoleRemotePlayCrashed"
+        case .consoleClosed(let text): text.isEmpty ? "consoleClosed" : "consoleClosed: \(text)"
+        case .consoleClosedRepeatedly: "consoleClosedRepeatedly"
+        case .reconnectGaveUp: "reconnectGaveUp"
         case .other(let text): text.isEmpty ? "other" : "other: \(text)"
         }
     }
@@ -382,23 +443,25 @@ public enum DisconnectReason: Equatable, Sendable {
 
     /// Oturum isteği bilinmeyen nedenle düştüyse günlükten anlaşılan neden kullanılır. Günlükte neden yoksa (PS5'in
     /// yanıtı okunamadı) PS5 oturumu başlatmamıştır: anlamsız İngilizce metin yerine `.rejected(nil)`.
-    init(quit: ChiakiQuitReason, sessionRequestHint hint: DisconnectReason?) {
+    init(quit: ChiakiQuitReason, sessionRequestHint hint: DisconnectReason?, remoteText: String? = nil) {
         if quit == CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN {
             self = hint ?? .rejected(nil)
         } else {
-            self.init(quit: quit)
+            self.init(quit: quit, remoteText: remoteText)
         }
     }
 
-    init(quit: ChiakiQuitReason) {
+    /// `remoteText`: PS5'in akışı kapatırken gönderdiği neden (libchiaki `quit.reason_str`).
+    init(quit: ChiakiQuitReason, remoteText: String? = nil) {
         switch quit {
         case CHIAKI_QUIT_REASON_STOPPED: self = .stopped
         case CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE: self = .inUse
         case CHIAKI_QUIT_REASON_SESSION_REQUEST_CONNECTION_REFUSED, CHIAKI_QUIT_REASON_CTRL_CONNECTION_REFUSED: self = .refused
         // PSN üzerinden eşleme reddedildi: yalnız bu yeniden eşleme ister (eskiden TCP reddiyle aynı `.refused`'du).
         case CHIAKI_QUIT_REASON_PSN_REGIST_FAILED: self = .registrationInvalid
-        case CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED, CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN,
-             CHIAKI_QUIT_REASON_CTRL_CONNECT_FAILED, CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN: self = .network
+        case CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED, CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN:
+            self = .consoleClosed(remoteText ?? "")
+        case CHIAKI_QUIT_REASON_CTRL_CONNECT_FAILED, CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN: self = .network
         case CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_CRASH: self = .consoleRemotePlayCrashed
         default: self = .other(String(cString: chiaki_quit_reason_string(quit)))
         }
@@ -434,6 +497,16 @@ public enum SessionState: Equatable, Sendable {
     case connecting
     case streaming
     case disconnected(DisconnectReason)
+}
+
+/// Bağlanırken son adım: "Bağlanıyor…" 30 sn'yi geçince ekranda nedeni söylenir (CouchSubsCore `ConnectingHint`).
+public enum ConnectStep: String, Sendable {
+    /// PS5 aramaya yanıt vermedi; yine de bağlanılıyor.
+    case noAnswer
+    /// PS5 dinlenmedeydi; uyandırma gönderildi.
+    case waking
+    /// PS5 yanıt verdi; oturum açılıyor.
+    case opening
 }
 
 /// Tek bir libchiaki oturumunun sahibi. Geri çağrılar bu kutuya gelir; kutu, oturum kapatılıp
@@ -534,13 +607,18 @@ public final class StreamSession: @unchecked Sendable {
     public var onState: ((SessionState) -> Void)?
     /// PS5 ağda yeni bir adreste bulununca (oturum kuyruğunda) çağrılır; yeni adres kaydedilmelidir.
     public var onConsoleMoved: ((RegisteredConsole) -> Void)?
+    /// Bağlanırken son adım (her iş parçacığından okunur); arayüz "Bağlanıyor…" uzayınca nedenini buradan söyler.
+    public var connectStep: ConnectStep? { stepLock.lock(); defer { stepLock.unlock() }; return step }
+    private var step: ConnectStep?
+    private let stepLock = NSLock()
+    private func setStep(_ value: ConnectStep) { stepLock.lock(); step = value; stepLock.unlock() }
 
-    /// Yalnız `queue` üzerinde değişir (PS5'in adresi değişirse; Windows'taki gibi).
-    private var console: RegisteredConsole
+    /// Kayıtlı PS5'i kayıtlı adreste ya da (adresi değiştiyse) ağda kimliğiyle bulur; kayıt değişince `onConsoleMoved`.
+    /// Tüm ağı taramak pahalı; PS5 kapalıyken her yeniden denemede yapılmaz (`RelocateSchedule`).
+    private let finder: ConsoleFinder
+    private var console: RegisteredConsole { finder.console }
     /// Son aramanın sonucu ve "bulunamadı" etiketi (yalnız `queue`).
     private var search = ConsoleSearchState()
-    /// Tüm ağı taramak pahalı; PS5 kapalıyken her yeniden denemede yapılmaz.
-    private var nextRelocate = Date.distantPast
     private let accountId: Data
     /// PS5 bu hesap için giriş şifresi isterse gönderilecek 4 hane (Ayarlar'da kayıtlıysa).
     private let loginPasscode: String?
@@ -562,17 +640,21 @@ public final class StreamSession: @unchecked Sendable {
     private let watchLock = NSLock()
     /// PS5'teki Uzaktan Oynatma çöktüyse en çok iki kez yeniden denenir (yalnız `queue`).
     private var crashLimit = CrashRetryLimit()
+    /// PS5 akışı kendisi kapattıysa en çok bir, ağ kopmasında art arda en çok beş kez yeniden denenir (yalnız `queue`).
+    private var retryLimit = ReconnectLimit()
 
     /// Durdurma isteği ve kuşak numarası; her başlat/durdur yeni bir kuşak açar ve eski
     /// bloklar (yeniden deneme, eski oturumun kapanma olayı) kendini iptal eder.
     private let stateLock = NSLock()
     private var running = false
+    private var gaveUp = false
     private var generation = 0
 
     public init(console: RegisteredConsole, accountId: Data, loginPasscode: String? = nil) {
-        self.console = console
+        finder = ConsoleFinder(console: console)
         self.accountId = accountId
         self.loginPasscode = LoginPasscode.normalized(loginPasscode)
+        finder.onChange = { [weak self] in self?.onConsoleMoved?($0) }
     }
 
     deinit {
@@ -587,6 +669,7 @@ public final class StreamSession: @unchecked Sendable {
             self?.policy.reset()
             self?.wakePolicy.reset()
             self?.crashLimit.reset()
+            self?.retryLimit.reset()
             self?.search.reset()
             self?.watch { $0.reset() }
             self?.connect(current)
@@ -608,6 +691,7 @@ public final class StreamSession: @unchecked Sendable {
             self.closeBox()
             self.policy.reset()
             self.crashLimit.reset()
+            self.retryLimit.reset()
             self.watch { $0.reset() }
             self.connect(current)
         }
@@ -621,12 +705,30 @@ public final class StreamSession: @unchecked Sendable {
         return running
     }
 
+    /// Oturum yeniden denemeyi kendisi bıraktı mı (görüntü hiç gelmiyor, PS5'te Uzaktan Oynatma çöktü, kayıt ya da giriş
+    /// şifresi geçersiz). `reconnectNow` o zaman bir şey yapmaz; uygulama yeni oturum açmalıdır. Eskiden iPhone'da bu
+    /// durumda öne dönmek de bağlantıyı kurmuyordu, kullanıcı uygulamayı kapatıp açmak zorunda kalıyordu.
+    public var hasGivenUp: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return gaveUp
+    }
+
     private func bump(running: Bool) -> Int {
         stateLock.lock()
         defer { stateLock.unlock() }
         self.running = running
+        gaveUp = false
         generation += 1
         return generation
+    }
+
+    /// Yeniden deneme bırakılır (`stop`tan farkı: kullanıcı durdurmadı).
+    private func giveUp() {
+        _ = bump(running: false)
+        stateLock.lock()
+        gaveUp = true
+        stateLock.unlock()
     }
 
     private func isCurrent(_ value: Int) -> Bool {
@@ -642,22 +744,18 @@ public final class StreamSession: @unchecked Sendable {
         emit(.connecting)
 
         // PS5 uyuyorsa uyandır; uyanmayı kuyruğu bloklamadan, aralıklı kontrollerle bekle.
-        // Kayıtlı adreste başka bir PS5 yanıt verirse (aynı evde iki PS5, modem adresleri değiştirmiş; GitHub #425)
-        // kayıtlı PS5 adıyla ağda aranır; bulunamazsa eskisi gibi o adrese bağlanılır.
-        let atHost = Console.blockingDiscover(timeout: 2, host: console.host).first
-        let info: ConsoleInfo?
-        if let atHost, Self.isRegistered(atHost, name: console.name) {
-            info = atHost
-        } else {
-            if let atHost {
-                RemotePlayLog.write("PS5 oturumu: \(console.host) adresinde başka PS5 yanıt verdi (\(atHost.name)), \(console.name) aranıyor")
-            }
-            info = relocate() ?? atHost
+        // Kayıtlı adreste yanıt yoksa ya da başka bir PS5 yanıt verirse (aynı evde iki PS5, modem adresleri değiştirmiş;
+        // GitHub #425) kayıtlı PS5 ağda kimliğiyle (eski kayıtta adıyla) aranır. Bulunamazsa ve kayıtlı adreste yanıt veren
+        // PS5'in başka bir PS5 olduğu kimlikten belli değilse eskisi gibi o adrese bağlanılır.
+        let located = finder.locate()
+        let info = located.info ?? located.atHost.flatMap { other in
+            console.hostId != nil && other.hostId != nil ? nil : other
         }
         if search.searched(answered: info != nil) {
             RemotePlayLog.write("PS5 aranıyor: art arda \(search.unanswered). yanıtsız arama; bu cihaz: \(DeviceDiagnostics.line())")
         }
         let action = wakePolicy.action(awake: info?.isAwake)
+        setStep(info == nil ? .noAnswer : action == .wake ? .waking : .opening)
         if let info {
             let detail = info.isAwake ? "uyanık" : action == .wake ? "dinlenmede, uyandırılıyor" : "dinlenmede, açılması bekleniyor"
             RemotePlayLog.write("PS5 oturumu: \(info.name) \(info.host) \(detail)")
@@ -676,36 +774,26 @@ public final class StreamSession: @unchecked Sendable {
         }
     }
 
-    /// Kayıtlı adreste PS5 yoksa (modem adresini değiştirmiş olabilir) ağda arar; bulursa adresi günceller.
-    /// Eskiden yalnız Windows'ta vardı; Mac'te adres değişince bağlantı hiç kurulamıyordu.
-    private func relocate() -> ConsoleInfo? {
-        guard Date() >= nextRelocate else { return nil }
-        nextRelocate = Date().addingTimeInterval(30)
-        guard let moved = Self.pickMoved(Console.search(timeout: .seconds(3), host: nil), name: console.name),
-              moved.host != console.host else { return nil }
-        RemotePlayLog.write("PS5 yeni adreste: \(console.host) -> \(moved.host)")
-        console = console.withHost(moved.host)
-        onConsoleMoved?(console)
-        return moved
-    }
-
-    /// Taramada bulunanlar arasından kayıtlı PS5: adı (kayıtta PS5'in verdiği ad) tek eşleşen; emin değilse nil.
-    /// Eskiden ağda tek PS5 varsa adına bakılmadan o seçiliyordu; aynı evde iki PS5 varken biri yeniden başlarken
-    /// uygulama diğerine geçip onun adresini kaydediyordu (GitHub #425).
+    /// Taramada bulunanlar arasından kimliksiz (eski) kayıttaki PS5: adı tek eşleşen; emin değilse nil (GitHub #425). Kimlikli
+    /// kayıt için `ConsoleIdentity.pickMoved`.
     static func pickMoved(_ found: [ConsoleInfo], name: String) -> ConsoleInfo? {
-        let named = found.filter { $0.name == name }
-        return named.count == 1 ? named[0] : nil
+        ConsoleIdentity.pickMoved(found, RegisteredConsole(host: "", name: name, registKey: Data(), morning: Data()))
     }
 
-    /// Aramaya yanıt veren PS5 kayıtlı PS5 mi (ad eşleşmesi; kayıtta ad yoksa her yanıt kabul edilir).
-    static func isRegistered(_ info: ConsoleInfo, name: String) -> Bool {
-        name.isEmpty || info.name == name
-    }
+    /// Ad kuralı (boşluk ve harf büyüklüğü gözetilmez; kayıtta ad yoksa her yanıt kabul edilir).
+    static func isRegistered(_ info: ConsoleInfo, name: String) -> Bool { ConsoleIdentity.matchesName(info, name) }
 
     private func waitForWake(_ current: Int, deadline: Date) {
         queue.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self, self.isCurrent(current) else { return }
-            if Console.blockingDiscover(timeout: 2, host: self.console.host).contains(where: \.isAwake) {
+            let atHost = Console.blockingDiscover(timeout: 2, host: self.console.host)
+            if atHost.contains(where: \.isAwake) {
+                self.setStep(.opening)
+                self.openSession(current)
+            } else if atHost.isEmpty, let moved = self.finder.relocate(), moved.host == self.console.host, moved.isAwake {
+                // Kayıtlı adreste hiç yanıt yok: uyanan PS5 yeni adres almış olabilir (modem yeniden başladı); ağda
+                // kimliğiyle bulunduysa oraya bağlanılır.
+                self.setStep(.opening)
                 self.openSession(current)
             } else if Date() < deadline {
                 self.waitForWake(current, deadline: deadline)
@@ -734,6 +822,13 @@ public final class StreamSession: @unchecked Sendable {
         }, user)
         chiaki_session_set_video_sample_cb(box.pointer, { buffer, size, _, _, user in
             guard let buffer, let user else { return true }
+            // libchiaki'nin `size_t` boyu Swift'te `Int`; üst biti dolu (eksi) gelirse `Data(bytes:count:)` önkoşulu
+            // uygulamayı kapatıyordu (iPhone 1.0.3, Crashlytics: EXC_BREAKPOINT, StreamSession.swift:688). Kare atılır;
+            // false, libchiaki'ye karenin işlenmediğini söyler (sonraki kareler için yeni anahtar kare istenir).
+            guard StreamSession.isPlausibleSample(size: size) else {
+                RemotePlayLog.write("PS5 görüntü: geçersiz kare boyu (\(size)), kare atıldı")
+                return false
+            }
             Unmanaged<ChiakiSessionBox>.fromOpaque(user).takeUnretainedValue().owner?.ingest(Data(bytes: buffer, count: size))
             return true
         }, user)
@@ -772,6 +867,7 @@ public final class StreamSession: @unchecked Sendable {
                 self.policy.connected()
                 self.wakePolicy.streamed()
                 self.crashLimit.reset()
+                self.retryLimit.connected()
                 self.search.connected()
                 self.streaming = true
                 self.watch { $0.connected() }
@@ -791,13 +887,14 @@ public final class StreamSession: @unchecked Sendable {
                     }
                 case .stop(let reason):
                     // Şifre yok ya da yanlış: yeniden denemek aynı yere çıkar, oturum kapatılır.
-                    _ = self.bump(running: false)
+                    self.giveUp()
                     self.closeBox()
                     self.emit(.disconnected(reason))
                 }
             }
         case CHIAKI_EVENT_QUIT:
-            let reason = DisconnectReason(quit: event.quit.reason, sessionRequestHint: sessionRequestHint)
+            let reason = DisconnectReason(quit: event.quit.reason, sessionRequestHint: sessionRequestHint,
+                                          remoteText: event.quit.reason_str.map { String(cString: $0) })
             queue.async { [weak self] in
                 // Eski bir oturumun (ör. reconnectNow ile kapatılanın) kapanma olayı yeni oturumu etkilemez.
                 guard let self, self.box?.generation == eventGeneration else { return }
@@ -806,12 +903,16 @@ public final class StreamSession: @unchecked Sendable {
                 if let summary = self.watch({ $0.summary() }) {
                     RemotePlayLog.write("PS5 oturumunu libchiaki kapattı (\(reason)); \(summary)")
                 }
+                if case .consoleClosed(let text) = reason {
+                    RemotePlayLog.write("PS5 Uzaktan Oynatma'yı kendisi kapattı (PS5'in nedeni: \"\(text)\"); ağ kopması değil, "
+                        + "çoğunlukla PS5'te kullanıcı değişince olur")
+                }
                 self.closeBox()
                 self.policy.ended()
                 if wasStreaming, QualityFallback.countsAsDrop(reason) { self.noteDrop() }
                 if reason == .registrationInvalid {
                     // Kayıt geçersiz: yeniden denemek aynı yere çıkar (eskiden sonsuza kadar "Yeniden bağlanılıyor…").
-                    _ = self.bump(running: false)
+                    self.giveUp()
                     return self.emit(.disconnected(.registrationInvalid))
                 }
                 if reason == .consoleRemotePlayCrashed {
@@ -820,13 +921,14 @@ public final class StreamSession: @unchecked Sendable {
                         + (retry ? "yeniden deneniyor" : "yeniden bağlanma bırakıldı, PS5 tamamen kapatılıp açılmalı"))
                     if !retry {
                         // PS5 kapatılıp açılmadan her deneme aynı yanıtı alır (eskiden sonsuz "Yeniden bağlanılıyor…").
-                        _ = self.bump(running: false)
+                        self.giveUp()
                         return self.emit(.disconnected(reason))
                     }
                 }
                 // PS5'in adresi TCP bağlantısını reddetti: PS5 yeni uyanıyor olabilir ya da adres başka bir cihaza geçmiş
                 // olabilir. Bir sonraki denemede beklemeden ağda da aranır (eşlemeyi yenilemek bunu çözmez).
-                if reason == .refused { self.nextRelocate = .distantPast }
+                // Akış sürerken koptuysa da ilk yeniden denemede beklemeden aranır (PS5 ya da modem yeniden başlamış olabilir).
+                if reason == .refused || wasStreaming { self.finder.connectionFailed() }
                 self.scheduleReconnect(eventGeneration, reason: reason)
             }
         default:
@@ -856,7 +958,7 @@ public final class StreamSession: @unchecked Sendable {
             self.noteDrop()
             if next == .giveUp {
                 // Görüntü hiç gelmiyor: sonsuz yeniden bağlanma döngüsü yerine dur ve nedenini söyle.
-                _ = self.bump(running: false)
+                self.giveUp()
                 return self.emit(.disconnected(.noPicture))
             }
             self.scheduleReconnect(boxGeneration, reason: .other(PictureWatchdog.reason))
@@ -873,11 +975,30 @@ public final class StreamSession: @unchecked Sendable {
     private func scheduleReconnect(_ current: Int, reason: DisconnectReason, initialized: Bool = true, box failed: ChiakiSessionBox? = nil) {
         // Başlatılamamış kutunun join edilecek iş parçacığı yok; yalnız belleği bırakılır.
         if let failed, !initialized { failed.markUnused() }
-        emit(.disconnected(search.classify(reason, host: console.host)))
+        let classified = search.classify(reason, host: console.host)
+        // PS5 kapattı ya da ağ denemeleri bitti: sınırsız döngü yerine dur, nedeni ve "Yeniden bağlan"ı göster (GitHub #353).
+        if isCurrent(current), let stop = retryLimit.ended(classified) {
+            RemotePlayLog.write("PS5 oturumu: yeniden bağlanma durduruldu (\(stop.logName); PS5 kapattı \(retryLimit.consoleClosed), "
+                + "ağ \(retryLimit.networkFailures) kez)")
+            giveUp()
+            return emit(.disconnected(stop))
+        }
+        emit(.disconnected(classified))
         guard isCurrent(current) else { return }
         let delay = policy.nextDelay(inUse: reason == .inUse)
-        RemotePlayLog.write("PS5 oturumu: \(delay) sn sonra yeniden denenecek")
+        // Kopmanın nedeni ve kaçıncı sessiz deneme olduğu tek satırda (Windows ve Android'de aynı biçim).
+        RemotePlayLog.write("PS5 oturumu: kopma nedeni \(classified.logName); sessiz yeniden bağlanma (ağ \(retryLimit.networkFailures)/"
+            + "\(ReconnectLimit.maxNetworkRetries), PS5 kapattı \(retryLimit.consoleClosed)/\(ReconnectLimit.maxConsoleClosedRetries)): "
+            + "\(delay) sn sonra yeniden denenecek")
         queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self] in self?.connect(current) }
+    }
+
+    /// Bir H.264 karesinin en büyük kabul edilen boyu; 1080p anahtar kare birkaç MB'ı geçmez.
+    static let maxSampleBytes = 64 << 20
+
+    /// libchiaki'den gelen kare boyu makul mü (boş, eksi ya da akla yatmayacak kadar büyük değil).
+    static func isPlausibleSample(size: Int) -> Bool {
+        size > 0 && size <= maxSampleBytes
     }
 
     /// Her kare çözülür (sonraki kareler öncekilere dayanır); görüntü saniyede en çok 20 kez üretilir.

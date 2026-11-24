@@ -7,6 +7,9 @@ import {
   BATCH_WAIT_MS, batchCost, claudeParams, limitsFor, translateClaude,
 } from "../src/autopack.js";
 
+// Successful fake known-key reads use an 8-byte zero key, which cannot match
+// the synthetic nonzero subtitle keys; a zero-byte payload is a corrupt index.
+
 test("malformed current-night state is rebuilt instead of stopping the scheduler", async () => {
   const now = new Date("2026-11-20T04:00:00Z");
   for (const invalid of [
@@ -82,7 +85,7 @@ test("general pool scans past separated game rows before applying the row limit"
     },
     PACKS: {
       get: async (name) => name === "auto/known-keys.bin"
-        ? { arrayBuffer: async () => new ArrayBuffer(0) }
+        ? { arrayBuffer: async () => new ArrayBuffer(8) }
         : stored.has(name) ? { text: async () => stored.get(name) } : null,
       put: async (name, value) => { stored.set(name, value); },
     },
@@ -159,7 +162,7 @@ test("autopack never replaces an absent or unreadable pack index", async () => {
       AI: {},
       PACKS: {
         get: async (name) => name === "auto/known-keys.bin"
-          ? { arrayBuffer: async () => new ArrayBuffer(0) }
+          ? { arrayBuffer: async () => new ArrayBuffer(8) }
           : stored.has(name) ? { text: async () => stored.get(name) } : null,
         put: async (name, value) => { writes.push(name); stored.set(name, value); },
       },
@@ -196,7 +199,7 @@ test("autopack must not publish an empty pack when an existing translation cache
       AI: {},
       PACKS: {
         get: async (name) => name === "auto/known-keys.bin"
-          ? { arrayBuffer: async () => new ArrayBuffer(0) }
+          ? { arrayBuffer: async () => new ArrayBuffer(8) }
           : stored.has(name) ? { text: async () => stored.get(name) } : null,
         put: async (name, value) => { writes.push(name); stored.set(name, value); },
       },
@@ -211,6 +214,41 @@ test("autopack must not publish an empty pack when an existing translation cache
   }
 });
 
+test("an empty but valid auto cache cannot overwrite a previously published working pack", async () => {
+  const now = new Date("2026-11-20T04:00:00Z");
+  const existing = { id: "pool-genel", version: 4, title: GENERAL_TITLE, entries: 350, sha256: "a".repeat(64) };
+  const index = { packs: [existing] };
+  const originalBytes = new Uint8Array([31, 139, 8, 0]);
+  const stored = new Map([
+    ["auto/state.json", JSON.stringify({
+      night: "2026-11-20", queue: [{ titleId: GENERAL, game: null, lines: 350 }], translated: 0, done: [],
+    })],
+    // This is valid JSON and passes loadCache; previous corruption tests only covered malformed JSON.
+    ["auto/tr/GENEL.json", JSON.stringify({ lines: {}, skip: {}, fail: {} })],
+    ["index.json", JSON.stringify(index)],
+    ["packs/pool-genel.json.gz", originalBytes],
+  ]);
+  const writes = [];
+  const env = {
+    AI: {},
+    PACKS: {
+      get: async (name) => name === "auto/known-keys.bin"
+        ? { arrayBuffer: async () => new ArrayBuffer(8) }
+        : stored.has(name) ? { text: async () => stored.get(name) } : null,
+      put: async (name, bytes) => { writes.push(name); stored.set(name, bytes); },
+    },
+    DB: { prepare: () => ({ bind: () => ({ all: async () => ({ results: [] }) }) }) },
+  };
+
+  const result = await runAutopack(env, now);
+  assert.equal(result.phase, "build");
+  assert.equal(result.built, false, "an empty new version must not replace a working release");
+  assert.equal(result.preserved, true);
+  assert.equal(stored.get("packs/pool-genel.json.gz"), originalBytes);
+  assert.deepEqual(JSON.parse(stored.get("index.json")), index);
+  assert.ok(!writes.some((name) => name === "index.json" || name.startsWith("packs/")));
+});
+
 test("autopack waits rather than using a truncated manual-key index", async () => {
   const now = new Date("2026-11-20T04:00:00Z");
   const state = {
@@ -218,7 +256,9 @@ test("autopack waits rather than using a truncated manual-key index", async () =
     queue: [{ titleId: GENERAL, game: null, lines: 350 }],
     translated: 0, done: [],
   };
-  const malformed = [new Uint8Array(9).buffer];
+  // Both a truncated index and a zero-byte index are corrupt: the latter
+  // otherwise disables the manual-translation exclusion for every key.
+  const malformed = [new Uint8Array(0).buffer, new Uint8Array(9).buffer];
   for (const bytes of malformed) {
     const stored = new Map([["auto/state.json", JSON.stringify(state)]]);
     const writes = [];
@@ -236,6 +276,8 @@ test("autopack waits rather than using a truncated manual-key index", async () =
     };
     const result = await runAutopack(env, now);
     assert.equal(result.phase, "waiting");
+    assert.equal(result.reason, "auto/known-keys.bin yok",
+      "invalid known-key indices must block before loading caches or translating");
     assert.deepEqual(writes, []);
     assert.deepEqual(JSON.parse(stored.get("auto/state.json")), state);
   }
@@ -255,7 +297,7 @@ test("autopack preserves published translations when their R2 cache is missing",
     AI: {},
     PACKS: {
       get: async (name) => name === "auto/known-keys.bin"
-        ? { arrayBuffer: async () => new ArrayBuffer(0) }
+        ? { arrayBuffer: async () => new ArrayBuffer(8) }
         : stored.has(name) ? { text: async () => stored.get(name) } : null,
       put: async (name, data) => { writes.push(name); stored.set(name, data); },
     },
@@ -267,6 +309,39 @@ test("autopack preserves published translations when their R2 cache is missing",
   assert.deepEqual(writes, [], "neither the existing pack nor its index may be overwritten");
   assert.deepEqual(JSON.parse(stored.get("index.json")), index);
   assert.deepEqual(JSON.parse(stored.get("auto/state.json")), state);
+});
+
+test("autopack defers a blocked published cache so other jobs still run", async () => {
+  const now = new Date("2026-11-20T04:00:00Z");
+  const head = { titleId: "PPSA11111", game: "First Game", lines: 350 };
+  const next = { titleId: "PPSA22222", game: "Second Game", lines: 350 };
+  const state = { night: "2026-11-20", queue: [head, next], translated: 0, done: [] };
+  const index = { packs: [{ id: "pool-ppsa11111", version: 4, entries: 350, sha256: "a".repeat(64) }] };
+  const stored = new Map([
+    ["auto/state.json", JSON.stringify(state)],
+    ["index.json", JSON.stringify(index)],
+  ]);
+  const writes = [];
+  const env = {
+    AI: {},
+    PACKS: {
+      get: async (name) => name === "auto/known-keys.bin"
+        ? { arrayBuffer: async () => new ArrayBuffer(8) }
+        : stored.has(name) ? { text: async () => stored.get(name) } : null,
+      put: async (name, value) => { writes.push(name); stored.set(name, value); },
+    },
+    DB: { prepare: () => ({ bind: () => ({ all: async () => ({ results: [] }) }) }) },
+  };
+
+  const deferred = await runAutopack(env, now);
+  assert.equal(deferred.phase, "defer");
+  assert.deepEqual(JSON.parse(stored.get("auto/state.json")).queue.map((job) => job.titleId),
+    ["PPSA22222", "PPSA11111"]);
+  assert.deepEqual(writes, ["auto/state.json"], "published pack and its index must not be overwritten");
+  assert.deepEqual(JSON.parse(stored.get("index.json")), index);
+
+  const nextResult = await runAutopack(env, now);
+  assert.notEqual(nextResult.phase, "waiting", "the healthy second job must not starve");
 });
 
 test("general fallback is scheduled while a voted game has not published its first pack", async () => {
@@ -319,7 +394,7 @@ test("general fallback includes named-game subtitles if that game's pack did not
   const env = {
     PACKS: {
       get: async (name) => name === "auto/known-keys.bin"
-        ? { arrayBuffer: async () => new ArrayBuffer(0) }
+        ? { arrayBuffer: async () => new ArrayBuffer(8) }
         : stored.has(name) ? { text: async () => stored.get(name) } : null,
       put: async (name, value) => { stored.set(name, value); },
     },
@@ -363,7 +438,7 @@ test("long ASCII game names keep separate translation caches when their pack IDs
   const env = {
     PACKS: {
       get: async (name) => name === "auto/known-keys.bin"
-        ? { arrayBuffer: async () => new ArrayBuffer(0) }
+        ? { arrayBuffer: async () => new ArrayBuffer(8) }
         : stored.has(name) ? { text: async () => stored.get(name) } : null,
       put: async (name, value) => { stored.set(name, value); },
     },
@@ -413,7 +488,7 @@ test("unchanged cache re-publishes a pack whose R2 object disappeared", async ()
     AI: {},
     PACKS: {
       get: async (name) => name === "auto/known-keys.bin"
-        ? { arrayBuffer: async () => new ArrayBuffer(0) }
+        ? { arrayBuffer: async () => new ArrayBuffer(8) }
         : stored.has(name) ? { text: async () => stored.get(name) } : null,
       head: async (name) => stored.has(name) ? { key: name } : null,
       put: async (name, data) => { written.push(name); stored.set(name, data); },
@@ -495,7 +570,7 @@ test("unchanged extra pack is re-published with the new title once its main pack
     AI: {},
     PACKS: {
       get: async (name) => name === "auto/known-keys.bin"
-        ? { arrayBuffer: async () => new ArrayBuffer(0) }
+        ? { arrayBuffer: async () => new ArrayBuffer(8) }
         : stored.has(name) ? { text: async () => stored.get(name) } : null,
       head: async (name) => stored.has(name) ? { key: name } : null,
       put: async (name, data) => { stored.set(name, data); },
@@ -532,7 +607,7 @@ test("night plan retitles a listed extra pack first, without translating", async
     AI: { run: async () => { throw new Error("retitle must not translate"); } },
     PACKS: {
       get: async (name) => name === "auto/known-keys.bin"
-        ? { arrayBuffer: async () => new ArrayBuffer(0) }
+        ? { arrayBuffer: async () => new ArrayBuffer(8) }
         : stored.has(name) ? { text: async () => stored.get(name) } : null,
       head: async (name) => stored.has(name) ? { key: name } : null,
       put: async (name, data) => { stored.set(name, data); },
@@ -590,7 +665,7 @@ function pagedEnv({ rows, state, cache, packs = [], queries = [] }) {
     },
     PACKS: {
       get: async (name) => name === "auto/known-keys.bin"
-        ? { arrayBuffer: async () => new ArrayBuffer(0) }
+        ? { arrayBuffer: async () => new ArrayBuffer(8) }
         : stored.has(name) ? {
           text: async () => String(stored.get(name)),
           arrayBuffer: async () => stored.get(name),
@@ -793,6 +868,10 @@ test("translation prompt asks for natural Turkish swearing, kept speaker labels 
   assert.doesNotMatch(text, /"damn" = "Kahretsin"/);
   assert.doesNotMatch(text, /"pislik"\s*\//);
   assert.match(text, /Never translate it as "zenci"/);
+  // n-kelimesi yumuşatılmaz ve atlanmaz; eski "kanka ... or drop it" eşlemesi kalmadı.
+  assert.doesNotMatch(text, /between friends is an address: "kanka"/);
+  assert.doesNotMatch(text, /or drop it/);
+  assert.match(text, /"pussy" \(coward\) = "amcık"/);
   assert.match(text, /Keep a character-name label exactly as it is/);
   assert.match(text, /output an empty string ""/);
   assert.match(text, /radio station, song/);

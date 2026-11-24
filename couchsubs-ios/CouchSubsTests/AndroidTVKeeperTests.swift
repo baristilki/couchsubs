@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import CouchSubsCore
 import XCTest
 @testable import CouchSubs
 
@@ -20,6 +21,16 @@ final class AndroidTVKeeperTests: XCTestCase {
         XCTAssertEqual(AndroidTvInstaller.startCommand(""), plain)
         XCTAssertEqual(AndroidTvInstaller.startCommand(#"{"server":"x'; reboot; '"}"#), plain)
         XCTAssertEqual(AndroidTvInstaller.startCommand("{\"a\":\"b\"}\nreboot"), plain)
+    }
+
+    /// Çalışan TV uygulamasına adres ekranı öne çekmeden yayınla bildirilir ("TV'de bağlı, panelde sub 0": eski adrese bağlı
+    /// kalan uygulama). Windows'taki AddressCommand ve Android telefondaki addressCommand ile aynı.
+    func testAddressCommandCarriesTheServerAddressWithoutStartingTheScreen() {
+        let params = AndroidTvInstaller.launchParams(server: "http://192.168.1.124:8787")
+        XCTAssertEqual(AndroidTvInstaller.addressCommand(params),
+                       #"shell:am broadcast -a com.couchsubs.tv.action.ADDRESS -n com.couchsubs.tv/.AddressReceiver --es params '{"server":"http://192.168.1.124:8787"}'"#)
+        XCTAssertNil(AndroidTvInstaller.addressCommand(nil))
+        XCTAssertNil(AndroidTvInstaller.addressCommand(#"{"server":"x'; reboot; '"}"#))
     }
 
     private final class Calls: @unchecked Sendable {
@@ -47,13 +58,49 @@ final class AndroidTVKeeperTests: XCTestCase {
         connected.add("1")
         keeper.tick(now: start.addingTimeInterval(120))
         XCTAssertEqual(opened.all.count, 2)
-        // Uygulama öne gelince beklemeden yeniden denenir.
+        // X, Android TV 8 (beta.74): bağlanmış uygulamanın bağlantısı düşünce (kullanıcı kumandadan açtı, başka girişe geçti)
+        // bekçi onu bir daha açmaz; eskiden hemen `am start` gidiyor, ekran katmana atılıyordu.
         connected.add("0")
         keeper.tick(now: start.addingTimeInterval(121))
-        XCTAssertEqual(opened.all.count, 3)
+        keeper.tick(now: start.addingTimeInterval(300))
+        XCTAssertEqual(opened.all.count, 2)
+        // "Otomatik açmayı dene" sayacı sıfırlar.
         keeper.reconnect()
-        keeper.tick(now: start.addingTimeInterval(122))
-        XCTAssertEqual(opened.all.count, 4)
+        keeper.tick(now: start.addingTimeInterval(301))
+        XCTAssertEqual(opened.all.count, 3)
+    }
+
+    /// X (beta.77): "izni sürekli yeniden istiyor". Hiç bağlanmayan uygulama için en çok üç ADB bağlantısı açılır; TV'de zaten
+    /// çalışıyorsa (`am start` gönderilmedi) ya da TV onay sorduysa da sayılır (eskiden sayılmıyor, 30 sn'de bir sınırsız
+    /// bağlantı açılıyor, onaysız TV her seferinde soruyordu).
+    func testAtMostThreeAdbConnectionsEvenWhenTheAppIsRunningOrNotApproved() {
+        let opened = Calls()
+        let running = Calls()
+        let keeper = AndroidTVKeeper(host: "192.168.1.120", port: 5555, server: "http://192.168.1.124:8787",
+                                     appConnected: { false }, relaunchInterval: 30,
+                                     open: { _, _, _ in
+                                         opened.add("try")
+                                         if running.all.last == "approve" { throw AndroidInstallFailure(error: .notApproved, detail: "onay gerekiyor") }
+                                         return AndroidTVApp.alreadyRunning
+                                     }, log: { _ in })
+        let start = Date()
+        running.add("1")
+        for step in 0..<20 { keeper.tick(now: start.addingTimeInterval(Double(step) * 31)) }
+        XCTAssertEqual(opened.all.count, 3)
+        running.add("approve")
+        keeper.reconnect()
+        for step in 20..<200 { keeper.tick(now: start.addingTimeInterval(Double(step) * 31)) }
+        XCTAssertEqual(opened.all.count, 6)
+    }
+
+    func testConnectedAppNeverGetsAnAdbConnection() {
+        let opened = Calls()
+        let keeper = AndroidTVKeeper(host: "192.168.1.120", port: 5555, server: "http://192.168.1.124:8787",
+                                     appConnected: { true }, relaunchInterval: 0,
+                                     open: { _, _, _ in opened.add("try"); return "Starting" }, log: { _ in })
+        let start = Date()
+        for step in 0..<100 { keeper.tick(now: start.addingTimeInterval(Double(step) * 5)) }
+        XCTAssertEqual(opened.all.count, 0)
     }
 
     func testClosedAdbIsSilentAndLoggedOnce() {
@@ -68,9 +115,30 @@ final class AndroidTVKeeperTests: XCTestCase {
         XCTAssertTrue(logged.all[0].contains("açılamadı"))
     }
 
+    /// Açılamamanın nedeni ana ekranda söylenir: hata ayıklama kapalı/ulaşılamıyor ile izin onaylanmadı ayrı.
+    func testReportsWhyTheAppCouldNotBeOpened() {
+        let results = Calls()
+        let failure = Calls()
+        let keeper = AndroidTVKeeper(host: "192.168.1.120", port: 5555, server: "http://192.168.1.124:8787", appConnected: { false },
+                                     relaunchInterval: 0,
+                                     open: { _, _, _ in
+                                         switch failure.all.last {
+                                         case "approve": throw AndroidInstallFailure(error: .notApproved, detail: "onay gerekiyor")
+                                         case "off": throw AndroidInstallFailure(error: .unreachable, detail: "kapalı")
+                                         default: return "Starting"
+                                         }
+                                     }, log: { _ in }, onOpenResult: { results.add($0?.rawValue ?? "ok") })
+        failure.add("off")
+        keeper.tick()
+        failure.add("approve")
+        keeper.tick()
+        failure.add("none")
+        keeper.tick()
+        XCTAssertEqual(results.all, ["debugOff", "debugNotApproved", "ok"])
+    }
+
     func testSavedWirelessPortIsUsedForTheSameTV() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "android-tv-keeper-tests"))
-        defaults.removePersistentDomain(forName: "android-tv-keeper-tests")
+        let defaults = scratchDefaults("android-tv-keeper-tests")
         XCTAssertEqual(InstalledTVApp.adbPort(for: "192.168.1.120", defaults: defaults), 5555)
         let saved = InstalledTVApp(brand: .androidTV, host: "192.168.1.120", port: 41235, version: "0.9.43")
         defaults.set(try JSONEncoder().encode(saved), forKey: "tvAppInstalled")

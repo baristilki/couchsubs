@@ -30,6 +30,8 @@ public enum SamsungInstallError
     PackageBlocked,
     /// <summary>Kurulum sırasında TV bağlantısı koptu.</summary>
     ConnectionLost,
+    /// <summary>TV'de CouchSubs'ın kimliğiyle (CouchSubsT) başka bir uygulama kurulu; kaldırmak için kullanıcı onayı gerekir.</summary>
+    ForeignApp,
 }
 
 /// <param name="detail">Kullanıcıya da gösterilen ayrıntı: TV'nin hata satırı, Samsung'un yanıtı ya da istisna iletisi.</param>
@@ -80,6 +82,19 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
     internal static bool NeedsDeviceProfile(string platform) =>
         platform.Length > 0 && !IsTooOld(platform) && !Versions.IsNewer(platform, DeviceProfileUpTo);
 
+    /// <summary>Tizen 2.x'te cihaz profilinin konduğu klasör (Tizen Studio ve Apps2Samsung ile aynı).</summary>
+    internal const string LegacyDeviceProfileDirectory = "/home/developer";
+
+    /// <summary>
+    /// Cihaz profilinin TV'deki yolu. Tizen 3.0–4.0'da <c>sdk_toolpath</c>; Tizen 2.x (2016) TV'ler profili yalnız
+    /// <c>/home/developer</c>'da arar (Samsung'un "Permitting Device to Install Apps" belgesi, Apps2Samsung'un
+    /// TizenPermitInstall.TargetPath'i). #71'de 40KU7000'e kurulan paket profili oraya gönderen Apps2Samsung'la kuruldu;
+    /// CouchSubs'ın profili <c>/opt/usr/apps/tmp</c>'ye gönderdiği her 2.4 kurulumu imza biçiminden bağımsız
+    /// <c>install failed[118]</c> verdi (#497, #621, #638, #890).
+    /// </summary>
+    internal static string DeviceProfileRemotePath(string platform, string toolPath) =>
+        (LegacyTizenPackage.Applies(platform) ? LegacyDeviceProfileDirectory : toolPath) + "/device-profile.xml";
+
     /// <summary>Sertifika yoksa Samsung girişini başlatır; yoksa null döner ve kurulum giriş adımında durur.</summary>
     public Func<CancellationToken, Task<SamsungAccount>>? SignIn { get; init; }
 
@@ -93,6 +108,12 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
     /// yalnız kurulumdan sonra açılıyordu; düğmeye basmak Samsung'da kapalı uygulamayı geri getirmiyordu.
     /// </summary>
     public bool OpenIfInstalled { get; init; }
+
+    /// <summary>
+    /// Kullanıcı "Kaldırıp Kur" dedi: TV'de CouchSubs'ın kimliğini kullanan başka uygulama kaldırılıp CouchSubs kurulur.
+    /// Verilmezse (varsayılan) böyle bir uygulamada <see cref="SamsungInstallError.ForeignApp"/> fırlatılır, hiçbir şey silinmez.
+    /// </summary>
+    public bool ReplaceForeign { get; init; }
 
     /// <summary>
     /// TV'de geliştirici modu açık ve bu bilgisayar kabul ediliyor mu? Samsung yalnız geliştirici modunda girilen IP'den
@@ -201,6 +222,20 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
             Log.Write($"Tizen {platform}: 2016–2018 TV'si, destek deneysel.");
 
         var onTv = await ReadInstalledVersionAsync(device, cancellationToken);
+        if (onTv is not null && IsForeignTitle(lastTitle))
+        {
+            // Bizim kimliğimizle başka adlı bir uygulama: sürümü bizimkinden yüksekse "güncel" sayılıp o açılıyordu.
+            // Samsung'da imza her kullanıcının kendi Samsung sertifikasıdır, ayırt edici değildir; ada (CouchSubs) bakılır.
+            Log.Write($"TV'de CouchSubs kimliğiyle başka bir uygulama var: \"{lastTitle}\" {onTv}.");
+            if (!ReplaceForeign) throw new SamsungInstallException(SamsungInstallError.ForeignApp, $"\"{lastTitle}\" {onTv}");
+            Progress?.Invoke("uninstalling");
+            foreach (var id in new[] { PackageId, AppId })
+            {
+                try { Log.Write($"Kullanıcı onayıyla kaldırılıyor {id}: {(await device.ShellCommandAsync($"0 vd_appuninstall {id}", cancellationToken)).Trim()}"); }
+                catch (Exception error) when (error is not OperationCanceledException) { Log.Write($"{id} kaldırılamadı: {error.Message}"); }
+            }
+            onTv = null;
+        }
         if (version is not null && onTv is not null && !Versions.IsNewer(version, onTv))
         {
             if (OpenIfInstalled) await LaunchAsync(device, cancellationToken);
@@ -225,7 +260,7 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
             Log.Write($"Yeni sertifika: {profile.Describe(DateTime.UtcNow, duid)}");
         }
 
-        if (NeedsDeviceProfile(platform)) await PushDeviceProfileAsync(device, profile, toolPath, cancellationToken);
+        if (NeedsDeviceProfile(platform)) await PushDeviceProfileAsync(device, profile, platform, toolPath, cancellationToken);
 
         Progress?.Invoke("signing");
         DeleteLeftovers(Path.GetTempPath());
@@ -236,17 +271,23 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
         var packages = new List<string> { staged };
         try
         {
-            // Tizen 2.x (2016): #71'de çalışan config.xml ve SHA-256 imza; TV yine yalın [118] derse yalın paket (#638).
+            // Tizen 2.x (2016): #71'de çalışan paket: o config.xml ve SHA-512 imza (Apps2Samsung'un TizenSdb'si, #890);
+            // TV yine yalın [118] derse SHA-256 imzalı yalın paket (#638).
             var legacy = LegacyTizenPackage.Applies(platform);
             if (legacy)
             {
                 if (LegacyTizenPackage.Adapt(staged))
                     Log.Write($"Tizen {platform}: paketten network.public izni ve ultra geniş ekran ayarı çıkarıldı (#621).");
-                WgtSigner.SignInPlace(staged, profile.AuthorP12, profile.DistributorP12, profile.Password, WgtDigest.Sha256);
-                Log.Write($"Tizen {platform}: imza SHA-256 ile üretildi (rsa-sha256, sha256 özet; yeni TV'lerde SHA-512).");
+                await TizenWgtSigner.ReSignWgtWithCertsInPlace(staged, profile.AuthorP12, profile.DistributorP12, profile.Password);
+                Log.Write($"Tizen {platform}: imza SHA-512 ile üretildi (#71'de çalışan paketle aynı).");
             }
             else
             {
+                // 21:9 / 32:9 Samsung monitör: geniş uygulama yüzeyi (#886; TV'lerde paket değişmez).
+                var (model, resolution) = await ReadScreenInfoAsync(host, cancellationToken);
+                Log.Write($"Ekran: model {model ?? "?"}, çözünürlük {resolution ?? "?"}");
+                if (WideScreenPackage.Applies(model, resolution) && WideScreenPackage.Adapt(staged))
+                    Log.Write("Ultra geniş monitör: paket geniş uygulama yüzeyiyle (base_screen_resolution, device-width) kuruluyor (#886).");
                 await TizenWgtSigner.ReSignWgtWithCertsInPlace(staged, profile.AuthorP12, profile.DistributorP12, profile.Password);
             }
             Log.Write("Paket imzalandı.");
@@ -264,7 +305,7 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
                         Log.Write($"Tizen {platform}: yalın paket hazırlandı ({LegacyTizenPackage.LeanRemoved} de çıkarıldı), imza SHA-256.");
                         return "yalın paket";
                     }, keepExisting: legacy && (onTv is not null || !lastListRead));
-                if (legacy) Log.Write($"Tizen {platform}: {(packages.Count > 1 ? "yalın paket" : "tam paket")} SHA-256 imzayla kuruldu.");
+                if (legacy) Log.Write($"Tizen {platform}: {(packages.Count > 1 ? "yalın paket SHA-256" : "tam paket SHA-512")} imzayla kuruldu.");
             }
             catch (SamsungInstallException error)
             {
@@ -298,15 +339,27 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
     /// <summary>Son <c>vd_applist</c> okunabildi mi ("CouchSubs yok" ile "bilinmiyor" ayrılsın).</summary>
     private bool lastListRead;
 
+    /// <summary>Son <c>vd_applist</c>'te CouchSubs kimliğindeki uygulamanın adı (app_title); yoksa null.</summary>
+    private string? lastTitle;
+
+    /// <summary>CouchSubs'ın TV'deki adı (tv-tizen/config.xml &lt;name&gt;).</summary>
+    internal const string OurTitle = "CouchSubs";
+
+    /// <summary>Ad biliniyor ve CouchSubs değil: başka bir uygulama bizim kimliğimizi kullanıyor. Ad yoksa yabancı sayılmaz.</summary>
+    internal static bool IsForeignTitle(string? title) =>
+        !string.IsNullOrWhiteSpace(title) && !title.Trim().Equals(OurTitle, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>TV'deki CouchSubs sürümü; uygulama yoksa ya da liste okunamazsa null.</summary>
     private async Task<string?> ReadInstalledVersionAsync(SdbTcpDevice device, CancellationToken cancellationToken)
     {
         lastListRead = false;
+        lastTitle = null;
         try
         {
             var listing = await device.ShellCommandAsync("0 vd_applist", cancellationToken);
             lastListRead = true;
             var found = InstalledVersion(listing);
+            lastTitle = InstalledTitle(listing);
             Log.Write($"vd_applist: {(found is null ? "CouchSubs yok" : $"CouchSubs {found}")} ({listing.Length} karakter)");
             return found;
         }
@@ -321,7 +374,12 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
     /// <c>vd_applist</c> çıktısında CouchSubs'ın sürümü. Çıktı uygulama bloklarından oluşur, her satır
     /// <c>---- anahtar = değer ----</c> biçimindedir (Apps2Samsung'un TizenInstalledApps'i).
     /// </summary>
-    internal static string? InstalledVersion(string? listing)
+    internal static string? InstalledVersion(string? listing) => InstalledField(listing, "app_version");
+
+    /// <summary><c>vd_applist</c> çıktısında CouchSubs kimliğindeki uygulamanın adı (app_title).</summary>
+    internal static string? InstalledTitle(string? listing) => InstalledField(listing, "app_title");
+
+    private static string? InstalledField(string? listing, string key)
     {
         if (string.IsNullOrWhiteSpace(listing)) return null;
         var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -330,8 +388,8 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
         void Flush()
         {
             var ids = new[] { fields.GetValueOrDefault("app_tizen_id"), fields.GetValueOrDefault("app_id") };
-            if (found is null && ids.Any(IsCouchSubs) && fields.GetValueOrDefault("app_version") is { Length: > 0 } version)
-                found = version;
+            if (found is null && ids.Any(IsCouchSubs) && fields.GetValueOrDefault(key) is { Length: > 0 } value)
+                found = value;
             fields.Clear();
         }
 
@@ -440,11 +498,12 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
     }
 
     /// <summary>
-    /// Tizen 3.0–4.0: Tizen Studio'daki "Permit to install applications" adımı. Sertifika alınırken saklanan cihaz
-    /// profili TV'nin <c>sdk_toolpath</c> klasörüne gönderilir; TV, imzayı bu profildeki DUID listesine göre kabul eder.
-    /// Profil yoksa ya da gönderilemezse kurulum yine denenir: TV reddederse sebebi kurulum çıktısında görünür.
+    /// Tizen 2.4–4.0: Tizen Studio'daki "Permit to install applications" adımı. Sertifika alınırken saklanan cihaz
+    /// profili TV'ye gönderilir (yol: <see cref="DeviceProfileRemotePath"/>); TV, imzayı bu profildeki DUID listesine göre
+    /// kabul eder. Tizen 2.x'te <c>/home/developer</c>'a gönderilemezse <c>sdk_toolpath</c> denenir. Profil yoksa ya da
+    /// gönderilemezse kurulum yine denenir: TV reddederse sebebi kurulum çıktısında görünür.
     /// </summary>
-    private async Task PushDeviceProfileAsync(SdbTcpDevice device, SigningProfile profile, string toolPath,
+    private async Task PushDeviceProfileAsync(SdbTcpDevice device, SigningProfile profile, string platform, string toolPath,
         CancellationToken cancellationToken)
     {
         var local = Path.Combine(profile.Directory, "device-profile.xml");
@@ -453,16 +512,21 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
             Log.Write("Cihaz profili (device-profile.xml) yok; gönderilmeden kuruluyor.");
             return;
         }
-        var remote = $"{toolPath}/device-profile.xml";
-        try
+        var remote = DeviceProfileRemotePath(platform, toolPath);
+        var fallback = $"{toolPath}/device-profile.xml";
+        foreach (var target in remote == fallback ? [remote] : new[] { remote, fallback })
         {
-            await using var file = File.OpenRead(local);
-            await device.PushAsync(file, remote, ct: cancellationToken);
-            Log.Write($"Cihaz profili gönderildi: {remote}");
-        }
-        catch (Exception error) when (error is not OperationCanceledException)
-        {
-            Log.Write($"Cihaz profili gönderilemedi ({remote}): {error.Message}");
+            try
+            {
+                await using var file = File.OpenRead(local);
+                await device.PushAsync(file, target, ct: cancellationToken);
+                Log.Write($"Cihaz profili gönderildi: {target}");
+                return;
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                Log.Write($"Cihaz profili gönderilemedi ({target}): {error.Message}");
+            }
         }
     }
 
@@ -553,6 +617,16 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
     private static async Task<(string? Mode, string? Ip)> ReadDeveloperInfoAsync(string host, CancellationToken cancellationToken)
     {
         try { return DeveloperInfo(await InfoHttp.GetStringAsync($"http://{host}:8001/api/v2/", cancellationToken)); }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            return (null, null);
+        }
+    }
+
+    /// <summary>TV'nin 8001 yanıtındaki model adı ve çözünürlük; okunamazsa ikisi de null.</summary>
+    private static async Task<(string? Model, string? Resolution)> ReadScreenInfoAsync(string host, CancellationToken cancellationToken)
+    {
+        try { return WideScreenPackage.ScreenInfo(await InfoHttp.GetStringAsync($"http://{host}:8001/api/v2/", cancellationToken)); }
         catch (Exception error) when (error is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
         {
             return (null, null);

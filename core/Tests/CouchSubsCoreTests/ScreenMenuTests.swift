@@ -78,6 +78,51 @@ final class ScreenMenuTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(detector.areas.filter { before.contains($0.id) }.count, 9)
     }
 
+    /// Menü kapandıktan sonra sakin (karanlık) sahnede ayrı ayrı belirmiş üç yazı (görev satırı, PS5 bildirimi, HUD)
+    /// menüyü sürdürmez. GTA 6 "Gone Fishing" (Mac ve iPhone günlükleri, 2026-11-22): menü durumu bitmedi, altyazı
+    /// bütün oturum okunmadı; diyalog ve görev satırı yalnız ekran yazısı olarak çevrildi.
+    func testMenuEndsWhenItsOwnLabelsLeaveEvenIfOtherTextStays() {
+        let scene: [(column: Int, row: Int, width: Int, from: Int)] = [(1, 0, 2, 500), (29, 0, 2, 900), (1, 17, 3, 1300)]
+        func frame(_ time: Int, wheel: Bool) -> CGImage {
+            var canvas = wheel ? Self.wheel() : Canvas(fill: 70)
+            for label in scene where time >= label.from { canvas.paint(label.column, label.row, label.width, ink: 240) }
+            return canvas.image
+        }
+        let detector = ScreenTextDetector()
+        run(detector, 0, 1900) { frame($0, wheel: true) }
+        XCTAssertTrue(detector.inMenu)
+        // Eski kuralda (menü yalnız "≥3 bileşen + sakin zemin" ile sürüyordu) burada menü durumu hiç bitmiyordu.
+        run(detector, 2000, 4000) { frame($0, wheel: false) }
+        XCTAssertFalse(detector.inMenu)
+    }
+
+    /// Menüde hiçbir şey değişmeden 5 sn geçince menü durumu biter ve aynı yazılarla yeniden açılmaz: menü sanılan sabit
+    /// HUD altyazıyı en çok 5 sn susturur. Yeni beliren bir menü yeniden menü sayılır.
+    func testStillMenuExpiresAndOnlyANewMenuReopens() {
+        let detector = ScreenTextDetector()
+        run(detector, 0, 400) { _ in Self.wheel().image }
+        XCTAssertTrue(detector.inMenu)
+        run(detector, 500, 5000) { _ in Self.wheel().image }
+        XCTAssertTrue(detector.inMenu)
+        run(detector, 5100, 8000) { _ in Self.wheel().image }
+        XCTAssertFalse(detector.inMenu)
+        run(detector, 8100, 8200) { _ in Canvas(fill: 70).image }
+        run(detector, 8300, 8800) { _ in Self.wheel().image }
+        XCTAssertTrue(detector.inMenu)
+    }
+
+    /// #1198: menü durumu süresi dolup bitince menüde bulunan alanların hepsi kalkar (RegionWatcher çevirilerini TV'den
+    /// kaldırır). Eskiden karoları yerinde duran alan menü alanı olarak yaşamaya devam ediyor, çevirisi ekranda kalıyordu.
+    func testExpiredMenuDropsEveryMenuArea() {
+        let detector = ScreenTextDetector()
+        run(detector, 0, 400) { _ in Self.wheel().image }
+        let before = Set(detector.areas.map(\.id))
+        XCTAssertFalse(before.isEmpty)
+        run(detector, 500, 8000) { _ in Self.wheel().image }
+        XCTAssertFalse(detector.inMenu)
+        XCTAssertTrue(detector.areas.allSatisfy { !before.contains($0.id) && !$0.menu }, "\(detector.areas)")
+    }
+
     func testLabelsOnABusyMovingSceneAreNotAMenu() {
         let detector = ScreenTextDetector()
         run(detector, 0, 1000) { time in

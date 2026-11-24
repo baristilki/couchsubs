@@ -9,7 +9,7 @@ import Foundation
 public enum SubtitleWrap {
     public static let maxChars = 42
     public static let maxLines = 3
-    public static let minScale = 0.75
+    public static let minScale = 1.0
 
     public struct Result: Equatable, Sendable {
         public var text: String
@@ -25,6 +25,18 @@ public enum SubtitleWrap {
         let scale = max(minScale, Double(maxChars * maxLines) / Double(length)).clamped(to: minScale...1)
         let cap = Int((Double(maxChars) / scale).rounded(.down))
         let lines = min(maxLines, max(2, Int((Double(length) / Double(cap)).rounded(.up))))
+        return Result(text: balance(words, lines: min(lines, words.count)), scale: scale)
+    }
+
+    /// Verilen sabit yazı boyu çarpanıyla bölme ("Örtsün", bkz. `CoverFontScale`): satır başına `maxChars / scale`
+    /// karakter, en çok 3 satır; daha uzun metinde satırlar uzar, yazı daha fazla küçülmez.
+    public static func fit(_ text: String, scale: Double) -> Result {
+        let scale = scale.isFinite && scale > 0 ? min(1, scale) : 1
+        let cap = Int((Double(maxChars) / scale).rounded(.down))
+        if text.count <= cap || text.contains("\n") { return Result(text: text, scale: scale) }
+        let words = tokens(text)
+        guard words.count > 1 else { return Result(text: text, scale: scale) }
+        let lines = min(maxLines, max(2, Int((Double(text.count) / Double(cap)).rounded(.up))))
         return Result(text: balance(words, lines: min(lines, words.count)), scale: scale)
     }
 

@@ -116,31 +116,49 @@ public sealed class Reading
     /// tanıma cümleden ayrı okuyabiliyor; parçalar yalnız üst kenarlarına göre dizilince ad cümlenin sonuna düşüyor ya da
     /// ayrı blok sayılıp atılıyordu. Yatayda aralarında en çok <see cref="RowGap"/> (alan genişliğine oranla) olan
     /// parçalar birleşir; uzaktaki köşe yazısı ayrı kalır (Mac: Reading.joiningRows, Android: Reading.joiningRows).
+    ///
+    /// Tek başına okunan konuşan adı ("Lucia:", <see cref="SpeakerPrefix.NameOnly"/>) cümlesine katılır: aynı satırdaysa
+    /// daha gevşek ölçüyle (renkli adın kutusu cümleninkinden kaymış ya da biraz uzak okunabiliyor; <see cref="NameRowOverlap"/>,
+    /// <see cref="NameRowGap"/>), cümlenin hemen üstündeyse (<see cref="NameAboveGap"/>) altındaki satırın başına. Kullanıcı
+    /// bildirimi (X): konuşan adı diyalogların yalnız ~%20'sinde görünüyordu. Ayrı satır kalan ad, aynı kişi konuşmayı
+    /// sürdürdükçe değişmeden durduğu için görev/HUD satırı sayılıp (<see cref="StickyRows"/>) atılıyor, ad yalnız konuşan
+    /// değişince görünüyordu; aynı satırda ama ayrı okunan ad ise ayrı blok sayılıp hiç gösterilmiyordu. Yerleri
+    /// bilinmeyen satırlarda ad alttaki satıra katılır.
     /// </summary>
     public Reading JoiningRows()
     {
-        if (Lines.Count < 2 || Lines.Any(line => line.Box is null)) return this;
+        if (Lines.Count < 2) return this;
+        if (Lines.Any(line => line.Box is null)) return JoiningSpeakerNames();
         var rows = new List<TextLine>();
         foreach (var line in Lines.OrderBy(line => line.Box!.Value.Left))
         {
             var box = line.Box!.Value;
-            var index = rows.FindIndex(row => SameRow(box, row.Box!.Value));
+            var index = rows.FindIndex(row =>
+                SameRow(box, row.Box!.Value) || (SpeakerPrefix.NameOnly(row.Text) is not null && NameRow(box, row.Box!.Value)));
             if (index >= 0)
             {
                 var row = rows[index];
-                double? confidence = row.Confidence is { } a && line.Confidence is { } b ? Math.Min(a, b) : row.Confidence ?? line.Confidence;
-                rows[index] = new TextLine(row.Text + " " + line.Text, row.Box!.Value.Union(box), confidence);
+                rows[index] = new TextLine(row.Text + " " + line.Text, row.Box!.Value.Union(box), MinConfidence(row, line));
             }
             else
             {
                 rows.Add(line);
             }
         }
-        return new Reading(rows.OrderBy(row => row.Box!.Value.Top));
+        return new Reading(rows.OrderBy(row => row.Box!.Value.Top)).JoiningSpeakerNames();
     }
 
     /// <summary><see cref="JoiningRows"/>: aynı satırdaki iki parça arasındaki en büyük boşluk (alan genişliğine oranla).</summary>
     public const double RowGap = 0.05;
+    /// <summary>Tek başına okunan adın sağındaki cümle aynı satırda sayılır: dikeyde küçük yüksekliğin en az bu kadarı örtüşür,</summary>
+    public const double NameRowOverlap = 0.3;
+    /// <summary>ve aralarındaki boşluk en çok bu kadar (alan genişliğine oranla).</summary>
+    public const double NameRowGap = 0.12;
+    /// <summary>Tek başına okunan adın altındaki cümle ona aittir: aradaki boşluk en çok satır yüksekliğinin bu katı.</summary>
+    public const double NameAboveGap = 1.5;
+
+    private static double? MinConfidence(TextLine a, TextLine b) =>
+        a.Confidence is { } x && b.Confidence is { } y ? Math.Min(x, y) : a.Confidence ?? b.Confidence;
 
     private static bool SameRow(TextBox next, TextBox row)
     {
@@ -150,16 +168,88 @@ public sealed class Reading
         return next.Left - row.Right <= RowGap;
     }
 
+    /// <summary><paramref name="next"/>, solundaki tek başına ad (<paramref name="name"/>) ile aynı satırda mı.</summary>
+    private static bool NameRow(TextBox next, TextBox name)
+    {
+        var overlap = Math.Min(next.Bottom, name.Bottom) - Math.Max(next.Top, name.Top);
+        var smaller = Math.Min(next.Bottom - next.Top, name.Bottom - name.Top);
+        if (smaller <= 0 || overlap < smaller * NameRowOverlap) return false;
+        return next.Left - name.Right <= NameRowGap;
+    }
+
+    /// <summary>
+    /// Tek başına okunan ad, altındaki cümle satırının başına katılır (bkz. <see cref="JoiningRows"/>). Satırın kutusu
+    /// cümleninkidir, yatayda adı da kapsar: yükseklik cümle satırınınki kalır, blok ayırma ve yazı boyu karşılaştırması bozulmaz.
+    /// </summary>
+    private Reading JoiningSpeakerNames()
+    {
+        var result = Lines.ToList();
+        var index = 0;
+        while (index < result.Count)
+        {
+            if (SpeakerPrefix.NameOnly(result[index].Text) is not { } name || SentenceBelow(index, result) is not { } partner)
+            {
+                index++;
+                continue;
+            }
+            var line = result[partner];
+            var label = result[index];
+            var box = line.Box;
+            if (line.Box is { } own && label.Box is { } named)
+                box = new TextBox(Math.Min(own.Left, named.Left), own.Top, Math.Max(own.Right, named.Right), own.Bottom);
+            result[partner] = new TextLine(name + ": " + line.Text.Trim(), box, MinConfidence(label, line));
+            result.RemoveAt(index);
+        }
+        return result.Count == Lines.Count ? this : new Reading(result);
+    }
+
+    /// <summary>
+    /// <paramref name="index"/>teki tek başına adın cümlesi: altındaki (üst kenarı adın ortasının altında), aradaki boşluğu
+    /// satır yüksekliğinin en çok <see cref="NameAboveGap"/> katı olan, yatayda adla örtüşen en yakın satır. Satır kendisi
+    /// adla başlamaz, harf taşır. Yerler bilinmiyorsa hemen sonraki satır.
+    /// </summary>
+    private static int? SentenceBelow(int index, List<TextLine> lines)
+    {
+        static bool Sentence(string text) =>
+            text.Any(char.IsLetter) && SpeakerPrefix.NameOnly(text) is null && SpeakerPrefix.Parse(text) is null;
+        if (lines[index].Box is not { } name)
+        {
+            var next = index + 1;
+            return next < lines.Count && lines[next].Box is null && Sentence(lines[next].Text) ? next : null;
+        }
+        var height = name.Bottom - name.Top;
+        int? best = null;
+        for (var other = index + 1; other < lines.Count; other++)
+        {
+            if (lines[other].Box is not { } box || !Sentence(lines[other].Text)) continue;
+            var gap = box.Top - name.Bottom;
+            if (box.Top < name.Top + height / 2 || gap > NameAboveGap * Math.Max(height, box.Bottom - box.Top)) continue;
+            if (Math.Min(box.Right, name.Right) - Math.Max(box.Left, name.Left) <= 0) continue;
+            if (best is null || box.Top < lines[best.Value].Box!.Value.Top) best = other;
+        }
+        return best;
+    }
+
     /// <summary>
     /// Alandaki altyazı bloğu. Seçilen alanda altyazının yanında menü ("MAP / HELP / SETTINGS" alt alta), köşedeki
     /// gösterge ("9", "PHOTO MODE") da okunuyordu; hepsi tek cümle gibi çevrilip TV'de bütün alanı kaplayan kutuyla
     /// gösteriliyordu. Satırlar yerlerine göre bloklara ayrılır; ortalanmış ve menü olmayan en alttaki blok altyazıdır.
     /// Ortalanmış blok yoksa en az üç sözcüklü, menü olmayan en alttaki blok alınır. Satırların yeri bilinmiyorsa
     /// okuma olduğu gibi kalır. <paramref name="area"/>, okunan alanın karedeki yeridir (Mac: Reading.subtitleBlock).
-    /// Tek satırlık etkileşim/HUD etiketi ("TAKE AMMO PACK (0/3)", <see cref="ButtonPrompts.IsActionLabel"/>) altyazı
-    /// bloğu sayılmaz.
+    /// Tek satırlık etkileşim/HUD etiketi ("TAKE AMMO PACK (0/3)", <see cref="ButtonPrompts.IsActionLabel"/>) ve sahne
+    /// yazısı (tabela, tişört; <see cref="SceneText"/>) altyazı bloğu sayılmaz. <paramref name="band"/>: bu oturumda
+    /// altyazının okunduğu yükseklikler; <paramref name="dropped"/>: sahne yazısı sayılıp atılan her blok ve nedeni
+    /// (altyazı günlüğü için). "Tam ekran" alanda ekranın kenarındaki bildirim kartı (<see cref="ScreenNotices.IsNotice(TextBox)"/>)
+    /// altyazı bloğu sayılmaz, <paramref name="notices"/> ile bildirilir (satır kutuları alana oranlı); kendi yerinde
+    /// çevrilir. Önceden ortalanmış blok yokken altyazı seçilip ekranın ortasında çiziliyordu. <paramref name="age"/>:
+    /// satırın ne kadar süredir değişmeden okunduğu (<see cref="StickyRows.UnchangedMs"/>); verilirse
+    /// <see cref="StaleMs"/>'dir değişmeyen ortalı blok, yanında yeni beliren ortalı blok varken seçilmez, atlanan blok
+    /// <paramref name="stale"/> ile bildirilir. <paramref name="darkInk"/>: satır kutusu açık zeminde koyu yazı mı
+    /// (<see cref="InkTone.Sampler"/>; kâğıt ilan sahne yazısıdır, GitHub #1124); verilmezse renge bakılmaz.
     /// </summary>
-    public Reading SubtitleBlock(TextBox area)
+    public Reading SubtitleBlock(TextBox area, SubtitleBand? band = null, Action<Reading, string>? dropped = null,
+                                 Action<Reading>? notices = null, Func<string, long?>? age = null,
+                                 Action<Reading>? stale = null, Func<TextBox, bool>? darkInk = null)
     {
         if (Lines.Count == 0 || Lines.Any(line => line.Box is null)) return IsActionLabel ? Empty : this;
         var blocks = new List<List<TextLine>>();
@@ -170,7 +260,19 @@ public sealed class Reading
             if (index >= 0) blocks[index].Add(line);
             else blocks.Add([line]);
         }
-        var candidates = blocks.Select(block => new Reading(block)).Where(reading => !reading.IsMenu && !reading.IsActionLabel).ToList();
+        // Tabela, tişört, plaka gibi sahne yazısı (SceneText) altyazı alanına düşse de altyazı değildir.
+        var candidates = blocks.SelectMany(WithoutSignLines).Select(block => new Reading(block)).Where(reading =>
+        {
+            if (reading.IsMenu || reading.IsActionLabel) return false;
+            if (SceneText.Reason(reading, area, band, darkInk) is not { } reason) return true;
+            dropped?.Invoke(reading, reason);
+            return false;
+        }).Where(reading =>
+        {
+            if (!ScreenNotices.IsWholeScreen(area) || !ScreenNotices.IsNotice(reading.Box!.Value.PlacedIn(area))) return true;
+            notices?.Invoke(reading);
+            return false;
+        }).ToList();
         var centered = candidates.Where(reading =>
         {
             var box = reading.Box!.Value.PlacedIn(area);
@@ -178,6 +280,7 @@ public sealed class Reading
         }).ToList();
         // Görev satırı altyazıyla aynı anda belirince ayrı blok olur (aralık ya da yazı boyu farkı): konuşan adı taşıyan
         // blok altyazıdır ("Lucia: …" görevin üstünde de dursa).
+        centered = WithoutStale(centered, age, stale);
         if (centered.FirstOrDefault(reading => SpeakerPrefix.Parse(reading.Lines[0].Text) is not null) is { } spoken) return spoken;
         if (centered.Count > 0)
         {
@@ -209,20 +312,91 @@ public sealed class Reading
     private static int Letters(string text) => text.Count(char.IsLetter);
 
     /// <summary>
+    /// Konuşmayla aynı bloğa düşen plaka/tabela satırları ayrı blok olur (sonra <see cref="SceneText"/> ya da
+    /// <see cref="IsActionLabel"/> ile atılır). Kullanıcı bildirimi (GitHub #1052, GTA 6, beta.84): plaka konuşmanın hemen
+    /// üstünde durunca aynı bloğa katılıyor, "FLORIANA / Dunk: Yo. How you know that was me?" diye çevriliyor, plaka
+    /// okundukça aynı replik yeniden işleniyordu. Ayrılan: konuşan adlı satırın üstündeki kısa büyük harfli satırlar
+    /// (<see cref="SceneText.IsSignLine"/>; konuşan adı yeni konuşmanın ilk satırıdır) ve küçük harfli konuşmanın altında,
+    /// cümlenin devamı olmayan, rakam taşıyan kısa büyük harfli satır ("AKB 51"). Tümü büyük harfli altyazının devamı
+    /// ("LUCIA: GET / DOWN!", "I'm with the / FBI.") ayrılmaz (Mac: Reading.withoutSignLines, Android: Reading.withoutSignLines).
+    /// </summary>
+    internal static List<List<TextLine>> WithoutSignLines(List<TextLine> block)
+    {
+        var speaker = Enumerable.Range(1, Math.Max(0, block.Count - 1))
+            .FirstOrDefault(i => SpeakerPrefix.Parse(block[i].Text) is not null, -1);
+        if (speaker > 0 && block.Take(speaker).All(line => SceneText.IsSignLine(line.Text)))
+            return [block.Take(speaker).ToList(), .. WithoutSignLines(block.Skip(speaker).ToList())];
+        if (block.Count < 2 || SpeakerPrefix.Parse(block[0].Text) is null || !block[0].Text.Any(char.IsLower)) return [block];
+        var cut = Enumerable.Range(1, block.Count - 1).FirstOrDefault(i =>
+            SceneText.IsSignLine(block[i].Text) && block[i].Text.Any(char.IsDigit) && !Continues(block[i - 1].Text, block[i].Text), -1);
+        return cut > 0 ? [block.Take(cut).ToList(), block.Skip(cut).ToList()] : [block];
+    }
+
+    /// <summary>
+    /// Ortalı blok bu kadar süredir hiç değişmediyse ve yanında ondan en az <see cref="StickyRows.YoungerByMs"/> daha yeni
+    /// (kırıntı olmayan) ortalı blok varsa altyazı sayılmaz. Kullanıcı bildirimi (GitHub #933, GTA 6): karakter TV izlerken
+    /// haber programının alt bandı konuşma altyazısının altında duruyor, en alttaki ortalı blok olarak her karede bant
+    /// seçiliyor, konuşma hiç çevrilmiyordu. Bant çoğu zaman "EXCLUSIVE: …", "BREAKING NEWS: …" diye başlıyor, konuşan adı
+    /// sanılıp her zaman altyazı seçiliyordu. Tek ortalı blok (değişmeyen uzun cümle) seçilmeye devam eder. Konuşan adlı
+    /// sabit blok yalnız yanındaki yeni blok en az üç sözcüklü bir cümleyse atlanır: kısa görev/HUD yazısı uzun konuşmayı
+    /// geçmez (Mac: Reading.staleMs, Android: Reading.STALE_MS).
+    /// </summary>
+    public const int StaleMs = 5000;
+
+    /// <summary>Ortalı blokların sabit olanları (<see cref="StaleMs"/>) çıkarılmış hali; satır yaşı bilinmiyorsa aynen kalır.</summary>
+    private static List<Reading> WithoutStale(List<Reading> centered, Func<string, long?>? age, Action<Reading>? skipped)
+    {
+        if (age is null || centered.Count < 2) return centered;
+        var ages = centered.Select(block => block.Lines.Select(line => age(line.Text)).Where(value => value is not null)
+            .Select(value => value!.Value).DefaultIfEmpty(0).Min()).ToList();
+        var fresh = Enumerable.Range(0, centered.Count)
+            .Where(i => ages[i] < StaleMs && !OcrNoise.IsCrumb(centered[i].Text)).ToList();
+        if (fresh.Count == 0) return centered;
+        long youngest = fresh.Min(i => ages[i]);
+        var sentences = fresh.Where(i => WordCount(centered[i].Text) >= 3).ToList();
+        long? sentence = sentences.Count > 0 ? sentences.Min(i => ages[i]) : null;
+        var stale = Enumerable.Range(0, centered.Count).Where(i =>
+        {
+            if (ages[i] < StaleMs) return false;
+            var rival = SpeakerPrefix.Parse(centered[i].Lines[0].Text) is null ? youngest : sentence;
+            return rival is { } value && ages[i] - value >= StickyRows.YoungerByMs;
+        }).ToHashSet();
+        if (stale.Count == 0) return centered;
+        foreach (var i in stale.Order()) skipped?.Invoke(centered[i]);
+        return Enumerable.Range(0, centered.Count).Where(i => !stale.Contains(i)).Select(i => centered[i]).ToList();
+    }
+
+    /// <summary>
     /// Bloğun son satırının hemen altında ve yatayda onunla üst üste binen satır o bloğa aittir. Aradaki boşluk satır
-    /// yüksekliğinin 0,6'sından büyükse ya da yazı boyları 1,25 kattan çok farklıysa ayrı bloktur (altyazıya bitişik görev
+    /// yüksekliğinin LineGap katından (devam satırında ContinuationGap) büyükse ya da yazı boyları 1,25 kattan çok farklıysa ayrı bloktur (altyazıya bitişik görev
     /// satırı ayrılır). Yazı boyu yalnız iki satır da en az üç sözcükken karşılaştırılır ve alttaki satır üsttekinin
     /// devamıysa (<see cref="Continues"/>) hiç karşılaştırılmaz: satır kutusu harflere göre ölçülür, "now." gibi kısa ve
     /// büyük harfsiz/kuyruksuz satırın kutusu daha alçak çıkıyor, cümlenin devamı ayrı blok sayılıp tek başına
     /// çevriliyordu (GitHub #715).
     /// </summary>
+    /// <summary>
+    /// Aynı bloğun satırları arasındaki en büyük boşluk (satır yüksekliğine oranla). GTA 6 gibi geniş satır aralıklı
+    /// altyazılarda 0,6 eşiği iki satırlı altyazıyı iki bloğa bölüyor, yalnız biri çevriliyordu (GitHub #822); 0,8 geri geldi.
+    /// Alttaki satır üsttekinin devamıysa <see cref="ContinuationGap"/> geçerlidir (Mac/Android: aynı eşikler).
+    /// </summary>
+    internal const double LineGap = 0.8;
+    internal const double ContinuationGap = 1.3;
+    /// <summary>
+    /// <see cref="ContinuationGap"/> yalnız üstteki satır en az bu kadar sözcükken geçerlidir: altyazının sarılmış ilk satırı
+    /// uzundur. Tek sözcüklük üst satır (GTA 6 telefon bildiriminde gönderenin adı "Cal", altında "Checked th…") geniş
+    /// boşlukla alttakine katılınca altyazı seçiliyordu (gerçek kare gta6-n4-bildirim; Mac/Android: aynı eşik).
+    /// </summary>
+    internal const int ContinuationMinWords = 3;
+
     private static bool Belongs(TextBox box, List<TextLine> block, TextBox area, string text)
     {
         var last = block[^1].Box!.Value.PlacedIn(area);
         double own = box.Bottom - box.Top, previous = last.Bottom - last.Top;
         var height = Math.Max(own, previous);
-        if (box.Top - last.Bottom > height * 0.6 || box.Top < last.Top) return false;
-        var comparable = WordCount(text) >= 3 && WordCount(block[^1].Text) >= 3 && !Continues(block[^1].Text, text);
+        var continuing = Continues(block[^1].Text, text);
+        var wide = continuing && WordCount(block[^1].Text) >= ContinuationMinWords;
+        if (box.Top - last.Bottom > height * (wide ? ContinuationGap : LineGap) || box.Top < last.Top) return false;
+        var comparable = WordCount(text) >= 3 && WordCount(block[^1].Text) >= 3 && !continuing;
         if (comparable && Math.Max(own, previous) > 1.25 * Math.Min(own, previous)) return false;
         var overlap = Math.Min(box.Right, last.Right) - Math.Max(box.Left, last.Left);
         var narrower = Math.Min(box.Right - box.Left, last.Right - last.Left);
@@ -246,8 +420,25 @@ public sealed class Reading
     }
 
     /// <summary>Alt alta kısa ve noktalamasız satırlar ("MAP", "HELP", "SOCIAL CLUB") menüdür, konuşma değil.</summary>
-    internal bool IsMenu => Lines.Count >= 3 &&
-        Lines.All(line => WordCount(line.Text) <= 3 && !SubtitleStabilizer.EndsSentence(line.Text));
+    /// <remarks>
+    /// Satırların yeri biliniyorsa sol ya da sağ kenarları <see cref="MenuEdge"/> içinde hizalı olmalı: ortalanmış kısa
+    /// konuşma satırları ("No / Wait / Go on") menü sanılıp atılmasın. Konuşan adıyla başlayan satır menü değildir
+    /// (Mac/iPhone, Android ile aynı).
+    /// </remarks>
+    internal bool IsMenu
+    {
+        get
+        {
+            if (Lines.Count < 3 || !Lines.All(line => WordCount(line.Text) <= 3 && !SubtitleStabilizer.EndsSentence(line.Text)
+                                                      && SpeakerPrefix.Parse(line.Text) is null)) return false;
+            if (Lines.Any(line => line.Box is null)) return true;
+            static bool Aligned(IEnumerable<double> edges) => edges.Max() - edges.Min() <= MenuEdge;
+            return Aligned(Lines.Select(line => line.Box!.Value.Left)) || Aligned(Lines.Select(line => line.Box!.Value.Right));
+        }
+    }
+
+    /// <summary>Menü satırlarının sol ya da sağ kenarı bu kadar içinde hizalı (okunan alana oranla).</summary>
+    internal const double MenuEdge = 0.012;
 
     /// <summary>Tek başına okunan etkileşim/HUD etiketi (GTA 6: "SIT", "• ADD TO TRUNK").</summary>
     internal bool IsActionLabel => Lines.Count == 1 && ButtonPrompts.IsActionLabel(Lines[0].Text);
@@ -284,8 +475,11 @@ public static class ButtonPrompts
     private static readonly HashSet<string> Buttons = new(StringComparer.OrdinalIgnoreCase)
     {
         "R1", "R2", "R3", "L1", "L2", "L3", "OPTIONS", "TOUCHPAD",
-        "✕", "×", "⨯", "✖", "○", "◯", "●", "□", "▢", "◻", "■", "△", "▲", "⨂",
+        "✕", "×", "⨯", "✖", "○", "◯", "●", "□", "▢", "◻", "■", "△", "▲", "Δ", "⨂",
     };
+
+    /// <summary>Yalnız ayraçtan oluşan sözcük okunmuş simgedir: □ "[]", ○ "()".</summary>
+    private static readonly Dictionary<string, string> BracketIcons = new(StringComparer.Ordinal) { ["[]"] = "□", ["()"] = "○" };
 
     /// <summary>Simge yazı tanımada harfe dönüşebilir; yalnız ipucu kalıbında düğme sayılır.</summary>
     private static readonly HashSet<string> Lookalikes = new(StringComparer.Ordinal) { "X", "O" };
@@ -301,7 +495,7 @@ public static class ButtonPrompts
     public static bool IsPrompt(string line)
     {
         var tokens = line.Split(Separators, StringSplitOptions.RemoveEmptyEntries)
-            .Select(token => token.Trim(Brackets))
+            .Select(token => BracketIcons.TryGetValue(token, out var icon) ? icon : token.Trim(Brackets))
             .Where(token => token.Length > 0)
             .ToList();
         if (tokens.Count == 0) return false;
@@ -315,6 +509,11 @@ public static class ButtonPrompts
         // "X Interact", "O Back": ardından kısa, büyük harfle başlayan, noktalamasız bir eylem gelir.
         if (Lookalikes.Contains(first) && tokens.Count is >= 2 and <= 4 && char.IsUpper(tokens[1][0]) &&
             !SubtitleStabilizer.EndsSentence(line))
+            return true;
+        // "A Turn Off": △ "A" diye okunur (#1203). Artikel "A" ile karışmasın diye ardındaki bütün sözcükler büyük harfle
+        // başlamalı ("A little help" konuşmadır); BÜYÜK HARFLİ satır ("A LIBERTY CITY MEMOIR" kitap adı) ipucu değildir.
+        if (first == "A" && tokens.Count is >= 2 and <= 4 && !SubtitleStabilizer.EndsSentence(line) &&
+            tokens.Skip(1).All(token => char.IsUpper(token[0])) && line.Any(char.IsLower))
             return true;
         // "Press ✕ to jump", "Hold R2 to aim"
         if (Verbs.Contains(first) && tokens.Count is >= 2 and <= 10 &&

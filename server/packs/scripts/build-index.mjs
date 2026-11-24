@@ -34,7 +34,22 @@ const packs = readdirSync(dir)
     const source = parsed.entries ?? parsed;
     if (!record(source)) throw new Error("Invalid pack entries");
     const entries = Object.keys(source).length;
+    // The API rejects zero-entry metadata, and clients cannot load blank or
+    // non-string subtitle values. Fail the release build before upload rather
+    // than publishing an index that invalidates the entire pack listing.
+    if (parsed.format === 2) {
+      const validTranslations = (map) => record(map) && Object.entries(map).every(([key, value]) =>
+        /^[0-9a-f]{16}$/i.test(key) && typeof value === "string" && value.trim());
+      if (!entries || !validTranslations(source) || !validTranslations(parsed.segments ?? {})) {
+        throw new Error("Invalid format 2 subtitle keys or translations");
+      }
+    }
     return { id, title, version, sha256: createHash("sha256").update(data).digest("hex"), size: data.length, entries };
   });
+
+// Pack archives live in private R2 and are not checked into this repository.
+// An empty local folder must not produce a publishable index: clients treat
+// { packs: [] } as a request to remove all their downloaded game packs.
+if (packs.length === 0) throw new Error("No game pack archives found; fetch the private packs before building index.json");
 
 process.stdout.write(JSON.stringify({ packs }, null, 2) + "\n");

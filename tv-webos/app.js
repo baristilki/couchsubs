@@ -6,13 +6,13 @@
   'use strict';
 
   // TV uygulamasının sürümü: appinfo.json, tv-tizen/config.xml ve tv-android/app/build.gradle ile aynı tutulur.
-  var APP_VERSION = '0.9.54';
+  var APP_VERSION = '0.9.100';
   var t = window.t;
   var config = window.COUCHSUBS_CONFIG || {};
   var platform = window.COUCHSUBS_PLATFORM;
   var KEY = { RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, OK: 13, BACK: platform.backKey };
-  // Sayfa ölçüleri (innerWidth, clientWidth ...) window.COUCHSUBS_ZOOM'a bölünür: Samsung 4K'da sayfa HDMI görüntüsü
-  // için ekranın fiziksel genişliğinde açılıp CSS zoom ile 1920'lik ölçüye büyütülebilir (tv-tizen/platform.js).
+  // Sayfa ölçüleri (innerWidth, clientWidth ...) window.COUCHSUBS_ZOOM'a bölünür (platform sayfayı CSS zoom ile
+  // büyütürse; Samsung 0.9.55'ten beri büyütmez, değer tanımsız yani 1).
 
   var server = null;
   var eventSource = null;
@@ -31,6 +31,7 @@
   var placement = 'fixed';
   // Gösterilen satırın oyundaki İngilizce altyazının yeri (ekrana oranla), bilinmiyorsa null.
   var currentBox = null;
+  var lastCoverBox = null;
 
   // Hızlı konuşma: yeni satır öncekinden bu süre içinde gelirse önceki okunamamış olabilir. Önceki çeviri yeni satırın
   // üstünde küçük ve soluk olarak bir süre daha kalır, sonra solarak kalkar. Üç kişi art arda konuşursa iki önceki satır
@@ -72,10 +73,38 @@
 
   function $(id) { return document.getElementById(id); }
 
+  // Bağlı bilgisayar/telefon `link` olayında kendi paketindeki TV uygulamasının sürümünü (`latest`) bildirir. Bu
+  // sürümden eskiyse panel "TV uygulaması eski" der: kullanıcı TV'deki eski uygulamayı panelin fotoğrafından da görür
+  // (GitHub #1199: LG'de 0.9.71 kalmıştı, düzeltme 0.9.94'teydi). Eski bilgisayar/telefon `latest` göndermez.
+  var senderLatest = '';
+
+  // Sürüm karşılaştırması (0.9.100 > 0.9.99); yalnız rakam ve nokta.
+  function versionNewer(a, b) {
+    var x = String(a).split('.'), y = String(b).split('.');
+    for (var i = 0; i < Math.max(x.length, y.length); i++) {
+      var p = parseInt(x[i] || '0', 10) || 0, q = parseInt(y[i] || '0', 10) || 0;
+      if (p !== q) return p > q;
+    }
+    return false;
+  }
+
+  function outdatedText() {
+    return senderLatest && versionNewer(senderLatest, APP_VERSION) ? t('appOutdated').replace('%1', senderLatest) : '';
+  }
+
+  function renderVersion() {
+    var el = $('app-version');
+    if (!el) return;
+    var outdated = outdatedText();
+    el.textContent = APP_VERSION + (outdated ? ' · ' + outdated : '');
+    el.className = outdated ? 'bad' : 'muted';
+  }
+
   function renderDiag() {
     var el = $('st-diag');
     if (!el) return;
-    el.textContent = 'sub ' + diag.subtitles + ' · clear ' + diag.clears + ' · drop ' + diag.drops +
+    var outdated = outdatedText();
+    el.textContent = (outdated ? outdated + ' · ' : '') + 'sub ' + diag.subtitles + ' · clear ' + diag.clears + ' · drop ' + diag.drops +
       ' · bg ' + diag.backgrounded + (diag.revived ? ' · revived ' + diag.revived : '') + ' · hide ' + diag.lastHide + ' · ' + diag.place +
       (window.__screenSaverStatus ? ' · saver ' + window.__screenSaverStatus : '') +
       (diag.error ? ' · err ' + diag.error : '');
@@ -97,6 +126,39 @@
       (audioContext ? ' ac ' + audioContext.state : '');
     el.textContent = (text ? text + ' · ' : '') + page;
     $('row-platform').style.display = '';
+    fitPanel();
+  }
+
+  // Bilgi paneli ekrana sığmazsa (uzun tanı satırları; Samsung Odyssey G9'da panelin altı ekranın dışında kalıyordu,
+  // oyun modunda daha da büyüyordu, #886) sol üst köşesinden küçültülür: alttaki tuş listesi kesilmez. Ölçü görünen
+  // alandır (sayfa ya da görsel görünüm hangisi küçükse); panelin üst ve sol boşluğu altta ve sağda da bırakılır.
+  var PANEL_MIN_SCALE = 0.5;
+  function setPanelScale(panel, scale) {
+    var value = scale < 1 ? 'scale(' + scale + ')' : '';
+    panel.style.webkitTransformOrigin = panel.style.transformOrigin = '0 0';
+    panel.style.webkitTransform = value;
+    panel.style.transform = value;
+  }
+
+  function fitPanel() {
+    var panel = $('panel');
+    if (!panel || panel.className === 'hidden') return;
+    try {
+      var zoom = window.COUCHSUBS_ZOOM || 1;
+      var width = (document.documentElement.clientWidth || window.innerWidth || 1920) / zoom;
+      var height = (document.documentElement.clientHeight || window.innerHeight || 1080) / zoom;
+      var visual = window.visualViewport;
+      if (visual && visual.height > 0 && visual.width > 0) {
+        width = Math.min(width, visual.width);
+        height = Math.min(height, visual.height);
+      }
+      // Doğal ölçü (offset ölçüleri dönüşümden etkilenmez).
+      var top = panel.offsetTop;
+      var left = panel.offsetLeft;
+      var scale = Math.min(1, (height - top * 2) / panel.offsetHeight, (width - left * 2) / panel.offsetWidth);
+      if (!(scale > 0)) scale = 1;
+      setPanelScale(panel, Math.max(PANEL_MIN_SCALE, Math.round(scale * 1000) / 1000));
+    } catch (e) {}
   }
 
   // Sayfanın oyunun üstüne çizdiği kutular: sayısı ve en büyüğünün ekrana oranı ("ovl 2 max 4%").
@@ -180,11 +242,7 @@
 
   // Parametrelerdeki sunucu ve HDMI tercihini uygular; sunucu değiştiyse yeniden bağlanır.
   function applyParams(params) {
-    if (params.hdmi >= 1 && params.hdmi <= 4) {
-      hdmiPort = Number(params.hdmi);
-      save('hdmi', hdmiPort);
-      showHdmi(hdmiPort);
-    }
+    if (params.hdmi >= 1 && params.hdmi <= 4) chooseHdmiFromComputer(Number(params.hdmi));
     if (params.server) {
       var address = params.server.replace(/\/+$/, '');
       var oldKey = serverKey(address);
@@ -202,8 +260,39 @@
 
   // --- HDMI görüntüsü ---
 
+  // Bilgi panelindeki giriş: numara, TV'nin giriş listesindeki adı (LG) ve nasıl seçildiği.
+  function hdmiText(port, how) {
+    var label = '';
+    try { label = typeof platform.inputLabel === 'function' ? platform.inputLabel(port) : ''; } catch (e) {}
+    var text = String(port) + (label && label !== 'HDMI ' + port ? ' — ' + label : '');
+    if (how) text += ' (' + t(how) + ')';
+    else if (Number(load('hdmi')) === port) text += ' (' + t('manualInput') + ')';
+    return text;
+  }
+
+  // Kullanıcı girişi kendisi seçti (sayı tuşu, ◀▶, giriş kutusu): seçim saklanır, otomatik deneme sırası bırakılır.
+  function chooseHdmi(port) {
+    autoQueue = [];
+    hdmiPort = port;
+    save('hdmi', hdmiPort);
+    showHdmi(hdmiPort);
+  }
+
+  // Bilgisayarın/telefonun bildirdiği giriş (açılış parametresi `hdmi`, stil `hdmiInput`). Zaten gösterilen girişse
+  // yalnız saklanır, görüntüye dokunulmaz (TV uygulaması 0.9.80, #1055): aynı girişi yeniden açmak <video>'yu bırakıp
+  // yeniden kuruyor, ekran kararıp "HDR" yazısıyla geri geliyordu; bilgisayar her yeniden açışta aynı değeri gönderirse
+  // bu her seferinde olurdu. Kumandayla aynı girişin yeniden seçilmesi (chooseHdmi) eskisi gibi yeniden kurar.
+  function chooseHdmiFromComputer(port) {
+    if (port === shownPort && port === hdmiPort) {
+      autoQueue = [];
+      save('hdmi', port);
+      return;
+    }
+    chooseHdmi(port);
+  }
+
   function showHdmi(port) {
-    setStatus('st-hdmi', String(port));
+    setStatus('st-hdmi', hdmiText(port));
     shownPort = port;
     // Akış başka girişle açılmışsa bilgisayar/telefon yeni girişi öğrensin diye yeniden açılır (giriş değişince bir kez).
     if (eventSource && server && streamPort !== port && !pausedByHidden && !demoRunning()) connectStream(server);
@@ -250,6 +339,7 @@
         if (text) setStatus('st-window', text, 'muted');
         // Panelin gerçek ölçüsü HDMI açılırken okunur; Sarı tuş listede ona göre görünür (#304).
         formatKeys();
+        fitPanel();
       });
     } catch (e) {}
   }
@@ -273,6 +363,8 @@
   var noPictureActions = [];
   // Kutu görüntü yokken değil, konsolun girişini sormak için açık (#360): görüntü gelince kendiliğinden kapanmaz.
   var choosingInput = false;
+  // Otomatik seçimde görüntü gelmezse sırayla denenecek girişler (platform.findConsolePort'un adayları; yalnız LG verir).
+  var autoQueue = [];
 
   function watchPicture(port) {
     clearTimeout(pictureTimer);
@@ -283,8 +375,23 @@
     pictureTimer = setTimeout(function () {
       // Bazı TV'ler görüntüyü gösterip 'playing' olayını hiç göndermiyor; görüntü varsa kutu açılmaz.
       if (pictureOk || (platform.hasPicture && platform.hasPicture())) return;
+      if (tryNextInput(port)) return;
       showNoPicture(port, false);
     }, NO_PICTURE_MS);
+  }
+
+  // Otomatik seçilen girişte görüntü gelmedi (LG: soundbar/AV cihazı ya da başka cihaz konsolun önüne geçti): TV'nin
+  // giriş listesindeki sıradaki aday denenir, saklanmaz. Aday kalmayınca giriş kutusu açılır. Kullanıcı girişi kendisi
+  // seçtiyse (autoQueue boş) denenmez.
+  function tryNextInput(port) {
+    if (port !== hdmiPort || demoRunning()) return false;
+    while (autoQueue.length && autoQueue[0] === port) autoQueue.shift();
+    if (!autoQueue.length) return false;
+    var next = autoQueue.shift();
+    hdmiPort = next;
+    showHdmi(next);
+    setStatus('st-hdmi', hdmiText(next, 'tryingInput'));
+    return true;
   }
 
   function notePicture(port, kind) {
@@ -295,6 +402,7 @@
       if (!choosingInput) hideNoPicture();
     } else if (kind === 'inputError' || kind === 'sourceError') {
       clearTimeout(pictureTimer);
+      if (tryNextInput(port)) return;
       if (platform.noPictureHelp) showNoPicture(port, true);
     }
   }
@@ -403,9 +511,7 @@
     } else if (action.close) {
       closeNoPicture();
     } else {
-      hdmiPort = action.port;
-      save('hdmi', hdmiPort);
-      showHdmi(hdmiPort);
+      chooseHdmi(action.port);
       showPanel(true);
     }
   }
@@ -446,9 +552,11 @@
   }
 
   // connected: bağlı HDMI sayısı (yalnız Samsung bildirir). Birden çoksa seçim tahmindir, giriş kullanıcıya sorulur.
+  // candidates: görüntü gelmezse sırayla denenecek girişler (LG; ilki port).
   function autoSelectConsole(onNotFound) {
-    platform.findConsolePort(function (port, label, connected) {
+    platform.findConsolePort(function (port, label, connected, candidates) {
       var guessed = connected > 1;
+      autoQueue = port && candidates && candidates.length > 1 ? candidates.slice() : [];
       if (!port) {
         if (guessed) askConsoleInput(hdmiPort);
         return onNotFound && onNotFound();
@@ -506,10 +614,10 @@
   }
 
   // --- Konuşan rengi ---
-  // Bilgisayar altyazıdaki konuşan adlarını ve renklerini gönderir: speakers = [{name, color}] ("Konuşana göre renk"
-  // ayarı açıksa; eski bilgisayar alanı göndermez, yazı eskisi gibi tek renk kalır). Satır başındaki "Ad:" ile o
-  // konuşanın cümlesi, bir sonraki konuşanın adına dek o renkte yazılır. Renk bilgisayarda addan hesaplanır: aynı
-  // karakter her cihazda hep aynı renktir.
+  // Bilgisayar altyazıdaki konuşan adlarını ve renklerini gönderir: speakerNames = [{name, color}] ("Konuşan adını
+  // renklendir" ayarı açıksa; eski sürümler aynı listeyi speakers adıyla gönderir; hiç göndermeyen eski bilgisayarda yazı
+  // tek renk kalır). Yalnız satır başındaki "Ad:" o konuşanın renginde yazılır, cümle kullanıcının yazı renginde kalır.
+  // Renk bilgisayarda addan hesaplanır: aynı karakter her cihazda hep aynı renktir.
   function speakerMap(list) {
     if (!list || typeof list.length !== 'number') return null;
     var map = null;
@@ -523,39 +631,57 @@
     return map;
   }
 
-  // Metnin renkli parçaları: [{text, color}] (renksiz parçada color null). Ad yalnız satır başında aranır; bölünmüş
-  // satırda ("ARTHUR: Gitmeliyiz\nhemen.") renk sonraki satıra da sürer.
-  function speakerSegments(text, map) {
+  // Metnin parçaları: [{text, color}] (renksiz parçada color null). Ad yalnız satır başında aranır ve yalnız "Ad:"
+  // boyanır; cümle ve bölünmüş devam satırları kullanıcının yazı renginde kalır (TV 0.9.79; önceden bütün satır
+  // boyanıyor, "Yazı rengi" beyazken altyazı renkli görünüyordu).
+  // wholeLine (Karakter Adı › "Tüm Satır", style.wholeLine): ad ve cümle, devam satırlarıyla birlikte sonraki konuşanın
+  // adına dek o konuşanın renginde (Mac, iPhone, Windows ve Android ile aynı).
+  function speakerSegments(text, map, wholeLine) {
     if (!map) return [{ text: text, color: null }];
     var segments = [];
-    var color = null;
     var start = 0;
     var lineStart = 0;
+    var running = null;
     while (lineStart <= text.length) {
       var found = null;
+      var end = 0;
       for (var name in map) {
         if (!Object.prototype.hasOwnProperty.call(map, name)) continue;
-        var after = text.charAt(lineStart + name.length);
-        if (text.substr(lineStart, name.length) === name && (after === ':' || after === '\uFF1A' ||
-            (after === ' ' && /[:\uFF1A]/.test(text.charAt(lineStart + name.length + 1))))) {
-          if (!found || name.length > found.length) found = name;
+        if (text.substr(lineStart, name.length) !== name) continue;
+        var at = lineStart + name.length;
+        if (text.charAt(at) === ' ') at++;
+        var after = text.charAt(at);
+        if ((after === ':' || after === '\uFF1A') && (!found || name.length > found.length)) {
+          found = name;
+          end = at + 1;
         }
       }
-      if (found && map[found] !== color) {
-        if (lineStart > start) segments.push({ text: text.slice(start, lineStart), color: color });
-        start = lineStart;
-        color = map[found];
+      if (found) {
+        if (lineStart > start) segments.push({ text: text.slice(start, lineStart), color: running });
+        if (wholeLine) {
+          running = map[found];
+          start = lineStart;
+        } else {
+          segments.push({ text: text.slice(lineStart, end), color: map[found] });
+          start = end;
+        }
       }
       var next = text.indexOf('\n', lineStart);
       if (next < 0) break;
       lineStart = next + 1;
     }
-    if (start < text.length || !segments.length) segments.push({ text: text.slice(start), color: color });
+    if (start < text.length || !segments.length) segments.push({ text: text.slice(start), color: running });
     return segments;
   }
 
+  // Yeni arayüzdeki "Karakter Adı" rengi yalnız adı boyar (style.nameOnly). 0.9.79'dan beri speakerSegments zaten
+  // yalnız "Ad:" bölümünü renkli verir; bu ayrım yeni arayüzle uyum için kalıyor (cümle hiçbir durumda boyanmaz).
+  var speakerNameOnly = false;
+  // Karakter Adı › Tüm Satır (style.wholeLine): cümle de konuşanın renginde. Alanı göndermeyen bilgisayarda yalnız ad.
+  var speakerWholeLine = false;
+
   function paintSpeakers(el, text, map) {
-    var segments = speakerSegments(text, map);
+    var segments = speakerSegments(text, map, speakerWholeLine);
     if (segments.length === 1 && !segments[0].color) return;
     el.textContent = '';
     for (var i = 0; i < segments.length; i++) {
@@ -563,11 +689,22 @@
         el.appendChild(document.createTextNode(segments[i].text));
         continue;
       }
+      var colored = segments[i].text;
+      var rest = '';
+      if (speakerNameOnly && !speakerWholeLine) {
+        var colon = colored.search(/[:：]/);
+        if (colon >= 0) {
+          rest = colored.slice(colon + 1);
+          colored = colored.slice(0, colon + 1);
+        }
+      }
       var span = document.createElement('span');
       span.className = 'speaker';
-      span.style.color = segments[i].color;
-      span.textContent = segments[i].text;
+      span.baseColor = segments[i].color;
+      span.style.color = dimmedColor(el.id, segments[i].color);
+      span.textContent = colored;
       el.appendChild(span);
+      if (rest) el.appendChild(document.createTextNode(rest));
     }
   }
 
@@ -578,7 +715,7 @@
   // Android ve OBS (SubtitleWrap) hâlâ 42 karakter kuralını uygular.
   var WRAP_MAX_CHARS = 42;
   var WRAP_MAX_LINES = 3;
-  var WRAP_MIN_SCALE = 0.75;
+  var WRAP_MIN_SCALE = 1;
   var fontBase = 46;
 
   function wrapTokens(text) {
@@ -703,6 +840,37 @@
     }
     var widest = lineWidths(el, candidate, size) || room;
     return { text: candidate, scale: Math.max(WRAP_MIN_SCALE, Math.min(1, room / widest)) };
+  }
+
+  // "Örtsün"de yazı boyu sabittir (Mac/Windows: CoverFontScale, OBS katmanı: coverWrap): her satır kullanıcının seçtiği
+  // boyda, örtü çeviriye göre genişler. Yazı 3 satıra sığmıyorsa küçülmez: 3 dengeli satıra bölünür, tarayıcı daha uzun
+  // satırı kendisi böler ve örtü onunla büyür. X'te bildirildi (beta.89, TV 0.9.84; "Örtsün" + "Yazı kadar"): eskiden
+  // 3 satıra sığmayan tek bir satır yazıyı %80'e indiriyor, boy ayarı değişene dek öyle bırakıyordu; TV'de yazı boyu
+  // satırdan satıra değişiyor, çeviri sıkışıyordu.
+
+  // Sabit boyda 42 karakter kuralı (ölçüm yapılamayan tarayıcıda): satır başına 42 karakter, en çok 3 satır.
+  function wrapAt(text) {
+    var length = Array.from ? Array.from(text).length : text.length;
+    if (length <= WRAP_MAX_CHARS || text.indexOf('\n') >= 0) return { text: text, scale: 1 };
+    var words = wrapTokens(text);
+    if (words.length < 2) return { text: text, scale: 1 };
+    var lines = Math.min(WRAP_MAX_LINES, Math.max(2, Math.ceil(length / WRAP_MAX_CHARS)));
+    return { text: wrapBalance(words, Math.min(lines, words.length)), scale: 1 };
+  }
+
+  // Örtü modunda satırın bölünmesi; yazı boyu çarpanı hep 1.
+  function coverWrap(text, el, base, cover) {
+    if (text.indexOf('\n') >= 0) return { text: text, scale: 1 };
+    var words = wrapTokens(text);
+    var viewport = (document.documentElement.clientWidth || window.innerWidth || 1920) / (window.COUCHSUBS_ZOOM || 1);
+    var room = viewport * WRAP_WIDTH - base;
+    var width = lineWidths(el, text, base);
+    if (!width || room <= 0) return wrapAt(text);
+    if (words.length < 2) return { text: text, scale: 1 };
+    var shaped = wrapToCover(text, words, el, base, room, cover);
+    if (shaped) return shaped;
+    // 3 satıra sığmadı: aynı boyda 3 dengeli satır, tarayıcı uzun satırı kendisi böler.
+    return { text: wrapBalance(words, Math.min(WRAP_MAX_LINES, words.length)), scale: 1 };
   }
 
   function wrapSubtitle(text, el, size, cover) {
@@ -951,23 +1119,21 @@
     // Önceki satır için daraltılmış kutu (fitBox) yeni satır ölçülmeden önce bırakılır: yoksa yeni satır eski satırın dar
     // kutusunda ölçülüyor, fazladan satıra bölünmüş sayılıp yazı gereksiz yere küçülüyordu (0.9.42).
     el.style.width = '';
-    var wrapped = paragraphs ? { text: text, scale: 1 } : wrapSubtitle(text, el, baseSize, coverSize(textId));
+    // Sabit yazı boyu "Örtsün" ve "Yazı kadar" zeminde (Mac, Windows ve OBS katmanı ile aynı); bant eskisi gibi bölünür.
+    var cover = paragraphs ? null : coverSize(textId);
+    var stable = cover && !bandShape;
+    var wrapped = paragraphs ? { text: text, scale: 1 } : stable ? coverWrap(text, el, baseSize, cover)
+      : wrapSubtitle(text, el, baseSize, cover);
+    el.rawText = text;
+    el.speakers = speakers || null;
     el.textContent = wrapped.text;
     paintSpeakers(el, wrapped.text, el.speakers);
     el.style.whiteSpace = 'pre-line';
     var size = Math.round(baseSize * wrapped.scale);
     el.style.fontSize = size + 'px';
-    // Altyazı kutusu ekranın alt dörtte birini geçmez ve dengeli bölünmüş satırlar korunur: 3 satıra bölünüp %75'e
-    // küçültülse de genişliğe sığmayan yazıda tarayıcı kendiliğinden yeni satır açıyordu. Yazı, hem yükseklik sınırına
-    // hem bölünmüş satır sayısına sığana dek küçülür. Görev paneli gibi satır satır yazılar bu sınırın dışındadır.
-    // Gizli satır (display: none) ölçülemez, 0 yüksekliğiyle döngüye girmez.
     if (paragraphs) return fitBox(el);
-    var limit = (document.documentElement.clientHeight || window.innerHeight || 1080) / (window.COUCHSUBS_ZOOM || 1) * SUBTITLE_MAX_HEIGHT;
-    var lines = wrapped.text.split('\n').length;
-    while (size > SUBTITLE_MIN_FONT && (el.offsetHeight > limit || extraLines(el, lines))) {
-      size -= 1;
-      el.style.fontSize = size + 'px';
-    }
+    // Konuşma altyazısı hiçbir modda küçülmez ve sıkıştırılmaz (TV uygulaması 0.9.92): uzun satır bölünür, kutu büyür.
+    // Önceden "Üstünde" ve bantta sığmayan satır %75'e, yükseklik sınırına göre daha da küçülüyordu.
     fitBox(el);
   }
 
@@ -1038,6 +1204,11 @@
     shownParagraphs = !!paragraphs;
     holdUntil = shownAt + Math.min(HOLD_MAX_MS, 2000 + text.length * 60);
     currentBox = validBox(box);
+    // Oyundaki altyazının yeri gelmezse son bilinen yer kullanılır (Mac, Windows ve OBS katmanı ile aynı): "Örtsün"de orası
+    // örtülür, "Üstünde"/"Altında"da çeviri onun üstünde/altında kalır. Eskiden "Üstünde"de yeri gelmeyen satır sabit
+    // yüksekliğe (alttan %7) iniyor, alttaki İngilizce satırın üstüne biniyordu (X, beta.89, TCL Android TV).
+    if (!currentBox && placement !== 'fixed' && !paragraphs) currentBox = lastCoverBox;
+    if (currentBox && !paragraphs) lastCoverBox = currentBox;
     setLineText('subtitle-text', text, paragraphs, fontBase, speakers);
     $('subtitle-text').style.textAlign = paragraphs ? 'left' : '';
     $('subtitle').className = '';
@@ -1071,6 +1242,10 @@
     $('subtitle').className = 'hidden';
     $('subtitle-cover').className = 'hidden';
     hidePrevious();
+    // Altyazıdan kaçmak için kayan görev/ekran yazısı kutusu altyazı kalkınca kendi yerine döner. Eskiden kayık kalıyordu:
+    // görevin Türkçesi bir sonraki altyazıya dek yerinden oynamış duruyor, altındaki İngilizce görev açıkta kalıyordu
+    // (GTA 6, "Search near the turbine").
+    avoidRegions();
   }
 
   // Bilgisayardan gelen "temizle": yazı okunacak kadar görünmediyse kalan süre dolunca kaldırılır.
@@ -1168,25 +1343,22 @@
   }
 
   // Otomatik bulunan ekran yazısı (bilgisayar "auto-<n>" alanı) özgün yazının görünüşüyle gelir: surface {background,
-  // foreground, flat} zemin ve yazı rengi (flat değilse — harita, oyun dünyası — zemin %85 opak), style {bold,
-  // condensed, align, upper}. Büyük harf çeviriyi bilgisayar zaten büyütür. Alanları göndermeyen eski bilgisayarda
+  // foreground, flat} zemin ve yazı rengi, style {bold, condensed, align, upper}. Zemin her yüzeyde (harita, oyun dünyası
+  // da) tam opaktır: önceden düz olmayan zeminde %94 opaktı, altındaki İngilizce harfler ("uture", "KM") seçiliyordu (#827). Büyük harf çeviriyi bilgisayar zaten büyütür. Alanları göndermeyen eski bilgisayarda
   // kutu eskisi gibi siyah kalır.
   var STYLED_MIN_SCALE = 0.8;
   var STYLED_LABEL_MIN_SCALE = 0.6;
-  // Düz olmayan zeminde (harita, bulanık sahne) kaplama: altındaki İngilizce yazı seçilmeyecek kadar koyu.
-  var STYLED_SOFT_ALPHA = 0.94;
+  // GTA 6 telefonunun mesajı kendi balonunun üstünde ("bubble"): Türkçe balona sığana kadar satır kırılır ve yazı en çok
+  // %25 küçülür; okunabilirlik sınırı 1080p'de 22 piksel (önceden %35 ve 18 pikseldi, yazı çok küçük kalıyordu). Yine sığmazsa balon aşağı doğru uzar (yazı kesilmez).
+  var BUBBLE_MIN_SCALE = 0.75;
+  var BUBBLE_MIN_FONT = 22;
   var CONDENSED_FONT = '"Roboto Condensed", "Arial Narrow", "Helvetica Neue Condensed", "LG Smart UI Condensed", sans-serif';
-
-  function hexAlpha(hex, alpha) {
-    return 'rgba(' + parseInt(hex.substr(1, 2), 16) + ', ' + parseInt(hex.substr(3, 2), 16) + ', ' +
-      parseInt(hex.substr(5, 2), 16) + ', ' + alpha + ')';
-  }
 
   // Öğeye özgün yazının görünüşü uygulandı mı.
   function applyLook(el, item) {
     var surface = item.surface;
     if (!surface || !phoneColor(surface.background) || !phoneColor(surface.foreground)) return false;
-    el.style.backgroundColor = surface.flat === false ? hexAlpha(surface.background, STYLED_SOFT_ALPHA) : surface.background;
+    el.style.backgroundColor = surface.background;
     el.style.color = surface.foreground;
     el.style.textShadow = 'none';
     var style = item.style;
@@ -1218,19 +1390,192 @@
     return bottom;
   }
 
+  // GTA 6 telefonunun yanındaki sohbet paneli (TV uygulaması 0.9.75; bilgisayar öğelere "panel" alanını ekler: card, title,
+  // theirs, mine, note). Panel yuvarlak köşeli, yarı saydam koyu kartta akışla çizilir: üstte kişinin adı, altında
+  // mesajlar sırayla (karşı taraf solda krem, oyuncu sağda amber balon, not ortada); sığmayan en eski mesajlar düşer,
+  // son mesajlar görünür kalır. Sağ altta sade kanepe simgesi. Mac, Windows, iPhone ve Android aynı çizimi yapar.
+  // Alanı göndermeyen eski bilgisayarda öğeler eskisi gibi yerinde çizilir.
+  var PANEL_PARTS = { title: true, theirs: true, mine: true, note: true };
+  var PANEL_OPACITY = 0.88;
+  var PANEL_COUCH = [[3, 1, 18, 8, 2.5], [0, 5, 5, 8, 2], [19, 5, 5, 8, 2], [4, 8, 16, 5, 1.5], [2, 13, 2, 3, 0.8], [20, 13, 2, 3, 0.8]];
+
+  function panelCard(items) {
+    for (var i = 0; i < (items || []).length; i++) {
+      if (items[i] && items[i].panel === 'card' && validBox(items[i].box)) return items[i];
+    }
+    return null;
+  }
+
+  function translucent(hex, alpha) {
+    var value = parseInt(hex.slice(1), 16);
+    return 'rgba(' + ((value >> 16) & 255) + ',' + ((value >> 8) & 255) + ',' + (value & 255) + ',' + alpha + ')';
+  }
+
+  function couchIcon() {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 16');
+    svg.setAttribute('class', 'panel-couch');
+    for (var i = 0; i < PANEL_COUCH.length; i++) {
+      var part = PANEL_COUCH[i];
+      var rect = document.createElementNS(ns, 'rect');
+      rect.setAttribute('x', part[0]);
+      rect.setAttribute('y', part[1]);
+      rect.setAttribute('width', part[2]);
+      rect.setAttribute('height', part[3]);
+      rect.setAttribute('rx', part[4]);
+      svg.appendChild(rect);
+    }
+    return svg;
+  }
+
+  // Panel ve mesajları yerinde güncellenir (TV uygulaması 0.9.78; X, 22 Kas: "yazılar sürekli oynuyor"): aynı mesajın satırı
+  // (anahtarı: parçası, yazısı, aynı yazının kaçıncı tekrarı) yeniden yaratılmaz, yeni mesaj alta eklenir, düşen mesaj
+  // kalkar. Panel gerçekten yer değiştirince CSS geçişiyle bir kerede kayar.
+  function placePanel(host, items, card, width, height, panel) {
+    var box = validBox(card.box);
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.className = 'phone-panel';
+    }
+    panel.couchsubsBox = box;
+    panel.style.left = (box.left * 100) + '%';
+    panel.style.top = (box.top * 100) + '%';
+    panel.style.width = Math.round((box.right - box.left) * width) + 'px';
+    panel.style.height = Math.round((box.bottom - box.top) * height) + 'px';
+    var line = typeof card.line === 'number' && card.line > 0 ? card.line * height : 0.022 * height;
+    panel.style.fontSize = Math.max(Math.round(BUBBLE_MIN_FONT * height / 1080), Math.round(line * 0.95)) + 'px';
+    panel.style.borderRadius = Math.max(6, Math.round(18 * height / 1080)) + 'px';
+    var surface = card.surface;
+    var custom = surface && phoneColor(surface.background) && phoneColor(surface.foreground);
+    panel.style.backgroundColor = custom ? translucent(surface.background, PANEL_OPACITY) : '';
+    panel.style.color = custom ? surface.foreground : '';
+    var title = null, messages = [];
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      if (!item || typeof item.text !== 'string' || !item.text || !PANEL_PARTS[item.panel]) continue;
+      if (item.panel === 'title') title = item;
+      else messages.push(item);
+    }
+    messages.sort(function (a, b) { return ((validBox(a.box) || {}).top || 0) - ((validBox(b.box) || {}).top || 0); });
+    var name = null, list = null, couch = null;
+    for (var c = 0; c < panel.children.length; c++) {
+      var child = panel.children[c];
+      var kind = child.getAttribute('class') || '';
+      if (kind === 'panel-title') name = child;
+      else if (kind === 'panel-messages') list = child;
+      else if (kind === 'panel-couch') couch = child;
+    }
+    if (title) {
+      if (!name) {
+        name = document.createElement('div');
+        name.className = 'panel-title';
+      }
+      if (name.textContent !== title.text) name.textContent = title.text;
+      if (panel.firstChild !== name) panel.insertBefore(name, panel.firstChild);
+    } else if (name) panel.removeChild(name);
+    if (!list) {
+      list = document.createElement('div');
+      list.className = 'panel-messages';
+      panel.appendChild(list);
+    }
+    var old = {};
+    for (var r = 0; r < list.children.length; r++) {
+      var key = list.children[r].couchsubsKey;
+      if (key) (old[key] = old[key] || []).push(list.children[r]);
+    }
+    var seen = {}, rows = [];
+    for (var j = 0; j < messages.length; j++) {
+      var message = messages[j];
+      var base = message.panel + '|' + message.text;
+      seen[base] = (seen[base] || 0) + 1;
+      var rowKey = base + '#' + seen[base];
+      var colors = message.surface;
+      var paint = colors && phoneColor(colors.background) && phoneColor(colors.foreground)
+        ? (message.panel !== 'note' ? colors.background : '') + '/' + colors.foreground : '';
+      var row = old[rowKey] && old[rowKey].shift();
+      var bubble;
+      if (row && row.couchsubsPaint === paint) {
+        bubble = row.firstChild;
+      } else {
+        row = document.createElement('div');
+        row.className = 'panel-row ' + message.panel;
+        bubble = document.createElement('div');
+        bubble.className = 'panel-bubble';
+        fillText(bubble, message.text, message.icons);
+        if (paint) {
+          if (message.panel !== 'note') bubble.style.backgroundColor = colors.background;
+          bubble.style.color = colors.foreground;
+        }
+        row.appendChild(bubble);
+        row.couchsubsKey = rowKey;
+        row.couchsubsPaint = paint;
+      }
+      rows.push(row);
+    }
+    // Sıra yalnız değiştiyse taşınır; yerinde kalan satıra dokunulmaz.
+    for (var k = 0; k < rows.length; k++) {
+      if (list.children[k] !== rows[k]) list.insertBefore(rows[k], list.children[k] || null);
+    }
+    while (list.children.length > rows.length) list.removeChild(list.lastChild);
+    if (!couch) couch = couchIcon();
+    if (couch.parentNode !== panel || panel.lastChild !== couch) panel.appendChild(couch);
+    if (panel.parentNode !== host) host.appendChild(panel);
+    // Sığmayan en eski mesajlar düşer: son mesajlar görünür kalır.
+    while (list.children.length > 1 && list.scrollHeight > list.clientHeight + 1) list.removeChild(list.firstChild);
+    return panel;
+  }
+
   // Yeriyle gelen çevirileri (ekranı çevir öğeleri, ek alan blokları) kendi İngilizce yazılarının üstüne koyar.
+  // Oyun telefonunun öğeleri yerinde güncellenir (TV uygulaması 0.9.78): aynı yazının kutusu (anahtarı: yazısı ve kaçıncı
+  // tekrarı) yeniden yaratılmaz; yeri değişirse CSS geçişiyle kayar, kalkan yazının kutusu kaldırılır.
+  function takeChildren(host) {
+    var taken = { panel: null, items: {}, all: [] };
+    for (var i = 0; i < host.children.length; i++) {
+      var child = host.children[i];
+      taken.all.push(child);
+      if (child.className === 'phone-panel') taken.panel = child;
+      else if (child.couchsubsKey) (taken.items[child.couchsubsKey] = taken.items[child.couchsubsKey] || []).push(child);
+    }
+    return taken;
+  }
+
   function placeItems(host, items, regionId) {
     var phone = regionId === 'game-phone';
     var width = (window.innerWidth || 1920) / (window.COUCHSUBS_ZOOM || 1);
     var height = (window.innerHeight || 1080) / (window.COUCHSUBS_ZOOM || 1);
     var pad = phone ? 0.001 : SCREEN_PAD;
     var minWidth = phone ? 1 : 80;
+    var card = panelCard(items);
+    var reuse = phone ? takeChildren(host) : null;
+    var kept = [], seen = {}, order = 0;
+    if (card) {
+      var panel = placePanel(host, items, card, width, height, reuse && reuse.panel);
+      kept.push(panel);
+      if (host.children[order] !== panel) host.insertBefore(panel, host.children[order] || null);
+      order++;
+    }
     for (var i = 0; i < (items || []).length; i++) {
       var item = items[i];
+      if (card && item && (item.panel === 'card' || PANEL_PARTS[item.panel])) continue;
       var box = validBox(item && item.box);
       if (!box || !item.text || tooBig(box)) continue;
-      var el = document.createElement('div');
+      var el = null;
+      if (reuse) {
+        seen[item.text] = (seen[item.text] || 0) + 1;
+        var key = item.text + '#' + seen[item.text];
+        el = reuse.items[key] && reuse.items[key].shift();
+        if (el) {
+          // Stil baştan yazılır; yer değeri değişirse geçiş eski yerden başlar.
+          el.removeAttribute('style');
+          el.textContent = '';
+        }
+      }
+      if (!el) el = document.createElement('div');
+      if (reuse) el.couchsubsKey = key;
       el.className = item.paragraphs === true ? 'item paragraphs' : 'item';
+      // Özgün yazının yeri: aynı yeri çizen başka katmanın kutusuyla karşılaştırılır (resolveLayers).
+      el.couchsubsBox = box;
       var styled = false;
       if (phone) {
         el.className += ' phone';
@@ -1248,12 +1593,16 @@
         styled = applyLook(el, item);
       }
       fillText(el, item.text, item.icons);
-      var left = Math.max(0, box.left - pad);
+      // Yandaki kenar payı bilgisayarın verdiği alanda kalır (room): tuş simgesinin üstüne binmez (#1203).
+      var room = !phone && validBox(item.room);
+      var padLeft = room ? Math.min(pad, Math.max(0, box.left - room.left)) : pad;
+      var padRight = room ? Math.min(pad, Math.max(0, room.right - box.right)) : pad;
+      var left = Math.max(0, box.left - padLeft);
       var top = Math.max(0, box.top - pad);
       var boxHeight = (box.bottom - box.top + 2 * pad) * height;
       el.style.left = (left * 100) + '%';
       el.style.top = (top * 100) + '%';
-      var itemWidth = Math.max(minWidth, (Math.min(1, box.right + pad) - left) * width);
+      var itemWidth = Math.max(room ? 1 : minWidth, (Math.min(1, box.right + padRight) - left) * width);
       if (regionId) itemWidth = Math.min(itemWidth, (1 - left) * width);
       el.style.width = itemWidth + 'px';
       // Bir piksel pay, tarayıcının kesirli koordinat/scrollHeight yuvarlamasını karşılar.
@@ -1269,15 +1618,34 @@
       // Özgün yazı tek satırsa ("ROB VICKI'S BOSS" başlığı) Türkçesi de önce tek satırda tutulur, sığmazsa küçülür; en
       // küçük boyda da sığmıyorsa satır kırılır.
       var singleOriginal = boxHeight <= line * 1.6 + 2 * pad * height;
-      var label = styled && item.text.indexOf('\n') < 0 && (item.text.split(/\s+/).length <= 2 || singleOriginal);
+      var bubble = styled && item.bubble === true;
+      if (styled && !bubble) {
+        // Özgün görünüşlü çeviri özgün yazının birebir yerinde ve boyunda (fitStyled).
+        if (reuse) {
+          kept.push(el);
+          if (host.children[order] !== el) host.insertBefore(el, host.children[order] || null);
+          order++;
+        } else host.appendChild(el);
+        fitStyled(el, item, box, width, height, pad, line);
+        continue;
+      }
+      var label = styled && !bubble && item.text.indexOf('\n') < 0 && (item.text.split(/\s+/).length <= 2 || singleOriginal);
       if (styled) floor = Math.max(label ? 10 : SCREEN_MIN_FONT, Math.round(size * (label ? STYLED_LABEL_MIN_SCALE : STYLED_MIN_SCALE)));
+      if (bubble) {
+        floor = Math.min(size, Math.max(Math.round(BUBBLE_MIN_FONT * height / 1080), Math.round(size * BUBBLE_MIN_SCALE)));
+        el.className += ' bubble';
+      }
       if (label) {
         el.style.whiteSpace = 'nowrap';
         // Tek satırlık etiket özgün satırın dikey ortasında durur (yazı küçülse de özgün yazının yerinde).
         el.style.lineHeight = Math.max(1, Math.round(Math.min(boxHeight, available)) - 4) + 'px';
       }
       el.style.fontSize = size + 'px';
-      host.appendChild(el);
+      if (reuse) {
+        kept.push(el);
+        if (host.children[order] !== el) host.insertBefore(el, host.children[order] || null);
+        order++;
+      } else host.appendChild(el);
       while (label && el.scrollWidth > el.clientWidth && size > floor) {
         size = Math.max(floor, size - 1);
         el.style.fontSize = size + 'px';
@@ -1305,6 +1673,118 @@
       // En küçük okunabilir boyutta da sığmayan metni kesmeyiz/gizlemeyiz.
       // Bu uç durumda eski doğal büyüme davranışı korunur.
     }
+    if (reuse) {
+      for (var r = 0; r < reuse.all.length; r++) {
+        if (kept.indexOf(reuse.all[r]) < 0 && reuse.all[r].parentNode === host) host.removeChild(reuse.all[r]);
+      }
+    }
+  }
+
+  // Özgün görünüşlü çeviri ("Ekranı çevir", otomatik ekran yazısı) özgün yazının birebir yerinde (TV uygulaması 0.9.99;
+  // ScreenFit.lines ile aynı sıra): yazının alanı özgün yazının kutusudur ve yana hiç genişlemez. Türkçe uzunsa sırasıyla:
+  // yalnız en çok iki sözcüklük tek satırlık etikette (menü sekmesi, düğme) yazı yatayda en çok %10 sıkışır; yazı boyu
+  // küçülür (tek satırlık etiket %50'ye, çok satırlı yazı %60'a kadar); satır kırılır ve kutu aşağı uzar.
+  // Yazı boyunun alt sınırı konuşma altyazısı boyunun %60'ı (ekranla ölçeklenir): kısa özgün satırın boyuna kilitlenmez,
+  // gerekirse özgünden büyük çizilir, kutu aşağı büyür. Önceden kısa cümleler de %15'e kadar sıkışıyor, özgün satır
+  // yüksekliğine kilitleniyordu: "dar ve basık" görünüyordu.
+  // Kenar payı yalnız bilgisayarın verdiği alanda (room: yandaki simgeden, fotoğraftan ve komşu yazıdan önce biter); alan
+  // yoksa yanda kenar payı yok. Önceden kutu simgeye kadar yana genişliyor, son çarede ekranın kenarına kadar uzuyordu: tuş
+  // simgesinin (△ ○ ✕ □, R2, L1) ve menü simgesinin üstüne biniyor, hangi tuşa basılacağı görünmüyordu (#1203).
+  var FIT_FIRST_SQUEEZE = 0.9;
+  var FIT_SQUEEZE_STEP = 0.05;
+  var FIT_MIN_SCALE = 0.6;
+  var FIT_LAST_SCALE = 0.5;
+  var FIT_SCALE_STEP = 0.05;
+  var FIT_FLOOR_SHARE = 0.6;
+
+  function fitStyled(el, item, box, width, height, pad, line) {
+    var label = item.text.indexOf('\n') < 0 && !(item.rows > 1);
+    var x0 = box.left * width, x1 = box.right * width, y0 = box.top * height, y1 = box.bottom * height;
+    var room = validBox(item.room);
+    var words = item.text.split(/\s+/).length;
+    var squeezable = label && words <= 2;
+    var padX = pad * width, padY = pad * height;
+    var pl = room ? Math.min(padX, Math.max(0, x0 - room.left * width)) : 0;
+    var pr = room ? Math.min(padX, Math.max(0, room.right * width - x1)) : 0;
+    // Alan gelmediyse kutunun kenarı tam piksele dışa yuvarlanır: özgün yazının kenarındaki kesirli piksel sütunu
+    // görünmesin (alan gelince kenar payı onu zaten örter, simgeye bir piksel bile yaklaşılmaz).
+    if (!room) {
+      pl = x0 - Math.floor(x0);
+      pr = Math.ceil(x1) - x1;
+    }
+    var rows = label ? 1 : (item.rows > 1 ? item.rows : Math.max(1, Math.round((y1 - y0) / Math.max(1, line))));
+    var size = Math.max(10, Math.min(96 * height / 1080, Math.round(line * 0.95)));
+    var subtitle = typeof fontBase === 'number' && fontBase > 0 ? fontBase : 46;
+    // Alt sınır yalnız cümlede (en az üç sözcük ya da çok satırlı yazı); kısa etiket simgeye taşmasın diye küçülebilir.
+    var floor = squeezable ? 0 : FIT_FLOOR_SHARE * subtitle * height / 1080 / size;
+    var inner = document.createElement('span');
+    while (el.firstChild) inner.appendChild(el.firstChild);
+    el.appendChild(inner);
+    var pitch = Math.max(1, (y1 - y0) / rows);
+    inner.style.display = 'block';
+    inner.style.whiteSpace = label ? 'nowrap' : (item.paragraphs === true ? 'pre-line' : 'normal');
+    el.style.whiteSpace = label ? 'nowrap' : '';
+    el.style.top = (y0 - padY) + 'px';
+    el.style.minHeight = '';
+    // Sıkıştırılan yazının kutusu sağ kenarı yerinde kalarak sola doğru genişletilir ve sağ kenarından ölçeklenir: görünen
+    // yeri yazının alanıdır, sığmayan yarı sola taşar (kaydırma payına girmez; eski Chromium dönüşümü saymıyordu).
+    inner.style.transformOrigin = '100% 50%';
+    inner.style.webkitTransformOrigin = '100% 50%';
+    var squeeze = 1, scale = Math.max(1, floor);
+    function place() {
+      var font = Math.max(8, size * scale);
+      // Tek satırlık etiket özgün satırın ortasında; küçülen ya da satıra inen yazının satır aralığı yazı boyundan (kutu
+      // alttaki satırın üstüne az uzasın); alt sınırla büyüyen yazının satırı da büyür (basık görünmesin).
+      var gap = scale > 1 ? Math.max(pitch, font * 1.15) : label ? pitch : scale < 1 ? Math.min(pitch, font * 1.05) : pitch;
+      el.style.fontSize = font + 'px';
+      el.style.lineHeight = gap + 'px';
+      inner.style.lineHeight = gap + 'px';
+      el.style.left = (x0 - pl) + 'px';
+      el.style.width = (x1 - x0 + pl + pr) + 'px';
+      el.style.padding = padY + 'px ' + pr + 'px ' + padY + 'px ' + pl + 'px';
+      // Yükseklik en az özgün kutununki; kesirli piksel yuvarlaması yazıyı kutudan taşırmasın diye sabit değil.
+      el.style.minHeight = (y1 - y0 + 2 * padY) + 'px';
+      inner.style.width = ((x1 - x0) / squeeze) + 'px';
+      var transform = squeeze === 1 ? '' : 'scaleX(' + squeeze + ')';
+      inner.style.transform = transform;
+      inner.style.webkitTransform = transform;
+      inner.style.marginLeft = ((x1 - x0) - (x1 - x0) / squeeze) + 'px';
+    }
+    // Yatayda taşıyor mu (tek satır ya da satıra sığmayan sözcük).
+    function wide() { return inner.scrollWidth > (x1 - x0) / squeeze + 1; }
+    function fits() { return !wide() && (label || inner.scrollHeight <= (y1 - y0) + 1); }
+    function squeezeTo(least) {
+      while (wide() && squeeze > least + 1e-6) {
+        squeeze = Math.max(least, Math.round((squeeze - FIT_SQUEEZE_STEP) * 100) / 100);
+        place();
+      }
+    }
+    function shrinkTo(least, until, below) {
+      if (!below) least = Math.max(least, floor);
+      while (!until() && scale > least + 1e-6) {
+        scale = Math.max(least, Math.round((scale - FIT_SCALE_STEP) * 100) / 100);
+        place();
+      }
+    }
+    place();
+    // 1) Yalnız en çok iki sözcüklük etiket (menü sekmesi, düğme) yatayda en çok %10 sıkışır.
+    if (squeezable) squeezeTo(FIT_FIRST_SQUEEZE);
+    // 2) Yazı küçülür (alt sınırın altına inmeden).
+    shrinkTo(label ? FIT_LAST_SCALE : FIT_MIN_SCALE, fits);
+    if (fits()) return;
+    // 3) Satır kırılır, kutu aşağı uzar (yana değil).
+    if (label && words > 1) {
+      label = false;
+      inner.style.whiteSpace = 'normal';
+      el.style.whiteSpace = '';
+      squeeze = 1;
+      place();
+    }
+    // 4) Satıra sığmayan tek sözcük: yazı (alt sınırın da altına) küçülür; etiketse en çok %10 sıkışır. Yana taşmamak alt
+    // sınırdan önce gelir.
+    shrinkTo(FIT_LAST_SCALE, function () { return !wide(); }, true);
+    if (squeezable) squeezeTo(FIT_FIRST_SQUEEZE);
+    // Paragrafta kutunun yüksekliği sabit değil (en az özgün kutununki): yazı sığana kadar aşağı uzar.
   }
 
   function showScreen(items, duration) {
@@ -1316,12 +1796,14 @@
     placeItems(host, items);
     clearTimeout(screenTimer);
     screenTimer = setTimeout(hideScreen, duration || 20000);
+    resolveLayers();
   }
 
   function hideScreen() {
     clearTimeout(screenTimer);
     $('screen').className = 'hidden';
     $('screen').innerHTML = '';
+    resolveLayers();
   }
 
   // --- Ek alanlar ---
@@ -1333,6 +1815,11 @@
   // hepsini kaldırır. Ana altyazıya dokunulmaz.
 
   var regionBoxes = {};
+  // Güvenlik ağı (#1198): telefon kartı dışındaki alan, gönderici REGION_LIFE_MS boyunca ne yeniler ne temizlerse
+  // kendiliğinden kalkar. Gönderici gösterdiği alanları her 5 sn'de bir "keep" bayrağıyla yeniden gönderir (Mac, iPhone:
+  // SubtitleServer.refreshRegions, Windows: RefreshRegions, Android: refreshRegions); kaçan temizleme komutu yüzünden
+  // oyundan kalkmış yazının çevirisi TV'de sonsuza dek kalmaz. Eski göndericiler yenilemez: alan 15 sn'de kalkar.
+  var REGION_LIFE_MS = 15000;
   var REGION_PAD = 0.004;
   var REGION_MIN_FONT = 18;
   var REGION_MAX_FONT = 44;
@@ -1348,8 +1835,23 @@
     var blocks = Array.isArray(data.blocks) ? data.blocks : null;
     var kind = blocks && blocks.length ? 'region-blocks' : 'region';
     var el = regionBoxes[id];
+    var now = Date.now();
+    // Göndericinin yenilemesi (keep): aynı alan yeniden çizilmez, katmanların sırası değişmez; yalnız ömrü uzar.
+    var raw = JSON.stringify([data.text, data.box, data.line || 0, data.icons || null, data.blocks || null]);
+    if (data.keep === true && el && el.couchsubsRaw === raw) {
+      el.couchsubsSeen = now;
+      return;
+    }
+    // Oyun telefonunun aynı gönderisi yeniden çizilmez; değişen gönderi yerinde güncellenir (placeItems, placePanel).
+    var phoneBlocks = id === 'game-phone' && kind === 'region-blocks';
+    var payload = phoneBlocks ? JSON.stringify(blocks) + JSON.stringify(box) : null;
+    if (phoneBlocks && el && el.className === kind && el.couchsubsPayload === payload) {
+      el.couchsubsStamp = ++regionStamp;
+      el.couchsubsSeen = now;
+      return;
+    }
     // Bloklar her olayda baştan dizilir; tek kutudan bloklara (ya da tersine) geçen alanın eski kutusu kalkar.
-    if (el && (el.className !== kind || kind === 'region-blocks')) {
+    if (el && (el.className !== kind || (kind === 'region-blocks' && !phoneBlocks))) {
       hideRegion(id);
       el = null;
     }
@@ -1360,8 +1862,15 @@
       regionBoxes[id] = el;
     }
     $('regions').className = '';
+    el.couchsubsRaw = raw;
+    el.couchsubsSeen = now;
+    // En son gelen alan, kendisiyle aynı yeri çizen eski alanın önüne geçer (resolveLayers).
+    el.couchsubsStamp = ++regionStamp;
+    el.couchsubsBox = box;
     if (kind === 'region-blocks') {
+      el.couchsubsPayload = payload;
       placeItems(el, blocks, id);
+      resolveLayers();
       avoidRegions();
       return;
     }
@@ -1396,6 +1905,7 @@
       size = Math.max(SCREEN_MIN_FONT, size - 2);
       el.style.fontSize = size + 'px';
     }
+    resolveLayers();
     avoidRegions();
   }
 
@@ -1404,7 +1914,64 @@
     if (!el) return;
     delete regionBoxes[id];
     $('regions').removeChild(el);
+    resolveLayers();
     avoidRegions();
+  }
+
+  // --- Aynı yerde tek çizim (#827) ---
+  // "Ekranı çevir" ve ek alanlar (otomatik ekran yazısı dahil) ayrı katmanlarda çizilir. Aynı yazıyı iki katman birden
+  // çizince (GTA 6 haritası, görev listesi) kutular üst üste biniyor, alttakinin yazısı üsttekinin arasından görünüyordu.
+  // Kutusu başka bir katmanın kutusuyla, küçüğünün alanının en az COVER_SHARE'i kadar örtüşen çeviri gizlenir: "Ekranı
+  // çevir" ekrandayken onunki, ek alanlar arasında en son gelen kalır (yeni olan eskisinin yerine geçer). Ekranı çevir
+  // kalkınca ya da üstteki alan silinince gizlenenler yeniden görünür. Oyun telefonu kartı bu kurala girmez.
+  // Bilgisayardaki kural: ScreenTranslation.coverShare (Mac, iPhone), CoverShare (Windows), COVER_SHARE (Android).
+  var COVER_SHARE = 0.25;
+  var SCREEN_RANK = 1e15;
+  // Görev satırı (auto-mission) ekrandayken onun yerini çizen otomatik ekran yazısı görevin yerine geçmez: menü durumu
+  // bir an açılıp kapanınca görevin kırpık okuması ("arch near the turbi") yeni alan olarak geliyor, görevin Türkçesini
+  // gizliyordu (GTA 6). Görev yalnız "Ekranı çevir"in altında kalır.
+  var MISSION_ID = 'auto-mission';
+  var MISSION_RANK = SCREEN_RANK - 1;
+  var regionStamp = 0;
+
+  function overlapShare(a, b) {
+    var width = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+    var height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+    if (!(width > 0) || !(height > 0)) return 0;
+    var smaller = Math.min((a.right - a.left) * (a.bottom - a.top), (b.right - b.left) * (b.bottom - b.top));
+    return smaller > 0 ? Math.min(1, width * height / smaller) : 0;
+  }
+
+  function layerParts() {
+    var parts = [];
+    var screen = $('screen');
+    if (screen && screen.className !== 'hidden') {
+      for (var i = 0; i < screen.children.length; i++) {
+        var item = screen.children[i];
+        if (item.couchsubsBox) parts.push({ el: item, box: item.couchsubsBox, rank: SCREEN_RANK, layer: 'screen' });
+      }
+    }
+    for (var id in regionBoxes) {
+      if (!Object.prototype.hasOwnProperty.call(regionBoxes, id) || id === 'game-phone') continue;
+      var host = regionBoxes[id];
+      var list = host.className === 'region-blocks' ? host.children : [host];
+      for (var j = 0; j < list.length; j++) {
+        if (list[j].couchsubsBox) parts.push({ el: list[j], box: list[j].couchsubsBox, rank: id === MISSION_ID ? MISSION_RANK : host.couchsubsStamp || 0, layer: id });
+      }
+    }
+    return parts;
+  }
+
+  function resolveLayers() {
+    var parts = layerParts();
+    for (var i = 0; i < parts.length; i++) {
+      var covered = false;
+      for (var j = 0; j < parts.length && !covered; j++) {
+        covered = parts[j].layer !== parts[i].layer && parts[j].rank > parts[i].rank &&
+          overlapShare(parts[i].box, parts[j].box) >= COVER_SHARE;
+      }
+      parts[i].el.style.visibility = covered ? 'hidden' : '';
+    }
   }
 
   // --- Ekran yazısı ile altyazının ayrımı ---
@@ -1423,7 +1990,7 @@
   function regionParts() {
     var parts = [];
     for (var id in regionBoxes) {
-      // Oyun telefonu bilerek altyazının altında kalır; kaydırılmaz.
+      // Oyun telefonu kaydırılmaz; altyazı telefonun üstüne binmez, kendisi kayar (avoidPhone).
       if (!Object.prototype.hasOwnProperty.call(regionBoxes, id) || id === 'game-phone') continue;
       var host = regionBoxes[id];
       var list = host.className === 'region-blocks' ? host.children : [host];
@@ -1435,6 +2002,7 @@
   function avoidRegions() {
     var parts = regionParts();
     for (var i = 0; i < parts.length; i++) setShift(parts[i], 0);
+    avoidPhone();
     var el = $('subtitle');
     if (!el || !$('subtitle-text') || el.className === 'hidden' || !parts.length) return;
     var sub = $('subtitle-text').getBoundingClientRect();
@@ -1454,12 +2022,95 @@
     }
   }
 
+  // --- Altyazı telefonun üstüne binmez ---
+  // Oyun telefonunun çevirisi (game-phone) mesaj balonlarının üstünde, yerinde durur. Altyazı telefonla üst üste
+  // binerse telefonun çevirisi okunmuyordu (X, beta.79: "telefon çevirisi altyazının altında kalıyor"). Altyazı telefonun
+  // yanına (yazının sığdığı, daha geniş boş yana), sığmazsa telefonun üstüne ya da altına kayar; telefon kalkınca yerine
+  // döner. Telefon kutusu balonların toplamıdır.
+  var PHONE_GAP = 0.01;
+
+  function phoneRect() {
+    var host = regionBoxes['game-phone'];
+    if (!host) return null;
+    var list = host.className === 'region-blocks' ? host.children : [host];
+    var rect = null;
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i].getBoundingClientRect();
+      if (!(r.width > 0) || !(r.height > 0)) continue;
+      rect = rect ? { left: Math.min(rect.left, r.left), top: Math.min(rect.top, r.top),
+        right: Math.max(rect.right, r.right), bottom: Math.max(rect.bottom, r.bottom) }
+        : { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    }
+    return rect;
+  }
+
+  function setSubtitleShift(dx, dy) {
+    var el = $('subtitle');
+    var value = dx || dy ? 'translate(' + Math.round(dx || 0) + 'px, ' + Math.round(dy || 0) + 'px)' : '';
+    el.style.webkitTransform = value;
+    el.style.transform = value;
+  }
+
+  function avoidPhone() {
+    var el = $('subtitle');
+    if (!el || !$('subtitle-text')) return;
+    setSubtitleShift(0, 0);
+    var phone = el.className === 'hidden' ? null : phoneRect();
+    if (!phone) return;
+    var sub = $('subtitle-text').getBoundingClientRect();
+    if (!(sub.width > 0) || !(sub.height > 0)) return;
+    var width = (document.documentElement.clientWidth || window.innerWidth || 1920) / (window.COUCHSUBS_ZOOM || 1);
+    var height = (document.documentElement.clientHeight || window.innerHeight || 1080) / (window.COUCHSUBS_ZOOM || 1);
+    var gap = Math.max(4, Math.round(width * PHONE_GAP));
+    if (sub.right + gap <= phone.left || sub.left - gap >= phone.right ||
+        sub.bottom + gap <= phone.top || sub.top - gap >= phone.bottom) return;
+    var margin = Math.round(width * SIDE_MIN);
+    var roomLeft = phone.left - gap - margin;
+    var roomRight = width - margin - phone.right - gap;
+    var fitsLeft = sub.width <= roomLeft;
+    var fitsRight = sub.width <= roomRight;
+    if (fitsLeft || fitsRight) {
+      var left = fitsLeft && (!fitsRight || roomLeft >= roomRight);
+      setSubtitleShift(left ? phone.left - gap - sub.right : phone.right + gap - sub.left, 0);
+      return;
+    }
+    // Yanda yer yok: telefonun üstüne, olmazsa altına; ikisi de ekran dışındaysa yerinde kalır.
+    var up = phone.top - gap - sub.bottom;
+    var down = phone.bottom + gap - sub.top;
+    if (sub.top + up >= 0) setSubtitleShift(0, up);
+    else if (sub.bottom + down <= height) setSubtitleShift(0, down);
+  }
+
+  // Ömrü dolan alanları kaldırır (telefon kartı hariç: onu gönderici kendisi kaldırır). Kaldırılanların kimlikleri döner.
+  function expireRegions(now) {
+    var gone = [];
+    for (var id in regionBoxes) {
+      if (!Object.prototype.hasOwnProperty.call(regionBoxes, id) || id === 'game-phone') continue;
+      if (now - (regionBoxes[id].couchsubsSeen || 0) >= REGION_LIFE_MS) gone.push(id);
+    }
+    for (var i = 0; i < gone.length; i++) hideRegion(gone[i]);
+    return gone;
+  }
+
+  // TV yeniden bağlandı: gönderici o an gösterdiği alanların kimliklerini yollar ("region-sync"), ardından her birini
+  // "keep" ile yeniden gönderir. Listede olmayan alan (kopukken kaçan temizleme komutu) kalkar.
+  function syncRegions(data) {
+    var ids = data && Array.isArray(data.ids) ? data.ids : [];
+    var gone = [];
+    for (var id in regionBoxes) {
+      if (Object.prototype.hasOwnProperty.call(regionBoxes, id) && ids.indexOf(id) < 0) gone.push(id);
+    }
+    for (var i = 0; i < gone.length; i++) hideRegion(gone[i]);
+    return gone;
+  }
+
   function hideRegions() {
     for (var id in regionBoxes) {
       if (Object.prototype.hasOwnProperty.call(regionBoxes, id)) $('regions').removeChild(regionBoxes[id]);
     }
     regionBoxes = {};
     $('regions').className = 'hidden';
+    resolveLayers();
     avoidRegions();
   }
 
@@ -1468,12 +2119,18 @@
   // Alttan en az %3: ekran kenarı taşan (overscan) TV'lerde altyazının alt satırı kesilmesin.
   var BOTTOM_MIN_PERCENT = 3;
 
+  // Tizen 2.3 (2015 Samsung, #761): HDMI penceresi sayfanın önünde, ekranın üst kısmında; çeviri alttaki şeritte kalır
+  // (platform.subtitleBand, ekran yüksekliğinin yüzdesi). Şeridi olmayan platformda 0.
+  var SUBTITLE_BAND = Number(platform.subtitleBand) || 0;
+
   function setBottom(percent) {
-    bottomPercent = Math.max(BOTTOM_MIN_PERCENT, Math.min(85, percent));
+    var top = SUBTITLE_BAND ? Math.max(BOTTOM_MIN_PERCENT, SUBTITLE_BAND - 15) : 85;
+    bottomPercent = Math.max(BOTTOM_MIN_PERCENT, Math.min(top, percent));
     layout();
   }
 
   var SIDE_MIN = 0.05;
+  var PLACE_GAP = 0.024;
 
   // Altyazıyı seçilen yerleşime göre konumlar. İngilizce altyazının yeri bilinmiyorsa sabit yükseklik kullanılır.
   // Bilgisayardaki yayın penceresinin örtü seçimi ("look" olayı) geldiyse TV de ona uyar: koyu kutu ve bulanık
@@ -1492,8 +2149,10 @@
   function layout() {
     var el = $('subtitle');
     var cover = $('subtitle-cover');
+    // Fork: yerleşim oyun görünümünde (look.cover) bilgisayarınkine uyar (effectivePlacement).
     var place = effectivePlacement();
-    var box = place === 'fixed' || !currentBox ? null : screenBox(currentBox, isOverlay());
+    // Şeritli platformda oyundaki altyazının yeri pencerenin içinde kalır, oraya çizilen çeviri görünmezdi: hep şerit.
+    var box = place === 'fixed' || !currentBox || SUBTITLE_BAND ? null : screenBox(currentBox, isOverlay());
     el.style.left = '8%';
     el.style.right = '8%';
     el.style.top = 'auto';
@@ -1505,7 +2164,10 @@
     if (!box || el.className === 'hidden') return avoidRegions();
 
     var height = (document.documentElement.clientHeight || window.innerHeight || 1080) / (window.COUCHSUBS_ZOOM || 1);
-    var gap = Math.round(height * 0.012);
+    // "Üstünde"/"Altında": çevirinin kutusu ile İngilizce satır arasında ekran yüksekliğinin %2,4'ü (1080'de 26 piksel,
+    // 46 piksellik yazıda satır yüksekliğinin ~%45'i) boşluk. Eskiden %1,2 (13 piksel) idi; oyunun bildirdiği kutu harflere
+    // sıkı oturduğundan çevirinin zemini İngilizce yazıya değiyormuş gibi görünüyordu (X, beta.90). OBS katmanı ile aynı.
+    var gap = Math.round(height * PLACE_GAP);
     var mode = place;
     // Ekranın kenarında yer yoksa öbür yana geçilir.
     if (mode === 'below' && box.bottom > 0.88) mode = 'above';
@@ -1525,10 +2187,11 @@
       // Zemini örtü verir; çevirinin kendi yarı saydam zemini örtünün üstünde ikinci bir kutu gibi görünmesin.
       $('subtitle-text').style.background = 'transparent';
     } else if (mode === 'above') {
-      el.style.bottom = Math.round((1 - box.top) * height + gap) + 'px';
+      // Katmanda TV resmi büyütüp büyütmediği bilinmez (OVERLAY_ZOOM): iki yerin de üstünde kalınır, çakışma olmaz.
+      el.style.bottom = Math.round((1 - Math.min(box.top, currentBox.top)) * height + gap) + 'px';
     } else {
       el.style.bottom = 'auto';
-      el.style.top = Math.round(box.bottom * height + gap) + 'px';
+      el.style.top = Math.round(Math.max(box.bottom, currentBox.bottom) * height + gap) + 'px';
     }
     keepOnScreen(el, cover);
     avoidRegions();
@@ -1639,6 +2302,54 @@
   // Bilgisayardaki "Yazı rengi" seçimi; bilinmeyen değer gelirse renk değişmez.
   var TEXT_COLORS = { white: '#FFFFFF', yellow: '#FFE135' };
 
+  // Zemin "Koyu" (%100) mü ve rengi ne. Koyu zeminde önceki satırların kutusu da tam opaktır; soluklaştırma yalnız
+  // yazıya uygulanır (aşağıda dimmedColor). Eskiden kutunun kendisi %75/%60 saydamlaşıyor (style.css, #subtitle-prev
+  // opacity) ve zemin ayrıca %83'e iniyordu: OLED'de karanlık sahnede önceki satırlar gri kutu gibi görünüyordu.
+  var solidBackground = false;
+  var backgroundRgb = [0, 0, 0];
+  var textColorValue = '#FFFFFF';
+  // Önceki satırların soluklukları (style.css'teki #subtitle-prev / #subtitle-prev2 opaklığıyla aynı).
+  var PREVIOUS_DIM = { 'subtitle-prev-text': 0.75, 'subtitle-prev2-text': 0.6 };
+
+  // Siyah seçeneği (#101014) ve eski varsayılan (#0c0e12) TV'de saf siyah (#000) çizilir. OLED'de piksel kapanır;
+  // 16/16/20 gibi "neredeyse siyah" ise karanlık sahnede ve HDR'de oyunun gerçek siyahının üstünde gri kalkıyordu.
+  // Lacivert, koyu gri gibi renkli seçenekler olduğu gibi kalır.
+  function tvBackgroundRgb(rgb) {
+    return Math.max(rgb[0], rgb[1], rgb[2]) <= 24 ? [0, 0, 0] : rgb;
+  }
+
+  // Koyu zeminde önceki satırın yazı rengi: kutu opak kaldığı için soluklaştırma, rengin zemine doğru karıştırılmasıyla
+  // yapılır (opak zeminde opaklıkla aynı sonuç). Koyu değilse ya da renk "#RRGGBB" değilse renk olduğu gibi kalır;
+  // o zaman soluklaştırmayı style.css'teki opaklık yapar.
+  function dimmedColor(id, color) {
+    var factor = PREVIOUS_DIM[id];
+    var rgb = hexRgb(color);
+    if (!solidBackground || !factor || !rgb) return color;
+    var mixed = [];
+    for (var i = 0; i < 3; i++) mixed.push(Math.round(backgroundRgb[i] + (rgb[i] - backgroundRgb[i]) * factor));
+    return 'rgb(' + mixed.join(', ') + ')';
+  }
+
+  // Önceki satırların yazı ve konuşan adı renklerini güncel zemine göre yeniden boyar (ayar değişince).
+  function paintPreviousColors() {
+    for (var id in PREVIOUS_DIM) {
+      if (!PREVIOUS_DIM.hasOwnProperty(id)) continue;
+      var el = $(id);
+      el.style.color = dimmedColor(id, textColorValue);
+      var spans = el.getElementsByTagName('span');
+      for (var i = 0; i < spans.length; i++) {
+        if (spans[i].baseColor) spans[i].style.color = dimmedColor(id, spans[i].baseColor);
+      }
+    }
+  }
+
+  // "#RRGGBB" → [r, g, b]; geçersizse null.
+  function hexRgb(hex) {
+    if (typeof hex !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(hex)) return null;
+    var value = parseInt(hex.slice(1), 16);
+    return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+  }
+
   function applyStyle(style) {
     if (style.fontSize) {
       fontBase = style.fontSize;
@@ -1655,13 +2366,23 @@
       var alpha = Math.max(0, Math.min(100, style.background)) / 100;
       // Zemin saydamsa yazıya sert kontur eklenir (style.css, body.thin-bg).
       setBodyClass('thin-bg', alpha < 0.5);
-      // Saf siyah değil, hafif mavimsi siyah (#0c0e12): oyun görüntüsünün üstünde daha yumuşak durur.
-      textBackground = 'rgba(12, 14, 18, ' + alpha + ')';
-      coverBackground = style.background >= 100 ? '#0c0e12' : textBackground;
+      // Yeni arayüz zemin rengini gönderir (style.backgroundColor, "#RRGGBB"); göndermeyen bilgisayarda siyah.
+      // Siyah seçeneği saf siyah çizilir (tvBackgroundRgb).
+      var rgb = tvBackgroundRgb(hexRgb(style.backgroundColor) || [0, 0, 0]);
+      var base = rgb[0] + ', ' + rgb[1] + ', ' + rgb[2];
+      backgroundRgb = rgb;
+      // "Koyu" (%100): bütün kutular (önceki satırlar ve örtü dahil) tam opak; yarı saydam katman kalmaz.
+      solidBackground = style.background >= 100;
+      setBodyClass('solid-bg', solidBackground);
+      textBackground = solidBackground ? 'rgb(' + base + ')' : 'rgba(' + base + ', ' + alpha + ')';
+      coverBackground = textBackground;
+      var previousBackground = solidBackground ? textBackground : 'rgba(' + base + ', ' + (alpha * 0.83).toFixed(2) + ')';
       $('subtitle-text').style.background = textBackground;
-      $('subtitle-prev-text').style.background = 'rgba(12, 14, 18, ' + (alpha * 0.83).toFixed(2) + ')';
-      $('subtitle-prev2-text').style.background = 'rgba(12, 14, 18, ' + (alpha * 0.83).toFixed(2) + ')';
+      $('subtitle-prev-text').style.background = previousBackground;
+      $('subtitle-prev2-text').style.background = previousBackground;
     }
+    speakerNameOnly = style.nameOnly === true;
+    speakerWholeLine = style.wholeLine === true;
     // Ayarı göndermeyen bilgisayar (eski Windows sürümü, Mac) eski davranışı bekler: önceki satırlar üstte kalır.
     // Yoksa bir kez kapatılan ayar başka bilgisayara bağlanınca da kapalı kalırdı.
     stackPrevious = typeof style.stackPrevious === 'boolean' ? style.stackPrevious : true;
@@ -1673,18 +2394,24 @@
       $('subtitle-prev-text').style.fontWeight = style.bold ? '700' : '600';
       $('subtitle-prev2-text').style.fontWeight = style.bold ? '700' : '600';
     }
-    if (TEXT_COLORS[style.textColor]) {
-      styleTextColor = TEXT_COLORS[style.textColor];
-      // Oyunun rengi okunuyorsa (look) o geçerlidir; sarı seçilince bilgisayar oyun rengini göndermez.
-      var shownColor = look.textColor || styleTextColor;
-      $('subtitle-text').style.color = shownColor;
-      $('subtitle-prev-text').style.color = shownColor;
-      $('subtitle-prev2-text').style.color = shownColor;
+    // Yeni arayüzün yazı rengi (style.textHex) eski beyaz/sarı seçiminin önüne geçer.
+    var textColor = hexRgb(style.textHex) ? style.textHex : TEXT_COLORS[style.textColor];
+    if (textColor) {
+      styleTextColor = textColor;
+      // Fork: oyunun rengi okunuyorsa (look) o geçerlidir; sarı seçilince bilgisayar oyun rengini göndermez.
+      textColorValue = look.textColor || textColor;
+      $('subtitle-text').style.color = textColorValue;
     }
+    paintPreviousColors();
     // Ekrandaki yazı yeni ayarlarla yeniden bölünür: yazı boyu, kalınlık, yerleşim ve bant bölmeyi değiştirir.
     var shown = rawText('subtitle-text');
     if ($('subtitle-text').rawText !== undefined && shown) setLineText('subtitle-text', shown, !!shownParagraphs, fontBase, $('subtitle-text').speakers);
     layout();
+    // Kurulumda bilgisayarda seçilen TV girişi: yalnız değer değişince açılır (TV'de elle seçilen giriş ezilmez).
+    if (style.hdmiInput >= 1 && style.hdmiInput <= 4 && String(style.hdmiInput) !== load('appHdmi')) {
+      save('appHdmi', style.hdmiInput);
+      chooseHdmiFromComputer(Number(style.hdmiInput));
+    }
     if (style.bottomPercent >= 0 && String(style.bottomPercent) !== load('appBottom')) {
       save('appBottom', style.bottomPercent);
       save('bottom', '');
@@ -1694,7 +2421,7 @@
 
   function nudgeSubtitle(step) {
     // Yer oyundaki altyazıya bağlıysa kumandayla taşınmaz.
-    if (placement !== 'fixed') return;
+    if (placement !== 'fixed' && !SUBTITLE_BAND) return;
     setBottom(bottomPercent + step);
     save('bottom', bottomPercent);
     // Nereye gittiği görülsün diye yazı yoksa örnek gösterilir.
@@ -1725,9 +2452,37 @@
   var pairingTimer = null;
   // Eşleştirme kodu ekranda beklerken tarama aynı adresi bulursa bağlantı baştan kurulmaz (kod kaybolmasın).
   var pairingActive = false;
-  // Eşleştirme kendiliğinden yeniden başlamaz (bilgisayarda yeni onay penceresi açılırdı); Tamam ile yeniden denenir.
+  // Reddedilen eşleştirme kendiliğinden yeniden başlamaz (bilgisayarda/telefonda pencere art arda açılırdı); Tamam ile
+  // yeniden denenir.
   var pairingFailed = false;
   function stopPairing() { pairingActive = false; pairingFailed = true; setPairing(t('pairRetry')); }
+  // Süresi dolan ya da telefonda/bilgisayarda düşen istek (çeviri durdurulup başlatıldı, uygulama yeniden açıldı, iki
+  // dakikada onaylanmadı) ve ulaşmayan istek kendiliğinden yeniden gönderilir (GitHub #737). Eskiden TV "Eşleştirme
+  // tamamlanmadı, Tamam'a basın"da kalıyor, yeni istek göndermiyordu; telefonda çeviri sürse de onay penceresi hiç
+  // çıkmıyordu.
+  var PAIR_RETRY_MS = 3000;
+  // Art arda yanıtsız kalan (ya da bozuk yanıt alan) eşleştirme isteği sayısı. GitHub #1058 (LG UK6470, iPhone): istek
+  // telefona ulaşmadığında TV birkaç saniyede bir sessizce yeniden deniyor, bu arada kod olmadan "Bu kodu telefon/
+  // bilgisayarda karşılaştırıp onaylayın" yazıyordu; kullanıcı olmayan kodu arıyordu. Artık kod gelene kadar "kod
+  // isteniyor" yazar; ikinci yanıtsız denemeden sonra ne yapılacağı ve nedeni (tanı için) görünür.
+  var pairMisses = 0;
+  var PAIR_MISSES_BEFORE_HINT = 2;
+  // failure: isteğin neden tamamlanmadığı ("pair 0": yanıt yok, "pair 500": bozuk yanıt); yoksa kodun süresi doldu ya
+  // da istek telefonda düştü (yanıt geldi, yeni kod istenir).
+  function notePairMiss(failure) {
+    if (failure) {
+      pairMisses++;
+      noteError(failure);
+    } else pairMisses = 0;
+    setPairing(pairMisses >= PAIR_MISSES_BEFORE_HINT ? t('pairNoAnswer') + ' [' + failure + ']' : t('pairAsking'));
+  }
+  function retryPairing(address, generation, ms, failure) {
+    pairingActive = false;
+    pairingFailed = false;
+    notePairMiss(failure);
+    clearTimeout(pairingTimer);
+    pairingTimer = setTimeout(function () { if (generation === connectionGeneration) connect(address); }, ms || PAIR_RETRY_MS);
+  }
   // Eşleştirme kodu ve yönlendirmesi bekleme kutusunun dışında, her şeyin üstünde durur (X @Eaglaris, 20 Kas: Android
   // TV'de kod hiç görünmedi, bilgisayarda onaylayınca bağlandı). Kod bekleme kutusunun içindeydi; o kutu katman modunda
   // hep gizli (tv-android/platform.js), panel ya da "görüntü yok" kutusu açılınca da gizleniyor ve bağlanılacak adres
@@ -1762,11 +2517,23 @@
     }
     if (eventSource) eventSource.close();
     eventSource = null;
-    if (address !== server) failures = 0;
+    if (address !== server) {
+      failures = 0;
+      // Never replay an old server's subtitle when the newly selected stream opens.
+      lastLine = null;
+      hideSubtitle('server-change');
+    }
     server = address;
-    pairRequest('GET', address, '/hello', function (hello) {
+    pairRequest('GET', address, '/hello', function (hello, status) {
       if (generation !== connectionGeneration) return;
-      if (!hello || hello.app !== 'couchsubs') { scanForServer(); return; }
+      if (!hello || hello.app !== 'couchsubs') {
+        // Eşleştirme sürerken CouchSubs yanıt vermez olduysa (telefonda uygulama kapandı/arka plana düştü, adres
+        // değişti) "kod isteniyor" yazısı takılı kalmaz; ağ taranırken ne yapılacağı görünür.
+        var asking = $('pairing').textContent;
+        if (asking && asking !== t('pairRetry') && asking !== t('pairClosed')) notePairMiss('hello ' + status);
+        scanForServer();
+        return;
+      }
       // Do not restart discovery while waiting for human approval.
       cancelScan();
       if (hello.auth !== 1) { connectStream(address); return; }
@@ -1780,9 +2547,11 @@
       if (saved) saveServerKey(address, saved);
       var key = serverKey(address);
       if (key) {
-        pairRequest('GET', address, '/pair?validate=1&k=' + encodeURIComponent(key), function (result) {
+        pairRequest('GET', address, '/pair?validate=1&k=' + encodeURIComponent(key), function (result, status) {
           if (generation !== connectionGeneration) return;
           if (result && result.state === 'valid') { remember(key); connectStream(address); }
+          // Yanıt gelmedi (ağ bir an koptu, sunucu yeniden açılıyor): anahtar geçerli olabilir, boşuna onay istenmez.
+          else if (!status) retryPairing(address, generation, 5000, 'validate 0');
           else beginPair();
         });
       } else beginPair();
@@ -1793,8 +2562,9 @@
       function beginPair() {
         pairingActive = true;
         $('waiting').className = '';
-        // Eşleştirmeye kapalı sunucuya yeniden denerken yönlendirme yazısı her denemede silinip gelmesin.
-        if ($('pairing').textContent !== t('pairClosed')) setPairing(t('pairServer'));
+        // Eşleştirmeye kapalı sunucuya ya da yanıt vermeyen isteğe yeniden denerken yönlendirme yazısı her denemede silinip
+        // gelmesin. Kod gelmeden "bu kodu karşılaştırın" yazılmaz (#1058).
+        if (pairMisses < PAIR_MISSES_BEFORE_HINT && $('pairing').textContent !== t('pairClosed')) setPairing(t('pairAsking'));
         pairRequest('POST', address, '/pair', function (ticket, status) {
           if (generation !== connectionGeneration) return;
           if (status === 409) {
@@ -1803,27 +2573,33 @@
             // söylenir ve birkaç saniyede bir kendiliğinden yeniden denenir; onay penceresi açılınca kod hemen çıkar.
             pairingActive = false;
             pairingFailed = true;
+            pairMisses = 0;
             setPairing(t('pairClosed'));
             pairingTimer = setTimeout(function () { if (generation === connectionGeneration) connect(address); }, 5000);
             return;
           }
           if (!ticket || !/^[A-Za-z0-9_-]{22}$/.test(ticket.id || '') || !/^[0-9]{6}$/.test(ticket.code || '')) {
-            stopPairing();
-            pairingTimer = setTimeout(function () { if (generation === connectionGeneration) connect(address); }, 15000);
+            // İstek ulaşmadı ya da yanıt bozuk: "tamamlanmadı" denmez, birkaç saniye sonra yeniden denenir.
+            retryPairing(address, generation, 5000, 'pair ' + status);
             return;
           }
           var deadline = Date.now() + 120000;
+          pairMisses = 0;
           setPairing(t('pairCode') + ' ' + ticket.code + ' — ' + t('pairServer'));
           setStatus('st-conn', t('pairCode') + ' ' + ticket.code, 'muted');
           function poll() {
             if (generation !== connectionGeneration) return;
-            if (Date.now() >= deadline) { stopPairing(); return; }
+            if (Date.now() >= deadline) { retryPairing(address, generation); return; }
             pairRequest('GET', address, '/pair?id=' + encodeURIComponent(ticket.id), function (result) {
               if (generation !== connectionGeneration) return;
               if (result && result.state === 'approved' && /^[A-Za-z0-9_-]{22}$/.test(result.key || '')) {
                 remember(result.key); setPairing(''); connectStream(address); return;
               }
-              if (result && result.state === 'expired') { stopPairing(); return; }
+              // Reddedildi: Tamam beklenir. Süresi doldu ya da istek düştü: yeni istek gönderilir.
+              if (result && result.state === 'expired') {
+                if (result.rejected === true) stopPairing(); else retryPairing(address, generation);
+                return;
+              }
               pairingTimer = setTimeout(poll, 1500);
             });
           }
@@ -1854,7 +2630,10 @@
     }
     setStatus('st-conn', t('connecting'), 'muted');
     streamPort = shownPort;
-    eventSource = new EventSource(authenticatedUrl(address, '/events' + (shownPort ? '?hdmi=' + shownPort : '')));
+    // Sürüm (v) akışla bildirilir: bilgisayar ve telefon TV'deki uygulamanın eski kaldığını LG geliştirici moduna
+    // bağlanamasa da bununla anlar ve "TV uygulamasını güncelle" der (GitHub #884, #891). 0.9.69'den eski TV
+    // uygulamaları v göndermez; CouchSubs v'siz TV'yi eski sayar.
+    eventSource = new EventSource(authenticatedUrl(address, '/events?v=' + APP_VERSION + (shownPort ? '&hdmi=' + shownPort : '')));
     lastActivity = Date.now();
     eventSource.onopen = function () {
       lastActivity = Date.now();
@@ -1887,17 +2666,29 @@
       noteFailure();
     };
     // Bilgisayar 15 sn'de bir "ping" gönderir; gelmezse bağlantı yarı kopmuştur (bkz. watchConnection).
+    linkId = null;
     eventSource.addEventListener('ping', function () {
       lastActivity = Date.now();
       pingSeen = true;
+      sendAck();
+    });
+    // Yeni bilgisayar/telefon akışın kimliğini bildirir; TV her ping'de alındı gönderir (bkz. sendAck).
+    onEvent('link', function (data) {
+      linkId = /^[A-Za-z0-9]{1,64}$/.test(data.id || '') ? data.id : null;
+      senderLatest = /^[0-9.]{1,20}$/.test(data.latest || '') ? data.latest : '';
+      renderVersion();
+      renderDiag();
+      sendAck();
     });
     onEvent('subtitle', function (data) {
       diag.subtitles++;
       renderDiag();
       if (!data.text) return;
+      // Yeni bilgisayar/telefon `speakerNames` gönderir; eski sürüm `speakers` gönderir, o da yalnız adı boyar.
+      var speakers = data.speakerNames || data.speakers;
       showSubtitle(data.text, data.duration, data.box, data.paragraphs === true, data.replace === true,
-        speakerMap(data.speakers));
-      lastLine = { text: data.text, box: data.box, paragraphs: data.paragraphs === true, speakers: data.speakers, until: shownUntil };
+        speakerMap(speakers));
+      lastLine = { text: data.text, box: data.box, paragraphs: data.paragraphs === true, speakers: speakers, until: shownUntil };
     });
     onEvent('clear', function () {
       // Oyundaki satır kalktı: geri gelişte yeniden çizilmez (tutma süresi yine onClear'da).
@@ -1908,6 +2699,7 @@
     onEvent('screen-clear', hideScreen);
     onEvent('region', showRegion);
     onEvent('region-clear', hideRegions);
+    onEvent('region-sync', syncRegions);
     onEvent('exit', function () { leaving = true; platform.exit(); });
     onEvent('style', applyStyle);
     onEvent('look', applyLook);
@@ -1937,6 +2729,30 @@
   }
 
   setInterval(watchConnection, 10000);
+  setInterval(function () { expireRegions(Date.now()); }, 1000);
+
+  // --- Alındı ---
+  // Ping yalnız bilgisayardan/telefondan TV'ye gidiyordu: TV uygulaması arka plana düşüp askıya alınınca (LG, Android TV)
+  // TV'nin ağ katmanı bağlantıyı açık tutuyor, telefon/bilgisayar saatlerce "Bağlı" gösteriyor ama altyazı ekrana
+  // gelmiyordu (LG + iPhone, 20-25 dk sonra; CouchSubs'tan çıkıp girince düzeliyordu). Akış `link` olayıyla kimliğini
+  // bildirirse TV her ping'de `/ack?c=<kimlik>` gönderir; alındı kesilince bilgisayar/telefon bağlantıyı kapatıp
+  // "Yeniden bağlanılıyor" der, TV uygulamasını yeniden öne getirir. 404: bilgisayar bu akışı artık tanımıyor (yeniden
+  // açıldı, bağlantıyı kopmuş saydı): TV beklemeden yeniden bağlanır. `link` göndermeyen eski sürümlere alındı gitmez.
+  var linkId = null;
+
+  function sendAck() {
+    if (!linkId || !server || !eventSource) return;
+    var id = linkId, source = eventSource, xhr = new XMLHttpRequest();
+    xhr.onload = function () {
+      if (xhr.status !== 404 || id !== linkId || source !== eventSource || pausedByHidden) return;
+      linkId = null;
+      diag.drops++;
+      renderDiag();
+      connect(server);
+    };
+    try { xhr.open('GET', authenticatedUrl(server, '/ack?c=' + encodeURIComponent(id))); xhr.timeout = 4000; xhr.send(); }
+    catch (e) {}
+  }
 
   // --- Türkçe dublaj ---
   // Bilgisayar her cümleyi seslendirip adresini gönderir; TV oyunun sesiyle birlikte çalar. Bilgisayar sıradakini
@@ -2249,6 +3065,8 @@
   var adoptAddress = null;
   // Bağlı olunan CouchSubs kayıtlı kimlik değil (kendisi kapalıyken bulunan): kendi CouchSubs'ı dönünce ona geçilir.
   var fallback = false;
+  // Bağlı olunan CouchSubs /hello'da "live":0 dedi (çeviri yok ya da altyazı TV'ye gitmiyor).
+  var idleServer = false;
   var FALLBACK_SCAN_MS = 60000;
 
   function helloInfo(text) {
@@ -2263,8 +3081,17 @@
   // Taramada bulunanlar ({ address, id, tvs }) arasından bağlanılacak CouchSubs; emin olunamıyorsa null.
   // 1) Kayıtlı kimlik. 2) TV'si bağlı olmayan tek CouchSubs (başka TV'ye hizmet eden, başka evin/odanın kurulumudur).
   // 3) Kayıtlı kimlik varsa başkası seçilmez. 4) İlk kez açılan TV: TV'si bağlı olmayan ilk, o da yoksa ilk bulunan.
-  function pickServer(found, savedId) {
-    var i, idle = [];
+  // Önce çeviren (/hello "live":1) CouchSubs: kayıtlı kimlik çeviriyorsa o; değilse çeviren ve başka TV'ye hizmet etmeyen
+  // (current: şu an bağlı olunan adres, kendi bağlantımız sayılmaz) tek CouchSubs. Kayıtlı CouchSubs boştayken (ör.
+  // bilgisayar açık bırakılmış, çeviri telefondan) TV ona bağlı kalıyor, "bağlı" görünüp altyazı hiç gelmiyordu. live
+  // bildirmeyen eski CouchSubs'ta kural eskisi gibidir.
+  function pickServer(found, savedId, current) {
+    var i, idle = [], live = [];
+    for (i = 0; i < found.length; i++) if (savedId && found[i].id === savedId && found[i].live === 1) return found[i];
+    for (i = 0; i < found.length; i++) {
+      if (found[i].live === 1 && (!(found[i].tvs > 0) || found[i].address === current)) live.push(found[i]);
+    }
+    if (live.length === 1) return live[0];
     for (i = 0; i < found.length; i++) if (savedId && found[i].id === savedId) return found[i];
     for (i = 0; i < found.length; i++) if (!(found[i].tvs > 0)) idle.push(found[i]);
     if (idle.length === 1) return idle[0];
@@ -2283,6 +3110,7 @@
       var id = ok && info.id ? String(info.id) : null;
       if (!id) {
         fallback = false;
+        idleServer = false;
         return;
       }
       if (adopt || !serverId) {
@@ -2291,7 +3119,11 @@
       }
       var wasFallback = fallback;
       fallback = id !== serverId;
+      // Bağlanılan CouchSubs çevirmiyor: ağda çeviren başka bir CouchSubs var mı diye arada bir bakılır (pickServer).
+      var wasIdle = idleServer;
+      idleServer = info.live === 0;
       if (fallback) scheduleScan(wasFallback ? FALLBACK_SCAN_MS : SCAN_SOON_MS);
+      else if (idleServer) scheduleScan(wasIdle ? FALLBACK_SCAN_MS : SCAN_SOON_MS);
     });
   }
 
@@ -2332,7 +3164,7 @@
       var stop = guessed ? Math.min(254, addresses.length) : addresses.length;
       function pump() {
         // Tahminli tarama uzun sürer; bu arada CouchSubs adresini kendisi verip bağlantı açıldıysa tarama bırakılır.
-        if (guessed && !done && !fallback && eventSource && eventSource.readyState === 1) {
+        if (guessed && !done && !fallback && !idleServer && eventSource && eventSource.readyState === 1) {
           done = true;
           scanning = false;
           return;
@@ -2342,19 +3174,21 @@
           tryAddress(addresses[next++]);
         }
         if (done || active || next < stop) return;
-        if (found.length || stop >= addresses.length) return finish(pickServer(found, serverId));
+        if (found.length || stop >= addresses.length) return finish(pickServer(found, serverId, server));
         stop = Math.min(stop + 254, addresses.length);
         pump();
       }
-      // Kayıtlı kimlik bulununca tarama hemen biter; yoksa bütün ağ taranıp aralarından seçilir (eskiden ilk bulunan).
+      // Kayıtlı kimlik bulununca tarama hemen biter (boştaysa bitmez: çeviren başka CouchSubs aranır); yoksa bütün ağ
+      // taranıp aralarından seçilir (eskiden ilk bulunan).
       function tryAddress(address) {
         probe(address, function (ok, info) {
           active--;
           if (done) return;
           if (ok) {
-            var entry = { address: address, id: info.id ? String(info.id) : null, tvs: typeof info.tvs === 'number' ? info.tvs : null };
+            var entry = { address: address, id: info.id ? String(info.id) : null, tvs: typeof info.tvs === 'number' ? info.tvs : null,
+              live: typeof info.live === 'number' ? info.live : null };
             found.push(entry);
-            if (serverId && entry.id === serverId) return finish(entry);
+            if (serverId && entry.id === serverId && entry.live !== 0) return finish(entry);
           }
           pump();
         });
@@ -2363,16 +3197,17 @@
         done = true;
         scanning = false;
         if (!choice) {
-          scheduleScan(fallback ? FALLBACK_SCAN_MS : SCAN_PAUSE_MS);
+          scheduleScan(fallback || idleServer ? FALLBACK_SCAN_MS : SCAN_PAUSE_MS);
           return;
         }
+        if (choice.address === server) idleServer = choice.live === 0;
         // Bulunan adres kaydedilir: TV bir sonraki açılışta eski adrese takılmasın.
         save('server', choice.address);
         // Aynı bilgisayarsa EventSource kendisi yeniden bağlanır; kapanıp vazgeçtiyse (CLOSED) yeniden kurulur.
         // Eşleştirme beklemiyor (ya da Tamam'ı beklemiyor) ve bağlantı da yoksa (bilgisayar kapalıyken /hello yanıtsız
         // kalmıştı) yeniden kurulur.
         if (choice.address !== server || (eventSource ? eventSource.readyState === 2 : !pairingActive && !pairingFailed)) connect(choice.address);
-        else if (fallback) scheduleScan(FALLBACK_SCAN_MS);
+        else if (fallback || idleServer) scheduleScan(FALLBACK_SCAN_MS);
       }
       pump();
     });
@@ -2539,15 +3374,19 @@
     showSubtitle(lastLine.text, left, lastLine.box, lastLine.paragraphs, false, speakerMap(lastLine.speakers));
   }
 
-  document.addEventListener('visibilitychange', function () {
-    if (document.hidden) {
+  function pageVisibility(hidden) {
+    if (hidden) {
       noteHidden();
       dropWhileHidden();
     } else {
       if (!resumeAfterHidden()) reviveStream();
       noteVisible();
     }
-  });
+  }
+  // Ekranın görünmez olduğunu document.hidden'dan başka yoldan bilen platform (Android TV: Activity onStop/onStart) çağırır.
+  window.__pageHidden = pageVisibility;
+
+  document.addEventListener('visibilitychange', function () { pageVisibility(document.hidden); });
 
   // --- Panel ve kumanda ---
 
@@ -2556,10 +3395,10 @@
     var el = $('keys');
     // Her seferinde i18n metninden kurulur: Samsung panelin ölçüsünü sonradan öğrenince liste yeniden kurulur.
     var text = t('keys');
-    // Geniş ekranlı Samsung'da (21:9, 32:9) Sarı tuş HDMI görüntüsünü sığdırır ya da ekranı doldurur (#304); 4K
-    // Samsung'da görüntü ekranı doldurmuyorsa sıradaki pencere yöntemini dener.
+    // Samsung'da Sarı her zaman listede: geniş yüzeyde (21:9, 32:9) HDMI görüntüsünü sığdırır ya da ekranı doldurur
+    // (#304); 16:9 yüzeyde sıradaki görüntü yöntemini (100%, 21:9 ve 32:9 tam genişlik) dener.
     var modes = pictureModes();
-    if (modes) text += ' · ' + t(PICTURE_TEXT[modes] ? 'keyPictureSize' : 'keyPicture');
+    if (modes) text += ' · ' + t(pictureStep(modes) ? 'keyPictureSize' : 'keyPicture');
     var parts = text.split(' · ');
     el.innerHTML = '';
     for (var i = 0; i < parts.length; i++) {
@@ -2578,15 +3417,26 @@
     try { return typeof platform.pictureModes === 'function' ? platform.pictureModes() : null; } catch (e) { return null; }
   }
 
-  // 4K Samsung'daki pencere yöntemleri (tv-tizen/platform.js) ve Sarı'dan sonra gösterilen yazı.
-  var PICTURE_TEXT = { hold: 'pictureSize1', zoom: 'pictureSize2', page: 'pictureSize3' };
+  // Samsung'un görüntü yöntemleri (tv-tizen/platform.js): yöntemin sırası ve sayısı [1, 3]; geniş ekranın
+  // sığdır/doldur seçiminde null.
+  function pictureStep(mode) {
+    try {
+      var list = typeof platform.pictureModeList === 'function' ? platform.pictureModeList() : null;
+      var index = list ? list.indexOf(mode) : -1;
+      return index >= 0 ? [index + 1, list.length] : null;
+    } catch (e) {
+      return null;
+    }
+  }
 
   // Sarı: geniş ekranda HDMI görüntüsü 16:9 tam yükseklik (yanlarda siyah) ya da ekranın tamamı (gerilmiş); 4K
   // Samsung'da sıradaki pencere yöntemi.
   function togglePicture() {
     if (!pictureModes()) return;
     var mode = platform.togglePicture();
-    showSubtitle(t(PICTURE_TEXT[mode] || (mode === 'fill' ? 'pictureFill' : 'pictureFit')), 3000);
+    var step = pictureStep(mode);
+    showSubtitle(step ? t('pictureSize').replace('%1', step[0]).replace('%2', step[1]) :
+      t(mode === 'fill' ? 'pictureFill' : 'pictureFit'), 3000);
   }
 
   // Panel açıkken bekleme kutusu kapanır: ikisi üst üste binince yazılar okunmuyor.
@@ -2594,6 +3444,7 @@
     hidePanelTip();
     $('waiting').className = 'hidden';
     $('panel').className = '';
+    renderDiag();
     clearTimeout(panelTimer);
     if (autoHide) panelTimer = setTimeout(autoHidePanel, 8000);
   }
@@ -2644,9 +3495,7 @@
 
   // Sayı tuşu olmayan kumandalar için: panel açıkken sol ve sağ HDMI girişini değiştirir.
   function stepHdmi(step) {
-    hdmiPort = (hdmiPort + step + 3) % 4 + 1;
-    save('hdmi', hdmiPort);
-    showHdmi(hdmiPort);
+    chooseHdmi((hdmiPort + step + 3) % 4 + 1);
     showPanel(true);
   }
 
@@ -2686,10 +3535,8 @@
         setStatus('st-hdmi', hdmiPort + ' (' + t('consoleNotFound') + ')', 'bad');
       });
       showPanel(true);
-    } else if (code >= 49 && code <= 52) { // 1–4
-      hdmiPort = code - 48;
-      save('hdmi', hdmiPort);
-      showHdmi(hdmiPort);
+    } else if (code >= 49 && code <= 52) { // 1–4: elle seçim, saklanır
+      chooseHdmi(code - 48);
       showPanel(true);
     } else if (code === KEY.RED) {
       showSubtitle(t('localTest'), 4000);
@@ -2719,19 +3566,22 @@
   // Uygulama zaten açıkken yeniden başlatılırsa (ör. CouchSubs onu öne getirdiğinde) parametreler burada gelir.
   // Aynı adresle yeniden açılış (bekçi PS tuşundan sonra uygulamayı öne getirdi): bağlantı açık değilse hemen kurulur.
   platform.onRelaunch(function (raw) {
+    // LG: kurulumdan sonra webOS eski sayfayı tuttuysa öne gelişte diskteki yeni sürüm yüklenir (tv-webos/platform.js).
+    if (platform.reloadIfStale) platform.reloadIfStale(APP_VERSION);
     var before = connectionGeneration;
     applyParams(parseParams(raw));
     if (connectionGeneration === before && !document.hidden) reviveStream();
   });
 
   platform.init();
+  if (platform.reloadIfStale) platform.reloadIfStale(APP_VERSION);
   window.applyI18n();
   formatKeys();
   var savedBottom = load('bottom') || load('appBottom');
   if (savedBottom) setBottom(Number(savedBottom));
   startHdmi();
 
-  $('app-version').textContent = APP_VERSION;
+  renderVersion();
   watchPictureWindow();
   renderDiag();
   renderWaitingStatus();

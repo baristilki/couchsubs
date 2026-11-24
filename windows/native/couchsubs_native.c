@@ -127,6 +127,7 @@ typedef struct {
 	cs_console_cb cb;
 	cs_console_ex_cb ex_cb;
 	void *user;
+	cs_console_id_cb id_cb;
 } cs_discover_ctx;
 
 static void cs_discovery_cb(ChiakiDiscoveryHost *host, void *user)
@@ -136,7 +137,9 @@ static void cs_discovery_cb(ChiakiDiscoveryHost *host, void *user)
 		return;
 	const char *name = host->host_name ? host->host_name : "PS5";
 	int awake = host->state == CHIAKI_DISCOVERY_HOST_STATE_READY ? 1 : 0;
-	if(ctx->ex_cb)
+	if(ctx->id_cb)
+		ctx->id_cb(host->host_addr, name, awake, host->running_app_titleid, host->running_app_name, host->host_id, ctx->user);
+	else if(ctx->ex_cb)
 		ctx->ex_cb(host->host_addr, name, awake, host->running_app_titleid, host->running_app_name, ctx->user);
 	else
 		ctx->cb(host->host_addr, name, awake, ctx->user);
@@ -148,7 +151,7 @@ CS_API int cs_discover(const char *const *targets, int target_count, int timeout
 {
 	if(!targets || target_count <= 0 || !callback)
 		return 1;
-	cs_discover_ctx ctx = { callback, NULL, user };
+	cs_discover_ctx ctx = { callback, NULL, user, NULL };
 	return cs_discover_run(targets, target_count, timeout_ms, ctx);
 }
 
@@ -157,6 +160,14 @@ CS_API int cs_discover_ex(const char *const *targets, int target_count, int time
 	if(!targets || target_count <= 0 || !callback)
 		return 1;
 	cs_discover_ctx ctx = { NULL, callback, user };
+	return cs_discover_run(targets, target_count, timeout_ms, ctx);
+}
+
+CS_API int cs_discover_id(const char *const *targets, int target_count, int timeout_ms, cs_console_id_cb callback, void *user)
+{
+	if(!targets || target_count <= 0 || !callback)
+		return 1;
+	cs_discover_ctx ctx = { NULL, NULL, user, callback };
 	return cs_discover_run(targets, target_count, timeout_ms, ctx);
 }
 
@@ -376,6 +387,7 @@ CS_API int cs_register(const char *host, const uint8_t account_id[8], uint32_t p
 			out->nickname[sizeof(out->nickname) - 1] = '\0';
 			memcpy(out->regist_key, ctx->host.rp_regist_key, sizeof(out->regist_key));
 			memcpy(out->morning, ctx->host.rp_key, sizeof(out->morning));
+			memcpy(out->server_mac, ctx->host.server_mac, sizeof(out->server_mac));
 			result = 0;
 		}
 		else if(ctx->type == CHIAKI_REGIST_EVENT_TYPE_FINISHED_CANCELED)
@@ -650,8 +662,10 @@ static int cs_quit_reason(ChiakiQuitReason reason)
 			return CS_QUIT_REFUSED;
 		case CHIAKI_QUIT_REASON_PSN_REGIST_FAILED:
 			return CS_QUIT_PSN_REGIST_FAILED;
+		/* PS5 Takion "disconnect" iletisi gönderdi: ağ kopması değil, PS5 akışı kendisi kapattı (Mac'teki .consoleClosed). */
 		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED:
 		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN:
+			return CS_QUIT_CONSOLE_CLOSED;
 		case CHIAKI_QUIT_REASON_CTRL_CONNECT_FAILED:
 		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN:
 			return CS_QUIT_NETWORK;
@@ -689,12 +703,29 @@ static void cs_session_event(ChiakiEvent *event, void *user)
 	}
 }
 
+/* Bir H.264 karesinin en büyük kabul edilen boyu; 1080p anahtar kare birkaç MB'ı geçmez (Mac/iPhone'da
+ * StreamSession.maxSampleBytes, Android'de video-decoder.c ile aynı). */
+#define CS_MAX_SAMPLE_BYTES ((size_t)64 << 20)
+
+/* libchiaki'den gelen kare boyu makul mü: boş ya da akla yatmayacak kadar büyük (int'e sığmayan) kare çözücüye verilmez
+ * (packet->size int'tir; Mac/iPhone'da aynı koruma, GitHub #855). */
+static bool cs_sample_size_plausible(size_t size)
+{
+	return size > 0 && size <= CS_MAX_SAMPLE_BYTES;
+}
+
 /* Akış iş parçacığında çağrılır. Her örnek çözülür, görüntü en çok max_fps kez üretilir. */
 static bool cs_session_video_sample(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user)
 {
 	(void)frames_lost;
 	(void)frame_recovered;
 	cs_session *session = user;
+	if(!buf || !cs_sample_size_plausible(buf_size))
+	{
+		/* false: libchiaki karenin işlenmediğini bilir, yeni anahtar kare ister. */
+		CHIAKI_LOGW(&session->log, "PS5 video: implausible sample size (%u MB), dropped", (unsigned)(buf_size >> 20));
+		return false;
+	}
 	if(!session->decoder_ready)
 		return true;
 	int got = cs_decoder_decode(&session->decoder, buf, buf_size);

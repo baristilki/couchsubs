@@ -16,6 +16,8 @@ public struct MissionLine {
 
     private struct Track {
         var text: String
+        /// Satırın okunduğu gibi hâli (günlük için).
+        var source: String
         var since: Int
         var lastSeen: Int
         var box: TextBox
@@ -25,6 +27,9 @@ public struct MissionLine {
 
     /// Görevin karedeki bölgesi; görev yoksa nil.
     public private(set) var region: CropRegion?
+    /// Son `observe`ta görev sayılmadan (`settleMs` dolmadan) ekrandan kalkan satırlar: altyazıdan da çıkarıldıkları için
+    /// hiç çevrilmediler; günlüğe bir kez yazılır.
+    public private(set) var dropped: [String] = []
 
     public init() {}
 
@@ -35,13 +40,15 @@ public struct MissionLine {
             let text = TextMatch.normalize(line.text)
             guard text.count >= 3 else { continue }
             let placed = box.placed(in: area)
+            guard Self.isCandidate(line.text, box: placed) else { continue }
             if let index = tracks.firstIndex(where: { TextMatch.isSimilar($0.text, text) }) {
                 tracks[index].lastSeen = time
                 tracks[index].box = placed
             } else {
-                tracks.append(Track(text: text, since: time, lastSeen: time, box: placed))
+                tracks.append(Track(text: text, source: line.text, since: time, lastSeen: time, box: placed))
             }
         }
+        dropped = tracks.filter { time - $0.lastSeen > Self.forgetMs && $0.lastSeen - $0.since < Self.settleMs }.map(\.source)
         tracks.removeAll { time - $0.lastSeen > Self.forgetMs }
         let settled = tracks.filter { time - $0.since >= Self.settleMs }
         var next: CropRegion?
@@ -59,8 +66,17 @@ public struct MissionLine {
         return true
     }
 
+    /// Satır (kutusu karede) görev olabilir mi. Görev satırı ortadadır ve sözcüklerden oluşur; ekranın bir yanındaki
+    /// HUD yazısı (`ScreenNotices.isNotice`: GTA 6'da arama kartının yanındaki küçük yazı) ya da okuma kırıntısı
+    /// (`OcrNoise.isCrumb`) görev sayılıp kendi yerinde çevrilmez. Kullanıcı bildirimi (GitHub #882, GTA 6): telefon
+    /// araması sürerken arama kartının yanında "kulaklı ar." diye küçük bir çeviri kutusu çıkıyordu.
+    public static func isCandidate(_ text: String, box: TextBox) -> Bool {
+        !ScreenNotices.isNotice(box) && !OcrNoise.isCrumb(text)
+    }
+
     public mutating func reset() {
         tracks.removeAll()
+        dropped = []
         region = nil
     }
 

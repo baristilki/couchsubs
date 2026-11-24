@@ -96,7 +96,7 @@ public sealed partial class StreamWindow
         var onGame = GameMode && !free && englishBox is not null;
         var place = lineCount > 0 && (free || onGame);
         var cov = place && onGame && controller.StreamCover != StreamCover.None;
-        linesPanel.Cursor = GameMode ? Cursors.SizeAll : null;
+        linesPanel.Cursor = GameMode && controller.StreamOwnLook ? Cursors.SizeAll : null;
         if (place == positioned && cov == covering) return;
         positioned = place;
         covering = cov;
@@ -557,7 +557,7 @@ public sealed partial class StreamWindow
 
     private void OnDragStart(object sender, MouseButtonEventArgs e)
     {
-        if (!GameMode || e.ClickCount > 1) return;
+        if (!GameMode || !controller.StreamOwnLook || e.ClickCount > 1) return;
         dragGrab = e.GetPosition(linesPanel);
         if (linesPanel.CaptureMouse()) e.Handled = true;
     }

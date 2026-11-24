@@ -78,15 +78,12 @@ public partial class SettingsView : UserControl
         StreamFpsChoice.SelectedItem = StreamFpsChoice.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == streamFps);
         StreamGameAudio.IsChecked = controller.StreamGameAudio;
         StreamHighQuality.IsChecked = controller.StreamHighQuality;
-        StreamMatchGameColor.IsChecked = controller.StreamMatchGameColor;
-        StreamMatchGameSize.IsChecked = controller.StreamMatchGameSize;
+        ShowStreamOwnLook();
         DiscordPresenceOn.IsChecked = controller.DiscordPresenceEnabled;
         DiscordLikeGameOn.IsChecked = controller.DiscordLikeGame;
         DiscordAppIdBox.Text = controller.DiscordAppId;
         DiscordImageBox.Text = controller.DiscordImage;
-        var streamCover = controller.StreamCover.ToString();
-        StreamCoverChoice.SelectedItem = StreamCoverChoice.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == streamCover);
-        ShowStreamPlacement();
+
         // Yazı tipleri kendi yazılarıyla gösterilir.
         foreach (var font in StreamLayout.Fonts)
             StreamFontChoice.Items.Add(new ComboBoxItem { Content = font, Tag = font, FontFamily = new System.Windows.Media.FontFamily(font) });
@@ -1558,6 +1555,8 @@ public partial class SettingsView : UserControl
         ("\uE7F4", Controls.IconTone.Teal, "Output Screens", "TV, OBS"),
         ("\uE765", Controls.IconTone.Sky, "Keyboard Shortcuts", "Translation Keys"),
         ("\uE7FC", Controls.IconTone.Gray, "Console and Source", "PS5, Xbox"),
+        // Fork: Oyun Görüntüsü (yayın penceresi, oyun modu, oyuna uyan görünüm).
+        ("\uE7F4", Controls.IconTone.Teal, "Game Picture", "Stream Window, Game Mode"),
     ];
 
     /// <summary>
@@ -2112,6 +2111,41 @@ public partial class SettingsView : UserControl
     private void OnStreamPlacementChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(AppController.StreamPlacement)) Dispatcher.BeginInvoke(ShowStreamPlacement);
+        if (e.PropertyName == nameof(AppController.StreamOwnLook)) Dispatcher.BeginInvoke(ShowStreamOwnLook);
+    }
+
+    /// <summary>
+    /// Fork: oyuna uyan kendi görünümümüzün anahtarı ve dört ayarı. Kapalıyken ayarlar sönük durur ve açıkken seçilenleri
+    /// gösterir (açınca aynen geri gelir).
+    /// </summary>
+    private void ShowStreamOwnLook()
+    {
+        var wasLoading = loading;
+        loading = true;
+        var on = controller.StreamOwnLook;
+        StreamOwnLookOn.IsChecked = on;
+        StreamOwnLookPanel.IsEnabled = on;
+        StreamOwnLookPanel.Opacity = on ? 1 : 0.5;
+        if (on)
+        {
+            StreamMatchGameColor.IsChecked = controller.StreamMatchGameColor;
+            StreamMatchGameSize.IsChecked = controller.StreamMatchGameSize;
+            var streamCover = controller.StreamCover.ToString();
+            StreamCoverChoice.SelectedItem = StreamCoverChoice.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == streamCover);
+            ShowStreamPlacement();
+        }
+        else if (StreamCoverChoice.SelectedItem is null)
+        {
+            StreamCoverChoice.SelectedIndex = 0;
+            StreamPlacementChoice.SelectedIndex = 0;
+        }
+        loading = wasLoading;
+    }
+
+    private void OnStreamOwnLook(object sender, RoutedEventArgs e)
+    {
+        if (loading) return;
+        controller.StreamOwnLook = StreamOwnLookOn.IsChecked == true;
     }
 
     private void ShowStreamPlacement()

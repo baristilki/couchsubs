@@ -1369,6 +1369,42 @@ public class AppControllerRunTests
         Assert.Equal(StreamCover.Blur, StreamLayout.CoverFromStored("yok-boyle"));
     }
 
+    /// <summary>
+    /// Fork: "Oyuna uydur" kapalıyken oyunun rengi/boyu kullanılmaz, örtü ve yer CouchSubs'ın Yer ayarından gelir; açınca
+    /// önceki seçimler aynen geri döner.
+    /// </summary>
+    [Fact]
+    public void OwnLookOffFollowsCouchSubsPlacementAndKeepsChoices()
+    {
+        var store = new MemoryStore();
+        var controller = AppControllerTests.Make(store: store);
+        Assert.True(controller.StreamOwnLook);
+        controller.StreamCover = StreamCover.Blur;
+        controller.StreamPlacement = StreamPlacement.Free;
+        controller.StreamFreePosition = (0.3, 0.2);
+
+        controller.StreamOwnLook = false;
+        Assert.False(controller.StreamMatchGameColor);
+        Assert.False(controller.StreamMatchGameSize);
+        controller.Settings = controller.Settings with { Style = controller.Settings.Style with { Placement = SubtitlePlacement.Cover } };
+        Assert.Equal(StreamCover.Dark, controller.StreamCover);
+        Assert.Equal(StreamPlacement.OnGameSubtitle, controller.StreamPlacement);
+        controller.Settings = controller.Settings with { Style = controller.Settings.Style with { Placement = SubtitlePlacement.Above } };
+        Assert.Equal(StreamCover.None, controller.StreamCover);
+        controller.Settings = controller.Settings with { Style = controller.Settings.Style with { Placement = SubtitlePlacement.Fixed, BottomPercent = 20 } };
+        Assert.Equal(StreamPlacement.Free, controller.StreamPlacement);
+        Assert.Equal(0.5, controller.StreamFreePosition.X);
+        Assert.InRange(controller.StreamFreePosition.Y, 0.7, 0.8);
+
+        var reopened = AppControllerTests.Make(store: store);
+        Assert.False(reopened.StreamOwnLook);
+        reopened.StreamOwnLook = true;
+        Assert.True(reopened.StreamMatchGameColor);
+        Assert.Equal(StreamCover.Blur, reopened.StreamCover);
+        Assert.Equal(StreamPlacement.Free, reopened.StreamPlacement);
+        Assert.Equal((0.3, 0.2), reopened.StreamFreePosition);
+    }
+
     [Fact]
     public void GameBackgroundIsStoredAndIsBlackUntilThePictureArrives()
     {

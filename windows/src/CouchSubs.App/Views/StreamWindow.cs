@@ -511,7 +511,7 @@ public sealed partial class StreamWindow : Window
         }
         if (e.PropertyName is nameof(AppController.DiscordAppName) or nameof(AppController.StreamBackground)) Title = CurrentTitle;
         if (e.PropertyName is nameof(AppController.DiscordAppIcon) or nameof(AppController.StreamBackground)) ApplyGameIcon();
-        if (e.PropertyName is nameof(AppController.StreamCover) or nameof(AppController.StreamMatchGameColor)
+        if (e.PropertyName is nameof(AppController.StreamCover) or nameof(AppController.StreamMatchGameColor) or nameof(AppController.StreamOwnLook)
             or nameof(AppController.StreamPlacement) or nameof(AppController.StreamMatchGameSize) or nameof(AppController.StreamFont)
             or nameof(AppController.StreamFreePosition))
         {

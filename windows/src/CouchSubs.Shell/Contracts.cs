@@ -50,6 +50,11 @@ public static class StoreKeys
     public const string StreamDirectX = "streamDirectX";
     public const string StreamLowLatency = "streamLowLatency";
     public const string StreamSuperResolution = "streamSuperResolution";
+    /// <summary>
+    /// Fork: oyuna uyan kendi görünümümüz (renk, boy, örtü, yer) açık mı (vars. açık). Kapalıyken yayın penceresi, OBS ve
+    /// TV CouchSubs'ın kendi Altyazı Görünümü ve Yer ayarlarıyla çizer.
+    /// </summary>
+    public const string StreamOwnLook = "streamOwnLook";
     /// <summary>Oyun görüntüsü zemininde çeviri, oyunun kendi altyazısının renginde gösterilsin mi (vars. açık).</summary>
     public const string StreamMatchGameColor = "streamMatchGameColor";
     /// <summary>Oyun görüntüsü zemininde oyunun İngilizce altyazısının nasıl örtüleceği (<see cref="StreamCover"/>).</summary>

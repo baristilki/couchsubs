@@ -42,6 +42,8 @@
                         <c:NavItem Content="{t:T 'Game Packs'}" Hint="{t:T 'Ready Translations'}" Icon="&#xE7B8;" Tint="{DynamicResource oliveBrush}" Tag="4" Checked="OnNav" Margin="{t:Sp '0,0,0,xxs'}" />
                         <c:NavItem Content="{t:T 'Turkish Dubbing'}" Hint="{t:T 'Voices, Characters'}" Icon="&#xE8D6;" Tint="{DynamicResource plumBrush}" Tag="5" Checked="OnNav" Margin="{t:Sp '0,0,0,xxs'}" />
                         <c:NavItem Content="{t:T 'Output Screens'}" Hint="{t:T 'TV, OBS'}" Icon="&#xE7F4;" Tint="{DynamicResource tealBrush}" Tag="6" Checked="OnNav" Margin="{t:Sp '0,0,0,xxs'}" />
+                        <!-- Fork: Oyun Görüntüsü (Tag 9: sekmelerin sonuncusu). -->
+                        <c:NavItem Content="{t:T 'Game Picture'}" Hint="{t:T 'Stream Window, Game Mode'}" Icon="&#xE7F4;" Tint="{DynamicResource tealBrush}" Tag="9" Checked="OnNav" Margin="{t:Sp '0,0,0,xxs'}" />
                         <c:NavItem Content="{t:T 'Keyboard Shortcuts'}" Hint="{t:T 'Translation Keys'}" Icon="&#xE765;" Tint="{DynamicResource skyBrush}" Tag="7" Checked="OnNav" Margin="{t:Sp '0,0,0,xxs'}" />
                         <c:NavItem Content="{t:T 'Console and Source'}" Hint="{t:T 'PS5, Xbox'}" Icon="&#xE7FC;" Tint="{DynamicResource logoBackBrush}" Tag="8" Checked="OnNav" />
                     </StackPanel>
@@ -736,49 +738,6 @@
                                 </c:Unit>
                             </c:SpacedStack>
                         </c:Card>
-                        <!-- Fork: yayın penceresinde PS5 oyun görüntüsü (StreamWindow.Game.cs) ve oyun modu (GameModeWindow). -->
-                        <c:Card Title="{t:T 'Game picture (PS5)'}">
-                            <c:SpacedStack>
-                                <c:SwitchRow x:Name="StreamGameOn" Content="{t:T 'Show the PS5 game picture in the stream window'}"
-                                             Description="{t:T 'Game picture: the window shows the PS5 game with the subtitles on top, so you can share it in Discord or OBS while you keep playing on the TV. Only with the PS5 connection (second account).'}"
-                                             Checked="OnStreamGameOn" Unchecked="OnStreamGameOn" />
-                                <c:Unit Title="{t:T 'Game picture frame rate'}">
-                                    <ComboBox x:Name="StreamFpsChoice" SelectionChanged="OnStreamFps">
-                                        <ComboBoxItem Content="{t:T '30 fps'}" Tag="30" />
-                                        <ComboBoxItem Content="{t:T '60 fps'}" Tag="60" />
-                                    </ComboBox>
-                                </c:Unit>
-                                <c:SwitchRow x:Name="StreamGameAudio" Content="{t:T 'Play the game sound on this computer'}"
-                                             Checked="OnStreamGameAudio" Unchecked="OnStreamGameAudio" />
-                                <c:SwitchRow x:Name="StreamHighQuality" Content="{t:T 'High picture quality (HEVC, sharper in the stream)'}"
-                                             Checked="OnStreamHighQuality" Unchecked="OnStreamHighQuality" />
-                                <c:SwitchRow x:Name="StreamMatchGameColor" Content="{t:T 'Use the game\'s subtitle colour'}"
-                                             Checked="OnStreamMatchGameColor" Unchecked="OnStreamMatchGameColor" />
-                                <c:SwitchRow x:Name="StreamMatchGameSize" Content="{t:T 'Match the game\'s subtitle size'}"
-                                             Checked="OnStreamMatchGameSize" Unchecked="OnStreamMatchGameSize" />
-                                <c:Unit Title="{t:T 'Game subtitle'}">
-                                    <ComboBox x:Name="StreamCoverChoice" SelectionChanged="OnStreamCover">
-                                        <ComboBoxItem Content="{t:T 'Cover with a dark box'}" Tag="Dark" />
-                                        <ComboBoxItem Content="{t:T 'Blur it (no background)'}" Tag="Blur" />
-                                        <ComboBoxItem Content="{t:T 'Leave it (translation above)'}" Tag="None" />
-                                    </ComboBox>
-                                </c:Unit>
-                                <c:Unit Title="{t:T 'Translation position'}">
-                                    <DockPanel>
-                                        <Button DockPanel.Dock="Right" Content="{t:T 'Reset position'}" Margin="{t:Sp 'xs,0,0,0'}" Click="OnStreamResetPosition" />
-                                        <ComboBox x:Name="StreamPlacementChoice" SelectionChanged="OnStreamPlacement">
-                                            <ComboBoxItem Content="{t:T 'On the game subtitle'}" Tag="OnGameSubtitle" />
-                                            <ComboBoxItem Content="{t:T 'Where I drag it'}" Tag="Free" />
-                                        </ComboBox>
-                                    </DockPanel>
-                                </c:Unit>
-                                <c:Unit Title="{t:T 'Font'}" Hint="{t:T 'The TV and OBS use the same font.'}">
-                                    <ComboBox x:Name="StreamFontChoice" SelectionChanged="OnStreamFont" />
-                                </c:Unit>
-                                <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap"
-                                           Text="{t:T 'Drag the translation with the mouse in the stream window to move it; the game subtitle then stays visible too. F11 or double-click: full screen. In the stream window M mutes the game sound, + and - change it.'}" />
-                            </c:SpacedStack>
-                        </c:Card>
                         <!-- Fork: Discord "oynuyor" durumu (DiscordIpcPresence). -->
                         <c:Card Title="{t:T 'Discord status'}">
                             <c:SpacedStack>
@@ -1021,6 +980,77 @@
                         </c:Card>
                         <!-- Deneme modu: konsol olmadan örnek görüntülerle çeviri (Mac'teki DemoModeCard). -->
                         <local:DemoModeCard />
+                    </c:SpacedStack>
+                </Grid>
+            </TabItem>
+            <!-- Fork: Oyun Görüntüsü: yayın penceresindeki PS5 görüntüsü, oyun modu ve oyuna uyan görünüm. -->
+            <TabItem x:Name="GamePictureSection">
+                <Grid Margin="{t:Sp '0,0,0,l'}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="{t:Sp l}" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <c:SpacedStack Gap="l">
+                        <!-- Fork: yayın penceresinde PS5 oyun görüntüsü (StreamWindow.Game.cs) ve oyun modu (GameModeWindow). -->
+                        <c:Card Title="{t:T 'Game picture (PS5)'}">
+                            <c:SpacedStack>
+                                <c:SwitchRow x:Name="StreamGameOn" Content="{t:T 'Show the PS5 game picture in the stream window'}"
+                                             Description="{t:T 'Game picture: the window shows the PS5 game with the subtitles on top, so you can share it in Discord or OBS while you keep playing on the TV. Only with the PS5 connection (second account).'}"
+                                             Checked="OnStreamGameOn" Unchecked="OnStreamGameOn" />
+                                <c:Unit Title="{t:T 'Game picture frame rate'}">
+                                    <ComboBox x:Name="StreamFpsChoice" SelectionChanged="OnStreamFps">
+                                        <ComboBoxItem Content="{t:T '30 fps'}" Tag="30" />
+                                        <ComboBoxItem Content="{t:T '60 fps'}" Tag="60" />
+                                    </ComboBox>
+                                </c:Unit>
+                                <c:SwitchRow x:Name="StreamGameAudio" Content="{t:T 'Play the game sound on this computer'}"
+                                             Checked="OnStreamGameAudio" Unchecked="OnStreamGameAudio" />
+                                <c:SwitchRow x:Name="StreamHighQuality" Content="{t:T 'High picture quality (HEVC, sharper in the stream)'}"
+                                             Checked="OnStreamHighQuality" Unchecked="OnStreamHighQuality" />
+                                <c:Unit Title="{t:T 'Font'}" Hint="{t:T 'The TV and OBS use the same font.'}">
+                                    <ComboBox x:Name="StreamFontChoice" SelectionChanged="OnStreamFont" />
+                                </c:Unit>
+                                <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap"
+                                           Text="{t:T 'F11 or double-click: full screen. In the stream window M mutes the game sound, + and - change it. G: game mode.'}" />
+                            </c:SpacedStack>
+                        </c:Card>
+                    </c:SpacedStack>
+                    <c:SpacedStack Grid.Column="2" Gap="l">
+                        <!-- Fork: oyuna uyan kendi görünümümüz tek anahtarla (AppController.StreamOwnLook). Kapalıyken yayın penceresi,
+                             OBS ve TV CouchSubs'ın Altyazı Görünümü ve Yer ayarlarıyla çizer. -->
+                        <c:Card Title="{t:T 'Fit to the game'}">
+                            <c:SpacedStack>
+                                <c:SwitchRow x:Name="StreamOwnLookOn" Content="{t:T 'Fit to the game (our own look)'}"
+                                             Description="{t:T 'Uses the game subtitle colour and size, covers the game subtitle and puts the translation where you drag it. When off, the stream window, OBS and the TV use the Subtitle Appearance and Placement settings of CouchSubs.'}"
+                                             Checked="OnStreamOwnLook" Unchecked="OnStreamOwnLook" />
+                                <c:SpacedStack x:Name="StreamOwnLookPanel">
+                                    <c:SwitchRow x:Name="StreamMatchGameColor" Content="{t:T 'Use the game\'s subtitle colour'}"
+                                                 Checked="OnStreamMatchGameColor" Unchecked="OnStreamMatchGameColor" />
+                                    <c:SwitchRow x:Name="StreamMatchGameSize" Content="{t:T 'Match the game\'s subtitle size'}"
+                                                 Checked="OnStreamMatchGameSize" Unchecked="OnStreamMatchGameSize" />
+                                    <c:Unit Title="{t:T 'Game subtitle'}">
+                                        <ComboBox x:Name="StreamCoverChoice" SelectionChanged="OnStreamCover">
+                                            <ComboBoxItem Content="{t:T 'Cover with a dark box'}" Tag="Dark" />
+                                            <ComboBoxItem Content="{t:T 'Blur it (no background)'}" Tag="Blur" />
+                                            <ComboBoxItem Content="{t:T 'Leave it (translation above)'}" Tag="None" />
+                                        </ComboBox>
+                                    </c:Unit>
+                                    <c:Unit Title="{t:T 'Translation position'}">
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Content="{t:T 'Reset position'}" Margin="{t:Sp 'xs,0,0,0'}" Click="OnStreamResetPosition" />
+                                            <ComboBox x:Name="StreamPlacementChoice" SelectionChanged="OnStreamPlacement">
+                                                <ComboBoxItem Content="{t:T 'On the game subtitle'}" Tag="OnGameSubtitle" />
+                                                <ComboBoxItem Content="{t:T 'Where I drag it'}" Tag="Free" />
+                                            </ComboBox>
+                                        </DockPanel>
+                                    </c:Unit>
+                                    <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap"
+                                               Text="{t:T 'Drag the translation with the mouse in the stream window to move it; the game subtitle then stays visible too.'}" />
+                                </c:SpacedStack>
+                                <Button HorizontalAlignment="Left" Content="{t:T 'Edit Subtitle Appearance'}" Click="OnEditAppearance" />
+                            </c:SpacedStack>
+                        </c:Card>
                     </c:SpacedStack>
                 </Grid>
             </TabItem>

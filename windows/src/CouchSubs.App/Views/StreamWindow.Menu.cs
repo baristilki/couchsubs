@@ -94,6 +94,15 @@ public sealed partial class StreamWindow
             menu.Items.Add(Item(text["NVIDIA RTX upscaling"], () => controller.StreamSuperResolution = !controller.StreamSuperResolution,
                 isChecked: controller.StreamSuperResolution));
         menu.Items.Add(new Separator());
+        // Fork: oyuna uyan kendi görünümümüz (renk, boy, örtü, yer) tek tıkla; kapalıyken CouchSubs'ın kendi ayarları.
+        menu.Items.Add(Item(text["Fit to the game (our own look)"], () => controller.StreamOwnLook = !controller.StreamOwnLook,
+            isChecked: controller.StreamOwnLook));
+        if (!controller.StreamOwnLook)
+        {
+            menu.Items.Add(new Separator());
+            menu.Items.Add(Item(text["Close the window"], Close));
+            return;
+        }
         var cover = Styled(new MenuItem { Header = text["Game subtitle"] });
         foreach (var (choice, label) in new[]
                  {

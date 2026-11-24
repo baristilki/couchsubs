@@ -2905,7 +2905,7 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
         // TV'si de bulanık örtüye geçiyordu). Yazı tipi ise her durumda aynıdır.
         // Fork: yazı tipi her zaman gider (dosyalarıyla): bilgisayardaki yayın penceresi, OBS ve TV aynı yazıyla çizer.
         var files = PublishSubtitleFont(StreamFont);
-        if (StreamBackground != StreamBackground.Game)
+        if (StreamBackground != StreamBackground.Game || !StreamOwnLook)
         {
             server.SendLook(SubtitleLook.Create(oneLine: false, matchSize: false, font: StreamFont, textColor: null, speakers: new Dictionary<string, string>())
                 with { FontFiles = files });
@@ -3012,13 +3012,36 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
         }
     }
 
+    /// <summary>
+    /// Fork: oyuna uyan kendi görünümümüz (oyunun altyazı rengi ve boyu, oyunun altyazısının örtüsü, çevirinin yeri) tek
+    /// anahtarla. Kapalıyken bu dördü devre dışıdır: yayın penceresi, OBS ve TV CouchSubs'ın kendi Altyazı Görünümü
+    /// (renk, boy, zemin) ve Yer ayarıyla çizer (İngilizcenin üstünde örter; üstünde/altında bırakır; sabit yerde durur).
+    /// Varsayılan açık (eski davranış).
+    /// </summary>
+    public bool StreamOwnLook
+    {
+        get => store.Load<bool?>(StoreKeys.StreamOwnLook) ?? true;
+        set
+        {
+            if (value == StreamOwnLook) return;
+            store.Save(StoreKeys.StreamOwnLook, value);
+            Changed(nameof(StreamOwnLook));
+            Changed(nameof(StreamMatchGameColor));
+            Changed(nameof(StreamMatchGameSize));
+            Changed(nameof(StreamCover));
+            Changed(nameof(StreamPlacement));
+            Changed(nameof(StreamFreePosition));
+            SendLook();
+        }
+    }
+
     /// <summary>Oyun görüntüsü zemininde çeviri oyunun kendi altyazı renginde gösterilsin mi. Varsayılan açık.</summary>
     public bool StreamMatchGameColor
     {
-        get => store.Load<bool?>(StoreKeys.StreamMatchGameColor) ?? true;
+        get => StreamOwnLook && (store.Load<bool?>(StoreKeys.StreamMatchGameColor) ?? true);
         set
         {
-            if (value == StreamMatchGameColor) return;
+            if (value == (store.Load<bool?>(StoreKeys.StreamMatchGameColor) ?? true)) return;
             store.Save(StoreKeys.StreamMatchGameColor, value);
             Changed(nameof(StreamMatchGameColor));
             SendLook();
@@ -3190,10 +3213,13 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
     /// <summary>Oyun görüntüsü zemininde, çeviri görünürken oyunun İngilizce altyazısı nasıl örtülür. Varsayılan bulanık.</summary>
     public StreamCover StreamCover
     {
-        get => StreamLayout.CoverFromStored(store.Load<string>(StoreKeys.StreamCover));
+        // Kendi görünümümüz kapalıyken CouchSubs'ın Yer ayarı: "İngilizcenin üstünde" koyu kutuyla örter, gerisi bırakır.
+        get => StreamOwnLook
+            ? StreamLayout.CoverFromStored(store.Load<string>(StoreKeys.StreamCover))
+            : settings.Style.Placement == SubtitlePlacement.Cover ? StreamCover.Dark : StreamCover.None;
         set
         {
-            if (value == StreamCover) return;
+            if (value == StreamLayout.CoverFromStored(store.Load<string>(StoreKeys.StreamCover))) return;
             store.Save(StoreKeys.StreamCover, value.ToString().ToLowerInvariant());
             Changed(nameof(StreamCover));
             SendLook();
@@ -3203,10 +3229,13 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
     /// <summary>Oyun görüntüsü zemininde çevirinin yeri: oyunun altyazısının yerinde ya da sürüklenen serbest yerde.</summary>
     public StreamPlacement StreamPlacement
     {
-        get => StreamLayout.PlacementFromStored(store.Load<string>(StoreKeys.StreamPlacement));
+        // Kendi görünümümüz kapalıyken "Sabit yer" serbest yerdir (yüksekliği CouchSubs'ın Konum ayarından), gerisi oyunun altyazısında.
+        get => StreamOwnLook
+            ? StreamLayout.PlacementFromStored(store.Load<string>(StoreKeys.StreamPlacement))
+            : settings.Style.Placement == SubtitlePlacement.Fixed ? StreamPlacement.Free : StreamPlacement.OnGameSubtitle;
         set
         {
-            if (value == StreamPlacement) return;
+            if (value == StreamLayout.PlacementFromStored(store.Load<string>(StoreKeys.StreamPlacement))) return;
             store.Save(StoreKeys.StreamPlacement, value.ToString().ToLowerInvariant());
             Changed(nameof(StreamPlacement));
         }
@@ -3215,7 +3244,9 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
     /// <summary>Serbest yerdeki çevirinin ortası, görüntüye oranla (0-1).</summary>
     public (double X, double Y) StreamFreePosition
     {
-        get => StreamLayout.FreePositionFromStored(store.Load<string>(StoreKeys.StreamFreePosition));
+        get => StreamOwnLook
+            ? StreamLayout.FreePositionFromStored(store.Load<string>(StoreKeys.StreamFreePosition))
+            : (0.5, Math.Clamp(1 - (settings.Style.BottomPercent / 100.0) - 0.04, 0.05, 0.95));
         set
         {
             store.Save(StoreKeys.StreamFreePosition, StreamLayout.FreePositionToStored(value));
@@ -3242,10 +3273,10 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
     /// <summary>Çevirinin yazı boyu oyunun kendi altyazısının boyuna uydurulsun mu. Varsayılan açık.</summary>
     public bool StreamMatchGameSize
     {
-        get => store.Load<bool?>(StoreKeys.StreamMatchGameSize) ?? true;
+        get => StreamOwnLook && (store.Load<bool?>(StoreKeys.StreamMatchGameSize) ?? true);
         set
         {
-            if (value == StreamMatchGameSize) return;
+            if (value == (store.Load<bool?>(StoreKeys.StreamMatchGameSize) ?? true)) return;
             store.Save(StoreKeys.StreamMatchGameSize, value);
             Changed(nameof(StreamMatchGameSize));
             SendLook();

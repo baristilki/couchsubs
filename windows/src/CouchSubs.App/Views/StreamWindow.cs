@@ -316,6 +316,8 @@ public sealed partial class StreamWindow : Window
     private void OnRendering(object? sender, EventArgs e)
     {
         if (!rendering) return;
+        // Fork: oyun modunda görüntüyü oyun penceresi çizer; simge durumundaki bu pencere ikinci kez çizmez.
+        if (GameModeOn) return;
         if (e is RenderingEventArgs args)
         {
             // Aynı yenileme için olay iki kez gelebilir; yalnız ilki sayılır.

@@ -103,6 +103,8 @@ public sealed partial class StreamWindow
             var areas = new List<GameModeWindow.BlurArea>();
             if (blurCoverArea is { } cover) areas.Add(ToPixels(cover, dpi, 8 * Scale, 0.19f));
             foreach (var rect in regions) areas.Add(ToPixels(rect, dpi, corner, 0.25f));
+            // Görüntü önce: oyun penceresi kutuların bulanık arkasıyla altyazıyı aynı karede bassın.
+            SendOverlayImage();
             blurSink(areas);
             return;
         }

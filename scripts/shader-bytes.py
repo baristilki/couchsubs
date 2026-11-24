@@ -11,7 +11,7 @@ def encoded(name):
     return base64.b64encode((shaders / name).read_bytes()).decode()
 
 out.write_text(f'''// SPDX-License-Identifier: AGPL-3.0-only
-// Otomatik üretildi: scripts/shader-bytes.py (kaynak Shaders/GameBlur.hlsl). Elle değiştirmeyin.
+// Otomatik üretildi: scripts/shader-bytes.py (kaynak Shaders/GameBlur.hlsl, Shaders/GameOverlay.hlsl). Elle değiştirmeyin.
 
 namespace CouchSubs.App.Views;
 
@@ -19,6 +19,7 @@ internal static class GameModeShaders
 {{
     public static readonly byte[] BlurVertex = Convert.FromBase64String("{encoded('GameBlur.vs.cso')}");
     public static readonly byte[] BlurPixel = Convert.FromBase64String("{encoded('GameBlur.ps.cso')}");
+    public static readonly byte[] OverlayPixel = Convert.FromBase64String("{encoded('GameOverlay.ps.cso')}");
 }}
 ''', encoding='utf-8')
 print('wrote', out)

@@ -13,7 +13,9 @@ namespace CouchSubs.App.Views;
 /// Fork: oyun modu. PS5 görüntüsünü WPF'siz, tam ekran bir pencerede en düşük gecikmeyle gösterir: kendi iş
 /// parçacığında kare gelir gelmez D3D11 video işlemcisiyle (NVIDIA RTX büyütmesiyle) ekran boyuna büyütür ve
 /// DXGI "flip" zinciriyle hemen ekrana basar (WPF ve masaüstü birleştirmesinin 1-2 karesi yok; G-SYNC uyumlu).
-/// Altyazı ve kutular üstte saydam yayın penceresi katmanıyla gösterilir (<see cref="StreamWindow"/>, katman modu).
+/// Altyazı ve kutular aynı pencereye basılır: yayın penceresinin katman kopyası (<see cref="StreamWindow"/>, katman modu,
+/// ekranda görünmez) değiştikçe kendini görüntüye çizer (<see cref="SetOverlay"/>), bu pencere her karede onu üstüne
+/// koyar. Tek pencere: OBS'in Oyun Yakalama'sı altyazıyla birlikte alır, ayrı altyazı kaynağı gerekmez.
 /// Esc ya da F11 kapatır.
 /// </summary>
 public sealed class GameModeWindow : IDisposable
@@ -73,7 +75,29 @@ public sealed class GameModeWindow : IDisposable
     public readonly record struct BlurArea(RawRect Rect, float Corner, float Darken);
 
     /// <summary>Altyazı katmanındaki kutuların yerleri (arayüz iş parçacığından); sonraki karede uygulanır.</summary>
-    public void SetBlurAreas(IReadOnlyList<BlurArea> areas) => blurAreas = [.. areas];
+    public void SetBlurAreas(IReadOnlyList<BlurArea> areas)
+    {
+        blurAreas = [.. areas];
+        overlayChanged = true;
+        frameReady.Set();
+    }
+
+    /// <summary>Fork: altyazı katmanının görüntüsü (ön çarpımlı BGRA, ekranın pikselleri); boş katmanda null.</summary>
+    public sealed record OverlayImage(byte[] Pixels, int Width, int Height);
+
+    private OverlayImage? pendingOverlay;
+    private volatile bool overlayChanged;
+
+    /// <summary>
+    /// Altyazı katmanının yeni görüntüsü (arayüz iş parçacığından). Sonraki çizimde yüklenir; görüntü akışı durmuşsa da
+    /// (oyun duraklatıldı) hemen yeniden gösterilir. null katmanı kaldırır.
+    /// </summary>
+    public void SetOverlay(OverlayImage? image)
+    {
+        Volatile.Write(ref pendingOverlay, image ?? new OverlayImage([], 0, 0));
+        overlayChanged = true;
+        frameReady.Set();
+    }
 
     public void Dispose()
     {
@@ -118,6 +142,13 @@ public sealed class GameModeWindow : IDisposable
                     }
                 }
                 var started = clock.Elapsed.TotalMilliseconds;
+                // Fork: altyazı katmanı değiştiyse yüklenir.
+                var redraw = overlayChanged;
+                if (redraw)
+                {
+                    overlayChanged = false;
+                    if (Interlocked.Exchange(ref pendingOverlay, null) is { } image) scaler.SetOverlay(image);
+                }
                 var newer = frames.ReadIfNewer(version, (pixels, width, height) => scaler.Draw(pixels, width, height, superResolution()));
                 if (newer is { } read)
                 {
@@ -126,6 +157,8 @@ public sealed class GameModeWindow : IDisposable
                     shown++;
                     work += clock.Elapsed.TotalMilliseconds - started;
                 }
+                // Görüntü gelmiyorken (duraklatma, menü) değişen altyazı son karenin üstüne hemen basılır.
+                else if (redraw && version >= 0) scaler.Present(blurAreas);
                 // Takılma şikâyetinde bakılabilsin: 10 sn'de bir gösterilen kare hızı ve kare başına çizim süresi.
                 if (clock.ElapsedMilliseconds - since >= 10_000)
                 {
@@ -241,6 +274,12 @@ public sealed class GameModeWindow : IDisposable
         private readonly ID3D11SamplerState sampler;
         private readonly ID3D11RasterizerState scissor;
         private readonly ID3D11BlendState blend;
+        /// <summary>Fork: altyazı katmanı (ekranla aynı boyda, ön çarpımlı alfa) ve onu basan gölgelendirici.</summary>
+        private readonly ID3D11PixelShader overlayPixel;
+        private readonly ID3D11BlendState overlayBlend;
+        private ID3D11Texture2D? overlayTexture;
+        private ID3D11ShaderResourceView? overlayView;
+        private bool overlayEmpty = true;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct BlurConstants
@@ -289,6 +328,43 @@ public sealed class GameModeWindow : IDisposable
             sampler = device.CreateSamplerState(SamplerDescription.LinearClamp);
             scissor = device.CreateRasterizerState(new RasterizerDescription(CullMode.None, FillMode.Solid) { ScissorEnable = true });
             blend = device.CreateBlendState(BlendDescription.NonPremultiplied);
+            overlayPixel = device.CreatePixelShader(GameModeShaders.OverlayPixel, null);
+            // WPF'in çizdiği katman ön çarpımlıdır: kaynak olduğu gibi, hedef (1 - alfa) ile.
+            overlayBlend = device.CreateBlendState(BlendDescription.AlphaBlend);
+        }
+
+        /// <summary>Altyazı katmanını dokuya yükler; boyu ekrandan farklıysa ya da boşsa katman çizilmez.</summary>
+        public unsafe void SetOverlay(OverlayImage image)
+        {
+            overlayEmpty = image.Width != width || image.Height != height || image.Pixels.Length < width * height * 4;
+            if (overlayEmpty) return;
+            if (overlayTexture is null)
+            {
+                overlayTexture = device.CreateTexture2D(new Texture2DDescription(Format.B8G8R8A8_UNorm, (uint)width, (uint)height, 1, 1,
+                    BindFlags.ShaderResource));
+                overlayView = device.CreateShaderResourceView(overlayTexture, null);
+            }
+            fixed (byte* pixels = image.Pixels)
+                context.UpdateSubresource(overlayTexture, 0, null, (nint)pixels, (uint)(width * 4), (uint)(width * height * 4));
+        }
+
+        /// <summary>Altyazı katmanını arka tamponun üstüne basar (tam ekran üçgen).</summary>
+        private void DrawOverlay(ID3D11Texture2D back)
+        {
+            if (overlayEmpty || overlayView is null) return;
+            using var output = device.CreateRenderTargetView(back, null);
+            context.OMSetRenderTargets(output, null);
+            context.RSSetViewport(0, 0, width, height, 0, 1);
+            context.RSSetState(scissor);
+            context.RSSetScissorRect(0, 0, width, height);
+            context.OMSetBlendState(overlayBlend);
+            context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+            context.VSSetShader(blurVertex);
+            context.PSSetShader(overlayPixel);
+            context.PSSetShaderResource(0, overlayView);
+            context.Draw(3, 0);
+            context.PSSetShaderResource(0, null!);
+            context.OMSetRenderTargets((ID3D11RenderTargetView)null!, null);
         }
 
         public unsafe void Draw(byte[] bgra, int frameWidth, int frameHeight, bool wantSuperResolution)
@@ -312,6 +388,7 @@ public sealed class GameModeWindow : IDisposable
             {
                 context.CopySubresourceRegion(back, 0, 0, 0, 0, target, 0, null);
                 if (areas.Length > 0) DrawBlur(back, areas);
+                DrawOverlay(back);
             }
             // Dikey eşitleme beklenmez: kare hemen ekrana (G-SYNC açıksa yırtılmasız).
             swapChain.Present(0, tearing ? PresentFlags.AllowTearing : PresentFlags.None);
@@ -404,6 +481,10 @@ public sealed class GameModeWindow : IDisposable
             processor?.Dispose();
             enumerator?.Dispose();
             input?.Dispose();
+            overlayView?.Dispose();
+            overlayTexture?.Dispose();
+            overlayBlend.Dispose();
+            overlayPixel.Dispose();
             blend.Dispose();
             scissor.Dispose();
             sampler.Dispose();

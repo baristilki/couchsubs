@@ -4,14 +4,16 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace CouchSubs.App.Views;
 
 /// <summary>
 /// Fork: oyun modu. PS5 görüntüsü <see cref="GameModeWindow"/>'da (WPF'siz, DirectX, tam ekran) en düşük gecikmeyle
-/// gösterilir; altyazı, kutular ve ek alanlar bu pencerenin ikinci bir kopyasında (katman: saydam, tıklamaları
-/// geçirir, en üstte) aynı yerlerine çizilir. Asıl yayın penceresi arkada açık kalır: Discord'daki yayın kesilmez.
-/// Esc ya da F11 (oyun penceresinde) ve menüdeki seçenek oyun modunu kapatır.
+/// gösterilir. Altyazı, kutular ve ek alanlar bu pencerenin ikinci bir kopyasında (katman) yerleşir, ama ekranda
+/// görünmez: katman değiştikçe kendini görüntüye çizer, oyun penceresi onu karenin üstüne basar. Böylece tek pencere
+/// vardır; OBS'in Oyun Yakalama'sı altyazıyı da alır. Asıl yayın penceresi oyun modu boyunca simge durumunda bekler
+/// (görüntüyü ikinci kez çizip ekran kartını yormaz). Esc ya da F11 (oyun penceresinde) ve menüdeki seçenek kapatır.
 /// </summary>
 public sealed partial class StreamWindow
 {
@@ -19,6 +21,9 @@ public sealed partial class StreamWindow
     private readonly bool overlay;
     private GameModeWindow? gameMode;
     private StreamWindow? gameOverlay;
+    /// <summary>Oyun modu katmanı: kendi görüntüsünü buraya verir (asıl pencere oyun penceresine iletir).</summary>
+    private Action<GameModeWindow.OverlayImage?>? overlaySink;
+    private WindowState stateBeforeGameMode;
 
     private bool GameModeOn => gameMode is not null;
 
@@ -69,16 +74,51 @@ public sealed partial class StreamWindow
             Height = (screen.Bottom - screen.Top) / dpi.DpiScaleY,
             // Katman ekranın sol üstünden başlar; kutu yerleri oyun penceresinin pikselleriyle aynıdır.
             blurSink = areas => mode.SetBlurAreas(areas),
+            overlaySink = image => mode.SetOverlay(image),
+            // Katman ekranda görünmez; görüntüsü oyun penceresine basılır (tek pencere).
+            Opacity = 0,
         };
         gameOverlay.Show();
+        // Asıl pencere simge durumuna küçülür: görev çubuğunda ikinci bir görüntü penceresi kalmaz, görüntü iki kez çizilmez.
+        stateBeforeGameMode = WindowState;
+        WindowState = WindowState.Minimized;
     }
 
     private void StopGameMode()
     {
+        var wasOn = gameMode is not null;
         gameMode?.Dispose();
         gameMode = null;
         gameOverlay?.Close();
         gameOverlay = null;
+        if (!wasOn) return;
+        WindowState = stateBeforeGameMode == WindowState.Minimized ? WindowState.Normal : stateBeforeGameMode;
+        Activate();
+    }
+
+    /// <summary>
+    /// Katman penceresi: altyazı katmanını ekranın pikselleriyle görüntüye çizer ve oyun penceresine verir. Yazı ve
+    /// kutular değiştikçe (yerleştikten sonra) çağrılır; boş katmanda boş görüntü gider.
+    /// </summary>
+    private void SendOverlayImage()
+    {
+        if (overlaySink is null) return;
+        var content = (FrameworkElement)Content;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        int width = (int)Math.Round(content.ActualWidth * dpi.DpiScaleX), height = (int)Math.Round(content.ActualHeight * dpi.DpiScaleY);
+        if (width <= 0 || height <= 0) return;
+        var visible = linesPanel.Children.Count > 0 || regionLayer.Children.Count > 0 || regionsPanel.Children.Count > 0
+                      || cover.Visibility == Visibility.Visible;
+        if (!visible)
+        {
+            overlaySink(null);
+            return;
+        }
+        var bitmap = new RenderTargetBitmap(width, height, 96 * dpi.DpiScaleX, 96 * dpi.DpiScaleY, PixelFormats.Pbgra32);
+        bitmap.Render(content);
+        var pixels = new byte[width * height * 4];
+        bitmap.CopyPixels(pixels, width * 4, 0);
+        overlaySink(new GameModeWindow.OverlayImage(pixels, width, height));
     }
 
     private const int GwlExStyle = -20;

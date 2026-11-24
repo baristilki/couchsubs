@@ -6,10 +6,11 @@ CouchSubs'ın yeni deneme sürümü. Türkçe dil desteği olmayan PS5 oyunları
 
 **Bu sürümde yeni**
 
-- **GTA 6 telefon mesajları:** Elde hafifçe sallanan oyun içi telefonun mesajları artık her seferinde çevriliyor; "bir kez çeviriyor, sonra takılıyor" sorunu giderildi, yeni gelen mesaj da hemen gösteriliyor (Windows, Mac, iPhone, Android).
-- **Yanıp sönen çeviri kutusu:** Arkasında sahne oynayan sabit tabela, ipucu ve menü yazısının çeviri kutusu artık birkaç saniyede bir kalkıp geri gelmiyor; yazı gerçekten kalkınca çevirisi de hemen kalkıyor (Windows, Mac, iPhone, Android).
-- **Reklam şeridinin boşluğu:** Çeviri sürerken gizlenen reklam şeridi düğmelerin altında boş koyu alan bırakmıyor; içerik pencerenin altına kadar uzanıyor (Mac, Windows).
-- **TV kartı metinleri:** TV kartındaki düğme ve bekleme metinleri dört platformda aynı; eşli olmayan TV için hepsinde "TV'yi Eşleştir" yazıyor (Windows, Mac, iPhone, Android).
+- **Kısa satırlar TV'de basık değil:** Kısa konuşma satırları TV'de artık dar ya da basık çizilmiyor; Android TV'de ekran yazısının dar yazı tipi altyazıya geçmiyor (Windows, Mac, iPhone, Android; TV uygulaması 0.9.103).
+
+**beta.96'da gelenler:** menü ve kart yazılarının yerinde birebir Türkçe çizilmesi (TV uygulaması 0.9.102), adresi değişen TV'nin kimliğiyle yeniden bulunması (TV uygulaması 0.9.100), menü sanılınca kaybolan altyazı, GTA 6 Mesajlar listesinin TV'de sabit kalması (TV uygulaması 0.9.101), Samsung TV açma denemelerinin seyrelmesi, Xbox yeniden bağlanma döngüsü, "yazı okuma yanıt vermiyor" takılması, geçersiz ölçü değerinde çökme.
+
+**beta.95'te gelenler:** GTA 6 telefon mesajlarının her seferinde çevrilmesi, sabit yazının çeviri kutusunun yanıp sönmemesi, reklam şeridinin boşluk bırakmaması, TV kartı metinlerinin her platformda aynı olması.
 
 **beta.94'te gelenler:** koyu zeminin OLED'de tam siyah olması (TV uygulaması 0.9.97), Mac'te yanlış "yazı okuma yanıt vermiyor" uyarısı, her replikte konuşan adı ve on ad rengi, TV'de ses durumu (TV uygulaması 0.9.98), tuş simgelerini örtmeyen ekran yazısı çevirisi (TV uygulaması 0.9.99), Xbox yayınının kendiliğinden yeniden bağlanması, PS5'in adresi değişince kimliğiyle yeniden bulunması, Mac'te altyazı önizlemesinin ince şerit olmaması, TV kartında doğru eşleştirme düğmeleri ve süren iş göstergesi, yumuşatılmayan küfür, çevrimdışı kuyruk.
 

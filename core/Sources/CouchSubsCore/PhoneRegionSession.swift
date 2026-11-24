@@ -14,9 +14,13 @@ final class PhoneRegionSession {
         var time = 0
         var region: CropRegion { pose.bounds }
 
-        func isPresent() -> Bool {
-            guard let found = GamePhoneGeometry.locate(frame) else { return false }
-            return region.isClose(to: found.bounds, tolerance: 0.035)
+        func isPresent() -> Bool { absence() == nil }
+
+        /// Telefon bu karede yoksa ya da izlenen yerden çok uzaktaysa nedeni (`PhoneTrace`); yerindeyse nil.
+        func absence() -> String? {
+            guard let found = GamePhoneGeometry.locate(frame) else { return PhoneTrace.missing }
+            return region.isClose(to: found.bounds, tolerance: 0.035) ? nil
+                : PhoneTrace.displaced(PhoneTrace.shift(found.bounds, region))
         }
     }
 
@@ -35,6 +39,8 @@ final class PhoneRegionSession {
         var anchor: AnchorPose? = nil
         /// Balonların koordinatında telefonun bölgesi (çapasızsa `region`).
         var layout: CropRegion? = nil
+        /// Eğik ekranın düzeltilmiş okuması hiç satır vermedi (`PhoneTrace.emptyFlat`).
+        var flatEmpty = false
         var layoutRegion: CropRegion { layout ?? region }
     }
 
@@ -63,6 +69,9 @@ final class PhoneRegionSession {
     private var scrolling = false
     /// Bu okuma kaç turdur bekletiliyor (en çok `PhoneSteady.holdTurns`); sonra okuma her durumda ilerler.
     private var holds = 0
+    /// Ekrandaki sayfanın türü (sohbet listesi mi) ve öbür türü veren ardışık okuma sayısı (`PhoneSteady.kindTurns`).
+    private var shownList: Bool?
+    private var kindVotes = 0
     /// Telefonun art arda bulunamadığı tur sayısı (`missed`).
     private var absences = 0
     /// Telefonun boyu (bölgenin yüksekliği): gerçek yakınlaşmada balonların görünüşü hemen yenilenir.
@@ -94,6 +103,15 @@ final class PhoneRegionSession {
     /// Altyazı günlüğü: mesaj çevrilmediğinde ya da bekletildiğinde nedeni (`DropLog`; Windows ve Android ile aynı).
     var onLog: ((String) -> Void)?
     private let drops = DropLog()
+    /// Telefonun sessiz yolları (`PhoneTrace`); izleyici verir ki telefon her açılışta sınır baştan başlamasın.
+    var trace = DropLog()
+
+    /// Telefon bu karede yerinde mi; değilse nedeni günlüğe (önceden sessizdi, #1251).
+    private func present(_ capture: Capture) -> Bool {
+        guard let reason = capture.absence() else { return true }
+        trace.note(PhoneTrace.component, reason, "Phone", log: onLog)
+        return false
+    }
 
     init(reader: TextReader, translator: TextTranslator, server: RegionSending) {
         self.reader = reader
@@ -136,6 +154,8 @@ final class PhoneRegionSession {
     func close() {
         latest = nil
         shownPage = nil
+        shownList = nil
+        kindVotes = 0
         lastRead = nil
         scrolling = false
         absences = 0
@@ -158,10 +178,10 @@ final class PhoneRegionSession {
 
     private func read(_ capture: Capture, signature: [UInt8]) async throws -> Page {
         let reader = self.reader, retry = self.retry, anchor = self.anchor, anchored = bubblesAnchored
-        return try await ReadQueue.shared.run(priority: .background, detail: ReadQueue.detail("telefon", capture.frame)) {
+        let page = try await ReadQueue.shared.run(priority: .background, detail: ReadQueue.detail("telefon", capture.frame)) {
             let region = capture.region
-            let reading = GamePhoneText.forTranslation(try GamePhoneReader.read(capture.frame, region: region,
-                                                                                pose: capture.pose, reader: reader, retry: retry))
+            let raw = try GamePhoneReader.read(capture.frame, region: region, pose: capture.pose, reader: reader, retry: retry)
+            let reading = GamePhoneText.forTranslation(raw)
             let crop = RegionCropper.crop(capture.frame, to: region)
             let place = TextBox(left: region.left, top: region.top, right: region.right, bottom: region.bottom)
             // Yapışık çeviri: çapa yoksa bu kareyle kurulur (telefonun bu karede bulunan yeriyle; izleyicinin yeri 330 ms
@@ -184,13 +204,15 @@ final class PhoneRegionSession {
             }
             return Page(region: region, signature: signature,
                         pixels: GamePhonePage(frame: capture.frame, region: region, reading: reading), bubbles: bubbles,
-                        anchor: placement, layout: placement?.toReference(region))
+                        anchor: placement, layout: placement?.toReference(region), flatEmpty: raw.lines.isEmpty)
         }
+        if page.flatEmpty { trace.note(PhoneTrace.component, PhoneTrace.emptyFlat, "Phone", log: onLog) }
+        return page
     }
 
     private func update(packLookup: ((String) -> PackMatch?)?, skipsTurkish: Bool, english: Bool) async {
         scrolling = false
-        guard let start = latest, start.isPresent() else { missed(); return }
+        guard let start = latest, present(start) else { missed(); return }
         absences = 0
         frameSize = (start.frame.width, start.frame.height)
         let signature = RegionCropper.signature(of: RegionCropper.crop(start.frame, to: start.region))
@@ -257,6 +279,19 @@ final class PhoneRegionSession {
             return
         }
         holds = 0
+        // Sayfanın türü (liste/sohbet) tek okumayla değişmez: telefon sallanırken bölüm başlığı bir okumada kaçınca panel
+        // liste ile sohbet balonları arasında gidip geliyordu (LG, beta.93). Öbür tür art arda `PhoneSteady.kindTurns`
+        // okumada gelirse geçilir; arada aynı tür gelirse sayaç sıfırlanır.
+        let list = Self.isList(current)
+        if fresh, !current.bubbles.isEmpty, let shownList, shownList != list, !rendered.isEmpty {
+            kindVotes += 1
+            if kindVotes < PhoneSteady.kindTurns {
+                note("PhoneSteady", "sayfa türü değişti (\(list ? "liste" : "sohbet")), bir okuma daha bekleniyor", Self.text(current))
+                page = nil
+                return
+            }
+        }
+        if !current.bubbles.isEmpty { kindVotes = 0 }
         if current.bubbles.isEmpty {
             // Boş okuma aynı karede bir kez daha okunur: ilk okumada kaçan mesaj gizlenmesin. Ekranda çeviri varsa
             // `PhoneSteady.missTurns` tur boş kalmadan silinmez: telefonun ekranı kısa süre okunamayınca (kare geçişi,
@@ -269,6 +304,7 @@ final class PhoneRegionSession {
                 }
                 publish([])
                 shownPage = nil
+                shownList = nil
                 emptyOnce = false
                 empties = 0
             } else { emptyOnce = true }
@@ -277,6 +313,7 @@ final class PhoneRegionSession {
         }
         emptyOnce = false
         empties = 0
+        shownList = list
         let groups = current.bubbles.map(\.group)
         let paragraphs = groups.flatMap(\.paragraphs)
         var available = availableTranslations(groups, packLookup: packLookup, skipsTurkish: skipsTurkish)
@@ -308,8 +345,11 @@ final class PhoneRegionSession {
         }
         var unique: Set<String> = []
         missing = missing.filter { unique.insert($0).inserted }
-        let inputs = missing.map {
-            let text = IconText.protect($0).text
+        // Listede "…" ile kesilmiş önizleme kesik çevrilir, yarım sözcük uydurulmaz (`GamePhoneText.cutInput`).
+        let previews = Set(groups.filter { $0.phone?.role == .preview }.flatMap(\.paragraphs))
+        let cuts = missing.map { previews.contains($0) ? GamePhoneText.cutInput($0) : nil }
+        let inputs = zip(missing, cuts).map { source, cut in
+            let text = IconText.protect(cut ?? source).text
             return english ? GamePhoneText.englishModelInput(text) : text
         }
         do {
@@ -320,13 +360,14 @@ final class PhoneRegionSession {
                 note("PhoneSession", "çevrilemedi (motor \(result.count)/\(inputs.count) yanıt)", missing.joined(separator: " "))
                 return
             }
-            for (source, translated) in zip(missing, result) {
+            for (index, (source, translated)) in zip(missing, result).enumerated() {
                 guard !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     note("PhoneSession", "motor boş çeviri döndü, gösterilmedi", source)
                     continue
                 }
-                remember(source, translated)
-                available[source] = translated
+                let shown = cuts[index] == nil ? translated : GamePhoneText.cutTranslation(translated)
+                remember(source, shown)
+                available[source] = shown
             }
         } catch {
             needsWork = true
@@ -362,6 +403,10 @@ final class PhoneRegionSession {
         guard !heights.isEmpty else { return false }
         let line = heights[heights.count / 2] / max(1e-6, current.region.bottom - current.region.top)
         return PhoneSteady.scrolled(previous: tops(previous), current: tops(current), lineHeight: line)
+    }
+
+    private static func isList(_ page: Page) -> Bool {
+        PhoneSteady.isList(page.bubbles.map(\.group.phone?.role))
     }
 
     private static func text(_ page: Page) -> String {
@@ -471,7 +516,7 @@ final class PhoneRegionSession {
     /// çevriliyor, ilk çeviriden sonra yeni mesaj gelmiyordu (#1202, #1197, #1193, #1170). Sayfa gerçekten değiştiyse
     /// sonraki tur zaten yeniden okur (Windows ve Android ile aynı).
     private func reread(_ capture: Capture) async -> Page? {
-        guard capture.isPresent(), !Task.isCancelled else { return nil }
+        guard present(capture), !Task.isCancelled else { return nil }
         let signature = RegionCropper.signature(of: RegionCropper.crop(capture.frame, to: capture.region))
         guard let fresh = try? await read(capture, signature: signature), latest != nil, !Task.isCancelled else { return nil }
         page = fresh
@@ -494,6 +539,8 @@ final class PhoneRegionSession {
         absences = 0
         page = nil
         shownPage = nil
+        shownList = nil
+        kindVotes = 0
         emptyOnce = false
         empties = 0
         needsWork = false

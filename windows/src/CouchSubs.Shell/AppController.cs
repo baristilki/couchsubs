@@ -1886,13 +1886,23 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
     private async Task<LgTv?> LocateTvAsync(LgTv target, bool userAsked)
     {
         if (target.Host.Length == 0) return target;
+        IReadOnlyList<LgTv> found = [];
         var (location, moved) = await TvReach.LocateAsync(target, host => services.TvRespondsAsync(host, target.Brand),
-            () => SearchTvsAsync(userAsked));
+            async () => found = await SearchTvsAsync(userAsked));
+        // Kimliği bilinmeyen eski kayıt, TV taramada kayıtlı adreste bulununca kimliğini öğrenir.
+        if (TvLocator.Learned(target, found) is { } learned)
+        {
+            services.WriteTvInstallLog(TvIdentity.LearnedLine(learned));
+            TvMoved(learned);
+            TvNotResponding = false;
+            return learned;
+        }
         switch (location)
         {
             case TvLocation.Moved when moved is not null:
-                services.WriteTvInstallLog(TvReach.MovedLine(target.Host, moved.Host));
-                SubtitleLog.Write(TvReach.MovedLine(target.Host, moved.Host));
+                var how = TvLocator.Locate(target, found)?.How ?? TvMatch.Name;
+                services.WriteTvInstallLog(TvIdentity.MovedLine(target.Host, moved.Host, how));
+                SubtitleLog.Write(TvIdentity.MovedLine(target.Host, moved.Host, how));
                 TvMoved(moved);
                 RestartKeeperForMovedTv();
                 TvNotResponding = false;
@@ -2031,7 +2041,7 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
         if (tv is { } saved && saved.Brand == found.Brand)
         {
             if (saved.Host != host) services.WriteTvInstallLog(TvReach.MovedLine(saved.Host, host));
-            TvMoved(saved with { Host = host });
+            TvMoved(TvIdentity.Identified(saved with { Host = host }, found));
             RestartKeeperForMovedTv();
         }
         else
@@ -3446,6 +3456,20 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
     }
 
     /// <summary>Bilgisayar uykudan uyanınca bağlantıları hemen yenile.</summary>
+    /// <summary>
+    /// Bu bilgisayarın ev ağı adresi değişti (modem yeniden başladı, başka ağ): TV bekçisi yeni adresle yeniden kurulur; LG
+    /// ve Samsung'da açma komutu, Android TV'de adres komutu yeni sunucu adresini TV'ye hemen götürür. Eskiden TV eski
+    /// adrese bağlanmaya çalışıp ağı taramaya düşüyordu (Mac, iPhone ve Android ile aynı).
+    /// </summary>
+    public void SenderAddressChanged(IReadOnlyList<string> old, IReadOnlyList<string> now)
+    {
+        if (!isRunning) return;
+        services.WriteTvInstallLog(SenderAddressWatcher.Line(old, now));
+        if (keeper is null) return;
+        RestartKeeperForMovedTv();
+        keeper?.Reconnect();
+    }
+
     public void SystemResumed()
     {
         if (session?.HasGivenUp == true)
@@ -4255,8 +4279,9 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
         }
         var scheduler = new ReadScheduler(maxReuse: settings.FastSubtitleDetection
             ? ReadScheduler.FastMaxReuse : ReadScheduler.DefaultMaxReuse);
-        // Ekranda menü varken altyazı gönderilmez: altyazı alanındaki menü satırları (alttaki seçenekler, tuş çubuğu)
-        // otomatik ekran yazısı olarak kendi yerinde çevriliyor, altyazıya karışmasın.
+        // Ekranda menü varken altyazı bekletilir: altyazı alanındaki menü satırları (alttaki seçenekler, tuş çubuğu)
+        // otomatik ekran yazısı olarak kendi yerinde çevriliyor, altyazıya karışmasın. Menü kapanınca bekletilen konuşma
+        // satırı gönderilir (#1240); her okumada yoklanır (EchoPaused).
         var sender = new MenuPausedSender(server, () => Volatile.Read(ref screenText)?.InMenu == true, SubtitleLog.Write);
         var built = new SubtitlePipeline(reader, MakeTranslator(), sender, scheduler)
         {
@@ -4264,7 +4289,8 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
             SkipsTurkish = settings.TargetLanguage == "tr",
             DropsScreenText = () => !demoMode && ScreenText.IsGta(gameSense.Current?.Name),
             Echo = SubtitleEcho,
-            EchoPaused = () => Volatile.Read(ref screenText)?.InMenu == true,
+            EchoPaused = sender.Poll,
+            DialogueRead = () => Volatile.Read(ref screenText)?.NoteDialogue(Environment.TickCount64),
             FindsPhone = settings.ReadsGamePhone && GameName.Key(gameSense.Current?.Name) == "gta 6",
         };
         built.MetricsReady += metrics => post(() =>
@@ -4421,7 +4447,7 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
             watcherRequested = false;
             var running = pipeline is not null && !subtitlesPaused;
             if (running && settings.ReadsGamePhone && GameName.Key(gameSense.Current?.Name) == "gta 6")
-                phoneTracker ??= new GamePhoneTracker();
+                phoneTracker ??= new GamePhoneTracker { Log = SubtitleLog.Write };
             else
             {
                 ClosePhone();
@@ -4466,6 +4492,7 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
             // Okunup yazısız ya da gürültülü çıkan otomatik alan dedektöre bildirilir (o görüntüde yeniden önerilmez).
             var detector = screenText;
             regionWatcher.Rejected = detector is null ? null : detector.Reject;
+            regionWatcher.Hud = detector is null ? null : detector.MarkHud;
             regionWatcher.PackLookup = PacksActive && !demoMode ? services.FindInPacks : null;
             regionWatcher.SkipsTurkish = settings.TargetLanguage == "tr";
             regionWatcher.TranslatesUiCommands = settings.SourceLanguage == "en" && settings.TargetLanguage == "tr";

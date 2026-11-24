@@ -69,6 +69,23 @@ html, body {
   overflow: hidden;
 }
 #screen .item.paragraphs, #regions .region-blocks .item.paragraphs { text-align: left; white-space: pre-line; }
+/* Yerinde birebir çizim (app.js placeExact): kutu özgün yazının tam örtü sınırında, opak, köşesiz, gölgesiz; renk, zemin
+   (degrade dahil), kalınlık, hiza ve satır aralığı bilgisayarın ölçtüğü gibi. Yazı kesilmez (taşma gizlenmez). */
+#screen .item.exact, #regions .region-blocks .item.exact {
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+  text-shadow: none;
+  line-height: normal;
+  white-space: nowrap;
+  overflow: visible;
+}
+#screen .item.exact .exact-line, #regions .region-blocks .item.exact .exact-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  white-space: nowrap;
+}
 #regions .region-blocks .item.phone {
   padding: 1px 2px;
   border-radius: 2px;
@@ -144,6 +161,11 @@ html, body {
   word-wrap: break-word;
 }
 .phone-panel .panel-row.note .panel-bubble { max-width: 100%; padding: 0; text-align: center; }
+/* Sohbet listesi (Mesajlar ekranı): sola yaslı satırlar; kişi adı ve bölüm başlığı kalın, önizleme adın hemen altında. */
+.phone-panel .panel-row.note.list { text-align: left; font-size: 0.92em; font-weight: 400; }
+.phone-panel .panel-row.note.list.strong { font-weight: 700; }
+.phone-panel .panel-row.note.list.tight { margin-top: 0.08em; }
+.phone-panel .panel-row.note.list .panel-bubble { text-align: left; }
 .phone-panel .panel-couch {
   position: absolute;
   right: 0.45em;
@@ -256,6 +278,15 @@ body.solid-bg #subtitle-prev.fading, body.solid-bg #subtitle-prev2.fading { opac
 body.game-look #subtitle-text, body.game-look #subtitle-prev-text, body.game-look #subtitle-prev2-text {
   background: transparent !important;
   text-shadow: 0 0 2px #000, 0 1px 3px #000, 0 2px 6px rgba(0, 0, 0, 0.9);
+}
+
+/* Konuşma altyazısı hiçbir zaman dar yazı tipinde ve yatayda sıkışık değil (TV uygulaması 0.9.103; #1224, #1255, #1259).
+   Genişlik açıkça olağan istenir: ekran yazısının dar ailesi Android TV'de aynı sayfadaki altyazıya geçiyordu. */
+#subtitle-text, #subtitle-prev-text, #subtitle-prev2-text {
+  font-stretch: normal;
+  -webkit-transform: none;
+  transform: none;
+  letter-spacing: normal;
 }
 
 /* Zemin %50'den saydamsa (app.js applyStyle) yazının çevresine 1 px'lik sert siyah kontur eklenir: tek yumuşak gölge

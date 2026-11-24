@@ -338,9 +338,33 @@ class TranslationService : Service() {
     }
 
     @Volatile private var subtitlePort = 8787
+    /** Her TV açma döngüsünün kuşağı: telefonun adresi değişince eski döngü biter, yenisi yeni adresle kurulur. */
+    private val tvLaunchGeneration = java.util.concurrent.atomic.AtomicInteger()
+    private var addressWatcher: com.couchsubs.mobile.tv.SenderAddressWatcher? = null
+
+    /**
+     * Telefonun ev ağı adresini izler (çeviri sürerken). Adres değişince (modem yeniden başladı, başka Wi-Fi) TV açma
+     * döngüsü yeni adresle yeniden kurulur: LG ve Samsung'da açma komutu, Android TV'de adres komutu yeni sunucu adresini
+     * TV'ye hemen götürür (Mac, iPhone ve Windows ile aynı). Eskiden TV eski adrese bağlanmaya çalışıp ağı taramaya düşüyordu.
+     */
+    private fun watchSenderAddress() {
+        if (addressWatcher != null) return
+        addressWatcher = com.couchsubs.mobile.tv.SenderAddressWatcher { old, new ->
+            val key = server?.accessKey ?: return@SenderAddressWatcher
+            if (destroyed) return@SenderAddressWatcher
+            val line = com.couchsubs.mobile.tv.SenderAddressWatcher.line(old, new)
+            Log.i(TAG, line)
+            com.couchsubs.mobile.tv.TvRelocation.log(this).write(line)
+            launchTv(key)
+        }.also { it.start(this) }
+    }
+
     private fun launchTv(key: String) {
         if (!settings.target.showsOnTv) return
-        val active = { !destroyed && server?.accessKey == key }
+        val generation = tvLaunchGeneration.incrementAndGet()
+        val active = { !destroyed && server?.accessKey == key && tvLaunchGeneration.get() == generation }
+        // Arka plan bekçileri TV'ye bağlanamayınca TV ağda yeniden aranır, kayıt güncellenir (bkz. TvRelocation).
+        val relocate = { com.couchsubs.mobile.tv.TvRelocation.relocateForKeeper(this) }
         val connected = { (server?.connectedClients ?: 0) > 0 }
         com.couchsubs.mobile.tv.TvOpenRetry.clear()
         // Açma denemesinin sonucu ana ekrana gider (TV uygulaması bağlı değilken nedeni söylenir).
@@ -373,11 +397,11 @@ class TranslationService : Service() {
             // LG: PS tuşu TV'yi PS5'in girişine geçirince uygulama geri getirilir (Windows/Mac/iPhone bekçisiyle aynı).
             // Açık ve bağlı uygulamaya açma komutu gitmez (#1055; Mac, iPhone ve Windows ile aynı).
             com.couchsubs.mobile.tv.TvSessionLauncher.keepLgOpen(settings, subtitlePort, key, consolePort = { server?.consolePort },
-                log = { Log.i(TAG, it) }, onOpenResult = report, connected = connected) { active() && settings.target.showsOnTv }
+                log = { Log.i(TAG, it) }, onOpenResult = report, connected = connected, relocate = relocate) { active() && settings.target.showsOnTv }
             // Samsung: TV uygulaması bağlı değilken arada bir (ya da "Otomatik açmayı dene"de hemen) yeniden açılır.
             com.couchsubs.mobile.tv.TvSessionLauncher.keepSamsungOpen(settings, subtitlePort, key, connected = connected,
                 log = { Log.i(TAG, it) }, onOpenResult = report, openWithSdb = openWithSdb,
-                lastResult = { LiveState.status.value.tvOpenProblem }, installLog = tvInstallLog::write,
+                lastResult = { LiveState.status.value.tvOpenProblem }, installLog = tvInstallLog::write, relocate = relocate,
                 active = { active() && settings.target.showsOnTv })
         } }, "CouchSubs TV launch").apply { isDaemon = true }.start()
     }
@@ -409,8 +433,11 @@ class TranslationService : Service() {
     private val background = Executors.newSingleThreadScheduledExecutor { Thread(it, "CouchSubs background").apply { isDaemon = true } }
     private val reading = AtomicBoolean(false)
     private var lastRead = 0L
-    /** Günlüğe son yazılan menü durumu: menüdeyken altyazı okunmaz, günlükte görünsün (Mac/iPhone ile aynı satırlar). */
-    @Volatile private var loggedMenu = false
+    /**
+     * Altyazı hattının göndericisi: ekranda menü varken satırları bekletir, menü kapanınca konuşma satırını gönderir
+     * (#1240); her karede yoklanır, geçişleri günlüğe yazar (Mac/iPhone ile aynı satırlar).
+     */
+    @Volatile private var menuSender: com.couchsubs.mobile.core.MenuHeldSender? = null
     private var lastSignature = 0L
     private var lastReading = com.couchsubs.mobile.core.Reading.Empty
     @Volatile private var lastOcrMs: Int? = null
@@ -746,6 +773,7 @@ class TranslationService : Service() {
             subtitleServer.sendStyle(settings.style)
             liveServer = subtitleServer
             launchTv(subtitleServer.accessKey)
+            watchSenderAddress()
         } catch (error: Exception) {
             Log.e(TAG, "SSE server", error)
             LiveState.update { it.copy(error = getString(R.string.error_port)) }
@@ -776,7 +804,13 @@ class TranslationService : Service() {
             }
         }
         reader = SubtitleReader(settings.sourceLanguage)
-        pipeline =SubtitlePipeline(translator, subtitleServer).apply {
+        // Ekranda menü varken altyazı bekletilir; menü kapanınca bekletilen konuşma satırı gönderilir (#1240).
+        val held = com.couchsubs.mobile.core.MenuHeldSender(subtitleServer, { detector.menu }, { Log.i(TAG, it) })
+        menuSender = held
+        pipeline =SubtitlePipeline(translator, held).apply {
+            // Altyazı alanında konuşan adıyla satır okundu: ekranda menü yok (#1240).
+            onDialogue = { detector.noteDialogue() }
+            echoPaused = { detector.menu }
             // Yarım ya da bozuk okuma hemen çevrilmez; aynı satırın en iyi okuması çevrilir (Windows ve iPhone ile aynı).
             holdReadings = true
             applyWaits(settings.misreadWaitMs, settings.partialWaitMs)
@@ -860,6 +894,8 @@ class TranslationService : Service() {
                 detector.rejected(id)
                 autoAreas = detector.areas
             }
+            // Menüde okunan tuş ipucu ya da görev/HUD yazısı menü bileşeni sayılmaz (#1240).
+            onAutoHud = { id -> detector.markHud(id) }
             packLookup = { text ->
                 if (packTitles != null && settings.packsEnabled) {
                     library.setDisabled(settings.disabledPacks)
@@ -905,15 +941,12 @@ class TranslationService : Service() {
                     }
                 }
             }
-            // Menü açıkken (tekerlek, duraklatma menüsü) altyazı okunmaz: menünün alt ortadaki etiketleri altyazı sanılmasın.
-            val inMenu = detector.menu
-            if (inMenu != loggedMenu) {
-                loggedMenu = inMenu
-                Log.i(TAG, if (inMenu) "ekran menüsü açık: altyazı okunmuyor" else "ekran menüsü kapandı: altyazı okunuyor")
-            }
-            // Atlanan kareler sessizlik özetinde sayılır (bkz. SubtitlePipeline.skipForMenu).
-            if (inMenu) pipeline?.skipForMenu()
-            if (!reading.get() && !inMenu && now - lastRead >= 1000 / MAX_READS_PER_SECOND) {
+            // Menü açıkken (tekerlek, duraklatma menüsü) altyazı okunur ama gönderilmez, bekletilir: menünün alt ortadaki
+            // etiketleri altyazı olarak gösterilmesin; menü kapanınca bekletilen konuşma satırı gönderilir (MenuHeldSender,
+            // #1240). Eskiden menüde altyazı hiç okunmuyordu; menü sanılan anlarda konuşma satırları kayboluyordu.
+            // Menüdeki kareler sessizlik özetinde sayılır (bkz. SubtitlePipeline.skipForMenu).
+            if (menuSender?.poll() == true) pipeline?.skipForMenu()
+            if (!reading.get() && now - lastRead >= 1000 / MAX_READS_PER_SECOND) {
                 val area = region
                 // Karenin geldiği an: gecikme buradan TV'ye gidene kadar ölçülür (hattın saatiyle).
                 val capturedAt = com.couchsubs.mobile.core.monotonicClock()
@@ -1603,6 +1636,8 @@ class TranslationService : Service() {
 
     override fun onDestroy() {
         synchronized(lifecycle) { destroyed = true }
+        addressWatcher?.stop()
+        addressWatcher = null
         Services.onLocalPacksChanged = null
         Services.dubberIfCreated?.stop()
         Services.dubberIfCreated?.server = null

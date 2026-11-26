@@ -172,18 +172,20 @@ object TvSessionLauncher {
      * ekrandaki kodun onayıyla (/pair) eşleşir. Eskiden telefon Android TV'ye hiç dokunmuyor, TV uygulaması telefonu ağ
      * taramasıyla bulamazsa "Ağda CouchSubs aranıyor…"da kalıyordu. ADB kapalıysa sessizce vazgeçilir; tarama yolu sürer.
      *
-     * @param open (adres, ADB portu, başlatma parametreleri) → `am start` çıktısı ya da AndroidTvInstaller.ALREADY_RUNNING;
-     *   testlerde sahtesi verilir.
+     * @param open (adres, ADB portu, başlatma parametreleri, kapatıp aç) → `am start` çıktısı ya da
+     *   AndroidTvInstaller.ALREADY_RUNNING; testlerde sahtesi verilir. Uygulama çalışıyor ama [resumeWaitMs] içinde
+     *   bağlanmazsa bir kez kapatılıp (`am force-stop`) temiz açılır ([openAndroidTv]; Samsung'daki #1248 ile aynı).
      * @param sleep en çok verilen süre bekler; "Otomatik açmayı dene" istendiyse true döner (sayaç sıfırlanır).
      * @param current kayıtlı TV (her turda okunur): Android TV DHCP'den yeni adres alıp kurulum onu yeni adreste bulunca
      *   bekçi yeni adrese geçer. Eskiden çeviri boyunca eski adreste açmaya çalışıyordu (#985; Mac, Windows, iPhone ile aynı).
      */
     internal fun keepAndroidTvOpen(
         tv: InstalledTv, server: String, active: () -> Boolean, connected: () -> Boolean,
-        open: (String, Int, String?) -> String, log: (String) -> Unit = {},
+        open: (String, Int, String?, Boolean) -> String, log: (String) -> Unit = {},
         sleep: (Long) -> Boolean = { TvOpenRetry.waitOrRetry(it) },
         onOpenResult: (TvOpenProblem?) -> Unit = {}, now: () -> Long = { android.os.SystemClock.elapsedRealtime() },
         rule: AndroidTvOpenRule = AndroidTvOpenRule(), current: () -> InstalledTv? = { tv },
+        resumeWaitMs: Long = SAMSUNG_RESUME_WAIT_MS,
     ) {
         var target = tv
         var adbPort = adbPortOf(target)
@@ -200,7 +202,9 @@ object TvSessionLauncher {
             }
             if (rule.shouldTry(connected(), now())) {
                 val result = try {
-                    val output = open(target.host, adbPort, params)
+                    val host = target.host
+                    val port = adbPort
+                    val output = openAndroidTv({ restart -> open(host, port, params, restart) }, connected, waitMs = resumeWaitMs, log = log)
                     // Uygulama TV'de çalışırken bulunduysa `am start` gönderilmedi: açılış sayılmaz.
                     if (output != com.couchsubs.mobile.tv.android.AndroidTvInstaller.ALREADY_RUNNING) rule.opened()
                     onOpenResult(null)
@@ -215,6 +219,37 @@ object TvSessionLauncher {
             }
             if (sleep(ANDROID_CHECK_MS)) rule.reset()
         }
+    }
+
+    /**
+     * Açma sonucu uygulamanın zaten çalıştığını söylüyor mu: açıcı `am start` göndermedi ("zaten açık") ya da `am start`
+     * "Activity not started" dedi (ekran yalnız öne geldi). Samsung'daki "resumed"ın karşılığı; Windows ve Mac/iPhone'daki
+     * AndroidTvLauncher.IsResumed ile aynı.
+     */
+    fun androidTvResumed(output: String): Boolean = output.trim().let {
+        it == com.couchsubs.mobile.tv.android.AndroidTvInstaller.ALREADY_RUNNING || it.contains("Activity not started")
+    }
+
+    /**
+     * Android TV'yi açar; Samsung'daki [openSamsungWithSdb] ile aynı kural (#1248). Uygulama TV'de çalışırken bulunursa ya da
+     * `am start` "zaten çalışıyor" derse, uygulamaya kendisi bağlanması için [waitMs] (10 sn) tanınır; bağlanmazsa bir kez
+     * kapatılıp (`am force-stop`) temiz açılır. Bağlanırsa dokunulmaz. Eskiden Android TV'de bu yol yoktu: akışı kopan ama
+     * çalışmayı sürdüren TV uygulaması "zaten açık" sayılıyor, çeviri boyunca bağlanmıyordu. Windows, Mac ve iPhone'daki
+     * AndroidTvLauncher ile aynı. Son açma çıktısı döner; açılamazsa hata.
+     */
+    internal fun openAndroidTv(open: (Boolean) -> String, connected: () -> Boolean, waitMs: Long = SAMSUNG_RESUME_WAIT_MS,
+                               pollMs: Long = 500, now: () -> Long = { System.nanoTime() / 1_000_000 },
+                               sleep: (Long) -> Unit = { Thread.sleep(it) }, log: (String) -> Unit = {}): String {
+        val output = open(false).trim()
+        if (!androidTvResumed(output)) return output
+        val deadline = now() + waitMs
+        while (now() < deadline) {
+            if (connected()) return output
+            sleep(pollMs)
+        }
+        if (connected()) return output
+        log("Android TV: TV uygulaması çalışıyordu ($output) ama ${waitMs / 1000} sn'de bağlanmadı; kapatılıp (kapanma isteği, gerekirse am force-stop) yeniden açılıyor")
+        return open(true).trim()
     }
 
     private fun adbPortOf(tv: InstalledTv) = tv.port.takeIf { it > 0 } ?: com.couchsubs.mobile.tv.android.AdbConnection.DEFAULT_PORT
@@ -275,7 +310,7 @@ object TvSessionLauncher {
      * dener (bkz. [launch]). [lastResult]: ana ekranda şu an gösterilen neden. Her denemenin sonucu [log]'a yazılır.
      */
     fun keepSamsungOpen(settings: AppSettings, port: Int, key: String, connected: () -> Boolean, log: (String) -> Unit = {},
-                        onOpenResult: (TvOpenProblem?) -> Unit = {}, openWithSdb: (() -> Boolean)? = null,
+                        onOpenResult: (TvOpenProblem?) -> Unit = {}, openWithSdb: ((Boolean) -> com.couchsubs.mobile.tv.samsung.SdbOpen)? = null,
                         lastResult: () -> TvOpenProblem? = { null }, installLog: (String) -> Unit = {},
                         relocate: () -> Boolean = { false }, active: () -> Boolean) =
         keepSamsungOpen(settings.installedTv, connected, active, log = log,
@@ -334,9 +369,47 @@ object TvSessionLauncher {
         }
     }
 
+    /** "resumed"dan sonra TV uygulamasının kendiliğinden bağlanması için beklenen süre (Windows/Mac/iPhone ResumeWait). */
+    const val SAMSUNG_RESUME_WAIT_MS = 10_000L
+
+    /**
+     * Samsung'u geliştirici bağlantısıyla (sdb) açar; true ise uzaktan kumanda (8002) yoluna geçilmez.
+     *
+     * #1248 (beta.95, Samsung 2020): bilgisayar altyazı akışını "alındı gelmedi" diye kapattıktan sonra TV uygulaması hâlâ
+     * çalışıyordu; `was_execute` her seferinde "resumed" diyordu (uygulama yalnız öne geliyor, sayfa yeniden yüklenmiyor ve
+     * akışa bağlanmıyordu). "resumed" başarısız sayıldığı için 8002 yoluna düşülüyor, TV "Samsung sunucusuna
+     * bağlanılamıyor (AS400)" diyordu. Artık "resumed" uygulamanın çalıştığı sayılır: sayfaya kendisi yeniden bağlanması
+     * için [waitMs] tanınır (TV uygulaması 0.9.104'ten beri öne gelince akışı yeniden kurar), bağlanmazsa uygulama sdb ile
+     * kapatılıp yeniden açılır (sayfa temiz yüklenir). Kapatıp açma da tutmazsa yine 8002'ye geçilmez; bekçi yeniden dener.
+     * Windows, Mac ve iPhone'daki SamsungLauncher ile aynı.
+     */
+    internal fun openSamsungWithSdb(openWithSdb: (Boolean) -> com.couchsubs.mobile.tv.samsung.SdbOpen, connected: () -> Boolean,
+                                    waitMs: Long = SAMSUNG_RESUME_WAIT_MS, pollMs: Long = 500,
+                                    now: () -> Long = { System.nanoTime() / 1_000_000 },
+                                    sleep: (Long) -> Unit = { Thread.sleep(it) }, log: (String) -> Unit = {}): Boolean {
+        when (openWithSdb(false)) {
+            com.couchsubs.mobile.tv.samsung.SdbOpen.LAUNCHED -> return true
+            com.couchsubs.mobile.tv.samsung.SdbOpen.FAILED -> return false
+            com.couchsubs.mobile.tv.samsung.SdbOpen.RESUMED -> {
+                val deadline = now() + waitMs
+                while (now() < deadline) {
+                    if (connected()) return true
+                    sleep(pollMs)
+                }
+                if (connected()) return true
+                log("Samsung: TV uygulaması çalışıyordu (resumed) ama ${waitMs / 1000} sn'de bağlanmadı; kapatılıp yeniden açılıyor")
+                val restarted = openWithSdb(true)
+                if (restarted != com.couchsubs.mobile.tv.samsung.SdbOpen.LAUNCHED) {
+                    log("Samsung: TV uygulaması kapatılıp açılamadı (${restarted.name.lowercase()}); uzaktan kumanda yolu denenmiyor, bekçi yeniden dener")
+                }
+                return true
+            }
+        }
+    }
+
     /** [onOpenResult]: açma denemesinin sonucu (ana ekrandaki satır); TV izni alındıysa ya da açıldıysa null. */
     fun launch(settings: AppSettings, port: Int, key: String, adbKeyFile: java.io.File? = null, connected: () -> Boolean = { false },
-               log: (String) -> Unit = {}, onOpenResult: (TvOpenProblem?) -> Unit = {}, openWithSdb: (() -> Boolean)? = null,
+               log: (String) -> Unit = {}, onOpenResult: (TvOpenProblem?) -> Unit = {}, openWithSdb: ((Boolean) -> com.couchsubs.mobile.tv.samsung.SdbOpen)? = null,
                installLog: (String) -> Unit = {}, active: () -> Boolean) {
         val tv = settings.installedTv ?: return
         if (!active()) return
@@ -345,10 +418,11 @@ object TvSessionLauncher {
         val server = serverAddress(remote, port) ?: return
         if (tv.brand == TvBrand.ANDROID_TV) {
             if (adbKeyFile == null) return
-            keepAndroidTvOpen(tv, server, active, connected, open = { host, adbPort, params ->
+            keepAndroidTvOpen(tv, server, active, connected, open = { host, adbPort, params, restart ->
                 if (!com.couchsubs.mobile.tv.android.AndroidTvInstaller.isReachable(host, adbPort)) throw java.io.IOException("ADB kapalı")
                 com.couchsubs.mobile.tv.android.AndroidTvInstaller(host, adbPort,
-                    adbKey = { com.couchsubs.mobile.tv.samsung.AdbKey.loadOrCreate(adbKeyFile) }).open(params)
+                    adbKey = { com.couchsubs.mobile.tv.samsung.AdbKey.loadOrCreate(adbKeyFile) })
+                    .open(params, restart)
             }, log = log, onOpenResult = onOpenResult, current = { settings.installedTv })
             return
         }
@@ -361,7 +435,10 @@ object TvSessionLauncher {
             onOpenResult(null)
             return
         }
-        if (tv.brand == TvBrand.SAMSUNG && openWithSdb?.invoke() == true) {
+        if (tv.brand == TvBrand.SAMSUNG && openWithSdb != null && openSamsungWithSdb(openWithSdb, connected, log = { line ->
+                log(line)
+                installLog(line)
+            })) {
             log("Samsung (${tv.host}) TV uygulaması geliştirici bağlantısıyla açıldı")
             onOpenResult(null)
             return

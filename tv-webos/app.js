@@ -6,7 +6,7 @@
   'use strict';
 
   // TV uygulamasının sürümü: appinfo.json, tv-tizen/config.xml ve tv-android/app/build.gradle ile aynı tutulur.
-  var APP_VERSION = '0.9.106';
+  var APP_VERSION = '0.9.118';
   var t = window.t;
   var config = window.COUCHSUBS_CONFIG || {};
   var platform = window.COUCHSUBS_PLATFORM;
@@ -1104,6 +1104,8 @@
   // Satırı yazar. Sayfadaki metin bölünmüş hâlidir; karşılaştırmalar için özgün metin elementte kalır.
   function setLineText(textId, text, paragraphs, baseSize, speakers) {
     var el = $(textId);
+    // Konuşma satırı alt sınırın altına inmez (bilgisayardan gelen boy ne olursa olsun); bölme bu boyla ölçülür.
+    if (!paragraphs) baseSize = Math.max(baseSize, dialogueMinFont());
     el.rawText = text;
     el.speakers = speakers || null;
     if (!paragraphs && look.oneLine) {
@@ -1198,11 +1200,14 @@
     if (replacesCurrent(replaces, paragraphs)) {
       // Üstteki daha eski satırlar olduğu gibi kalır.
     } else if (stackPrevious && $('subtitle').className !== 'hidden' && current && now - shownAt < STACK_WITHIN_MS &&
-        !paragraphs && !shownParagraphs && !sameLine(current, text)) {
+        !paragraphs && !shownParagraphs && !sameLine(current, text) && !withinLines(current, text)) {
       showPrevious(current, $('subtitle-text').speakers);
-    } else {
+    } else if (!withinLines(current, text) || paragraphs) {
       hidePrevious();
     }
+    // Aynı anda konuşan kişiler bilgisayarda tek satırda birleşir (her konuşan kendi satırında): üstte kalan önceki satır
+    // yeni satırın içinde zaten varsa ikinci kez görünmez.
+    dropRepeated(text);
     shownAt = now;
     shownParagraphs = !!paragraphs;
     holdUntil = shownAt + Math.min(HOLD_MAX_MS, 2000 + text.length * 60);
@@ -1296,12 +1301,36 @@
     var timers = previousTimers[id];
     clearTimeout(timers[0]);
     clearTimeout(timers[1]);
+    if ($(id).className === 'hidden') return;
     $(id).className = 'hidden';
+    // Önceki satır kalkınca ondan kaçan görev/ekran yazısı kutusu yerine yaklaşır.
+    avoidRegions();
   }
 
   function hidePrevious() {
     hideSlot('subtitle-prev');
     hideSlot('subtitle-prev2');
+  }
+
+  // a'nın her satırı b'nin satırlarından biriyle aynı mı (sameLine): b, a'yı da içeren çok konuşanlı satır.
+  function withinLines(a, b) {
+    if (!a || !b || String(b).indexOf('\n') < 0) return false;
+    var mine = String(a).split('\n');
+    var theirs = String(b).split('\n');
+    for (var i = 0; i < mine.length; i++) {
+      if (!plainText(mine[i])) continue;
+      var found = false;
+      for (var j = 0; j < theirs.length && !found; j++) found = sameLine(mine[i], theirs[j]);
+      if (!found) return false;
+    }
+    return true;
+  }
+
+  function dropRepeated(text) {
+    var ids = ['subtitle-prev', 'subtitle-prev2'];
+    for (var i = 0; i < ids.length; i++) {
+      if ($(ids[i]).className !== 'hidden' && withinLines(rawText(ids[i] + '-text'), text)) hideSlot(ids[i]);
+    }
   }
 
   // Büyük-küçük harf ve noktalama dışında aynı mı, ya da biri ötekinin başı/devamı mı ("Kapı" → "Kapı daha fazla…").
@@ -1355,7 +1384,10 @@
   // %25 küçülür; okunabilirlik sınırı 1080p'de 22 piksel (önceden %35 ve 18 pikseldi, yazı çok küçük kalıyordu). Yine sığmazsa balon aşağı doğru uzar (yazı kesilmez).
   var BUBBLE_MIN_SCALE = 0.75;
   var BUBBLE_MIN_FONT = 22;
-  var CONDENSED_FONT = '"Roboto Condensed", "Arial Narrow", "Helvetica Neue Condensed", "LG Smart UI Condensed", sans-serif';
+  // Gömülü dar yazı tipi önce (style.css @font-face, Barlow Condensed, OFL; TV uygulaması 0.9.109): oyunun dar-kalın BÜYÜK
+  // HARF yazısına en yakın açık lisanslı aile; menü ve kutu çiziminde. Yüklenemezse sistemin dar ailesi.
+  var EMBEDDED_CONDENSED = '"CouchSubs Condensed"';
+  var CONDENSED_FONT = EMBEDDED_CONDENSED + ', "Roboto Condensed", "Arial Narrow", "Helvetica Neue Condensed", "LG Smart UI Condensed", sans-serif';
 
   // Konuşma satırı dar yazı tipi almaz ve yatayda sıkışmaz (TV uygulaması 0.9.103; #1224, #1255, #1259). Oyunun altyazısı
   // ekran yazısı olarak da okunabiliyor (menü durumunda altyazı alanı dışlanmaz): "Ne?", "Yoldan çık." gibi kısa replik
@@ -1365,6 +1397,29 @@
   // ScreenFit.IsDialogue (Windows), ScreenFit.isDialogue (Android).
   var SPEAKER_PREFIX = /^[A-ZÇĞİÖŞÜ][^:：\n]{0,30}[:：]\s+\S/;
   var SPOKEN_END = /[.!?…]["'”’»)\]]*$/;
+  // Konuşma satırının en küçük yazı boyu: sayfa yüksekliğinin %2,2'si (1080'de 24, 720'de 16 CSS pikseli; TV uygulaması
+  // 0.9.107, #1255, #1259). Konuşma satırı hiçbir TV'de ve hiçbir yolda (altyazı, ekran yazısı olarak okunan replik) bunun
+  // altına küçülmez, yatayda sıkışmaz, dar aile almaz: sığmazsa satır kırılır, kutu büyür.
+  var DIALOGUE_MIN_SHARE = 0.022;
+
+  function dialogueMinFont(height) {
+    var page = height || (document.documentElement.clientHeight || window.innerHeight || 1080) / (window.COUCHSUBS_ZOOM || 1);
+    return Math.max(12, Math.round(page * DIALOGUE_MIN_SHARE));
+  }
+
+  // Boy ve genişlik kuralları (alt sınır, iki yana genişleme) yalnız kesin konuşma satırında: konuşan adıyla başlayan ya
+  // da en çok beş sözcüklük replik. Görev/hedef cümlesi de küçük harfli ve noktalı olabilir; o özgün kutusunda kalır.
+  var SPOKEN_MAX_WORDS = 5;
+  function isSpoken(text, rows) {
+    if (!isDialogue(text, rows)) return false;
+    var line = String(text || '').replace(/^\s+|\s+$/g, '');
+    return SPEAKER_PREFIX.test(line) || line.split(/\s+/).length <= SPOKEN_MAX_WORDS;
+  }
+
+  function rowsOf(item) {
+    return item && item.paragraphs === true ? 2 : item && item.rows;
+  }
+
   function isDialogue(text, rows) {
     var line = String(text || '').replace(/^\s+|\s+$/g, '');
     if (!line) return false;
@@ -1422,7 +1477,7 @@
   // mesajlar sırayla (karşı taraf solda krem, oyuncu sağda amber balon, not ortada); sığmayan en eski mesajlar düşer,
   // son mesajlar görünür kalır. Sağ altta sade kanepe simgesi. Mac, Windows, iPhone ve Android aynı çizimi yapar.
   // Alanı göndermeyen eski bilgisayarda öğeler eskisi gibi yerinde çizilir.
-  var PANEL_PARTS = { title: true, theirs: true, mine: true, note: true };
+  var PANEL_PARTS = { title: true, theirs: true, mine: true, note: true, row: true };
   var PANEL_OPACITY = 0.88;
   var PANEL_COUCH = [[3, 1, 18, 8, 2.5], [0, 5, 5, 8, 2], [19, 5, 5, 8, 2], [4, 8, 16, 5, 1.5], [2, 13, 2, 3, 0.8], [20, 13, 2, 3, 0.8]];
 
@@ -1491,6 +1546,15 @@
       else messages.push(item);
     }
     messages.sort(function (a, b) { return ((validBox(a.box) || {}).top || 0) - ((validBox(b.box) || {}).top || 0); });
+    // Bilgisayar paneli hizalı gönderdiyse (card.aligned) parçalar kutularının yerinde çizilir; akışla hizalı çizim arasında
+    // geçişte panelin içi baştan kurulur.
+    var aligned = card.aligned === true;
+    if (!!panel.couchsubsAligned !== aligned) {
+      while (panel.firstChild) panel.removeChild(panel.firstChild);
+      panel.couchsubsAligned = aligned;
+    }
+    panel.className = aligned ? 'phone-panel aligned' : 'phone-panel';
+    if (aligned) return placeAlignedPanel(host, panel, box, title, messages, width, height, line);
     var name = null, list = null, couch = null;
     for (var c = 0; c < panel.children.length; c++) {
       var child = panel.children[c];
@@ -1569,6 +1633,154 @@
     return panel;
   }
 
+  // Hizalı panel (TV uygulaması 0.9.106; Sinan Bey'in beğendiği görünüm): zemin kartı ve kanepe simgesi yok; her Türkçe
+  // balon bilgisayarın gönderdiği kutuda, telefondaki İngilizce balonuyla aynı yükseklikte, oyunun üstünde doğrudan
+  // çizilir (telefonun balon renginde, %85 örtülü; gelen sola, giden sağa yaslı). Kişi adı üstte küçük başlık, not ve liste
+  // satırları koyu yarı saydam zeminde. Satırlar anahtarla yeniden kullanılır (yazısı ve rengi aynı satır yeniden
+  // yaratılmaz); yeri değişen satır kısa CSS geçişiyle kayar. Gerçek yazı bilgisayarın tahmininden uzun çıkarsa alttaki
+  // satırlar en az kaydırmayla (bilgisayarın bıraktığı aralık korunarak) aşağı itilir, panel aşağı uzar; yazı küçülmez.
+  // Mac, Windows, iPhone ve Android (PhonePanelAligned, PhoneBlocksCanvas, PhonePanel) aynı kutuları çizer.
+  var PANEL_BUBBLE_OPACITY = 0.85;
+  // Panel gelirken ve telefon kalkınca kaybolurken solma süresi (ms; style.css phone-panel-in, .leaving ile aynı).
+  var PANEL_FADE_MS = 250;
+
+  // Telefon listesinin tek kartı (TV uygulaması 0.9.110; Sinan Bey, beta.100 3399): ad ve önizleme ayrı haplar
+  // dağınıktı. Her satır telefondaki satırın Türkçe kopyası: telefonun satır kartı renginde yuvarlak köşeli kart, solda
+  // oyundan kesilmiş avatar (okunmamış kırmızı nokta resmin içinde), kalın ad ve altında önizleme, sağ üstte rozet,
+  // seçili satırda telefondaki renkte çerçeve. Ana ekran bileşeni ("Hatırlatıcılar / 6 Bildirim") aynı kart. Ölçüler
+  // satır yüksekliğine oranla (ScreenPhoneCard.avatarLines 2,2, avatarGap 0,5, rowPadding 0,45); Mac, Windows, iPhone ve
+  // Android (PhoneListCard, PhoneBlocksCanvas, PhonePanel) aynı kartı çizer. Eski TV kartı tanımaz, `text`'i (ad ve
+  // önizleme iki satır) yerinde çizer.
+  function listImage(src) {
+    return typeof src === 'string' && src.indexOf('data:image/png;base64,') === 0 && src.length < 200000 ? src : '';
+  }
+
+  function listCardKey(card) {
+    return [card.name || '', card.preview || '', listImage(card.avatar), listImage(card.badge),
+      phoneColor(card.selected) ? card.selected : '', card.widget === true ? 'w' : ''].join('\u001f');
+  }
+
+  function listCard(card, colors, line) {
+    var el = document.createElement('div');
+    el.className = 'panel-card' + (card.widget === true ? ' widget' : '');
+    if (colors && phoneColor(colors.background)) el.style.backgroundColor = translucent(colors.background, PANEL_BUBBLE_OPACITY);
+    if (colors && phoneColor(colors.foreground)) el.style.color = colors.foreground;
+    if (phoneColor(card.selected)) {
+      el.style.boxShadow = 'inset 0 0 0 ' + Math.max(2, Math.round(line * 0.12)) + 'px ' + card.selected;
+    }
+    var avatar = listImage(card.avatar);
+    if (avatar) {
+      var face = document.createElement('img');
+      face.className = 'panel-avatar';
+      face.src = avatar;
+      el.appendChild(face);
+    } else el.className += ' bare';
+    var badge = listImage(card.badge);
+    if (badge) {
+      var mark = document.createElement('img');
+      mark.className = 'panel-badge';
+      mark.src = badge;
+      el.appendChild(mark);
+      el.className += ' badged';
+    }
+    var text = document.createElement('div');
+    text.className = 'panel-card-text';
+    if (typeof card.name === 'string' && card.name) {
+      var name = document.createElement('div');
+      name.className = 'panel-card-name';
+      name.textContent = card.name;
+      text.appendChild(name);
+    }
+    if (typeof card.preview === 'string' && card.preview) {
+      var preview = document.createElement('div');
+      preview.className = 'panel-card-preview';
+      preview.textContent = card.preview;
+      text.appendChild(preview);
+    }
+    el.appendChild(text);
+    return el;
+  }
+
+  function placeAlignedPanel(host, panel, box, title, messages, width, height, line) {
+    panel.style.backgroundColor = 'transparent';
+    // Yazı boyu tam piksele yuvarlanmaz: 720p, 1080p ve 4K'da ekrana oranı (ve satır kırılımı) aynı kalır.
+    panel.style.fontSize = Math.max(BUBBLE_MIN_FONT * height / 1080, line * 0.95).toFixed(2) + 'px';
+    var parts = title ? [title].concat(messages) : messages;
+    var old = {};
+    for (var r = 0; r < panel.children.length; r++) {
+      var key = panel.children[r].couchsubsKey;
+      if (key) (old[key] = old[key] || []).push(panel.children[r]);
+    }
+    var seen = {}, rows = [], previous = null;
+    for (var j = 0; j < parts.length; j++) {
+      var item = parts[j];
+      var at = validBox(item.box);
+      if (!at) continue;
+      var part = item === title ? 'title' : item.panel;
+      var listed = panelListRow(item);
+      var strong = listed && item.style.bold === true;
+      var base = part + (listed ? (strong ? '+list+strong' : '+list') : '') + '|' + item.text;
+      seen[base] = (seen[base] || 0) + 1;
+      var rowKey = base + '#' + seen[base];
+      var colors = item.surface;
+      var paint = colors && phoneColor(colors.background) && phoneColor(colors.foreground)
+        ? colors.background + '/' + colors.foreground : '';
+      // Liste kartı (TV uygulaması 0.9.110): avatar, ad, önizleme, rozet ve seçim çerçevesi kartın görünüşüdür.
+      var listing = part === 'row' && item.row && typeof item.row === 'object' ? item.row : null;
+      if (listing) paint += '|' + listCardKey(listing);
+      var row = old[rowKey] && old[rowKey].shift();
+      var rowClass = 'panel-row ' + part + (listed ? ' list' : '') + (strong ? ' strong' : '');
+      if (!row || row.couchsubsPaint !== paint) {
+        row = document.createElement('div');
+        if (listing) {
+          row.appendChild(listCard(listing, colors, line));
+        } else {
+          var bubble = document.createElement('div');
+          bubble.className = 'panel-bubble';
+          fillText(bubble, item.text, item.icons);
+          if (paint) {
+            bubble.style.backgroundColor = translucent(colors.background, PANEL_BUBBLE_OPACITY);
+            bubble.style.color = colors.foreground;
+          }
+          row.appendChild(bubble);
+        }
+        row.couchsubsKey = rowKey;
+        row.couchsubsPaint = paint;
+      }
+      if (row.className !== rowClass) row.className = rowClass;
+      var left = Math.round((at.left - box.left) * width), top = Math.round((at.top - box.top) * height);
+      var rowWidth = Math.max(1, Math.round((at.right - at.left) * width));
+      // Kart en az telefondaki satır boyunda (bilgisayarın kutusu); Türkçe uzunsa kart uzar, alttakiler itilir.
+      if (listing) {
+        var least = Math.max(1, Math.round((at.bottom - at.top) * height)) + 'px';
+        if (row.firstChild.style.minHeight !== least) row.firstChild.style.minHeight = least;
+      }
+      if (row.style.left !== left + 'px') row.style.left = left + 'px';
+      if (row.style.width !== rowWidth + 'px') row.style.width = rowWidth + 'px';
+      // Çakışmada korunacak aralık: bilgisayarın bıraktığı (üstteki satırın tahmini altından bu satırın üstüne), en çok
+      // balonlar arası olağan boşluk (satırın 0,6'sı; ScreenPhoneCard.bubbleSpacing).
+      var gap = previous ? Math.max(0, Math.min(top - previous.planned, Math.round(line * 0.6))) : 0;
+      rows.push({ row: row, top: top, gap: gap });
+      previous = { planned: Math.round((at.bottom - box.top) * height) };
+    }
+    // Sıra yalnız değiştiyse taşınır; yerinde kalan satıra dokunulmaz. Panelde artık olmayan satırlar kalkar.
+    for (var k = 0; k < rows.length; k++) {
+      if (panel.children[k] !== rows[k].row) panel.insertBefore(rows[k].row, panel.children[k] || null);
+    }
+    while (panel.children.length > rows.length) panel.removeChild(panel.lastChild);
+    if (panel.parentNode !== host) host.appendChild(panel);
+    // Gerçek yükseklikle çakışma denetimi: satır ancak üsttekinin gerçek altına (aralıkla) binerse, en az kaydırmayla itilir.
+    var bottom = 0;
+    for (var m = 0; m < rows.length; m++) {
+      var place = m === 0 ? rows[m].top : Math.max(rows[m].top, bottom + rows[m].gap);
+      if (rows[m].row.style.top !== place + 'px') rows[m].row.style.top = place + 'px';
+      bottom = place + rows[m].row.offsetHeight;
+    }
+    var cardHeight = Math.round((box.bottom - box.top) * height);
+    panel.style.height = Math.max(cardHeight, bottom) + 'px';
+    return panel;
+  }
+
   // Yeriyle gelen çevirileri (ekranı çevir öğeleri, ek alan blokları) kendi İngilizce yazılarının üstüne koyar.
   // Oyun telefonunun öğeleri yerinde güncellenir (TV uygulaması 0.9.78): aynı yazının kutusu (anahtarı: yazısı ve kaçıncı
   // tekrarı) yeniden yaratılmaz; yeri değişirse CSS geçişiyle kayar, kalkan yazının kutusu kaldırılır.
@@ -1577,7 +1789,7 @@
     for (var i = 0; i < host.children.length; i++) {
       var child = host.children[i];
       taken.all.push(child);
-      if (child.className === 'phone-panel') taken.panel = child;
+      if (child.className === 'phone-panel' || child.className === 'phone-panel aligned') taken.panel = child;
       else if (child.couchsubsKey) (taken.items[child.couchsubsKey] = taken.items[child.couchsubsKey] || []).push(child);
     }
     return taken;
@@ -1604,7 +1816,11 @@
       var box = validBox(item && item.box);
       if (!box || !item.text || tooBig(box)) continue;
       // Bilgisayar özgün görünüşü ölçüp gönderdiyse yerinde birebir çizim (placeExact); telefon ve balon eski yolda.
-      if (!phone && setApart && item.bubble !== true && isExact(item)) {
+      // Ekran yazısı olarak okunan konuşma satırı birebir yolda küçülebiliyordu (tek sözcük kutuya sığana kadar); o
+      // fitStyled'da çizilir: sıkışmaz, alt sınırın altına inmez (#1255).
+      // İkiz balonun yazısı (bildirim mesajı kısa replik gibi bitse de) balonda kalır; boyu göndericide alt sınırda.
+      if (!phone && setApart && item.bubble !== true && isExact(item) &&
+          (exactMode(item) === 'twin' || !isSpoken(item.text, item.rows))) {
         exact.push(item);
         continue;
       }
@@ -1658,6 +1874,9 @@
       el.style.minHeight = Math.min(Math.round(boxHeight), available) + 'px';
       var line = typeof item.line === 'number' && item.line > 0 ? item.line * height : box.bottom * height - box.top * height;
       var floor = phone ? Math.max(10, Math.round(12 * height / 1080)) : SCREEN_MIN_FONT;
+      // Konuşma satırı (ekran yazısı olarak okunmuş replik) alt sınırın altına küçülmez (#1255).
+      var spoken = !phone && item.bubble !== true && isSpoken(item.text, item.rows);
+      if (spoken) floor = Math.max(floor, dialogueMinFont(height));
       var size = Math.max(floor, Math.min(96, Math.round(line * 0.95)));
       // Özgün görünüşlü yazı özgün genişlikte kalır: Türkçe uzunsa önce satır kırılır, sığmazsa yazı en çok %20 küçülür,
       // yine sığmazsa kutu aşağı uzar.
@@ -1752,6 +1971,7 @@
     var room = validBox(item.room);
     var words = item.text.split(/\s+/).length;
     // Konuşma satırı ("Ne?", "Yoldan çık.") etiket gibi sıkışmaz (#1255).
+    var spoken = isSpoken(item.text, label ? 1 : rowsOf(item));
     var squeezable = label && words <= 2 && !isDialogue(item.text, 1);
     var padX = pad * width, padY = pad * height;
     var pl = room ? Math.min(padX, Math.max(0, x0 - room.left * width)) : 0;
@@ -1767,6 +1987,8 @@
     var subtitle = typeof fontBase === 'number' && fontBase > 0 ? fontBase : 46;
     // Alt sınır yalnız cümlede (en az üç sözcük ya da çok satırlı yazı); kısa etiket simgeye taşmasın diye küçülebilir.
     var floor = squeezable ? 0 : FIT_FLOOR_SHARE * subtitle * height / 1080 / size;
+    // Konuşma satırı ayrıca sayfa yüksekliğine göre alt sınırın altına inmez (#1255).
+    if (spoken) floor = Math.max(floor, dialogueMinFont(height) / size);
     var inner = document.createElement('span');
     while (el.firstChild) inner.appendChild(el.firstChild);
     el.appendChild(inner);
@@ -1817,6 +2039,16 @@
       }
     }
     place();
+    // 0) Konuşma satırı altyazı gibi davranır: özgün İngilizce kutu dar olsa da ("What?" → "Ne?", "Lucia: Maybe." →
+    // "Lucia: Evet, belki.") kutu özgün yazının ortasından iki yana, ekranın %84'üne kadar genişler; sözcük başına bir
+    // satıra bölünmüş küçük ve dar kutu çizilmez (#1255). Daha uzunsa satır kırılır.
+    if (spoken && label && wide()) {
+      var natural = Math.min(width * 0.84, inner.scrollWidth + 2);
+      var middle = (x0 + x1) / 2;
+      x0 = Math.max(0, Math.min(middle - natural / 2, width - natural));
+      x1 = Math.min(width, x0 + natural);
+      place();
+    }
     // 1) Yalnız en çok iki sözcüklük etiket (menü sekmesi, düğme) yatayda en çok %10 sıkışır.
     if (squeezable) squeezeTo(FIT_FIRST_SQUEEZE);
     // 2) Yazı küçülür (alt sınırın altına inmeden).
@@ -1835,6 +2067,16 @@
     }
     // 4) Satıra sığmayan tek sözcük: yazı (alt sınırın da altına) küçülür; etiketse en çok %10 sıkışır. Yana taşmamak alt
     // sınırdan önce gelir.
+    // Konuşma satırı alt sınırın altına inmez: sığmayan tek sözcükte kutu iki yana (ekran içinde) genişler.
+    if (spoken) {
+      if (wide()) {
+        var grown = inner.scrollWidth + 2;
+        x0 = Math.max(0, Math.min(x0 - (grown - (x1 - x0)) / 2, width - grown));
+        x1 = Math.min(width, x0 + grown);
+        place();
+      }
+      return;
+    }
     shrinkTo(FIT_LAST_SCALE, function () { return !wide(); }, true);
     if (squeezable) squeezeTo(FIT_FIRST_SQUEEZE);
     // Paragrafta kutunun yüksekliği sabit değil (en az özgün kutununki): yazı sığana kadar aşağı uzar.
@@ -1901,7 +2143,7 @@
     var natural = [], scale = [];
     for (i = 0; i < items.length; i++) {
       natural.push(isLabel(items[i]) ? measure(items[i].text, base[i], i) : 0);
-      scale.push(isLabel(items[i]) && natural[i] > 0
+      scale.push(isLabel(items[i]) && natural[i] > 0 && !items[i].keepSize
         ? Math.max(EXACT_GROUP_MIN, Math.min(1, (items[i].growRight - items[i].growLeft) / natural[i])) : 1);
     }
     for (key in members) {
@@ -1964,7 +2206,7 @@
     }
     function tall(laid) { return (laid.lines.length - 1) * laid.gap + row * factor; }
     var laid = layout();
-    while (tall(laid) > coverHeight + 1 && factor > EXACT_PARAGRAPH_MIN + 1e-6) {
+    while (!item.keepSize && tall(laid) > coverHeight + 1 && factor > EXACT_PARAGRAPH_MIN + 1e-6) {
       factor = Math.max(EXACT_PARAGRAPH_MIN, Math.round((factor - 0.05) * 100) / 100);
       laid = layout();
     }
@@ -1991,8 +2233,198 @@
     return starts;
   }
 
+  // Birebir çizimde dar aile: Android TV'de de gömülü aile kullanılır (ayrı aile adı, sistemin değişken Roboto'su dar
+  // genişliğe geçmez; konuşma satırına hiç verilmez, #1297).
   function exactFamily(item) {
-    return condensedLook(item) ? CONDENSED_FONT : '';
+    if (condensedLook(item)) return CONDENSED_FONT;
+    var dialogue = !item || isDialogue(item.text, item.paragraphs === true ? 2 : item.rows);
+    return window.AndroidTV && item && item.style && item.style.condensed === true && !dialogue ? EMBEDDED_CONDENSED + ', sans-serif' : '';
+  }
+
+  // --- Çizim kipleri (TV uygulaması 0.9.108) ---
+  // Bilgisayar her yazı için kip seçer (TextPaint.mode): "cover" özgünü örter (yukarıdaki çizim); "beside" kutu çizmez,
+  // Türkçe özgünün yanındaki boş alana (spot, spotRoom içinde uzar) özgün stilde, okunurluk için yumuşak konturla yazılır
+  // (Sinan Bey: "SELAMLA  GREET"); "twin" özgün paneli örtmez, aynı zemin, köşe (radius), kuyruk (tail) ve kişi resmiyle
+  // (icon {src, box}) küçük bir ikiz panel (twinBox, scale katında yazı) çizer, genişliği içeriğe göre (#1296). Eski
+  // bilgisayar bu alanları göndermez: örtme sürer. Mac/iPhone ExactScreenText, Windows ScreenTextCanvas, Android
+  // PhoneSubtitleActivity aynı kuralla çizer.
+  function exactMode(item) {
+    if (!item || (item.mode !== 'beside' && item.mode !== 'twin') || !validBox(item.spot) || !validBox(item.spotRoom)) {
+      return 'cover';
+    }
+    if (item.mode === 'twin' && !validBox(item.twinBox)) return 'cover';
+    return item.mode;
+  }
+
+  // Yerleşim girdisi (ScreenFit.ExactInput ile aynı): örtmeyen kipte yazı spot'ta, spotRoom içinde; ikizde yazı scale
+  // katında; yanına yazılan Türkçe özgüne yaslanır (solundaysa sağa, sağındaysa sola). Grup örtmede ve yanına yazmada
+  // (listede bütün Türkçeler aynı boyda); ikizde yazı küçülmez (keepSize: satır kırılır, kutu uzar; TV 0.9.109).
+  function exactInput(item, width, height) {
+    var mode = exactMode(item), cover = item.cover;
+    var box = mode === 'cover' ? cover : item.spot;
+    var grow = mode === 'cover' ? validBox(item.grow) : item.spotRoom;
+    var scale = mode === 'twin' && typeof item.scale === 'number' && item.scale > 0 ? item.scale : 1;
+    var line = (typeof item.line === 'number' && item.line > 0 ? item.line * height : (cover.bottom - cover.top) * height) * scale;
+    var pitch = typeof item.lineH === 'number' && item.lineH > 0 ? item.lineH * height * scale : line;
+    var align = item.align === 'right' || item.align === 'center' ? item.align : 'left';
+    if (mode === 'beside') {
+      if (box.right <= cover.left) align = 'right';
+      else if (box.left >= cover.right) align = 'left';
+    }
+    return { text: item.text, left: box.left * width, top: box.top * height, right: box.right * width,
+      bottom: box.bottom * height, growLeft: Math.min(box.left, grow ? grow.left : box.left) * width,
+      growRight: Math.max(box.right, grow ? grow.right : box.right) * width, line: line, pitch: pitch,
+      rows: item.rows > 1 || item.text.indexOf('\n') >= 0 ? Math.max(2, item.rows || 2) : 1,
+      align: align, group: mode !== 'twin' && typeof item.group === 'number' ? item.group : null,
+      keepSize: mode === 'twin' };
+  }
+
+  // Okunurluk konturu: açık yazıda koyu, koyu yazıda açık.
+  function exactHalo(fg, size) {
+    var r = parseInt(fg.slice(1, 3), 16), g = parseInt(fg.slice(3, 5), 16), b = parseInt(fg.slice(5, 7), 16);
+    var halo = 0.299 * r + 0.587 * g + 0.114 * b > 127.5 ? 'rgba(0,0,0,0.85)' : 'rgba(255,255,255,0.85)';
+    var blur = Math.max(1, Math.round(size * 0.08));
+    return '0 0 ' + blur + 'px ' + halo + ', 0 1px 0 ' + halo;
+  }
+
+  // İkizin kenar çizgisi (TV 0.9.109; özgün kutunun hemen dışındaki ince düz şerit, GTA 6 kartının üstündeki renkli
+  // çizgi): panelin dışına, her yanda kendi kalınlığında; kutunun yeri değişmez.
+  function exactEdge(panel, edge, height, left, top) {
+    if (!edge || !phoneColor(edge.color)) return;
+    var sides = ['top', 'right', 'bottom', 'left'], widths = {}, any = false;
+    for (var s = 0; s < sides.length; s++) {
+      var v = typeof edge[sides[s]] === 'number' && edge[sides[s]] > 0 ? Math.max(1, Math.round(edge[sides[s]] * height)) : 0;
+      widths[sides[s]] = v;
+      any = any || v > 0;
+    }
+    if (!any) return;
+    panel.style.borderStyle = 'solid';
+    panel.style.borderColor = edge.color;
+    panel.style.borderWidth = widths.top + 'px ' + widths.right + 'px ' + widths.bottom + 'px ' + widths.left + 'px';
+    panel.style.left = (left - widths.left) + 'px';
+    panel.style.top = (top - widths.top) + 'px';
+    panel.style.width = (parseFloat(panel.style.width) + widths.left + widths.right) + 'px';
+    panel.style.height = (parseFloat(panel.style.height) + widths.top + widths.bottom) + 'px';
+  }
+
+  // Tek satırlık yazının (tek yazı ya da aynı satırdaki tuş istemleri) ikizi yazıyı her yanda en çok TWIN_PAD_LINES satır
+  // aşar, yanlarda yazının genişliği kadar da (TV 0.9.115). beta.103 bilgisayarı koyu oyun dünyasını (ekranın altındaki
+  // karartı) kutu sanıp tuş çubuğundaki "◯ Back"ı ekranın yarısı boyunda dev siyah ikize yazabiliyordu (TCL Android TV);
+  // TV eski bilgisayarda da ikizi yazının çevresine kırpar. Alt alta yazılı kutu (bildirim: ad ve gövde) dokunulmaz.
+  var TWIN_PAD_LINES = 3;
+  function twinFrame(items, key, width, height) {
+    var first = null, ul = Infinity, ut = Infinity, ur = -Infinity, ub = -Infinity, line = 0, members = [];
+    for (var j = 0; j < items.length; j++) {
+      var tb = items[j].twinBox;
+      if (exactMode(items[j]) !== 'twin' || [tb.left, tb.top, tb.right, tb.bottom].join(',') !== key) continue;
+      if (!first) first = tb;
+      members.push(items[j]);
+    }
+    for (j = 0; j < members.length; j++) {
+      var s = members[j].spot;
+      if (members[j].rows > 1 || String(members[j].text).indexOf('\n') >= 0) return first;
+      ul = Math.min(ul, s.left * width); ur = Math.max(ur, s.right * width);
+      ut = Math.min(ut, s.top * height); ub = Math.max(ub, s.bottom * height);
+      line = Math.max(line, (typeof members[j].line === 'number' && members[j].line > 0 ? members[j].line : s.bottom - s.top) * height);
+    }
+    // Alt alta duran yazılar (satırları örtüşmeyen) gerçek kutudur.
+    for (j = 0; j < members.length; j++) {
+      for (var k = j + 1; k < members.length; k++) {
+        if (members[j].spot.bottom <= members[k].spot.top || members[k].spot.bottom <= members[j].spot.top) return first;
+      }
+    }
+    var padY = TWIN_PAD_LINES * line, padX = Math.max(padY, ur - ul);
+    var left = Math.max(first.left * width, ul - padX), right = Math.min(first.right * width, ur + padX);
+    var top = Math.max(first.top * height, ut - padY), bottom = Math.min(first.bottom * height, ub + padY);
+    if (left <= first.left * width && right >= first.right * width && top <= first.top * height &&
+      bottom >= first.bottom * height) return first;
+    return { left: left / width, top: top / height, right: right / width, bottom: bottom / height };
+  }
+
+  // İkiz paneller (aynı twinBox'ı paylaşan öğeler tek panel), yazılardan önce host'a eklenir. Genişlik içeriğe göre: en
+  // sağdaki yazı ya da resim + sol iç boşluk. Dönen: eklenen öğeler.
+  function exactTwins(host, items, placed, width, height) {
+    var drawn = [], seen = {};
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      if (exactMode(item) !== 'twin') continue;
+      var t = item.twinBox, key = [t.left, t.top, t.right, t.bottom].join(',');
+      if (seen[key]) continue;
+      seen[key] = true;
+      t = twinFrame(items, key, width, height);
+      var left = t.left * width, least = Infinity, right = 0, bottom = 0, spotBottom = 0, j;
+      for (j = 0; j < items.length; j++) {
+        var other = items[j].twinBox;
+        if (exactMode(items[j]) !== 'twin' || [other.left, other.top, other.right, other.bottom].join(',') !== key) continue;
+        least = Math.min(least, placed[j].left);
+        right = Math.max(right, placed[j].left + placed[j].width);
+        bottom = Math.max(bottom, placed[j].top + placed[j].height);
+        spotBottom = Math.max(spotBottom, items[j].spot.bottom * height);
+      }
+      var pad = Math.max(0, (least === Infinity ? left : least) - left);
+      var icon = item.icon && typeof item.icon.src === 'string' && item.icon.src.indexOf('data:image/') === 0 &&
+        validBox(item.icon.box) ? item.icon : null;
+      if (icon) right = Math.max(right, icon.box.right * width);
+      // Yükseklik de içeriğe göre: Türkçe uzunsa (satır kırıldı) kutu aşağı uzar, alt iç boşluk özgündeki kadar kalır.
+      var top = t.top * height, h = Math.max((t.bottom - t.top) * height, bottom + (t.bottom * height - spotBottom) - top);
+      var radius = typeof item.radius === 'number' && item.radius > 0 ? item.radius * height : 0;
+      // Genişlik içeriğe göre, özgün kutudan dar değil (ikiz özgünün aynısı).
+      var panelWidth = Math.max(1, right + pad - left, (t.right - t.left) * width);
+      // Ekranın dışına taşan ikiz (TV 0.9.113; Sinan Bey, beta.100 3419: "- HARİTA GÜNCELLENDİ!" sağ kenardan kesikti)
+      // yazılarıyla birlikte sola kayar; ekrandan genişse sol kenardan başlar.
+      var shift = Math.max(0, Math.min(left, left + panelWidth - width));
+      if (shift > 0) {
+        left -= shift;
+        for (j = 0; j < items.length; j++) {
+          var moved = items[j].twinBox;
+          if (exactMode(items[j]) !== 'twin' || [moved.left, moved.top, moved.right, moved.bottom].join(',') !== key) continue;
+          placed[j].left -= shift;
+        }
+      }
+      var panel = document.createElement('div');
+      panel.className = 'item exact twin';
+      panel.style.left = left + 'px';
+      panel.style.top = top + 'px';
+      panel.style.width = panelWidth + 'px';
+      panel.style.height = h + 'px';
+      panel.style.backgroundColor = item.bg;
+      panel.style.borderRadius = radius + 'px';
+      exactEdge(panel, item.edge, height, left, top);
+      if (item.tail === 'left' || item.tail === 'right') {
+        panel.style[item.tail === 'left' ? 'borderBottomLeftRadius' : 'borderBottomRightRadius'] = '0';
+        // Balonun kuyruğu: alt köşeden aşağı küçük üçgen (kenarlık hilesi; ES5, svg yok).
+        var tail = document.createElement('div');
+        tail.className = 'exact-tail';
+        tail.style.position = 'absolute';
+        tail.style.top = h + 'px';
+        tail.style.width = '0';
+        tail.style.height = '0';
+        tail.style.borderTop = Math.max(1, radius * 0.6) + 'px solid ' + item.bg;
+        if (item.tail === 'left') {
+          tail.style.left = '0';
+          tail.style.borderRight = Math.max(1, radius) + 'px solid transparent';
+        } else {
+          tail.style.right = '0';
+          tail.style.borderLeft = Math.max(1, radius) + 'px solid transparent';
+        }
+        panel.appendChild(tail);
+      }
+      if (icon) {
+        var img = document.createElement('img');
+        img.className = 'exact-portrait';
+        img.src = icon.src;
+        img.style.position = 'absolute';
+        img.style.left = (icon.box.left * width - shift - left) + 'px';
+        img.style.top = (icon.box.top * height - top) + 'px';
+        img.style.width = ((icon.box.right - icon.box.left) * width) + 'px';
+        img.style.height = ((icon.box.bottom - icon.box.top) * height) + 'px';
+        img.style.borderRadius = '50%';
+        panel.appendChild(img);
+      }
+      host.appendChild(panel);
+      drawn.push(panel);
+    }
+    return drawn;
   }
 
   // Birebir öğeleri çizer: host'a eklenen kutular (sırayla).
@@ -2005,17 +2437,7 @@
     probe.style.top = '0';
     host.appendChild(probe);
     var inputs = [];
-    for (var i = 0; i < items.length; i++) {
-      var item = items[i], cover = item.cover, grow = validBox(item.grow);
-      var line = typeof item.line === 'number' && item.line > 0 ? item.line * height : (cover.bottom - cover.top) * height;
-      var pitch = typeof item.lineH === 'number' && item.lineH > 0 ? item.lineH * height : line;
-      inputs.push({ text: item.text, left: cover.left * width, top: cover.top * height, right: cover.right * width,
-        bottom: cover.bottom * height, growLeft: Math.min(cover.left, grow ? grow.left : cover.left) * width,
-        growRight: Math.max(cover.right, grow ? grow.right : cover.right) * width, line: line, pitch: pitch,
-        rows: item.rows > 1 || item.text.indexOf('\n') >= 0 ? Math.max(2, item.rows || 2) : 1,
-        align: item.align === 'right' || item.align === 'center' ? item.align : 'left',
-        group: typeof item.group === 'number' ? item.group : null });
-    }
+    for (var i = 0; i < items.length; i++) inputs.push(exactInput(items[i], width, height));
     function measure(text, size, index) {
       probe.style.fontFamily = exactFamily(items[index]);
       probe.style.fontWeight = items[index].weight === 700 ? '700' : '400';
@@ -2026,18 +2448,21 @@
     }
     var placed = exactLayout(inputs, measure);
     host.removeChild(probe);
-    var drawn = [];
+    var drawn = exactTwins(host, items, placed, width, height);
     for (var n = 0; n < items.length; n++) {
-      var source = items[n], place = placed[n];
+      var source = items[n], place = placed[n], mode = exactMode(source);
+      // Yazı ekranın sağ kenarından taşmaz (TV 0.9.113): sığmayan kutu sola kayar.
+      place.left = Math.max(0, Math.min(place.left, width - place.width));
       var el = document.createElement('div');
-      el.className = 'item exact';
+      el.className = mode === 'cover' ? 'item exact' : 'item exact ' + mode;
       el.couchsubsBox = validBox(source.box);
       el.style.left = place.left + 'px';
       el.style.top = place.top + 'px';
       el.style.width = place.width + 'px';
       el.style.height = place.height + 'px';
-      el.style.backgroundColor = source.bg;
-      if (phoneColor(source.bg2) && (source.bgDir === 'h' || source.bgDir === 'v')) {
+      el.style.backgroundColor = mode === 'cover' ? source.bg : 'transparent';
+      if (mode === 'beside') el.style.textShadow = exactHalo(source.fg, place.fontSize);
+      if (mode === 'cover' && phoneColor(source.bg2) && (source.bgDir === 'h' || source.bgDir === 'v')) {
         var webkit = '-webkit-linear-gradient(' + (source.bgDir === 'h' ? 'left' : 'top') + ', ' + source.bg + ', ' + source.bg2 + ')';
         var standard = 'linear-gradient(' + (source.bgDir === 'h' ? 'to right' : 'to bottom') + ', ' + source.bg + ', ' + source.bg2 + ')';
         el.style.backgroundImage = webkit;
@@ -2108,6 +2533,27 @@
   var REGION_MIN_FONT = 18;
   var REGION_MAX_FONT = 44;
 
+  // Telefon gönderisinin TV'de görünen içeriği (TV uygulaması 0.9.105; X, 22 Kas: "her saniye şekli de hareketi de
+  // değişiyor"): panelin mesajları, kişi adı ve notları kartın içinde akışla çizilir, kutuları çizimi değiştirmez. Yalnız
+  // kutuları oynayan aynı içerik yeniden dizilmez, yazı boyu yeniden hesaplanmaz (bilgisayardaki PhoneSteady.samePicture ile
+  // aynı kural); panelin zemini ve panel dışındaki her öğe yeriyle karşılaştırılır.
+  // Hizalı panelde (card.aligned, TV uygulaması 0.9.106) parçalar kutularının yerinde çizilir: kutuları da karşılaştırılır
+  // (bilgisayar küçük oynamayı zaten göndermez, PhoneSteady.samePicture).
+  function phonePayload(blocks) {
+    var card = panelCard(blocks);
+    var flow = card && card.aligned !== true;
+    var parts = [];
+    for (var i = 0; i < blocks.length; i++) {
+      var block = blocks[i];
+      if (flow && block && PANEL_PARTS[block.panel]) {
+        var copy = {};
+        for (var key in block) if (Object.prototype.hasOwnProperty.call(block, key) && key !== 'box') copy[key] = block[key];
+        parts.push(copy);
+      } else parts.push(block);
+    }
+    return JSON.stringify(parts);
+  }
+
   function showRegion(data) {
     var id = data && typeof data.id === 'string' ? data.id : '';
     if (!id) return;
@@ -2128,7 +2574,7 @@
     }
     // Oyun telefonunun aynı gönderisi yeniden çizilmez; değişen gönderi yerinde güncellenir (placeItems, placePanel).
     var phoneBlocks = id === 'game-phone' && kind === 'region-blocks';
-    var payload = phoneBlocks ? JSON.stringify(blocks) + JSON.stringify(box) : null;
+    var payload = phoneBlocks ? phonePayload(blocks) + JSON.stringify(box) : null;
     if (phoneBlocks && el && el.className === kind && el.couchsubsPayload === payload) {
       el.couchsubsStamp = ++regionStamp;
       el.couchsubsSeen = now;
@@ -2197,7 +2643,11 @@
     var el = regionBoxes[id];
     if (!el) return;
     delete regionBoxes[id];
-    $('regions').removeChild(el);
+    // Hizalı telefon paneli (0.9.106) telefon ekrandan kalkınca yumuşakça kaybolur (CSS .leaving), sonra kaldırılır.
+    if (id === 'game-phone' && el.querySelector && el.querySelector('.phone-panel.aligned')) {
+      el.className += ' leaving';
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, PANEL_FADE_MS);
+    } else $('regions').removeChild(el);
     resolveLayers();
     avoidRegions();
   }
@@ -2258,10 +2708,17 @@
     }
   }
 
-  // --- Ekran yazısı ile altyazının ayrımı ---
+  // --- Ekran yazısı ile altyazının ayrımı: hiçbir iki çeviri kutusu üst üste binmez ---
   // Görev/hedef satırı çoğu oyunda altyazıya bitişik (ikisi de altta ortada). Altyazının yeri kullanıcının seçimidir ve
   // hiçbir ekran yazısı onu değiştirmez: altyazıyla üst üste binecek ek alan/ekran yazısı kutusu kendisi, yalnız
   // gerektiği kadar (aralarında küçük boşlukla) altyazıdan uzağa kayar; kaydığı yer ekranın dışındaysa öbür yana.
+  // Ortak çakışma çözücü (X, beta.100, GTA 6 kalabalık sahne: "çeviriler üst üste", "görevlerin yarısı üst üste"):
+  // sabit kutular altyazının bütün yığınıdır (son satır, önceki iki satır, örtü) ve oyun telefonu; eskiden yalnız son satır
+  // ölçülüyor, görev kutusu önceki satırların üstüne biniyordu. Ek alanların ve "Ekranı çevir"in kutuları da birbirine
+  // göre çözülür (eskiden yalnız altyazıya göre; kayan görev kutusu ekran yazısı ikizinin üstüne düşüyordu): sırayla görev
+  // kutusu, "Ekranı çevir", sonra ek alanlar eskiden yeniye yerleşir; her biri, kendinden önce yerleşmiş başka katmanın
+  // kutularıyla kesişmeyen ve ekranın içinde kalan en küçük dikey kaymayı alır. Aynı alanın kendi kutuları (menü ikizleri)
+  // placeItems'ta yerleşir, birbirine göre kaydırılmaz. Gizlenen (resolveLayers) kutu yer kaplamaz.
   var AVOID_GAP = 0.006;
   var setApart = true;
 
@@ -2273,36 +2730,88 @@
 
   function regionParts() {
     var parts = [];
+    var screen = $('screen');
+    if (screen && screen.className !== 'hidden') {
+      for (var s = 0; s < screen.children.length; s++) parts.push({ el: screen.children[s], layer: 'screen', rank: 1 });
+    }
     for (var id in regionBoxes) {
       // Oyun telefonu kaydırılmaz; altyazı telefonun üstüne binmez, kendisi kayar (avoidPhone).
       if (!Object.prototype.hasOwnProperty.call(regionBoxes, id) || id === 'game-phone') continue;
       var host = regionBoxes[id];
       var list = host.className === 'region-blocks' ? host.children : [host];
-      for (var i = 0; i < list.length; i++) parts.push(list[i]);
+      // Görev kutusu ilk yerleşir (yerinden en az oynayan o olur); diğerleri eskiden yeniye.
+      var rank = id === MISSION_ID ? 0 : 2 + (host.couchsubsStamp || 0);
+      for (var i = 0; i < list.length; i++) parts.push({ el: list[i], layer: id, rank: rank });
     }
+    parts.sort(function (a, b) { return a.rank - b.rank; });
     return parts;
+  }
+
+  // Altyazı yığınının ekrandaki kutuları (son satır, önceki satırlar, örtü); gizliyse boş.
+  function subtitleRects() {
+    var rects = [];
+    var el = $('subtitle');
+    if (!el || el.className === 'hidden') return rects;
+    var ids = ['subtitle-text', 'subtitle-prev-text', 'subtitle-prev2-text', 'subtitle-cover'];
+    for (var i = 0; i < ids.length; i++) {
+      var part = $(ids[i]);
+      if (!part || (ids[i] === 'subtitle-cover' && part.className === 'hidden')) continue;
+      var r = part.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) rects.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+    }
+    return rects;
+  }
+
+  function rectsMeet(a, b, gap) {
+    return a.right > b.left && a.left < b.right && a.bottom + gap > b.top && a.top - gap < b.bottom;
+  }
+
+  // r kutusunun, placed içindeki başka katman kutularıyla kesişmeyen ve ekranda kalan en küçük dikey kayması.
+  // Hiçbiri yoksa en az kutuyla kesişen ekran içi kayma (o da yoksa 0).
+  function freeShift(r, layer, placed, gap, height) {
+    var candidates = [0];
+    for (var i = 0; i < placed.length; i++) {
+      var o = placed[i].rect;
+      if (placed[i].layer === layer || r.right <= o.left || r.left >= o.right) continue;
+      candidates.push(Math.floor(o.top - gap - r.bottom), Math.ceil(o.bottom + gap - r.top));
+    }
+    candidates.sort(function (a, b) { return Math.abs(a) - Math.abs(b) || a - b; });
+    var best = 0, bestHits = Infinity;
+    for (var c = 0; c < candidates.length; c++) {
+      var dy = candidates[c];
+      if (r.top + dy < 0 || r.bottom + dy > height) continue;
+      var moved = { left: r.left, right: r.right, top: r.top + dy, bottom: r.bottom + dy };
+      var hits = 0;
+      for (var j = 0; j < placed.length; j++) {
+        if (placed[j].layer !== layer && rectsMeet(moved, placed[j].rect, gap)) hits++;
+      }
+      if (!hits) return dy;
+      if (hits < bestHits) { best = dy; bestHits = hits; }
+    }
+    return best;
   }
 
   function avoidRegions() {
     var parts = regionParts();
-    for (var i = 0; i < parts.length; i++) setShift(parts[i], 0);
+    for (var i = 0; i < parts.length; i++) setShift(parts[i].el, 0);
     avoidPhone();
-    var el = $('subtitle');
-    if (!el || !$('subtitle-text') || el.className === 'hidden' || !parts.length) return;
-    var sub = $('subtitle-text').getBoundingClientRect();
-    if (!(sub.height > 0)) return;
+    if (!parts.length) return;
     var height = (document.documentElement.clientHeight || window.innerHeight || 1080) / (window.COUCHSUBS_ZOOM || 1);
     var gap = Math.max(4, Math.round(height * AVOID_GAP));
+    var placed = [];
+    var fixed = subtitleRects();
+    for (var f = 0; f < fixed.length; f++) placed.push({ rect: fixed[f], layer: 'subtitle' });
+    var phone = phoneRect();
+    if (phone) placed.push({ rect: phone, layer: 'game-phone' });
     for (var j = 0; j < parts.length; j++) {
-      var r = parts[j].getBoundingClientRect();
-      if (!(r.width > 0) || r.right <= sub.left || r.left >= sub.right) continue;
-      if (r.bottom + gap <= sub.top || r.top - gap >= sub.bottom) continue;
-      var up = sub.top - gap - r.bottom;
-      var down = sub.bottom + gap - r.top;
-      var above = (r.top + r.bottom) / 2 < (sub.top + sub.bottom) / 2;
-      var dy = above ? up : down;
-      if (r.top + dy < 0 || r.bottom + dy > height) dy = above ? down : up;
-      setShift(parts[j], dy);
+      var el = parts[j].el;
+      if (el.style.visibility === 'hidden') continue;
+      var b = el.getBoundingClientRect();
+      if (!(b.width > 0) || !(b.height > 0)) continue;
+      var r = { left: b.left, top: b.top, right: b.right, bottom: b.bottom };
+      var dy = freeShift(r, parts[j].layer, placed, gap, height);
+      setShift(el, dy);
+      placed.push({ rect: { left: r.left, right: r.right, top: r.top + dy, bottom: r.bottom + dy }, layer: parts[j].layer });
     }
   }
 
@@ -2638,8 +3147,10 @@
     if (style.fontSize) {
       fontBase = style.fontSize;
       $('subtitle-text').style.fontSize = style.fontSize + 'px';
-      $('subtitle-prev-text').style.fontSize = Math.round(style.fontSize * 0.8) + 'px';
-      $('subtitle-prev2-text').style.fontSize = Math.round(style.fontSize * 0.8) + 'px';
+      // Önceki satırlar %80 boyda; konuşma satırı alt sınırının altına inmez (#1255).
+      var previous = Math.max(dialogueMinFont(), Math.round(style.fontSize * 0.8));
+      $('subtitle-prev-text').style.fontSize = previous + 'px';
+      $('subtitle-prev2-text').style.fontSize = previous + 'px';
     }
     if (PLACEMENTS[style.placement]) placement = style.placement;
     bandShape = style.backgroundShape === 'band';
@@ -2959,6 +3470,7 @@
     // Yeni bilgisayar/telefon akışın kimliğini bildirir; TV her ping'de alındı gönderir (bkz. sendAck).
     onEvent('link', function (data) {
       linkId = /^[A-Za-z0-9]{1,64}$/.test(data.id || '') ? data.id : null;
+      ackMisses = 0;
       senderLatest = /^[0-9.]{1,20}$/.test(data.latest || '') ? data.latest : '';
       renderVersion();
       renderDiag();
@@ -3022,20 +3534,54 @@
   // bildirirse TV her ping'de `/ack?c=<kimlik>` gönderir; alındı kesilince bilgisayar/telefon bağlantıyı kapatıp
   // "Yeniden bağlanılıyor" der, TV uygulamasını yeniden öne getirir. 404: bilgisayar bu akışı artık tanımıyor (yeniden
   // açıldı, bağlantıyı kopmuş saydı): TV beklemeden yeniden bağlanır. `link` göndermeyen eski sürümlere alındı gitmez.
+  //
+  // Alındı üst üste ACK_MISS_LIMIT kez ulaşmazsa (ağ hatası, zaman aşımı, 404 dışı hata) TV de yeniden bağlanır: bilgisayar
+  // /telefon 3 alındısız ping turundan sonra akışı kapatıyor, TV ise bağlantıyı açık görüp "Bağlı" diyor ve bir daha
+  // bağlanmıyordu (#1248, Samsung 2020; bilgisayar uygulamayı her 30-60 sn'de öne getirdiği halde). Sınır karşı tarafınkinden
+  // (3) küçüktür: TV akış kapanmadan yenisini kurar.
   var linkId = null;
+  var ACK_MISS_LIMIT = 2;
+  var ackMisses = 0;
 
   function sendAck() {
     if (!linkId || !server || !eventSource) return;
-    var id = linkId, source = eventSource, xhr = new XMLHttpRequest();
-    xhr.onload = function () {
-      if (xhr.status !== 404 || id !== linkId || source !== eventSource || pausedByHidden) return;
+    var id = linkId, source = eventSource, xhr = new XMLHttpRequest(), settled = false;
+    function current() { return id === linkId && source === eventSource && !pausedByHidden; }
+    function missed() {
+      if (settled) return;
+      settled = true;
+      if (!current()) return;
+      ackMisses++;
+      if (ackMisses < ACK_MISS_LIMIT) return;
+      ackMisses = 0;
       linkId = null;
       diag.drops++;
       renderDiag();
       connect(server);
+    }
+    xhr.onload = function () {
+      if (settled) return;
+      if (xhr.status === 404) {
+        settled = true;
+        if (!current()) return;
+        ackMisses = 0;
+        linkId = null;
+        diag.drops++;
+        renderDiag();
+        connect(server);
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        settled = true;
+        if (current()) ackMisses = 0;
+        return;
+      }
+      missed();
     };
+    xhr.onerror = missed;
+    xhr.ontimeout = missed;
     try { xhr.open('GET', authenticatedUrl(server, '/ack?c=' + encodeURIComponent(id))); xhr.timeout = 4000; xhr.send(); }
-    catch (e) {}
+    catch (e) { missed(); }
   }
 
   // --- Türkçe dublaj ---
@@ -3899,7 +4445,21 @@
     if (platform.reloadIfStale) platform.reloadIfStale(APP_VERSION);
     var before = connectionGeneration;
     applyParams(parseParams(raw));
-    if (connectionGeneration === before && !document.hidden) reviveStream();
+    if (connectionGeneration !== before || document.hidden) return;
+    // Samsung (platform.reconnectOnRelaunch): bilgisayar/telefon uygulamayı yalnız TV'yi bağlı görmediğinde açar. Bağlantı
+    // TV'de açık görünse de karşı taraf onu kapatmıştır (alındı gitmedi, #1248): beklemeden yeniden kurulur. Eskiden
+    // sayfa açık bağlantıya güveniyor, bilgisayar uygulamayı her seferinde boşuna öne getiriyordu. Sayfa görünür ama arka
+    // planda bırakılan bağlantı geri kurulmamışsa (öne gelişin visibilitychange'i gelmedi) o kurulur.
+    if (platform.reconnectOnRelaunch) {
+      if (resumeAfterHidden()) return;
+      if (server && !pausedByHidden && !pairingActive && !demoRunning()) {
+        diag.revived = (diag.revived || 0) + 1;
+        renderDiag();
+        connect(server);
+        return;
+      }
+    }
+    reviveStream();
   });
 
   platform.init();

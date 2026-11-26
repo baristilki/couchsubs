@@ -9,6 +9,17 @@ using TizenSdb.SigningManager;
 
 namespace CouchSubs.TvInstall.Samsung;
 
+/// <summary>sdb <c>0 was_execute</c> yanıtının anlamı (Mac/iPhone SamsungSdbOpen, Android SdbOpen ile aynı).</summary>
+public enum SamsungAppLaunch
+{
+    /// <summary>Açılamadı: geliştirici modu kapalı, Host PC IP başka cihaz, TV "launch failed" dedi ya da yanıt anlaşılmadı.</summary>
+    Failed,
+    /// <summary>Uygulama kapalıydı, yeni açıldı ("app_id[…] launched"): sayfa baştan yüklenir.</summary>
+    Launched,
+    /// <summary>Uygulama zaten çalışıyordu, yalnız öne geldi ("app_id[…] resumed"): sayfa yeniden yüklenmez.</summary>
+    Resumed,
+}
+
 public enum SamsungInstallError
 {
     /// <summary>TV'de geliştirici modu kapalı ya da TV'ye girilen bilgisayar IP'si bu bilgisayarınki değil.</summary>
@@ -139,29 +150,90 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
     /// Uzaktan kumanda bağlantısıyla (8002) açma bazı TV'lerde (Tizen 9.0) sessizce çalışmıyordu; sdb izin sormaz ve
     /// TV'de bildirim çıkarmaz. Geliştirici modu kapalıysa ya da Host PC IP başka bilgisayarınsa false döner.
     /// </summary>
-    public async Task<bool> OpenAsync(CancellationToken cancellationToken = default)
+    /// <remarks>
+    /// <paramref name="restart"/>: uygulama önce <c>was_kill</c> ile kapatılır, sonra açılır (sayfa temiz yüklenir). #1248:
+    /// akışı kopan TV uygulaması çalışmayı sürdürüyordu, <c>was_execute</c> "resumed" diyor ve sayfa yeniden bağlanmıyordu.
+    /// </remarks>
+    public Task<SamsungAppLaunch> OpenAsync(bool restart = false, CancellationToken cancellationToken = default) =>
+        // Aynı TV'de kurulum ya da başka bir sdb oturumu sürüyorsa sırası beklenir (#1223; TvLane).
+        Lane.RunAsync(host, "açma", () => OpenNowAsync(restart, cancellationToken), Log.Write, cancellationToken);
+
+    /// <summary>Aynı TV'nin sdb işlemlerini sıraya koyan kanal (testlerde ayrı kanal verilir).</summary>
+    internal TvLane Lane { get; init; } = TvLane.Shared;
+
+    private async Task<SamsungAppLaunch> OpenNowAsync(bool restart, CancellationToken cancellationToken)
     {
-        Log.Write($"--- Samsung: TV uygulaması bağlı değil, açılıyor (TV {host})");
+        Log.Write(restart
+            ? $"--- Samsung: TV uygulaması çalışıyor ama bağlanmadı, kapatılıp açılıyor (TV {host})"
+            : $"--- Samsung: TV uygulaması bağlı değil, açılıyor (TV {host})");
         try
         {
             await using var device = await ConnectAsync(cancellationToken);
-            var reply = await device.ShellCommandAsync($"0 was_execute {AppId}", cancellationToken);
-            Log.Write($"Uygulama açılıyor: {reply.Trim()}");
-            return Launched(reply);
+            return await OpenWithAsync(command => device.ShellCommandAsync(command, cancellationToken), restart, Log,
+                () => Task.Delay(KillSettle, cancellationToken));
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
             Log.Write($"Uygulama açılamadı: {error.Message}");
-            return false;
+            return SamsungAppLaunch.Failed;
         }
     }
 
-    /// <summary><c>was_execute</c> yanıtı uygulamanın açıldığını söylüyor mu ("app_id[…] launched").</summary>
-    internal static bool Launched(string reply) =>
-        reply.Contains("] launched", StringComparison.Ordinal) && !reply.Contains("fail", StringComparison.OrdinalIgnoreCase);
+    /// <summary>Kapatma ile yeniden açma arasındaki bekleme (TV süreci bırakabilsin).</summary>
+    internal static readonly TimeSpan KillSettle = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>Çalışan uygulamayı kapatma komutları: önce uygulama kimliği, sonra paket kimliği (TV yazılımına göre biri tutar).</summary>
+    internal static string[] KillCommands => [$"0 was_kill {AppId}", $"0 was_kill {PackageId}"];
+
+    /// <summary>
+    /// sdb ile açar (Mac/iPhone SamsungLauncher.openOverSdb ve Android ile aynı sıra). <paramref name="restart"/>: önce
+    /// <c>was_kill</c>, <paramref name="pause"/> kadar beklenip <c>was_execute</c>; TV hâlâ "resumed" derse paket
+    /// kimliğiyle bir kez daha kapatılıp açılır.
+    /// </summary>
+    internal static async Task<SamsungAppLaunch> OpenWithAsync(Func<string, Task<string>> shell, bool restart, InstallLog log,
+        Func<Task> pause)
+    {
+        async Task<SamsungAppLaunch> ExecuteAsync()
+        {
+            var reply = await shell($"0 was_execute {AppId}");
+            log.Write($"Uygulama açılıyor: {reply.Trim()}");
+            return LaunchResult(reply);
+        }
+        if (!restart) return await ExecuteAsync();
+        var result = SamsungAppLaunch.Failed;
+        foreach (var kill in KillCommands)
+        {
+            string reply;
+            try { reply = await shell(kill); }
+            catch (Exception error) when (error is not OperationCanceledException) { reply = error.Message; }
+            log.Write($"Uygulama kapatılıyor ({kill}): {reply.Trim()}");
+            await pause();
+            result = await ExecuteAsync();
+            if (result != SamsungAppLaunch.Resumed) return result;
+        }
+        return result;
+    }
+
+    /// <summary><c>was_execute</c> yanıtı uygulamanın yeni açıldığını söylüyor mu ("app_id[…] launched").</summary>
+    internal static bool Launched(string reply) => LaunchResult(reply) == SamsungAppLaunch.Launched;
+
+    /// <summary>
+    /// <c>was_execute</c> yanıtı: "app_id[…] launched" yeni açıldı; "app_id[…] resumed" zaten çalışıyordu, yalnız öne geldi
+    /// (sayfa yeniden yüklenmez). Mac/iPhone SamsungLauncher.sdbOpen ve Android ile aynı.
+    /// </summary>
+    internal static SamsungAppLaunch LaunchResult(string reply)
+    {
+        if (reply.Contains("fail", StringComparison.OrdinalIgnoreCase)) return SamsungAppLaunch.Failed;
+        if (reply.Contains("] launched", StringComparison.Ordinal)) return SamsungAppLaunch.Launched;
+        if (reply.Contains("] resumed", StringComparison.Ordinal)) return SamsungAppLaunch.Resumed;
+        return SamsungAppLaunch.Failed;
+    }
 
     /// <summary>Bu TV için kayıtlı geçerli sertifika var mı (giriş gerekmeden kurulabilir mi)?</summary>
-    public async Task<bool> HasCertificateAsync(CancellationToken cancellationToken = default)
+    public Task<bool> HasCertificateAsync(CancellationToken cancellationToken = default) =>
+        Lane.RunAsync(host, "sertifika denetimi", () => HasCertificateNowAsync(cancellationToken), Log.Write, cancellationToken);
+
+    private async Task<bool> HasCertificateNowAsync(CancellationToken cancellationToken)
     {
         await using var device = await ConnectAsync(cancellationToken);
         var duid = await ReadDuidAsync(device, cancellationToken);
@@ -181,15 +253,39 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
     /// </summary>
     /// <param name="version">Paketin sürümü; null ise TV'deki sürüme bakılmadan kurulur.</param>
     /// <returns>TV'deki sürüm ve bu çağrının kurup kurmadığı.</returns>
-    public async Task<(string Version, bool Installed)> EnsureInstalledAsync(string wgtPath, string? version,
-        CancellationToken cancellationToken = default)
+    /// <remarks>
+    /// Aynı TV'de kurulum zaten sürüyorsa yenisi başlatılmaz, sürenin sonucu döner; bekçinin açma denemesi kurulum bitene
+    /// kadar bekler (#1223; <see cref="TvLane"/>).
+    /// </remarks>
+    public Task<(string Version, bool Installed)> EnsureInstalledAsync(string wgtPath, string? version,
+        CancellationToken cancellationToken = default) =>
+        Lane.InstallAsync(host, () => EnsureInstalledNowAsync(wgtPath, version, cancellationToken), Log.Write, cancellationToken);
+
+    private async Task<(string Version, bool Installed)> EnsureInstalledNowAsync(string wgtPath, string? version,
+        CancellationToken cancellationToken)
     {
         Log.Write($"--- Samsung kurulumu başlıyor: TV {host}, paket {Path.GetFileName(wgtPath)}");
+        installCompleted = false;
         try
         {
-            var result = await InstallCoreAsync(wgtPath, version, cancellationToken);
+            // Her adımın süre sınırı var (TvStall); takılırsa ya da bağlantı koparsa yeni bağlantıyla bir kez daha denenir.
+            // İkinci denemede güncel bulunan uygulama da açılır (ilk deneme kurup açamadan takılmış olabilir).
+            var result = await TvStall.RetryOnceAsync(async attempt =>
+            {
+                using var stall = new TvStall(cancellationToken, StallLimits);
+                stallWatch = stall;
+                try { return await stall.RunAsync(token => InstallCoreAsync(wgtPath, version, OpenIfInstalled || attempt > 1, token)); }
+                finally { stallWatch = null; }
+            }, IsRetryable, Log.Write);
+            result = (result.Version, result.Installed || installCompleted);
             Log.Write(result.Installed ? "Kurulum tamam." : $"TV'de {result.Version} sürümü var; kurulum gerekmedi.");
             return result;
+        }
+        catch (TvStepTimeoutException error)
+        {
+            var detail = TvStall.GaveUp(error);
+            Log.Write($"HATA {SamsungInstallError.ConnectionLost}: {detail}");
+            throw new SamsungInstallException(SamsungInstallError.ConnectionLost, detail);
         }
         catch (SamsungInstallException error)
         {
@@ -208,10 +304,35 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
         }
     }
 
-    private async Task<(string Version, bool Installed)> InstallCoreAsync(string wgtPath, string? version, CancellationToken cancellationToken)
+    /// <summary>Takılma ya da bağlantı kopması: yeni bağlantıyla bir kez daha denenir.</summary>
+    internal static bool IsRetryable(Exception error) =>
+        error is TvStepTimeoutException or IOException or SocketException ||
+        error is SamsungInstallException { Error: SamsungInstallError.ConnectionLost };
+
+    /// <summary>Testler için adım süreleri; verilmezse <see cref="TvStall.LimitFor"/>.</summary>
+    internal Func<string, TimeSpan?>? StallLimits { get; init; }
+
+    /// <summary>Sürmekte olan denemenin bekçisi.</summary>
+    private TvStall? stallWatch;
+
+    /// <summary>Bu çağrıda paket kuruldu mu (ikinci deneme güncel bulsa da "kuruldu" sayılır).</summary>
+    private bool installCompleted;
+
+    /// <summary>Yeni adım: bekçinin süresi baştan başlar; <paramref name="report"/> ise arayüze de bildirilir.</summary>
+    private void Step(string step, bool report = true)
     {
+        stallWatch?.Enter(step);
+        if (report) Progress?.Invoke(step);
+    }
+
+    private async Task<(string Version, bool Installed)> InstallCoreAsync(string wgtPath, string? version, bool openIfCurrent,
+        CancellationToken cancellationToken)
+    {
+        Step("connecting", report: false);
         await using var device = await ConnectAsync(cancellationToken);
-        Progress?.Invoke("reading");
+        // Takılınca bağlantı kapatılır: iptal belirteci almayan TizenSdb kurulumu da bekleyen okumadan hatayla döner.
+        stallWatch?.OnStall(() => _ = device.DisposeAsync().AsTask().ContinueWith(t => _ = t.Exception, TaskScheduler.Default));
+        Step("reading");
         var capabilities = await device.CapabilityAsync(cancellationToken);
         var platform = capabilities.GetValueOrDefault("platform_version", "").Trim();
         var toolPath = capabilities.GetValueOrDefault("sdk_toolpath")?.Trim() is { Length: > 0 } path ? path : "/opt/usr/apps/tmp";
@@ -228,7 +349,7 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
             // Samsung'da imza her kullanıcının kendi Samsung sertifikasıdır, ayırt edici değildir; ada (CouchSubs) bakılır.
             Log.Write($"TV'de CouchSubs kimliğiyle başka bir uygulama var: \"{lastTitle}\" {onTv}.");
             if (!ReplaceForeign) throw new SamsungInstallException(SamsungInstallError.ForeignApp, $"\"{lastTitle}\" {onTv}");
-            Progress?.Invoke("uninstalling");
+            Step("uninstalling");
             foreach (var id in new[] { PackageId, AppId })
             {
                 try { Log.Write($"Kullanıcı onayıyla kaldırılıyor {id}: {(await device.ShellCommandAsync($"0 vd_appuninstall {id}", cancellationToken)).Trim()}"); }
@@ -238,7 +359,7 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
         }
         if (version is not null && onTv is not null && !Versions.IsNewer(version, onTv))
         {
-            if (OpenIfInstalled) await LaunchAsync(device, cancellationToken);
+            if (openIfCurrent) await LaunchAsync(device, cancellationToken);
             return (onTv, false);
         }
         Log.Write(onTv is null ? "TV'de CouchSubs görünmüyor; kuruluyor." : $"TV'de {onTv} var, {version ?? "yeni sürüm"} kuruluyor.");
@@ -251,18 +372,18 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
         if (!profile.IsValid(DateTime.UtcNow) || !profile.IsFor(duid))
         {
             if (SignIn is null) throw new SamsungInstallException(SamsungInstallError.LoginFailed, "giriş gerekiyor");
-            Progress?.Invoke("signin");
+            Step("signin");
             Log.Write("Samsung hesabıyla giriş bekleniyor (tarayıcı açılıyor).");
             var account = await SignIn(cancellationToken);
             Log.Write("Samsung girişi tamam; sertifika isteniyor.");
-            Progress?.Invoke("certificate");
+            Step("certificate");
             profile = await certificates.CreateAsync(duid, account, directory, cancellationToken);
             Log.Write($"Yeni sertifika: {profile.Describe(DateTime.UtcNow, duid)}");
         }
 
         if (NeedsDeviceProfile(platform)) await PushDeviceProfileAsync(device, profile, platform, toolPath, cancellationToken);
 
-        Progress?.Invoke("signing");
+        Step("signing");
         DeleteLeftovers(Path.GetTempPath());
         var staged = Path.Combine(Path.GetTempPath(), $"couchsubs-{Guid.NewGuid():N}.wgt");
         File.Copy(wgtPath, staged);
@@ -291,10 +412,13 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
                 await TizenWgtSigner.ReSignWgtWithCertsInPlace(staged, profile.AuthorP12, profile.DistributorP12, profile.Password);
             }
             Log.Write("Paket imzalandı.");
-            Progress?.Invoke("installing");
+            // Güncellemede TV'de çalışan eski uygulama önce kapatılır: kurulum açık sayfanın altından paketi değiştirmesin,
+            // sonra açılan uygulama yeni sürümü temiz yüklesin.
+            if (onTv is not null) await CloseRunningAppAsync(device, cancellationToken);
+            Step("installing");
             try
             {
-                await InstallWithRecoveryAsync(new SdbShell(device, () => packages[^1], toolPath), Progress, Log, cancellationToken,
+                await InstallWithRecoveryAsync(new SdbShell(device, () => packages[^1], toolPath), step => Step(step), Log, cancellationToken,
                     alternative: !legacy ? null : () =>
                     {
                         var lean = Path.Combine(Path.GetTempPath(), $"couchsubs-{Guid.NewGuid():N}.wgt");
@@ -305,6 +429,7 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
                         Log.Write($"Tizen {platform}: yalın paket hazırlandı ({LegacyTizenPackage.LeanRemoved} de çıkarıldı), imza SHA-256.");
                         return "yalın paket";
                     }, keepExisting: legacy && (onTv is not null || !lastListRead));
+                installCompleted = true;
                 if (legacy) Log.Write($"Tizen {platform}: {(packages.Count > 1 ? "yalın paket SHA-256" : "tam paket SHA-512")} imzayla kuruldu.");
             }
             catch (SamsungInstallException error)
@@ -482,19 +607,49 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
 
     /// <summary>
     /// Uygulamayı açar; açılmasa da kurulum başarılıdır (Mac ve Windows uygulaması da ayrıca açar). TizenSdb ve
-    /// Apps2Samsung <c>was_execute</c> kullanır; eski <c>execute</c> bazı TV'lerde yoktur.
+    /// Apps2Samsung <c>was_execute</c> kullanır; eski <c>execute</c> bazı TV'lerde yoktur. TV "resumed" derse eski sayfa
+    /// hâlâ çalışıyordur (yeni sürüm yüklenmedi, akışa bağlanmıyor; #1248): uygulama kapatılıp yeniden açılır (Mac,
+    /// iPhone ve Android ile aynı).
     /// </summary>
     private async Task LaunchAsync(SdbTcpDevice device, CancellationToken cancellationToken)
     {
+        Step("launching", report: false);
         try
         {
-            var reply = await device.ShellCommandAsync($"0 was_execute {AppId}", cancellationToken);
-            Log.Write($"Uygulama açılıyor: {reply.Trim()}");
+            Task<string> Shell(string command) => device.ShellCommandAsync(command, cancellationToken);
+            Task Pause() => Task.Delay(KillSettle, cancellationToken);
+            if (await OpenWithAsync(Shell, restart: false, Log, Pause) != SamsungAppLaunch.Resumed) return;
+            Log.Write("Uygulama zaten çalışıyordu (eski sayfa); kapatılıp yeniden açılıyor");
+            await OpenWithAsync(Shell, restart: true, Log, Pause);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
             Log.Write($"Uygulama açılamadı (kurulum yine tamam): {error.Message}");
         }
+    }
+
+    /// <summary>
+    /// Güncellemeden önce TV'de çalışan CouchSubs'ı kapatır (<c>was_kill</c>, uygulama ve paket kimliğiyle; bekçinin
+    /// kapat-aç'ıyla aynı komutlar). Kapatılamazsa (uygulama zaten kapalı, eski TV komutu tanımıyor) kurulum yine sürer.
+    /// </summary>
+    private async Task CloseRunningAppAsync(SdbTcpDevice device, CancellationToken cancellationToken)
+    {
+        Step("closing", report: false);
+        await CloseWithAsync(command => device.ShellCommandAsync(command, cancellationToken), Log,
+            () => Task.Delay(KillSettle, cancellationToken));
+    }
+
+    /// <summary><see cref="CloseRunningAppAsync"/>'in komutları (testlerde sahte kabukla).</summary>
+    internal static async Task CloseWithAsync(Func<string, Task<string>> shell, InstallLog log, Func<Task> pause)
+    {
+        foreach (var kill in KillCommands)
+        {
+            string reply;
+            try { reply = await shell(kill); }
+            catch (Exception error) when (error is not OperationCanceledException) { reply = error.Message; }
+            log.Write($"Güncellemeden önce eski uygulama kapatılıyor ({kill}): {reply.Trim()}");
+        }
+        await pause();
     }
 
     /// <summary>
@@ -676,9 +831,10 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
     /// <summary>TizenInstaller sonucu konsola yazar; çıktıyı yakalayıp hatayı oradan anlarız.</summary>
     private static readonly SemaphoreSlim ConsoleGate = new(1, 1);
 
-    private static async Task<string> CaptureAsync(Func<Task> body)
+    private static async Task<string> CaptureAsync(Func<Task> body, CancellationToken cancellationToken)
     {
-        await ConsoleGate.WaitAsync();
+        // Takılıp bırakılmış önceki kurulum kapıyı tutuyorsa bekleme de adımın süresiyle sınırlıdır.
+        await ConsoleGate.WaitAsync(cancellationToken);
         var original = Console.Out;
         var writer = new StringWriter();
         Console.SetOut(writer);
@@ -702,7 +858,7 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
     private sealed class SdbShell(SdbTcpDevice device, Func<string> stagedPackage, string toolPath) : ISamsungTvShell
     {
         public Task<string> InstallAsync(CancellationToken cancellationToken) =>
-            CaptureAsync(() => new TizenInstaller(stagedPackage(), device, toolPath).InstallApp());
+            CaptureAsync(() => new TizenInstaller(stagedPackage(), device, toolPath).InstallApp(), cancellationToken);
 
         public Task<string> ShellAsync(string command, CancellationToken cancellationToken) =>
             device.ShellCommandAsync(command, cancellationToken);

@@ -390,8 +390,15 @@ internal sealed class FakeServices : IAppServices
     public string? SamsungOnTv { get; set; }
     /// <summary>Her Samsung denetiminde "güncelse de aç" istendi mi.</summary>
     public List<bool> SamsungOpenRequests { get; } = [];
+    /// <summary>Verilirse bir sonraki Samsung kurulumu bu görev bitene kadar sürer (TV'de kurulum uzun sürüyor).</summary>
+    public Task? SamsungInstallGate { get; set; }
     public Task<(string Version, bool Installed)> InstallSamsungAppAsync(string host, BundledTvApp app, bool openIfInstalled, Action<TvInstallEvent> onEvent)
     {
+        if (SamsungInstallGate is { } gate)
+        {
+            SamsungInstallGate = null;
+            return gate.ContinueWith(_ => InstallSamsungAppAsync(host, app, openIfInstalled, onEvent), TaskScheduler.Default).Unwrap();
+        }
         TvCalls++;
         SamsungOpenRequests.Add(openIfInstalled);
         if (SamsungOnTv is { } onTv && !DevModeInstaller.IsNewer(app.Version, onTv)) return Task.FromResult((onTv, false));
@@ -2794,6 +2801,36 @@ public class TvAppInstallTests
         Assert.Single(services.BrandInstalls);
     }
 
+    /// <summary>
+    /// #1223: "güncelle"ye arka arkaya basılınca aynı Samsung TV'ye birden çok kurulum başlıyordu (TV sdb bağlantılarını
+    /// kapattı). Kurulum sürerken düğmeler kapalı; yine gelen istek yeni kurulum başlatmaz, sürenin bitmesini bekler.
+    /// </summary>
+    [Fact]
+    public async Task SecondUpdatePressWaitsForTheRunningSamsungInstall()
+    {
+        var services = new FakeServices { SamsungDevMode = true };
+        services.Bundled[TvBrand.Samsung] = SamsungApp;
+        var controller = Make(services);
+        await controller.PairAsync(Samsung);
+        Assert.Single(services.BrandInstalls);
+        services.SamsungOnTv = "0.6.0";
+        var gate = new TaskCompletionSource();
+        services.SamsungInstallGate = gate.Task;
+        var first = controller.UpdateTvAppAsync();
+        Assert.False(controller.CanStartTvAppUpdate);
+        var second = controller.UpdateTvAppAsync();
+        var third = controller.ReinstallTvAppAsync();
+        await Task.Delay(50);
+        Assert.False(second.IsCompleted);
+        Assert.False(third.IsCompleted);
+        gate.SetResult();
+        await Task.WhenAll(first, second, third).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(2, services.BrandInstalls.Count);
+        Assert.Equal(2, services.InstallLog.Count(line => line.Contains("yeni kurulum başlatılmadı")));
+        Assert.Equal(new TvAppState(TvAppKind.UpToDate, "0.7.0"), controller.TvApp);
+        Assert.True(controller.CanStartTvAppUpdate);
+    }
+
     [Fact]
     public async Task OldSamsungAppOnTheTvIsUpdatedEvenIfThisComputerThinksItIsCurrent()
     {
@@ -2896,6 +2933,24 @@ public class TvAppInstallTests
         Assert.Contains("192.168.1.34", text);
         Assert.NotEqual(TvAppMessages.ComputerAddressLine, Localizer.ForLanguage("tr")[TvAppMessages.ComputerAddressLine]);
         Assert.DoesNotContain("192.168.1.34", TvAppMessages.Problem(state, TvBrand.Lg, Localizer.ForLanguage("tr"), "x.log", "192.168.1.34"));
+    }
+
+    /// <summary>LG "ipk verified failed" (-5): saat çok gerideyse saati düzeltme adımları, değilse doğrulama ipucu (Türkçesi de var).</summary>
+    [Fact]
+    public void LgVerifyFailureGivesClockSteps()
+    {
+        var tr = Localizer.ForLanguage("tr");
+        Assert.NotEqual(TvAppMessages.LgClockWrongMessage, tr[TvAppMessages.LgClockWrongMessage]);
+        Assert.NotEqual(TvAppMessages.LgVerifyFailedMessage, tr[TvAppMessages.LgVerifyFailedMessage]);
+        var clock = new TvAppState(TvAppKind.Failed, Error: DevModeError.TvClockWrong, Reason: "ipk verified failed (errorCode -5); TV saati 2020-01-01 00:23:49 UTC");
+        var text = TvAppMessages.Problem(clock, TvBrand.Lg, tr, "x.log");
+        Assert.StartsWith(tr[TvAppMessages.LgClockWrongMessage], text);
+        Assert.Contains("Saat ve Zamanlayıcı", text);
+        Assert.Contains("2020-01-01 00:23:49", text);
+        var verify = new TvAppState(TvAppKind.Failed, Error: DevModeError.InstallFailed, Reason: "ipk verified failed (errorCode -5); TV saati okunamadı");
+        Assert.StartsWith(tr[TvAppMessages.LgVerifyFailedMessage], TvAppMessages.Problem(verify, TvBrand.Lg, tr, "x.log"));
+        // Samsung'un saat metni değişmez.
+        Assert.DoesNotContain("ipk", TvAppMessages.Problem(new TvAppState(TvAppKind.Failed, Error: DevModeError.TvClockWrong), TvBrand.Samsung, tr, "x.log"));
     }
 
     /// <summary>"IP hatası" (#1158): metin menüyü, iki ayarı ve bu cihazın adresini tek satırda söyler (Türkçesi de var).</summary>

@@ -100,21 +100,65 @@ class ScreenPhoneCardTest {
         assertEquals(outgoing.box, shown[2].box)
     }
 
-    /** Çeviriler balonların üstündeyken sohbet kayınca ilk yoklamada kalkar (HIDE), durulunca yeniden çevrilir (Mac ile aynı). */
+    /**
+     * Çeviriler balonların üstündeyken sohbet kayınca/değişince ilk yoklamada kalkmaz (elde sallanan telefon, #1253):
+     * durulunca yeniden çevrilir; durulmadan değişmeye devam ederse ikinci yoklamada kalkar. Kartlı izleme gizlemez (Mac
+     * ile aynı).
+     */
     @Test
-    fun inPlaceTranslationsLeaveAsSoonAsTheChatMoves() {
+    fun inPlaceTranslationsLeaveOnlyWhenTheChatKeepsChanging() {
         val a = ByteArray(768) { 40 }
         val b = ByteArray(768) { 200.toByte() }
+        val c = ByteArray(768) { 120 }
         val place = TextBox(0.6, 0.2, 0.8, 0.85)
         val inPlace = ScreenPhoneFollow(hidesOnChange = true)
         val card = ScreenPhoneFollow()
         inPlace.settled(place, a)
         card.settled(place, a)
         assertEquals(ScreenPhoneFollow.Step.KEEP, inPlace.step(place, a))
-        assertEquals(ScreenPhoneFollow.Step.HIDE, inPlace.step(place, b))
+        assertEquals(ScreenPhoneFollow.Step.WAIT, inPlace.step(place, b))
         assertEquals(ScreenPhoneFollow.Step.REFRESH, inPlace.step(place, b))
+        inPlace.settled(place, b)
+        assertEquals(ScreenPhoneFollow.Step.WAIT, inPlace.step(place, a))
+        assertEquals(ScreenPhoneFollow.Step.HIDE, inPlace.step(place, c))
+        assertEquals(ScreenPhoneFollow.Step.REFRESH, inPlace.step(place, c))
         assertEquals(ScreenPhoneFollow.Step.WAIT, card.step(place, b))
-        assertEquals(ScreenPhoneFollow.Step.REFRESH, card.step(place, b))
+        assertEquals(ScreenPhoneFollow.Step.WAIT, card.step(place, c))
+        assertEquals(ScreenPhoneFollow.Step.REFRESH, card.step(place, c))
+    }
+
+    /**
+     * Elde sallanan telefonun izi (#1253): ince ızgarada birkaç örnek kayan sohbet, hücre ortalaması ve yatay kaydırmalı
+     * karşılaştırmayla değişmiş sayılmaz; yeni mesajla kayan sohbet değişmiş sayılır (Mac ve Windows ile aynı deneme).
+     */
+    @Test
+    fun swayingPhoneSignatureStaysTheSame() {
+        val width = RegionSignature.WIDTH
+        val height = RegionSignature.HEIGHT
+        val fineWidth = width * ScreenPhoneFollow.SUB_COLUMNS
+        val fineHeight = height * ScreenPhoneFollow.SUB_ROWS
+        // Sohbet: 20 ince satırda bir balon (sırayla solda gri, sağda yeşil), balonun ortasında kelimeler.
+        fun chat(dx: Int, dy: Int) = ByteArray(fineWidth * fineHeight) { index ->
+            val x = index % fineWidth - dx
+            val y = index / fineWidth - dy
+            val k = Math.floorDiv(y, 20)
+            val r = y - k * 20
+            val (left, right, color) = if (k % 2 == 0) Triple(8, 160, 80) else Triple(96, 248, 140)
+            when {
+                r < 4 || r >= 16 || x < left || x >= right -> 25.toByte()
+                r >= 6 && r < 14 && (x - left) % 32 < 24 -> 200.toByte()
+                else -> color.toByte()
+            }
+        }
+        val still = ScreenPhoneFollow.average(chat(0, 0), width, height)
+        for ((dx, dy) in listOf(2 to 1, -4 to 1, 6 to -1, 3 to 0, -2 to -1, 5 to 1)) {
+            val swayed = ScreenPhoneFollow.average(chat(dx, dy), width, height)
+            assertTrue("$dx,$dy", ScreenPhoneFollow.changedShare(still, swayed) <= ScreenPhoneFollow.CHANGE_SHARE)
+        }
+        for (scroll in listOf(8, 10, 16)) {
+            val moved = ScreenPhoneFollow.average(chat(0, -scroll), width, height)
+            assertTrue("$scroll", ScreenPhoneFollow.changedShare(still, moved) > ScreenPhoneFollow.CHANGE_SHARE)
+        }
     }
 
     @Test
@@ -127,23 +171,21 @@ class ScreenPhoneCardTest {
             item("On my way", "Yoldayım", ScreenPhoneCard.Role.OUTGOING, 0.3, 0.6, 0.93),
         ), phone)
         assertEquals("Arabayı bul", laid[0].translation)
-        assertEquals(5, laid.size)
+        // Sohbetin üstündeki kişi adı ("Brian") çizilmez (Sinan Bey, beta.100 3400/3402; iPhone ile aynı).
+        assertEquals(4, laid.size)
+        assertFalse(laid.any { it.translation == "Brian" })
         val backdrop = laid[1]
         assertTrue(ScreenPhoneCard.isBackdrop(backdrop))
         assertEquals(phone.bounds.top, backdrop.box.top, 0.0)
         assertEquals(phone.bounds.bottom, backdrop.box.bottom, 0.0)
         assertTrue(backdrop.box.right < phone.bounds.left)
         val width = backdrop.box.right - backdrop.box.left
-        // Kişi adı çevrilmese de kartın başlığıdır: ortalı, kalın; yazı TV'de okunacak boyda.
-        assertEquals("Brian", laid[2].translation)
-        assertEquals("center", laid[2].look?.align)
-        assertEquals(true, laid[2].look?.bold)
         assertEquals(ScreenPhoneCard.MIN_LINE, laid[2].lineHeight, 0.0)
-        assertEquals(ScreenPhoneCard.INCOMING, laid[3].surface)
-        assertEquals(backdrop.box.left + width * 0.05, laid[3].box.left, 1e-9)
-        assertEquals(ScreenPhoneCard.OUTGOING, laid[4].surface)
-        assertEquals("right", laid[4].look?.align)
-        assertEquals(backdrop.box.right - width * 0.05, laid[4].box.right, 1e-9)
+        assertEquals(ScreenPhoneCard.INCOMING, laid[2].surface)
+        assertEquals(backdrop.box.left + width * 0.05, laid[2].box.left, 1e-9)
+        assertEquals(ScreenPhoneCard.OUTGOING, laid[3].surface)
+        assertEquals("right", laid[3].look?.align)
+        assertEquals(backdrop.box.right - width * 0.05, laid[3].box.right, 1e-9)
         // Satırlar üst üste binmez ve kartın içinde kalır.
         for (i in 2 until laid.size - 1) assertTrue(laid[i].box.bottom <= laid[i + 1].box.top)
         assertTrue(laid.drop(2).all {
@@ -169,6 +211,109 @@ class ScreenPhoneCardTest {
         assertTrue(rows.first().box.top >= card.top)
     }
 
+    /**
+     * Saydam altyazı penceresi (Mac testStackedPanelInTheOverlayWindowKeepsTheAlignedLook, Windows
+     * StackedPanelInTheOverlayWindowKeepsTheAlignedLook ile aynı): hizalı panelin görünümü aynen (kartsız balonlar,
+     * telefonun balon rengi), balonlar alanın telefon tarafındaki kenarında alt alta, sırası ve aralıklarıyla; yazı alt
+     * sınırın altına inmez, küçülmez; aynı içerik birebir aynı çıktı.
+     */
+    @Test
+    fun stackedPanelInTheOverlayWindowKeepsTheAlignedLook() {
+        fun part(text: String, panel: ScreenPhoneCard.PanelPart, top: Double, bottom: Double, surface: TextSurface? = null,
+                 align: String = "left") = ScreenTranslation.Item(text, text, TextBox(0.72, top, 0.9, bottom), 0.03,
+            surface = surface, look = TextLook(false, false, align, false), panel = panel)
+        val cream = TextSurface("#F0E8E0", "#282828")
+        val items = listOf(
+            part(ScreenPhoneCard.BACKDROP_TEXT, ScreenPhoneCard.PanelPart.CARD, 0.2, 0.8).copy(aligned = true),
+            part("Brian", ScreenPhoneCard.PanelPart.TITLE, 0.2, 0.24),
+            part("Neredesin", ScreenPhoneCard.PanelPart.THEIRS, 0.30, 0.36, cream),
+            // Boşluk 0,6 satır (0,018): saydam pencerede de 0,6 satır kalır.
+            part("Yoldayım", ScreenPhoneCard.PanelPart.MINE, 0.378, 0.438, null, "right"),
+            // Okunmayan yazı rengi: zemine göre koyu yazı.
+            part("Tamam", ScreenPhoneCard.PanelPart.THEIRS, 0.6, 0.66, TextSurface("#F0E8E0", "#E8E0D8")),
+        )
+        val panel = ScreenPhoneCard.panel(items)!!
+        val stacked = ScreenPhoneCard.stacked(panel, 1600.0, 400.0, 20.0)
+        assertEquals("aynı içerik birebir aynı çıktı", stacked, ScreenPhoneCard.stacked(ScreenPhoneCard.panel(items)!!, 1600.0, 400.0, 20.0))
+        // Kartsız: hizalı panel olarak çizilir.
+        assertTrue(stacked.aligned)
+        val line = stacked.card.lineHeight
+        assertEquals(20.0, line * 400 * 0.85, 1e-9)
+        assertEquals(1.0, stacked.card.box.right, 1e-9)
+        assertEquals(400.0, (stacked.card.box.right - stacked.card.box.left) * 1600, 1e-6)
+        val rows = stacked.messages
+        assertEquals(listOf("Neredesin", "Yoldayım", "Tamam"), rows.map { it.translation })
+        assertEquals(stacked.card.box.left, rows[0].box.left, 1e-9)
+        assertEquals(1.0, rows[1].box.right, 1e-9)
+        assertEquals(0.6 * line, rows[1].box.top - rows[0].box.bottom, 1e-9)
+        assertEquals(ScreenPhoneCard.STACKED_GAP_MAX * line, rows[2].box.top - rows[1].box.bottom, 1e-9)
+        val title = stacked.title!!
+        assertEquals(0.0, title.box.top, 0.0)
+        assertTrue(title.box.bottom < rows[0].box.top)
+        assertEquals(cream, rows[0].surface)
+        assertEquals(ScreenPhoneCard.OUTGOING, rows[1].surface)
+        assertEquals("#17181B", rows[2].surface?.foreground)
+        // Telefon solda: sütun sol kenarda, giden balon sütunun sağında.
+        val leftItems = items.toMutableList().also { it[0] = it[0].copy(box = TextBox(0.1, 0.2, 0.3, 0.8)) }
+        val left = ScreenPhoneCard.stacked(ScreenPhoneCard.panel(leftItems)!!, 1600.0, 400.0, 20.0)
+        assertEquals(0.0, left.card.box.left, 0.0)
+        assertEquals(left.card.box.right, left.messages[1].box.right, 1e-9)
+        // Punto alt sınırı.
+        val tiny = ScreenPhoneCard.stacked(panel, 1600.0, 400.0, 6.0)
+        assertEquals(ScreenPhoneCard.STACKED_MIN_FONT, tiny.card.lineHeight * 400 * 0.85, 1e-9)
+        // Alan dolarsa yazı küçülmez, en eski mesajlar düşer; son mesaj görünür.
+        val short = ScreenPhoneCard.stacked(panel, 1600.0, 90.0, 20.0)
+        assertEquals(20.0, short.card.lineHeight * 90 * 0.85, 1e-9)
+        assertEquals("Tamam", short.messages.last().translation)
+        assertTrue(short.messages.size < 3)
+        assertTrue(short.messages.last().box.bottom <= 1 + 1e-9)
+    }
+
+    /**
+     * Hizalı panel (Mac testAlignedPanelPutsEachBubbleAtTheHeightOfItsEnglishBubble ile aynı): her Türkçe balon telefondaki
+     * İngilizce balonuyla aynı yükseklikte (üst kenarı ±birkaç piksel), çakışan balon en az kaydırmayla aşağı itilir; balon
+     * telefonun balon renginde, giden sağa, gelen sola yaslı; kişi adı panelin üstünde küçük başlık; aynı içerik aynı çıktı.
+     */
+    @Test
+    fun alignedPanelPutsEachBubbleAtTheHeightOfItsEnglishBubble() {
+        val phone = handset(upright)
+        fun message(source: String, translation: String, role: ScreenPhoneCard.Role, top: Double, surface: TextSurface?) =
+            item(source, translation, role, (top - phone.bounds.top) / (phone.bounds.bottom - phone.bounds.top), surface = surface)
+                .copy(box = TextBox(0.72, top, 0.84, top + 0.02))
+        val cream = TextSurface("#F0E8E0", "#282828")
+        val blue = TextSurface("#D0D8F0", "#282828")
+        val header = item("Brian", "Brian", ScreenPhoneCard.Role.HEADER, 0.02, unchanged = true).copy(box = TextBox(0.76, 0.24, 0.80, 0.26))
+        val items = listOf(header,
+            message("Where are you", "Neredesin", ScreenPhoneCard.Role.INCOMING, 0.30, cream),
+            message("On my way", "Yoldayım", ScreenPhoneCard.Role.OUTGOING, 0.42, blue),
+            // Uzun Türkçe: altındaki balonun İngilizcesiyle çakışır, o balon aşağı itilir.
+            message("Bring the stuff", "Malzemeleri getir hemen ".repeat(6), ScreenPhoneCard.Role.INCOMING, 0.50, cream),
+            message("Ok", "Tamam", ScreenPhoneCard.Role.OUTGOING, 0.53, null))
+        val laid = ScreenPhoneCard.layout(items, phone)
+        assertEquals(laid, ScreenPhoneCard.layout(items, phone))
+        val panel = ScreenPhoneCard.panel(laid)!!
+        assertTrue(panel.aligned)
+        val line = panel.card.lineHeight
+        val pixel = 1.0 / 1080
+        val rows = panel.messages
+        listOf(0.30, 0.42, 0.50).forEachIndexed { i, english ->
+            assertEquals(rows[i].translation, english, rows[i].box.top + line * ScreenPhoneCard.BUBBLE_PADDING / 2, 3 * pixel)
+        }
+        assertTrue(rows[3].box.top > ScreenPhoneCard.alignedTop(items[4], line))
+        assertEquals(rows[2].box.bottom + line * ScreenPhoneCard.BUBBLE_SPACING, rows[3].box.top, 1e-9)
+        assertTrue(panel.card.box.bottom >= rows[3].box.bottom)
+        assertEquals(cream, rows[0].surface)
+        assertEquals(blue, rows[1].surface)
+        assertEquals(ScreenPhoneCard.OUTGOING, rows[3].surface)
+        assertTrue(rows[0].box.left < rows[1].box.left)
+        assertEquals(rows[1].box.right, rows[3].box.right, 1e-9)
+        // Sohbetin üstündeki kişi adı çizilmez (Sinan Bey, beta.100 3400/3402); balonlar hizalı kalır.
+        assertNull(panel.title)
+        assertFalse(laid.any { it.panel == ScreenPhoneCard.PanelPart.TITLE || it.translation == header.translation })
+        assertEquals(ScreenPhoneCard.INCOMING, ScreenPhoneCard.bubbleColor(GamePhonePalette.neutral, ScreenPhoneCard.INCOMING))
+        assertEquals("#17181B", ScreenPhoneCard.bubbleColor(TextSurface("#F0E8E0", "#E8E0D8"), ScreenPhoneCard.INCOMING).foreground)
+    }
+
     @Test
     fun ambiguousBubbleSideComesFromItsColorAndListRowsAreLeftAligned() {
         val laid = ScreenPhoneCard.layout(listOf(
@@ -177,30 +322,56 @@ class ScreenPhoneCardTest {
             item("Lucia", "Lucia", ScreenPhoneCard.Role.CONTACT, 0.6, unchanged = true),
             item("You coming?", "Geliyor musun?", ScreenPhoneCard.Role.PREVIEW, 0.65),
         ), handset(upright))
-        assertEquals(ScreenPhoneCard.OUTGOING, laid[1].surface)
-        assertEquals(ScreenPhoneCard.INCOMING, laid[2].surface)
-        assertEquals(true, laid[3].look?.bold)
+        // Balon telefondaki balonun renginde (mavi giden, gri gelen); taraf da renkten (Mac ile aynı).
+        assertEquals(ScreenPhoneCard.PanelPart.MINE, laid[1].panel)
+        assertEquals(TextSurface("#1E6FE0", "#FFFFFF"), laid[1].surface)
+        assertEquals(ScreenPhoneCard.PanelPart.THEIRS, laid[2].panel)
+        assertEquals(TextSurface("#E5E5EA", "#000000"), laid[2].surface)
+        // Liste satırı (ad + önizleme) tek kart: sola yaslı, telefonun satır kartı renginde (örnek yoksa yedek).
+        assertEquals(4, laid.size)
+        assertEquals(ScreenPhoneCard.PanelPart.ROW, laid[3].panel)
         assertEquals("left", laid[3].look?.align)
-        assertEquals(ScreenPhoneCard.CARD, laid[4].surface)
+        assertEquals("Lucia", laid[3].listRow?.name)
+        assertEquals("Geliyor musun?", laid[3].listRow?.preview)
+        assertEquals("Lucia\nGeliyor musun?", laid[3].translation)
+        assertEquals(ScreenPhoneCard.ROW_COLOR, laid[3].surface)
     }
 
     /**
-     * Telefonun ana ekranı sohbet değildir: kart kurulmaz, bileşenin yazıları kendi yerinde kalır, uygulama adı ("WhatUp")
-     * çevrilmez. Önceden ana ekran sohbet kartı sayılıyor, çeviri telefonun yanında tek blok oluyordu (X'teki bildirim).
+     * Telefonun ana ekranı sohbet değildir; uygulama adı ("WhatUp") çevrilmez. Bileşen (başlık + sayaç: "Reminders /
+     * 10 Notifications") telefonun boş tarafında tek kart olur (Sinan Bey, beta.100 3397: bileşen çevrilmiyordu): kalın
+     * başlık, altında sayaç, kartın üstü bileşenin İngilizcesiyle aynı hizada; telefonun üstüne yazılmaz (iPhone ile aynı).
      */
     @Test
-    fun homeScreenIsTranslatedInPlaceWithoutACard() {
+    fun homeScreenWidgetBecomesOneCardBesideThePhone() {
         val cases = root.getJSONArray("cases")
         val vector = (0 until cases.length()).map { cases.getJSONObject(it) }.first { it.getString("name").startsWith("ana ekran: bildirim") }
         val phone = handset(doubles(vector.getJSONArray("pose")), vector.getDouble("aspect"))
         val groups = caseGroups(vector)
         val words = mapOf("Reminders" to "Hatırlatıcılar", "10 Notifications" to "10 Bildirim")
-        val items = groups.map { ScreenTranslation.Item(it.paragraphs[0], words.getValue(it.paragraphs[0]), it.box, it.lineHeight, phone = it.phone) }
+        val items = groups.mapNotNull { group ->
+            ScreenTranslation.item(group, group.paragraphs.map(IconText::protect), group.paragraphs.map(words::getValue), keepUnchanged = true)
+        }
         val shown = ScreenTranslation.present(items, phone)
-        assertEquals(listOf("Hatırlatıcılar", "10 Bildirim"), shown.map { it.translation })
-        assertTrue(shown.none(ScreenPhoneCard::isBackdrop))
-        assertEquals(groups.map { it.box }, shown.map { it.box })
-        assertTrue(shown.all { it.box.left >= phone.bounds.left && it.box.right <= phone.bounds.right })
+        assertEquals("aynı içerik birebir aynı çıktı", shown, ScreenTranslation.present(items, phone))
+        val cards = shown.filter { it.panel == ScreenPhoneCard.PanelPart.ROW }
+        assertEquals(1, cards.size)
+        val widget = cards[0].listRow!!
+        assertTrue(widget.widget)
+        assertEquals("Hatırlatıcılar", widget.name)
+        assertEquals("10 Bildirim", widget.preview)
+        assertTrue("bileşenin simgesi kesilir", widget.portraitSpot != null)
+        val card = cards[0]
+        assertTrue("kart telefonun yanında", card.box.right <= phone.bounds.left + 1e-9 || card.box.left >= phone.bounds.right - 1e-9)
+        val english = groups.first().box.top
+        assertEquals(ScreenPhoneCard.alignedTop(items[0], card.lineHeight), card.box.top, 1e-9)
+        assertTrue("kart bileşenin hizasında", kotlin.math.abs(card.box.top - english) < 0.03)
+        val json = JSONObject(SubtitleServer.screenFrame(listOf(card), 1000).substringAfter("data: ").trim())
+            .getJSONArray("items").getJSONObject(0)
+        assertEquals("row", json.getString("panel"))
+        val row = json.getJSONObject("row")
+        assertEquals(true, row.getBoolean("widget"))
+        assertEquals("Hatırlatıcılar", row.getString("name"))
     }
 
     /**
@@ -290,7 +461,9 @@ class ScreenPhoneCardTest {
                 objects(vector.getJSONArray("items")).map { m ->
                     val role = ScreenPhoneCard.Role.values().first { it.wire == m.getString("role") }
                     val top = m.getDouble("top")
-                    ScreenTranslation.Item(m.getString("source"), m.getString("translation"), TextBox(0.8, 0.2, 0.9, 0.22), m.getDouble("line"),
+                    // İngilizce balonun karedeki kutusu (hizalı panel bu yüksekliğe dizer).
+                    val english = m.optJSONArray("box")?.let(::box) ?: TextBox(0.8, 0.2, 0.9, 0.22)
+                    ScreenTranslation.Item(m.getString("source"), m.getString("translation"), english, m.getDouble("line"),
                         unchanged = m.getBoolean("unchanged"),
                         phone = ScreenPhoneCard.Placement(role, TextBox(m.getDouble("left"), top, m.getDouble("right"), top + 0.03)))
                 }
@@ -300,7 +473,15 @@ class ScreenPhoneCardTest {
             assertTrue(name, ScreenPhoneCard.isBackdrop(laid[n]))
             val rows = laid.drop(n + 1).filter { it.phone?.role != ScreenPhoneCard.Role.HEADER }
             val line = rows.first().lineHeight
-            for (i in 0 until rows.size - 1) assertTrue(name, rows[i + 1].box.top - rows[i].box.bottom >= line * 0.5 - 1e-9)
+            for (i in 0 until rows.size - 1) {
+                assertTrue(name, rows[i + 1].box.top - rows[i].box.bottom >= line * 0.5 - 1e-9)
+                // Hizalı: balon İngilizce balonunun yüksekliğinde; çakışırsa üsttekinin altına en az kaydırmayla itilir
+                // (ekranın alt payına dayanmış panelde satırlar alttan yukarı itilir).
+                val wanted = ScreenPhoneCard.alignedTop(items.first { it.source == rows[i + 1].source }, line)
+                if (rows.last().box.bottom < 1 - ScreenPhoneCard.SCREEN_MARGIN - 1e-9)
+                    assertEquals(name, maxOf(wanted, rows[i].box.bottom + line * ScreenPhoneCard.BUBBLE_SPACING), rows[i + 1].box.top, 1e-9)
+            }
+            assertTrue(name, laid[n].aligned)
             assertTrue(name, laid.drop(n + 1).all {
                 it.box.left >= card.left && it.box.right <= card.right && it.box.top >= card.top - 1e-9 && it.box.bottom <= card.bottom + 1e-9
             })
@@ -322,9 +503,14 @@ class ScreenPhoneCardTest {
      */
     @Test
     fun sharedFollowVectors() {
-        fun signature(spec: JSONArray) = ByteArray(768) { (if (it < spec.getInt(1)) spec.getInt(2) else spec.getInt(0)).toByte() }
+        // [taban, sayı, değer] ya da [taban, sayı, değer, şerit, kayma]: ilk "sayı" örnek "değer", gerisi "taban"; şerit
+        // verilirse 64 sütunluk izde "şerit" genişliğinde, "kayma" sütun sağa kaymış dikey şeritler de "değer".
+        fun signature(spec: JSONArray) = ByteArray(768) {
+            val striped = spec.length() >= 5 && spec.getInt(3) > 0 && ((it % 64 - spec.getInt(4) + 64) / spec.getInt(3)) % 2 == 1
+            (if (it < spec.getInt(1) || striped) spec.getInt(2) else spec.getInt(0)).toByte()
+        }
         for (vector in objects(root.getJSONArray("follow"))) {
-            val follow = ScreenPhoneFollow()
+            val follow = ScreenPhoneFollow(hidesOnChange = vector.optBoolean("hides", false))
             objects(vector.getJSONArray("steps")).forEachIndexed { index, step ->
                 if (step.has("settle")) {
                     follow.settled(box(step.getJSONArray("settle")), signature(step.getJSONArray("sig")))
@@ -390,6 +576,19 @@ class ScreenPhoneCardTest {
     }
 
     /**
+     * Doğrulanmamış telefon adayı yalnız ekranının içindeki adsız satırları bekletir: telefonun altındaki satır ve konuşan
+     * adlı altyazı geçer (beta.103 kaçan altyazı; Mac ve Windows aynı).
+     */
+    @Test
+    fun unconfirmedCandidateHoldsOnlyUnnamedLinesOnItsScreen() {
+        val phone = handset(listOf(0.50375, 0.12444, 0.46125, 0.68444))
+        assertTrue(ScreenPhoneCard.holdsUnconfirmed("Kingfishers a message. Hit", TextBox(0.39415, 0.47436, 0.54888, 0.52616), phone))
+        assertFalse(ScreenPhoneCard.holdsUnconfirmed("Locating...", TextBox(0.3974, 0.74924, 0.4632, 0.79995), phone))
+        assertFalse(ScreenPhoneCard.holdsUnconfirmed("Lucia: Hit the gas", TextBox(0.39415, 0.47436, 0.54888, 0.52616), phone))
+        assertFalse(ScreenPhoneCard.holdsUnconfirmed("Get in", TextBox(0.46, 0.90, 0.54, 0.94), phone))
+    }
+
+    /**
      * Otomatik telefon okumasında Yanda Panel (varsayılan; Mac PhoneRegionSessionTests ve Windows ile aynı düzen): grupların
      * rolü düz ekrandaki yerinden (başlık, sola yaslı karşı taraf, sağa yaslı oyuncu); panel telefonun yanında, parçaları
      * JSON'da "panel" alanıyla; Balonların Üstünde'de aslıyla aynı ad çizilmez, balonlar yerinde.
@@ -410,13 +609,16 @@ class ScreenPhoneCardTest {
         )
         val pose = GamePhoneGeometry.Pose(upright[0], upright[1], upright[2], upright[3])
         val panel = PhoneRegionSession.arranged(items, pose, 16.0 / 9, PhonePanelOptions())
-        assertEquals(listOf(ScreenPhoneCard.PanelPart.CARD, ScreenPhoneCard.PanelPart.TITLE, ScreenPhoneCard.PanelPart.THEIRS,
-            ScreenPhoneCard.PanelPart.MINE), panel.map { it.panel })
+        // Sohbetin üstündeki kişi adı çizilmez (Sinan Bey, beta.100 3400/3402).
+        assertEquals(listOf(ScreenPhoneCard.PanelPart.CARD, ScreenPhoneCard.PanelPart.THEIRS, ScreenPhoneCard.PanelPart.MINE),
+            panel.map { it.panel })
         val card = panel[0].box
         assertTrue(card.right <= pose.bounds.left || card.left >= pose.bounds.right)
-        assertEquals(ScreenPhoneCard.INCOMING, panel[2].surface)
-        assertEquals(ScreenPhoneCard.OUTGOING, panel[3].surface)
-        assertTrue(panel[2].box.left < panel[3].box.left && panel[2].box.top < panel[3].box.top)
+        // Örneklenmiş renk yok: yedek renkler; panel hizalı.
+        assertEquals(ScreenPhoneCard.INCOMING, panel[1].surface)
+        assertEquals(ScreenPhoneCard.OUTGOING, panel[2].surface)
+        assertTrue(panel[0].aligned)
+        assertTrue(panel[1].box.left < panel[2].box.left && panel[1].box.top < panel[2].box.top)
         assertEquals("card", ScreenPhoneCard.PanelPart.CARD.wire)
 
         val bubbles = PhoneRegionSession.arranged(items, pose, 16.0 / 9, PhonePanelOptions(enabled = false))

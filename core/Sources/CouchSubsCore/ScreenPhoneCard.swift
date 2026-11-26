@@ -18,13 +18,15 @@ public struct PhonePanelOptions: Equatable, Sendable {
 /// GTA 6 telefonunun sohbet paneli ("Ekranı çevir" ve otomatik telefon okuması): eğik telefon ekranının üstüne yazmak
 /// okunmuyordu (yazı küçük, ekran yamuk, monitörde balonların yeri kayıyor). Telefon karede bulunursa (`GamePhoneGeometry`)
 /// ekranındaki satırlar düz ekrana taşınıp ayrı gruplanır (`PhoneChat`, `GamePhoneText.groups`) ve çevirileri telefonun
-/// hemen yanına (telefon solda ise sağına, sağda ise soluna; yanda yer yoksa altına), telefon boyunda koyu, yarı saydam
-/// bir sohbet paneli olarak dizilir: en üstte kişi adı (çevrilmez), altında her mesaj kendi balonunda (karşı taraf solda
-/// açık zeminde, oyuncu sağda amber zeminde), sohbet listesinde önizleme satırları. Balonların yüksekliği Türkçenin kaç
-/// satır tutacağına göre hesaplanır, üst üste binmez; panel dolarsa en eski mesajlar düşer. Yazı boyu altyazı boyutu
-/// ayarına bağlıdır (`layout(textScale:)`). Telefon dışındaki yazılar kendi yerlerinde kalır. Panel, TV'ye ve masaüstüne
-/// stilli öğeler olarak gider (zemin, başlık, balonlar) ve her öğe panel parçasını taşır (`PanelPart`, JSON `panel`): yeni
-/// çiziciler paneli yuvarlak köşeli, yarı saydam kartta akışla çizer; alanı tanımayan eski TV öğeleri yerinde çizer
+/// hemen yanına (telefon solda ise sağına, sağda ise soluna; yanda yer yoksa altına) dizilir. Hizalı panel (varsayılan):
+/// zemin kartı ve simge yok; her Türkçe balon telefondaki İngilizce balonuyla aynı yükseklikte, oyunun üstünde doğrudan
+/// çizilir (karşı taraf solda, oyuncu sağda, telefondaki balonun renginde, %85 örtülü); kişi adı (çevrilmez) üstte küçük
+/// başlık, sohbet listesinde önizleme satırları. Balonların yüksekliği Türkçenin kaç satır tutacağına göre hesaplanır, üst
+/// üste binmez (çakışan balon en az kaydırmayla aşağı itilir). Yazı boyu altyazı boyutu ayarına bağlıdır
+/// (`layout(textScale:)`). Telefon dışındaki yazılar kendi yerlerinde kalır. Panel, TV'ye ve masaüstüne stilli öğeler
+/// olarak gider (zemin, başlık, balonlar) ve her öğe panel parçasını taşır (`PanelPart`, JSON `panel`; zemin `aligned`):
+/// yeni çiziciler parçaları kutularının yerinde çizer; `aligned`'ı tanımayan TV (0.9.75–0.9.105) eskisi gibi kartta akışla,
+/// `panel`'i tanımayan eski TV öğeleri yerinde çizer
 /// (Windows: ScreenPhoneCard.cs, Android: ScreenPhoneCard.kt; ortak deneme dosyası Fixtures/phone-chat.json).
 public enum ScreenPhoneCard {
     /// Panelin parçası; JSON'da `panel` alanının değeri.
@@ -35,8 +37,44 @@ public enum ScreenPhoneCard {
         case title
         /// Karşı tarafın mesajı (solda, açık zemin) ve oyuncunun mesajı (sağda, amber zemin).
         case theirs, mine
-        /// Ortalı kısa satır ("Bugün", saat), sohbet listesinin satırları ve bölüm başlığı.
+        /// Ortalı kısa satır ("Bugün", saat) ve sohbet listesinin bölüm başlığı.
         case note
+        /// Sohbet listesinin bir satırı ya da ana ekran bileşeni tek kartta (`ListRow`: avatar, kalın ad, altında önizleme,
+        /// rozet, seçili satır çerçevesi). TV uygulaması 0.9.110; eski TV öğeyi yerinde, ad ve önizleme iki satır çizer.
+        case row
+    }
+
+    /// Liste kartının içeriği (`PanelPart.row`; JSON `row`). Sinan Bey (beta.100, 3399): ad ve önizleme ayrı haplar
+    /// dağınıktı; telefondaki satırın Türkçe kopyası tek kartta. Avatar ve rozet oyundan kesilir (`rowPortrait`,
+    /// `rowBadge`; küçük PNG, aynı satırda bir kez kesilip saklanır), seçili satırın çerçevesi kareden okunur.
+    public struct ListRow: Equatable, Sendable {
+        /// Kalın ad (kişi adı çevrilmez; bileşen başlığı çevrilir). Boşsa yalnız önizleme.
+        public var name: String
+        /// Adın altındaki önizleme (çeviri; kesikse "..." ile biter). Boş olabilir (yalnız emoji önizleme).
+        public var preview: String
+        /// Oyundan kesilmiş avatar ya da bileşen simgesi (PNG data: adresi); yoksa nil.
+        public var avatar: String? = nil
+        /// Sağdaki rozet (gönder/konum simgesi; PNG data: adresi); yoksa nil.
+        public var badge: String? = nil
+        /// Seçili satırın çerçeve rengi (telefonda mavi); seçili değilse nil.
+        public var selected: String? = nil
+        /// Ana ekran bileşeni ("Hatırlatıcılar / 6 Bildirim").
+        public var widget = false
+        /// Karede avatarın, rozetin ve seçim çerçevesinin aranacağı yerler (kesmek için; gönderilmez).
+        public var portraitSpot: TextBox? = nil
+        public var badgeSpot: TextBox? = nil
+        public var frameSpot: TextBox? = nil
+
+        public init(name: String, preview: String) {
+            self.name = name
+            self.preview = preview
+        }
+
+        /// Görünüşü aynı mı (karedeki arama yerleri el titremesiyle oynar, karşılaştırmaya girmez; #1279).
+        public static func == (a: ListRow, b: ListRow) -> Bool {
+            a.name == b.name && a.preview == b.preview && a.avatar == b.avatar && a.badge == b.badge
+                && a.selected == b.selected && a.widget == b.widget
+        }
     }
 
     /// Kartın zemini: yazısı yalnız bölünmez boşluk olan öğe, kartın tamamını kaplar; balonlar üstüne çizilir.
@@ -67,6 +105,10 @@ public enum ScreenPhoneCard {
     static let bubbleShare = 0.8, bubbleMin = 0.3
     /// Kartta yazı boyu (kare yüksekliğine oranla) en az bu: telefonun küçük yazısı TV'de okunsun (1080p'de ~24 nokta).
     static let minLine = 0.022
+    /// Kartta yazı boyu en çok bu (altyazı boyutu çarpanıyla): telefon yazısıyla orantılı kalır. Sinan Bey (beta.100,
+    /// 3416): gönderinin Türkçesi dev, her satıra bir sözcük düşen patlak balondu; ölçüm fotoğrafın içindeki büyük yazıyı
+    /// (tabela) da alıyordu. 3417'deki küçük balon doğru boydur (1080p'de ~32 nokta satır).
+    static let maxLine = 0.03
     /// Bir harfin ortalama genişliği, satır yüksekliğine oranla (TV'nin yazı tipinde Türkçe metinle ölçüldü, ~0,5).
     static let charWidth = 0.5
 
@@ -80,19 +122,28 @@ public enum ScreenPhoneCard {
         case note
         /// Sohbet listesi: kişi adı (çevrilmez), son mesaj önizlemesi, bölüm başlığı ("Messages").
         case contact, preview, heading
-        /// Ana ekranın yazısı (bileşen, bildirim): sohbet değildir, karta girmez; kendi yerinde, özgün stilinde çizilir.
+        /// Ana ekranın ve hava uygulamasının yazısı (bildirim, hava): sohbet değildir; panelde kart (`card` gibi).
         case home
+        /// Ana ekran bileşeni (başlık + sayaç: "Reminders / 6 Notifications"): panelde tek kart (`ListRow.widget`).
+        case widget
+        /// Sohbet dışı ekranın satırı ya da bloğu (`PhoneScreen`: uygulama satırı, makale başlığı/gövdesi, gönderinin
+        /// açıklaması): panelde tek kart, mesaj listesi kartının görünüşünde (avatarsız).
+        case card
 
         /// Çevirmene gitmez, aslıyla gösterilir (ad).
         var keepsText: Bool { self == .header || self == .contact }
-        /// Kartta dizilir (ana ekranın yazıları yerinde kalır).
-        var inCard: Bool { self != .home }
+        /// Telefonun yanındaki panelde dizilir. Sinan Bey (beta.100, 3422): ana ekran ve hava yazıları da artık telefonun
+        /// üstüne çizilmez, panelde kart olur.
+        var inCard: Bool { true }
     }
 
-    /// Telefondaki bir grubun rolü ve düz ekrandaki yeri (0–1).
+    /// Telefondaki bir grubun rolü ve düz ekrandaki yeri (0–1). Kartta (`card`): `titled` ilk paragraf kalın başlık,
+    /// `bold` kartın tamamı başlık (makale başlığı).
     public struct Placement: Equatable, Sendable {
         public var role: Role
         public var spot: TextBox
+        public var titled = false
+        public var bold = false
     }
 
     /// Karedeki telefon: sınır kutusu ve ekranın ekseni (hoparlörden alt çentiğe). Eğik telefonun ekranındaki her nokta
@@ -118,11 +169,21 @@ public enum ScreenPhoneCard {
         /// Ekranın yüksekliği, kare yüksekliğine oranla.
         var screenHeight: Double { (bottomY - topY) * 0.915 }
 
+        /// Telefonun ekseni (gevşek doğrulama için; `GamePhoneGeometry.locate(near:)`).
+        public var pose: GamePhoneGeometry.Pose { .init(topX: topX, topY: topY, bottomX: bottomX, bottomY: bottomY) }
+
         /// Düz ekrandaki noktanın karedeki yeri (kenarlara oranla).
         func point(_ u: Double, _ v: Double) -> (x: Double, y: Double) {
             let dx = bottomX - topX, dy = bottomY - topY
             let t = 0.04 + 0.915 * v, side = (u - 0.5) * 0.52
             return (topX + dx * t + side * dy / aspect, topY + dy * t - side * dx * aspect * (0.52 + v * 0.30))
+        }
+
+        /// Düz ekrandaki kutunun karedeki sınır kutusu (dört köşesinden; eğik telefonda biraz geniştir).
+        func frameBox(_ box: TextBox) -> TextBox {
+            let corners = [point(box.left, box.top), point(box.right, box.top), point(box.left, box.bottom), point(box.right, box.bottom)]
+            return TextBox(left: corners.map(\.x).min()!, top: corners.map(\.y).min()!,
+                           right: corners.map(\.x).max()!, bottom: corners.map(\.y).max()!)
         }
 
         /// Karedeki noktanın düz ekrandaki yeri (Newton adımlarıyla; dönüşüm neredeyse doğrusal, dört adım yeter).
@@ -169,6 +230,17 @@ public enum ScreenPhoneCard {
         return v >= -screenSlack && v <= 1 + belowSlack && flat.left >= -sideSlack && flat.right <= 1 + sideSlack
     }
 
+    /// Doğrulanmamış telefon adayı (#1251, `candidateHoldMs`) yalnız ekranının içindeki satırları bekletir: alt gövde payı
+    /// (`belowSlack`) yok ve konuşan adlı satır ("Lucia: …") hiç bekletilmez. Yanlış aday (yanları zayıf, telefon olmayan
+    /// dikdörtgen) altındaki ya da önündeki altyazıyı 1,5 sn yutuyordu (beta.103 kaçan altyazı denetimi).
+    /// Windows (ScreenPhoneCard.HoldsUnconfirmed) ve Android (holdsUnconfirmed) aynı.
+    public static func holdsUnconfirmed(_ text: String, box: TextBox, handset: Handset) -> Bool {
+        guard SpeakerPrefix.split(text) == nil else { return false }
+        let flat = handset.flat(box)
+        let v = (flat.top + flat.bottom) / 2
+        return v >= -screenSlack && v <= 1 + screenSlack && flat.left >= -sideSlack && flat.right <= 1 + sideSlack
+    }
+
     /// `holds`: satırın ortası ekranın üst kenarını bu kadar, yanları ekranın kenarlarını `sideSlack` kadar aşabilir (düz
     /// ekrana oranla; eğik telefonda kutular biraz taşar). Alt kenarda pay `belowSlack`: telefonun alt gövdesi elle ya da
     /// altyazıyla örtülünce telefon kısa bulunuyor (alt çentik görünmüyor), sohbetin son mesajları ekranın altında kalıyordu
@@ -182,10 +254,23 @@ public enum ScreenPhoneCard {
     }
 
     /// Okunan karede telefon varsa yeri ve eğikliği; akla yatkın olmayan aday (bkz. `GamePhoneTracker.plausible`) yok sayılır.
-    public static func phone(in frame: CGImage) -> Handset? {
-        guard let pose = GamePhoneGeometry.locate(frame),
-              GamePhoneTracker.plausible(pose.bounds, width: frame.width, height: frame.height) else { return nil }
-        return Handset(pose: pose, aspect: Double(frame.width) / Double(max(1, frame.height)))
+    /// `near`: açık telefonun son yeri (bulunmuşsa); sıkı arama ıskalarsa orada gevşek doğrulama yapılır.
+    public static func phone(in frame: CGImage, near: Handset? = nil) -> Handset? { search(in: frame, near: near).phone }
+
+    /// `phone(in:near:)`; telefon bulunamazsa `candidate`: sıkı aramada yanları zayıf kalan akla yatkın aday
+    /// (`GamePhoneGeometry.Probe.weak`), yoksa nil. Aday telefon sayılmaz; altyazı hattı ekranındaki satırları kısa süre
+    /// bekletir (Windows: ScreenPhoneCard.Phone(frame, near, out candidate), Android: ScreenPhoneCard.search).
+    static func search(in frame: CGImage, near: Handset? = nil) -> (phone: Handset?, candidate: Handset?) {
+        let aspect = Double(frame.width) / Double(max(1, frame.height))
+        let (pose, probe) = GamePhoneGeometry.search(frame, near: near?.pose)
+        if let pose {
+            guard GamePhoneTracker.plausible(pose.bounds, width: frame.width, height: frame.height) else { return (nil, nil) }
+            return (Handset(pose: pose, aspect: aspect), nil)
+        }
+        guard let weak = probe.weak, GamePhoneTracker.plausible(weak.bounds, width: frame.width, height: frame.height) else {
+            return (nil, nil)
+        }
+        return (nil, Handset(pose: weak, aspect: aspect))
     }
 
     /// Kartın yeri: telefonun yanında, telefon boyunda; iki yanda da yer yoksa telefonun altında, orada da yer yoksa
@@ -222,13 +307,16 @@ public enum ScreenPhoneCard {
         }
     }
 
-    /// Telefondaki öğeleri (`phone` bilgisi olanlar) kart olarak dizer. Telefonda çevrilmiş öğe yoksa liste olduğu gibi
-    /// döner. Çevrilmemiş öğeler (`unchanged`: kişi adı, "ok") kartta aslıyla görünür; kart dışındakiler sonra atılır.
-    /// Balonlar arasında en az `bubbleSpacing` satır boşluk kalır; mesajlar telefon boyuna sığmazsa kart uzar, yine
-    /// sığmazsa en eski mesajlar düşer. Kartın altında kalan başka bir çeviri kartın dışına, yanına alınır. `textScale`:
-    /// altyazı boyutu ayarının varsayılana oranı (`textScale(fontSize:)`); panelin yazısı onunla büyür, küçülür.
-    /// `line`: telefondaki satır yüksekliği yerine kullanılacak kilitli ölçüm (`PhonePanelSteady.steadyLine`, #1152);
-    /// verilmezse bu karenin ölçümü (`measuredLine`).
+    /// Telefondaki öğeleri (`phone` bilgisi olanlar) telefonun yanındaki panelde dizer. Telefonda çevrilmiş öğe yoksa liste
+    /// olduğu gibi döner. Çevrilmemiş öğeler (`unchanged`: kişi adı, "ok") panelde aslıyla görünür; panel dışındakiler sonra
+    /// atılır. Hizalı panel (`aligned`): her Türkçe balon telefondaki İngilizce balonuyla aynı yükseklikte durur (yazısının
+    /// üst kenarı İngilizce yazının üst kenarında, `alignedTop`); göz İngilizce balonla Türkçesini doğrudan eşleştirir.
+    /// Balonlar çakışırsa üsttekinin altına en az kaydırmayla itilir (aralarında en az `bubbleSpacing` satır); panel gerekirse
+    /// aşağı uzar, ekranın kenar payına da sığmazsa en eski mesajlar düşer. Yazı küçülmez. Balonlar telefonun balon renginde
+    /// (`bubbleColor`). Kartın altında kalan başka bir çeviri kartın dışına, yanına alınır. `textScale`: altyazı boyutu
+    /// ayarının varsayılana oranı (`textScale(fontSize:)`). `line`: telefondaki satır yüksekliği yerine kullanılacak kilitli
+    /// ölçüm (`PhonePanelSteady.steadyLine`, #1152); verilmezse bu karenin ölçümü (`measuredLine`). Kartın kutusu eski TV
+    /// için (akışla çizer) bütün satırları ve dolguyu alacak boydadır.
     public static func layout(_ items: [ScreenTranslation.Item], handset: Handset,
                               textScale: Double = 1, line locked: Double? = nil) -> [ScreenTranslation.Item] {
         let onPhone = items.filter { $0.phone?.role.inCard == true }.sorted { $0.phone!.spot.top < $1.phone!.spot.top }
@@ -237,23 +325,54 @@ public enum ScreenPhoneCard {
         var card = cardBox(handset.bounds, avoiding: others.filter { !$0.unchanged }.map(\.box))
         let cardWidth = card.right - card.left
         let measured = locked ?? measuredLine(onPhone) ?? 0
-        let line = max(minLine * min(maxScale, max(minScale, textScale)), measured)
+        let scale = min(maxScale, max(minScale, textScale))
+        let line = min(maxLine * scale, max(minLine * scale, measured))
         let pad = cardWidth * 0.05, padY = line * 0.4, spacing = line * bubbleSpacing
         let flat = { (align: TextLook.Align, bold: Bool) in TextLook(bold: bold, condensed: false, align: align, upper: false, flat: true) }
 
-        var body = onPhone
-        var header: ScreenTranslation.Item?
-        if let first = body.first, first.phone?.role == .header {
-            header = first
-            body.removeFirst()
-        }
-        let headerHeight = header == nil ? 0 : line * 1.4 + spacing
+        // Sohbetin üstündeki kişi adı çizilmez (Sinan Bey, beta.100 3400/3402: "Cal" başlığı gereksiz); balonlar aynen kalır.
+        // Sohbet dışı ekranda çevrilmeyen kart (kişi adı "Jason", yer adı) çizilmez.
+        let body = onPhone.filter { $0.phone?.role != .header && !(isCard($0.phone!.role) && $0.unchanged) }
+        // Sohbet dışı ekranın kartları tek renkte (telefonda en çok görünen satır kartı rengi): her kart kendi örneğiyle
+        // ayrı renkte çiziliyordu (Sinan Bey, 3423: "stilleri tutarsız").
+        let cardStyle = commonStyle(body.filter { isCard($0.phone!.role) }.map(\.style))
 
-        // Her satırın kartta kaplayacağı yer: genişliği rolünden, yüksekliği Türkçenin o genişlikte kaç satır tuttuğundan.
+        // Her satırın panelde kaplayacağı yer: genişliği rolünden, yüksekliği Türkçenin o genişlikte kaç satır tuttuğundan.
+        // Sohbet listesinin satırı (ad + altındaki önizleme) ve ana ekran bileşeni tek kart olur (`listRow`).
         struct Row { var item: ScreenTranslation.Item; var width: Double; var height: Double; var side: TextLook.Align }
-        var rows: [Row] = body.map { item in
-            let role = item.phone!.role == .message ? (isOutgoing(item.style) ? .outgoing : .incoming) : item.phone!.role
-            let bubble = role == .incoming || role == .outgoing
+        var rows: [Row] = []
+        var index = 0
+        while index < body.count {
+            let item = body[index]
+            let role = item.phone!.role
+            index += 1
+            if isCard(role) {
+                if let made = cardRow(item, style: cardStyle, handset: handset, line: line, width: cardWidth - 2 * pad) {
+                    rows.append(Row(item: made.item, width: cardWidth - 2 * pad, height: made.height, side: .left))
+                }
+                continue
+            }
+            if role == .contact || role == .preview || role == .widget {
+                var name: ScreenTranslation.Item?, preview: ScreenTranslation.Item?
+                if role == .contact {
+                    name = item
+                    if index < body.count, body[index].phone?.role == .preview {
+                        preview = body[index]
+                        index += 1
+                    }
+                } else if role == .preview {
+                    preview = item
+                } else {
+                    name = item
+                }
+                if let made = listRow(name: name, preview: preview, widget: role == .widget, handset: handset,
+                                      line: line, width: cardWidth - 2 * pad) {
+                    rows.append(Row(item: made.item, width: cardWidth - 2 * pad, height: made.height, side: .left))
+                }
+                continue
+            }
+            let kind: Role = role == .message ? (isOutgoing(item.style) ? .outgoing : .incoming) : role
+            let bubble = kind == .incoming || kind == .outgoing
             let widest = (bubble ? bubbleShare : 1) * cardWidth - (bubble ? 0 : 2 * pad)
             let inner = widest - 2 * pad
             let lines = wrap(item.translation, perLine: Int(inner * handset.aspect / (line * charWidth)))
@@ -262,44 +381,53 @@ public enum ScreenPhoneCard {
             var placed = item
             placed.unchanged = false
             placed.lineHeight = line
-            switch role {
+            switch kind {
             case .outgoing:
-                placed.style = outgoingColor
+                placed.style = bubbleColor(item.style, fallback: outgoingColor)
                 placed.panel = .mine
             case .incoming:
-                placed.style = incomingColor
+                placed.style = bubbleColor(item.style, fallback: incomingColor)
                 placed.panel = .theirs
-            case .note, .heading:
-                // Bölüm başlığı ("Önerilen", "Mesajlar") soluk ve kalın, sola yaslı; not ortalı.
+            default:
+                // Bölüm başlığı ("Önerilen", "Mesajlar") soluk ve kalın küçük başlık, sola yaslı; not ortalı.
                 placed.style = noteColor
                 placed.panel = .note
-            default:
-                placed.style = cardColor
-                placed.panel = .note
             }
-            let side: TextLook.Align = role == .outgoing ? .right : role == .note ? .center : .left
-            placed.look = flat(side, role == .contact || role == .heading)
-            let inside = line * (bubble ? bubblePadding : 0.3)
-            return Row(item: placed, width: width, height: Double(lines.count) * line * lineSpacing + inside, side: side)
+            let side: TextLook.Align = kind == .outgoing ? .right : kind == .note ? .center : .left
+            placed.look = flat(side, kind == .heading)
+            rows.append(Row(item: placed, width: width, height: Double(lines.count) * line * lineSpacing + line * bubblePadding, side: side))
         }
-        // Sohbet listesinde önizleme kişi adının hemen altındadır (`listGap`); öbür satırlar arasında `spacing` kalır.
-        func rowGap(_ index: Int) -> Double {
-            index > 0 && rows[index].item.phone?.role == .preview && rows[index - 1].item.phone?.role == .contact
-                ? line * listGap : spacing
+        guard !rows.isEmpty else { return items }
+        let limit = 1 - screenMargin
+        let bodyTop = screenMargin
+        // Her balon kendi İngilizce balonunun yüksekliğinde; çakışan balon üsttekinin altına en az kaydırmayla itilir. Panel
+        // ekranın alt kenar payını aşarsa satırlar alttan yukarı itilir (yine en az kaydırmayla); yukarıda da yer kalmazsa en
+        // eski (en üstteki) satırlar düşer, son mesajlar görünür kalır. Tek kalan çok uzun mesaj ekranın üst payından başlar.
+        func alignedTops() -> [Double] {
+            var tops: [Double] = []
+            for (index, row) in rows.enumerated() {
+                let below = index == 0 ? bodyTop : tops[index - 1] + rows[index - 1].height + spacing
+                tops.append(max(alignedTop(row.item, line: line), below))
+            }
+            var floor = limit
+            for index in rows.indices.reversed() {
+                tops[index] = min(tops[index], floor - rows[index].height)
+                floor = tops[index] - spacing
+            }
+            return tops
         }
-        // Mesajlar telefon boyuna sığmazsa kart önce aşağı, sonra yukarı uzar (ekranın kenar payına kadar).
-        func needed() -> Double {
-            2 * padY + headerHeight + rows.reduce(0) { $0 + $1.height } + rows.indices.dropFirst().reduce(0) { $0 + rowGap($1) }
+        var tops = alignedTops()
+        while rows.count > 1, let first = tops.first, first < bodyTop - 1e-9 {
+            rows.removeFirst()
+            tops = alignedTops()
         }
-        var extra = needed() - (card.bottom - card.top)
-        if extra > 0 {
-            let down = min(extra, max(0, 1 - screenMargin - card.bottom))
-            card.bottom += down
-            extra -= down
-            card.top -= min(extra, max(0, card.top - screenMargin))
-        }
-        // Yine sığmazsa en eski (en üstteki) satırlar düşer: son mesajlar görünür kalır.
-        while rows.count > 1, needed() > card.bottom - card.top + 1e-9 { rows.removeFirst() }
+        if let first = tops.first, first < bodyTop { tops[0] = bodyTop }
+        let contentTop = tops.first ?? card.top
+        let contentBottom = rows.indices.last.map { tops[$0] + rows[$0].height } ?? card.bottom
+        // Kart: telefon boyunda, balonlar aşağı uzanırsa onlarla; eski TV'nin akışı (dolgu, aralıklar) da sığar.
+        let flow = 2 * padY + rows.reduce(0) { $0 + $1.height } + Double(max(0, rows.count - 1)) * spacing
+        card.top = max(screenMargin, min(card.top, contentTop))
+        card.bottom = min(limit, max(card.bottom, contentBottom + padY, card.top + flow))
 
         var result = others
         // Kartın altında kalan başka bir çeviri kartın telefondan uzak yanına alınır; oraya sığmazsa yerinde kalır.
@@ -313,35 +441,9 @@ public enum ScreenPhoneCard {
         backdrop.style = cardColor
         backdrop.look = flat(.left, false)
         backdrop.panel = .card
+        backdrop.aligned = true
         result.append(backdrop)
 
-        var bodyTop = card.top + padY
-        if var header {
-            header.unchanged = false
-            header.box = TextBox(left: card.left + pad, top: bodyTop, right: card.right - pad, bottom: bodyTop + line * 1.4)
-            header.lineHeight = line
-            header.style = cardColor
-            header.look = flat(.center, true)
-            header.panel = .title
-            result.append(header)
-            bodyTop = header.box.bottom + spacing
-        }
-        let limit = card.bottom - padY
-        // Önce telefondaki yerine (oranla) yakın, üsttekinin altında; taşan satırlar alttan yukarı itilir.
-        let phone = handset.bounds
-        var tops: [Double] = []
-        var cursor = bodyTop
-        for (index, row) in rows.enumerated() {
-            let wanted = phone.top + row.item.phone!.spot.top * (phone.bottom - phone.top)
-            let top = index > 0 && rowGap(index) < spacing ? cursor : max(wanted, cursor)
-            tops.append(top)
-            cursor = top + row.height + (index + 1 < rows.count ? rowGap(index + 1) : spacing)
-        }
-        var floor = limit
-        for index in rows.indices.reversed() {
-            tops[index] = max(bodyTop, min(tops[index], floor - rows[index].height))
-            floor = tops[index] - rowGap(index)
-        }
         for (index, row) in rows.enumerated() {
             var placed = row.item
             let left = row.side == .right ? card.right - pad - row.width
@@ -352,10 +454,170 @@ public enum ScreenPhoneCard {
         return result
     }
 
+    /// Sohbet dışı ekranın kartı mı (ana ekranın yazısı da).
+    static func isCard(_ role: Role) -> Bool { role == .card || role == .home }
+
+    /// En çok görünen okunmuş renk (eşitlikte önce gelen); örnek yoksa nil.
+    static func commonStyle(_ styles: [PhoneTextStyle?]) -> PhoneTextStyle? {
+        let known = styles.compactMap { $0 }.filter { $0.background.uppercased() != GamePhonePalette.neutral.background }
+        var best: (style: PhoneTextStyle, count: Int)?
+        for style in known {
+            let count = known.filter { $0 == style }.count
+            if best.map({ count > $0.count }) ?? true { best = (style, count) }
+        }
+        return best?.style
+    }
+
+    /// Sohbet dışı ekranın kartı: mesaj listesi kartının görünüşünde, avatarsız. Kalın başlık ("Strength Workout") ve
+    /// altında yazı ("Level 3/4"), yalnız başlık (makale başlığı) ya da yalnız yazı (gönderinin açıklaması, ayar satırı).
+    /// Kartın üstü İngilizcesiyle aynı hizada, boyu Türkçenin satır sayısına ve telefondaki bloğun boyuna göre.
+    static func cardRow(_ item: ScreenTranslation.Item, style: PhoneTextStyle?, handset: Handset, line: Double,
+                        width: Double) -> (item: ScreenTranslation.Item, height: Double)? {
+        let parts = item.translation.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard parts.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return nil }
+        let placement = item.phone
+        let title: String, below: String
+        if placement?.bold == true {
+            title = parts.joined(separator: " ")
+            below = ""
+        } else if placement?.titled == true, parts.count >= 2 {
+            title = parts[0]
+            below = parts.dropFirst().joined(separator: " ")
+        } else {
+            title = ""
+            below = parts.joined(separator: " ")
+        }
+        var row = ListRow(name: title, preview: below)
+        row.widget = false
+        let inset = rowPadding * line / handset.aspect
+        let inner = width - 2 * inset
+        let perLine = Int(inner * handset.aspect / (line * charWidth))
+        let lines = (title.isEmpty ? 0 : wrap(title, perLine: perLine).count) + (below.isEmpty ? 0 : wrap(below, perLine: perLine).count)
+        let needed = Double(max(1, lines)) * line * lineSpacing + 2 * rowPadding * line
+        let original = item.box.bottom - item.box.top + line * bubblePadding
+        var placed = item
+        placed.unchanged = false
+        placed.lineHeight = line
+        placed.style = bubbleColor(style ?? item.style, fallback: rowColor)
+        placed.look = TextLook(bold: false, condensed: false, align: .left, upper: false, flat: true)
+        placed.panel = .row
+        placed.listRow = row
+        return (placed, max(needed, original))
+    }
+
+    /// Liste kartının rengi okunamadıysa: GTA 6 telefonunun açık satır kartı.
+    static let rowColor = PhoneTextStyle(background: "#F4F1EC", foreground: "#17181B")
+    /// Liste kartında avatarın çapı, avatarla yazı arası ve kartın iç dolgusu (satır yüksekliğine oranla).
+    public static let avatarLines = 2.2, avatarGap = 0.5, rowPadding = 0.45
+
+    /// Liste satırını (ad + önizleme) ya da ana ekran bileşenini tek kart yapar: kartın üstü adın İngilizcesiyle aynı
+    /// hizada, boyu Türkçenin satır sayısına ve telefondaki satırın boyuna göre (hangisi büyükse; kartlar arası boşluk
+    /// telefondakiyle orantılı kalır). Kart telefonun satır kartı renginde (önizlemenin örneklenen zemini). Avatarın,
+    /// rozetin ve seçim çerçevesinin karedeki yeri `ListRow`'a yazılır; kesmek çağıranın işi (`withRowImages`).
+    static func listRow(name: ScreenTranslation.Item?, preview: ScreenTranslation.Item?, widget: Bool, handset: Handset,
+                        line: Double, width: Double) -> (item: ScreenTranslation.Item, height: Double)? {
+        guard let first = name ?? preview else { return nil }
+        let title: String, below: String
+        if widget {
+            let parts = first.translation.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            title = parts[0]
+            below = parts.count > 1 ? parts[1] : ""
+        } else {
+            title = name?.translation ?? ""
+            below = preview?.translation ?? ""
+        }
+        var row = ListRow(name: title, preview: below)
+        row.widget = widget
+        let inset = rowPadding * line / handset.aspect
+        let inner = width - 2 * inset - (avatarLines + avatarGap) * line / handset.aspect
+        let wrapped = below.isEmpty ? 0 : wrap(below, perLine: Int(inner * handset.aspect / (line * charWidth))).count
+        let lines = (title.isEmpty ? 0 : 1) + wrapped
+        let needed = max(Double(max(1, lines)) * line * lineSpacing, avatarLines * line) + 2 * rowPadding * line
+        // Telefondaki satırın boyu (adın üstünden önizlemenin altına, dolguyla).
+        let last = preview ?? first
+        let original = last.box.bottom - first.box.top + line * bubblePadding
+        // Karedeki yerler (düz ekrandan): avatar adın solunda, ad ve önizleme bloğunun ortasında; rozet satırın sağ ucunda,
+        // ad hizasında; seçim çerçevesi satırın üst kenarı (adın biraz üstü).
+        if let top = first.phone?.spot, let bottom = last.phone?.spot {
+            let shape = Handset.screenShape
+            if widget {
+                // Bileşenin simgesi başlığın solunda (sayaç satırının sol hizasında), başlık satırı boyunda.
+                let size = (top.bottom - top.top) * 0.5
+                row.portraitSpot = handset.frameBox(TextBox(left: top.left - size * 0.1 / shape, top: top.top - size * 0.1,
+                                                            right: top.left + size * 1.1 / shape, bottom: top.top + size * 1.1))
+            } else {
+                let block = max(1e-4, bottom.bottom - top.top)
+                let center = (top.top + bottom.bottom) / 2
+                let size = block * 1.35
+                let right = min(top.left, bottom.left) - block * 0.1 / shape
+                row.portraitSpot = handset.frameBox(TextBox(left: right - size / shape, top: center - size / 2,
+                                                            right: right, bottom: center + size / 2))
+                let nameCenter = (top.top + top.bottom) / 2, badge = block * 0.62
+                row.badgeSpot = handset.frameBox(TextBox(left: 0.985 - badge / shape, top: nameCenter - badge / 2,
+                                                         right: 0.985, bottom: nameCenter + badge / 2))
+                row.frameSpot = handset.frameBox(TextBox(left: max(0.25, top.left), top: top.top - block * 0.6,
+                                                         right: 0.8, bottom: top.top - block * 0.05))
+            }
+        }
+        var item = first
+        item.source = widget ? first.source : [name?.source, preview?.source].compactMap { $0 }.joined(separator: "\n")
+        item.translation = [title, below].filter { !$0.isEmpty }.joined(separator: "\n")
+        item.unchanged = false
+        item.lineHeight = line
+        item.style = bubbleColor(preview?.style ?? first.style, fallback: widget ? cardColor : rowColor)
+        item.look = TextLook(bold: false, condensed: false, align: .left, upper: false, flat: true)
+        item.panel = .row
+        item.listRow = row
+        return (item, max(needed, original))
+    }
+
+    /// Hizalı panelde satırın istenen üst kenarı: Türkçe yazının üstü İngilizce yazının üstünde (`box`, karede); balon üst
+    /// dolgusu kadar yukarıdan başlar. Telefondaki balonun dolgusu da benzer olduğundan iki balonun üst kenarı aynı hizadadır.
+    static func alignedTop(_ item: ScreenTranslation.Item, line: Double) -> Double {
+        item.box.top - line * bubblePadding / 2
+    }
+
+    /// Kişi adının (başlık) yüksekliği ve altındaki boşluk (satır yüksekliğine oranla); başlık balondan küçük yazılır.
+    static let titleHeight = 1.4, titleGap = 0.3
+    /// Hizalı panelde balonların, notların ve başlığın zemin örtüsü: oyun arkadan biraz görünür, yazı okunur.
+    public static let bubbleOpacity = 0.85
+
+    /// Balonun rengi: telefondaki balondan örneklenen zemin ve yazı (`GamePhonePalette`; gelen ve giden balonun kendi
+    /// rengi). Örnek yoksa ya da okunamadıysa (nötr yedek, geçersiz renk) `fallback`. Örneğin yazısı zeminde okunmuyorsa
+    /// (kontrast 4,5'ten az) zemine göre koyu ya da açık yazı.
+    static func bubbleColor(_ style: PhoneTextStyle?, fallback: PhoneTextStyle) -> PhoneTextStyle {
+        guard let style, style.background.uppercased() != GamePhonePalette.neutral.background,
+              let background = rgb(style.background) else { return fallback }
+        if let ink = rgb(style.foreground), contrast(background, ink) >= 4.5 { return style }
+        let dark = "#17181B", light = "#F3EEE4"
+        return PhoneTextStyle(background: style.background,
+                              foreground: contrast(background, rgb(dark)!) >= contrast(background, rgb(light)!) ? dark : light)
+    }
+
+    private static func rgb(_ hex: String) -> (Double, Double, Double)? {
+        guard hex.count == 7, hex.hasPrefix("#"), let value = Int(hex.dropFirst(), radix: 16) else { return nil }
+        return (Double((value >> 16) & 0xFF), Double((value >> 8) & 0xFF), Double(value & 0xFF))
+    }
+
+    /// İki rengin WCAG kontrast oranı.
+    static func contrast(_ a: (Double, Double, Double), _ b: (Double, Double, Double)) -> Double {
+        func luminance(_ c: (Double, Double, Double)) -> Double {
+            func linear(_ n: Double) -> Double {
+                let s = n / 255
+                return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(c.0) + 0.7152 * linear(c.1) + 0.0722 * linear(c.2)
+        }
+        let x = luminance(a), y = luminance(b)
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
     /// Kartta dizilecek telefon yazılarının satır yüksekliklerinin ortancası (panelin yazı boyu bundan gelir); yoksa nil.
+    /// Çift sayıda ölçümde küçük ortanca alınır: iki öğeden biri fotoğrafın içindeki büyük yazıysa (3416) panel onun
+    /// boyunda çiziliyordu.
     public static func measuredLine(_ items: [ScreenTranslation.Item]) -> Double? {
         let heights = items.filter { $0.phone?.role.inCard == true }.map(\.lineHeight).sorted()
-        return heights.isEmpty ? nil : heights[heights.count / 2]
+        return heights.isEmpty ? nil : heights[(heights.count - 1) / 2]
     }
 
     /// Metni sözcük sözcük en çok `perLine` harflik satırlara böler (çok uzun sözcük kendi satırında kalır).
@@ -384,6 +646,8 @@ public enum ScreenPhoneCard {
         public let title: ScreenTranslation.Item?
         public let messages: [ScreenTranslation.Item]
         public let outside: [ScreenTranslation.Item]
+        /// Hizalı panel: zemin çizilmez, her parça kendi kutusunun yerinde (`PhonePanelAligned`); değilse akışla, kartta.
+        public var aligned: Bool { card.aligned }
     }
 
     public static func panel(_ items: [ScreenTranslation.Item]) -> Panel? {
@@ -393,6 +657,85 @@ public enum ScreenPhoneCard {
                      messages: parts.filter { $0.panel != .title }.sorted { $0.box.top < $1.box.top },
                      outside: items.filter { $0.panel == nil })
     }
+
+    /// Saydam altyazı penceresindeki sohbet paneli (Mac SubtitleOverlay, Windows SubtitleOverlayWindow): pencere oyun karesi
+    /// değil, kullanıcının seçtiği alan olduğundan balonlar telefondaki İngilizce balonlarına hizalanamaz. Görünüm hizalı
+    /// panelle aynıdır (koyu kart ve simge yok; her balon ayrı, telefonun balon renginde, `bubbleColor`): balonlar alanın
+    /// telefon tarafındaki kenarında (telefon sağdaysa sağda) üstten alta, telefondaki sırasıyla ve aralarındaki boşlukla
+    /// (en çok `stackedGapMax` satır) dizilir; gelen sola, giden sağa yaslı, kişi adı üstte küçük başlık. Yazı boyu `font`
+    /// (piksel, en az `stackedMinFont`); yazı küçülmez, alana sığmazsa en eski mesajlar düşer. `width`×`height`: alanın
+    /// boyu (piksel); dönen kutular alana oranla (0–1) ve çiziciler hizalı paneli çizer gibi çizer (`PhonePanelAligned`,
+    /// Windows `PhonePanelView.Aligned`). Aynı girdi her zaman birebir aynı çıktı (#1279). Windows: `Stacked`, Android: `stacked`.
+    public static func stacked(_ panel: Panel, width: Double, height: Double, font: Double) -> Panel {
+        guard width > 0, height > 0 else { return panel }
+        let font = max(stackedMinFont, font)
+        // Çiziciler yazı boyunu satır yüksekliğinin 0,85'i alır (`PhonePanelAligned`).
+        let line = font / 0.85 / height
+        let aspect = width / height
+        let column = min(width * stackedShare, font * stackedChars) / width
+        let right = (panel.card.box.left + panel.card.box.right) / 2 > 0.5
+        let left = right ? 1 - column : 0
+        // Balonun yan dolgusu (çizicilerde yazı boyunun 0,6'sı), alana oranla.
+        let padX = font * 0.6 / width
+
+        var card = panel.card
+        card.box = TextBox(left: left, top: 0, right: left + column, bottom: 1)
+        card.lineHeight = line
+        card.aligned = true
+        var title = panel.title
+        let bodyTop = title == nil ? 0 : line * (titleHeight + titleGap)
+        if var head = title {
+            head.box = TextBox(left: left, top: 0, right: left + column, bottom: line * titleHeight)
+            head.lineHeight = line
+            title = head
+        }
+
+        struct Row { var item: ScreenTranslation.Item; var width: Double; var height: Double; var gap: Double }
+        let rows: [Row] = panel.messages.enumerated().map { index, source in
+            var item = source
+            let bubble = item.panel == .mine || item.panel == .theirs
+            if item.panel == .mine { item.style = bubbleColor(item.style, fallback: outgoingColor) }
+            if item.panel == .theirs { item.style = bubbleColor(item.style, fallback: incomingColor) }
+            item.lineHeight = line
+            let widest = (bubble ? bubbleShare : 1) * column
+            // Liste kartında yazı avatarın sağında; kart en az avatar boyunda.
+            let avatar = item.panel == .row ? (avatarLines + avatarGap + 2 * rowPadding) * line / aspect : 0
+            let lines = wrap(item.translation, perLine: Int((widest - 2 * padX - avatar) * aspect / (line * charWidth)))
+            // Telefondaki aralık satır yüksekliğine oranla korunur (önizleme kişi adının hemen altında kalır).
+            var gap = bubbleSpacing
+            if index > 0 {
+                let previous = panel.messages[index - 1]
+                gap = min(stackedGapMax, max(0, (source.box.top - previous.box.bottom) / max(1e-9, source.lineHeight)))
+            }
+            var height = Double(lines.count) * line * lineSpacing + line * bubblePadding
+            if item.panel == .row { height = max(Double(lines.count) * line * lineSpacing, avatarLines * line) + 2 * rowPadding * line }
+            return Row(item: item, width: widest, height: height, gap: gap * line)
+        }
+        // Sığmazsa en eski mesajlar düşer; tek kalan çok uzun mesaj yine çizilir (aşağıda kırpılır).
+        var first = 0
+        func bottom(from start: Int) -> Double {
+            rows[start...].indices.reduce(bodyTop) { sum, index in sum + rows[index].height + (index > start ? rows[index].gap : 0) }
+        }
+        while first < rows.count - 1, bottom(from: first) > 1 + 1e-9 { first += 1 }
+
+        var messages: [ScreenTranslation.Item] = []
+        var top = bodyTop
+        for index in rows.indices where index >= first {
+            let row = rows[index]
+            if index > first { top += row.gap }
+            var item = row.item
+            let x = item.panel == .mine ? left + column - row.width : left
+            item.box = TextBox(left: x, top: top, right: x + row.width, bottom: top + row.height)
+            messages.append(item)
+            top += row.height
+        }
+        return Panel(card: card, title: title, messages: messages, outside: panel.outside)
+    }
+
+    /// Saydam pencerede panelin yazısı en az bu boyda (piksel); sütunun eni alanın en çok `stackedShare`'i ve yazı boyunun
+    /// `stackedChars` katı; balonlar arası boşluk en çok `stackedGapMax` satır.
+    public static let stackedMinFont = 13.0
+    static let stackedShare = 0.45, stackedChars = 20.0, stackedGapMax = 1.2
 
     /// Panelin köşe yarıçapı ve zemin örtüsü (1080 satırlık ekranda piksel; çiziciler ekran boyuna ölçekler).
     public static let panelRadius = 18.0, panelOpacity = 0.88

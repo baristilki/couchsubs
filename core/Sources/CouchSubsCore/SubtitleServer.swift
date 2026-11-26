@@ -204,6 +204,13 @@ public final class SubtitleServer: @unchecked Sendable {
     private var regionTimer: DispatchSourceTimer?
     /// Gösterilen ek alanların TV'de yenilenme aralığı (TV'deki 15 sn'lik ömrün üçte biri).
     var regionRefreshInterval: TimeInterval = 5
+    /// Ek alanların okuma turunun (`RegionWatcher.pass`) en son döndüğü an (`regionsAlive`; sunucunun kuyruğunda).
+    private var regionAliveAt: Int?
+    /// Okuma turu bu kadar süredir dönmüyorsa (uygulama donmuş, tur takılmış) gösterilen alanlar TV'de yenilenmez ve yeni
+    /// bağlanan TV'ye yinelenmez: TV onları 15 sn'lik ömrü dolunca kendisi kaldırır. Yenileme kendi zamanlayıcısıyla
+    /// döndüğü için uygulama donsa da sürüyor, son çeviri ("ARKANA BAK") TV'de sonsuza dek kalıyordu (#1271). En uzun tur
+    /// (okuma + 8 sn'lik çeviri sınırı, yavaşlatılmış aralık) bunun altında kalır. Windows ve Android aynı.
+    public static let regionAliveMs = 20_000
     /// `GET` ile verilen dosyalar: dublaj sesleri ve seslendirme modelinin ses örnekleri.
     private var files: [String: (data: Data, type: String)] = [:]
     private var speechPaths: [String] = []
@@ -211,6 +218,8 @@ public final class SubtitleServer: @unchecked Sendable {
     private var key: String
     private let allowLegacy: Bool
     public let pairing: SubtitlePairing
+    /// 403 alan Origin değerleri günlüğe bir kez yazılır (GitHub #1132).
+    private let rejectedOrigins = SubtitleAccess.RejectedOrigins()
     public var onPairingRequest: (@Sendable (SubtitlePairing.Ticket) -> Void)?
     private var legacySeen = false
     public var onLegacyClient: (@Sendable () -> Void)?
@@ -581,12 +590,47 @@ public final class SubtitleServer: @unchecked Sendable {
             result["cover"] = Self.json(paint.cover)
             if let grow = paint.grow { result["grow"] = Self.json(grow) }
             if let group = paint.group { result["group"] = group }
+            // Çizim kipi (`TextPaint.mode`; TV uygulaması 0.9.108): yanına yazma ya da ikiz panel. Eski TV alanları yok sayıp
+            // yukarıdaki örtüyle çizer.
+            if paint.mode != .cover, let spot = paint.spot, let room = paint.spotRoom {
+                result["mode"] = paint.mode.rawValue
+                result["spot"] = Self.json(spot)
+                result["spotRoom"] = Self.json(room)
+                if paint.mode == .twin, let twin = paint.twin {
+                    result["twinBox"] = Self.json(twin)
+                    result["radius"] = unitNumber(paint.radius)
+                    result["scale"] = unitNumber(paint.scale)
+                    if let tail = paint.tail { result["tail"] = tail }
+                    // Kenar çizgisi (TV uygulaması 0.9.109; eski TV yok sayar).
+                    if let edge = paint.edge, isRGB(edge.color) {
+                        result["edge"] = ["color": edge.color, "top": unitNumber(edge.top), "right": unitNumber(edge.right),
+                                          "bottom": unitNumber(edge.bottom), "left": unitNumber(edge.left)] as [String: Any]
+                    }
+                    if let image = paint.portraitImage, let at = paint.portraitTwin {
+                        result["icon"] = ["src": image, "box": Self.json(at)] as [String: Any]
+                    }
+                }
+            }
         }
         // Telefon mesajı kendi balonunda: TV çeviriyi balona sığdırır (eski TV yok sayar, özgün stilde çizer).
         if item.bubble { result["bubble"] = true }
         // Telefonun yanındaki sohbet panelinin parçası: yeni TV paneli akışla, yuvarlak köşeli yarı saydam kartta çizer;
         // eski TV alanı yok sayar, öğeyi stilli kutu olarak yerinde çizer.
         if let panel = item.panel { result["panel"] = panel.rawValue }
+        // Hizalı panel (TV uygulaması 0.9.106): parçalar kutularının yerinde, zeminsiz; eski TV akışla çizer.
+        if item.aligned { result["aligned"] = true }
+        // Liste kartı (TV uygulaması 0.9.110): avatar, kalın ad, önizleme, rozet, seçim çerçevesi. Eski TV yok sayar,
+        // `text`'i (ad ve önizleme iki satır) yerinde çizer.
+        if let row = item.listRow { result["row"] = Self.json(row) }
+        return result
+    }
+
+    static func json(_ row: ScreenPhoneCard.ListRow) -> [String: Any] {
+        var result: [String: Any] = ["name": row.name, "preview": row.preview]
+        if let avatar = row.avatar { result["avatar"] = avatar }
+        if let badge = row.badge { result["badge"] = badge }
+        if let selected = row.selected, isRGB(selected) { result["selected"] = selected }
+        if row.widget { result["widget"] = true }
         return result
     }
 
@@ -821,7 +865,7 @@ public final class SubtitleServer: @unchecked Sendable {
         if let all = blocks, !all.isEmpty {
             let kept = all.filter { area($0.box) <= maxBoxArea }
             // Sohbet panelinin balonları panelin zemininin içindedir: toplam alana bir kez (zemin olarak) girer.
-            let inside: Set<ScreenPhoneCard.PanelPart> = [.title, .theirs, .mine, .note]
+            let inside: Set<ScreenPhoneCard.PanelPart> = [.title, .theirs, .mine, .note, .row]
             if kept.filter({ $0.panel.map { !inside.contains($0) } ?? true }).reduce(0, { $0 + area($1.box) }) > maxBoxArea {
                 return ("", nil)
             }
@@ -960,6 +1004,7 @@ public final class SubtitleServer: @unchecked Sendable {
         let access = SubtitleAccess.authorize(request, key: key, allowLegacy: allowLegacy)
         let cors = SubtitleAccess.cors(request)
         guard access.status == 200 else {
+            if access.status == 403, let line = rejectedOrigins.line(request) { SubtitleLog.write(line) }
             respondAndClose(connection, status: access.status == 403 ? "403 Forbidden" : "401 Unauthorized", cors: access.status == 403 ? "" : cors)
             return
         }
@@ -1186,7 +1231,8 @@ public final class SubtitleServer: @unchecked Sendable {
     /// kopukken kaçan temizleme komutları), sonra her alanın son `region` olayı `keep` bayrağıyla (TV'de duran aynı alan
     /// yeniden çizilmez). Sunucunun kuyruğunda.
     func regionReplay(tv: Bool) -> String {
-        let live = tv ? liveRegions.sorted { $0.key < $1.key } : []
+        let fresh = Self.keepsRegions(aliveAt: regionAliveAt, now: Self.uptimeMs())
+        let live = tv && fresh ? liveRegions.sorted { $0.key < $1.key } : []
         var frames = Self.frame(event: "region-sync", json: ["ids": live.map(\.key)])
         for (_, json) in live {
             var kept = json
@@ -1202,12 +1248,23 @@ public final class SubtitleServer: @unchecked Sendable {
     /// Gösterilen ek alanları (telefon kartı hariç) `keep` bayrağıyla yeniden gönderir: TV'de sahnede kalan yazının
     /// çevirisi 15 sn'lik ömrü dolup kalkmasın. Sunucunun kuyruğunda.
     func refreshRegions() {
-        guard tvEnabled || !viewers.isEmpty else { return }
+        guard tvEnabled || !viewers.isEmpty, Self.keepsRegions(aliveAt: regionAliveAt, now: Self.uptimeMs()) else { return }
         for (id, json) in liveRegions.sorted(by: { $0.key < $1.key }) where id != "game-phone" {
             var kept = json
             kept["keep"] = true
             sendToAll(Data(Self.frame(event: "region", json: kept).utf8), includingTVs: tvEnabled)
         }
+    }
+
+    /// Ek alanların okuma turu döndü (`RegionSending.regionsAlive`).
+    public func regionsAlive() {
+        let now = Self.uptimeMs()
+        queue.async { self.regionAliveAt = now }
+    }
+
+    /// Gösterilen alanlar yenilenir mi: tur hiç bildirilmediyse (eski akış) ya da en son `regionAliveMs` içinde döndüyse.
+    static func keepsRegions(aliveAt: Int?, now: Int) -> Bool {
+        aliveAt.map { now - $0 <= regionAliveMs } ?? true
     }
 
     private func startPing() {

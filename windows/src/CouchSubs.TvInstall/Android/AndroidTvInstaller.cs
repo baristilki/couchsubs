@@ -54,6 +54,23 @@ public sealed partial class AndroidTvInstaller(string host, string keyDirectory,
             ((line.Contains("Hist") && line.Contains("ActivityRecord{")) || line.Contains("ServiceRecord{"))
             && line.Contains(PackageName + "/"));
 
+    /// <summary>
+    /// Uygulamadan kendisinin kapanmasını isteyen komut (TV 0.9.114+: MainActivity EXTRA_EXIT → HDMI bırakılır, ekran ve
+    /// katman kapanır). Eski TV uygulaması bunu sıradan açılış sayar; o zaman <see cref="ForceStopCommand"/> gönderilir.
+    /// Mac/iPhone exitCommand ve Android telefondaki EXIT_COMMAND ile aynı.
+    /// </summary>
+    public const string ExitCommand = $"shell:am start -n {PackageName}/.MainActivity --ez exit true";
+
+    /// <summary>Kapanma isteğinden sonra <c>am force-stop</c>'a kadar beklenen süre (testlerde kısaltılır).</summary>
+    internal static TimeSpan ExitWait { get; set; } = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>
+    /// Kapanma isteğinden sonraki <see cref="RunningCommand"/> çıktısına göre <c>am force-stop</c> gerekiyor mu: uygulama
+    /// hâlâ görünüyorsa ya da çıktı okunamıyorsa (boş, <c>grep</c> yok: yığın satırı hiç yok) evet.
+    /// </summary>
+    public static bool NeedsForceStop(string runningOutput) =>
+        IsRunning(runningOutput) || !runningOutput.Contains("Hist", StringComparison.Ordinal);
+
     /// <summary>TV'de ADB açık mı (port yanıt veriyor mu)?</summary>
     public static async Task<bool> IsReachableAsync(string host, int port = DefaultPort, TimeSpan? timeout = null)
     {
@@ -118,7 +135,10 @@ public sealed partial class AndroidTvInstaller(string host, string keyDirectory,
     public async Task<(string Version, bool Installed)> EnsureInstalledAsync(string apkPath, string version,
         CancellationToken cancellationToken = default)
     {
+        Stall?.Enter("approve");
         await using var adb = await ConnectAsync(cancellationToken);
+        Stall?.OnStall(() => _ = adb.DisposeAsync().AsTask().ContinueWith(t => _ = t.Exception, TaskScheduler.Default));
+        Stall?.Enter("reading");
         var dumpsys = await adb.RunAsync($"shell:dumpsys package {PackageName}", cancellationToken: cancellationToken);
         var installed = VersionFromDumpsys(dumpsys);
         if (IsForeign(dumpsys))
@@ -126,6 +146,7 @@ public sealed partial class AndroidTvInstaller(string host, string keyDirectory,
             // Bizim kimliğimizle (com.couchsubs.tv) başka imzalı bir uygulama: sürümü bizimkinden yüksekse "güncel" sayılıp
             // o açılıyordu. Kullanıcı onaylamadan dokunulmaz; onaylarsa kaldırılır ve CouchSubs kurulur.
             if (!ReplaceForeign) throw new AndroidInstallException(AndroidInstallError.ForeignApp, ForeignDetail(dumpsys, installed));
+            Stall?.Enter("uninstalling");
             await adb.RunAsync($"shell:pm uninstall {PackageName}", cancellationToken: cancellationToken);
             installed = null;
             dumpsys = "";
@@ -140,10 +161,52 @@ public sealed partial class AndroidTvInstaller(string host, string keyDirectory,
         // Play'de ve TV'de Play Store varsa Play'den (PlayStoreRedirect.cs); olmazsa APK ile.
         if (await InstallFromPlayAsync(adb, installed, InstalledFromPlay(dumpsys), cancellationToken) is { } fromPlay)
             return (fromPlay, true);
+        // Güncellemede TV'de çalışan eski uygulama önce kapatılır (am force-stop); kurulumdan sonra temiz açılır.
+        if (installed is not null) await ForceStopAsync(adb, Stall, cancellationToken);
+        Stall?.Enter("installing");
         await InstallAsync(adb, apkPath, ReplaceForeign || IsOurs(dumpsys), cancellationToken);
+        Installed = true;
+        Stall?.Enter("launching");
         await GrantOverlayAsync(adb, cancellationToken);
-        await adb.RunAsync(StartCommand(LaunchParams), cancellationToken: cancellationToken);
+        await StartFreshAsync(adb, LaunchParams, null, cancellationToken);
         return (version, true);
+    }
+
+    /// <summary>Kurulumun bekçisi (AndroidTvApp verir); adımların süresini ölçer, takılınca bağlantıyı kapatır.</summary>
+    internal TvStall? Stall { get; set; }
+
+    /// <summary>Bu kurucu APK ile kurdu (ikinci deneme güncel bulsa da "kuruldu" sayılır).</summary>
+    internal bool Installed { get; set; }
+
+    /// <summary>Çalışan uygulamayı kapatan komut (Mac/iPhone ve Android telefondaki forceStopCommand ile aynı).</summary>
+    public const string ForceStopCommand = $"shell:am force-stop {PackageName}";
+
+    /// <summary>
+    /// TV'deki CouchSubs'ı kapatır (güncellemeden önce ve bekçinin "kapat ve aç" denemesinde). #1221: önce kendisinden
+    /// kapanması istenir (<see cref="ExitCommand"/>; HDMI girişini bırakır), <see cref="ExitWait"/> beklenir, hâlâ
+    /// çalışıyorsa (ya da bilinemiyorsa) <c>am force-stop</c>. Eskiden doğrudan <c>am force-stop</c> gönderiliyordu;
+    /// MediaTek'li Philips Google TV'lerde bırakılmayan HDMI TV kapatılıp açılana kadar siyah kalıyordu. Kapatılamasa da
+    /// kurulum sürer (paket yöneticisi de kapatır); TV yanıt vermezse bekçi adımı takılmış sayar. Android telefondaki
+    /// stopApp ve iPhone'daki stopApp ile aynı.
+    /// </summary>
+    internal static async Task ForceStopAsync(AdbConnection adb, TvStall? stall, CancellationToken cancellationToken,
+        Action<string>? log = null)
+    {
+        stall?.Enter("closing");
+        try { await adb.RunAsync(ExitCommand, cancellationToken: cancellationToken); }
+        catch (Exception error) when (error is not OperationCanceledException and not AndroidInstallException) { }
+        if (ExitWait > TimeSpan.Zero) await Task.Delay(ExitWait, cancellationToken);
+        string after;
+        try { after = await adb.RunAsync(RunningCommand, cancellationToken: cancellationToken); }
+        catch (Exception error) when (error is not OperationCanceledException and not AndroidInstallException) { after = ""; }
+        if (!NeedsForceStop(after))
+        {
+            log?.Invoke("Android TV: uygulama kapanma isteğiyle kapandı (am force-stop gerekmedi)");
+            return;
+        }
+        log?.Invoke($"Android TV: uygulama kapanma isteğinden {ExitWait.TotalMilliseconds:0} ms sonra hâlâ çalışıyordu; am force-stop");
+        try { await adb.RunAsync(ForceStopCommand, cancellationToken: cancellationToken); }
+        catch (Exception error) when (error is not OperationCanceledException and not AndroidInstallException) { }
     }
 
     /// <summary>
@@ -244,6 +307,39 @@ public sealed partial class AndroidTvInstaller(string host, string keyDirectory,
     }
 
     /// <summary>
+    /// <c>am start</c> çıktısı uygulamanın zaten çalıştığını söylüyor mu ("Warning: Activity not started, intent has been
+    /// delivered to currently running top-most instance" / "its current task has been brought to the front"): ekran yalnız
+    /// öne geldi, sayfa yeniden açılmadı. Samsung'daki "resumed"ın karşılığı; Core'daki AndroidTvLauncher.IsResumed,
+    /// Mac/iPhone AndroidTVLauncher ve Android telefondaki ile aynı.
+    /// </summary>
+    public static bool StartedExisting(string output) => output.Contains("Activity not started", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Uygulamayı açar; TV "zaten çalışıyor, yalnız öne getirildi" derse eski ekran kapatılıp (<c>am force-stop</c>) temiz
+    /// açılır. Samsung kurulumundaki "resumed → was_kill + was_execute" ile aynı (#1248): eski sayfa çalışmayı sürdürüp akışa
+    /// bağlanmıyordu.
+    /// </summary>
+    internal static async Task<string> StartFreshAsync(AdbConnection adb, string? launchParams, Action<string>? log,
+        CancellationToken cancellationToken)
+    {
+        var started = (await adb.RunAsync(StartCommand(launchParams), cancellationToken: cancellationToken)).Trim();
+        if (!StartedExisting(started)) return started;
+        log?.Invoke($"Android TV: uygulama zaten çalışıyordu ({started}); kapatılıp (am force-stop) yeniden açılıyor");
+        return await RestartOnAsync(adb, launchParams, cancellationToken, log);
+    }
+
+    /// <summary>
+    /// Uygulamayı kapatır (<see cref="ForceStopAsync"/>: kapanma isteği, gerekirse <c>am force-stop</c>) ve temiz açar
+    /// (<c>am start</c>); <c>am start</c> çıktısı döner.
+    /// </summary>
+    internal static async Task<string> RestartOnAsync(AdbConnection adb, string? launchParams, CancellationToken cancellationToken,
+        Action<string>? log = null)
+    {
+        await ForceStopAsync(adb, null, cancellationToken, log);
+        return (await adb.RunAsync(StartCommand(launchParams), cancellationToken: cancellationToken)).Trim();
+    }
+
+    /// <summary>
     /// Kurulu uygulamayı bu bilgisayarın adresiyle açar (kurmadan, sessizce; çeviri başlarken bekçi çağırır). TV bu
     /// bilgisayarı hiç onaylamadıysa onay sorusu beklenmez: <see cref="AndroidInstallError.NotApproved"/> fırlatılır.
     /// ADB kapalıysa <see cref="AndroidInstallError.Unreachable"/>.
@@ -255,14 +351,27 @@ public sealed partial class AndroidTvInstaller(string host, string keyDirectory,
     /// CouchSubs'ın ekranında HDMI seçemiyor, TV'nin kendi girişindeyken de CouchSubs öne geliyordu.
     /// </remarks>
     /// <returns><c>am start</c> çıktısı ya da <see cref="AlreadyRunning"/>.</returns>
-    public static async Task<string> OpenAsync(string host, string keyDirectory, string? launchParams, int port = DefaultPort,
-        CancellationToken cancellationToken = default)
+    public static Task<string> OpenAsync(string host, string keyDirectory, string? launchParams, int port = DefaultPort,
+        CancellationToken cancellationToken = default) =>
+        OpenAsync(host, keyDirectory, launchParams, restart: false, port, cancellationToken: cancellationToken);
+
+    /// <summary>
+    /// <see cref="OpenAsync(string, string, string?, int, CancellationToken)"/>; <paramref name="restart"/> ise uygulama
+    /// çalışıyor olsa da kapatılıp (<c>am force-stop</c>) temiz açılır: bekçi uygulamayı çalışırken buldu ama uygulama
+    /// <c>SamsungLauncher.ResumeWait</c> içinde bağlanmadı (Samsung'daki #1248 ile aynı yol). Aynı TV'de kurulum ya da başka
+    /// bir ADB oturumu sürüyorsa sırası beklenir (#1223; <see cref="TvLane"/>).
+    /// </summary>
+    public static async Task<string> OpenAsync(string host, string keyDirectory, string? launchParams, bool restart,
+        int port = DefaultPort, TvLane? lane = null, Action<string>? log = null, CancellationToken cancellationToken = default)
     {
         if (!await IsReachableAsync(host, port, TimeSpan.FromSeconds(2)))
             throw new AndroidInstallException(AndroidInstallError.Unreachable, "ADB kapalı");
-        await using var adb = await AdbConnection.ConnectAsync(host, port, LoadOrCreateKey(keyDirectory),
-            () => throw new AndroidInstallException(AndroidInstallError.NotApproved, "onay gerekiyor"), cancellationToken: cancellationToken);
-        return await OpenOnAsync(adb, launchParams, cancellationToken);
+        return await (lane ?? TvLane.Shared).RunAsync(host, restart ? "kapatıp açma" : "açma", async () =>
+        {
+            await using var adb = await AdbConnection.ConnectAsync(host, port, LoadOrCreateKey(keyDirectory),
+                () => throw new AndroidInstallException(AndroidInstallError.NotApproved, "onay gerekiyor"), cancellationToken: cancellationToken);
+            return restart ? await RestartOnAsync(adb, launchParams, cancellationToken, log) : await OpenOnAsync(adb, launchParams, cancellationToken);
+        }, log, cancellationToken);
     }
 
     /// <summary><see cref="OpenAsync"/>'in kurulmuş bağlantıdaki adımları: çalışıyorsa dokunmaz, değilse <c>am start</c>.</summary>

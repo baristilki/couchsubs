@@ -57,6 +57,45 @@ class SubtitlePipeline(
 ) {
     companion object {
         /**
+         * Aramanın sonucundan sonra süzgecin kullanacağı telefon ve yeni ıska sayısı: bulunduysa o (sayaç sıfırlanır);
+         * açık telefon ([shown]) bulunamadıysa [GamePhoneTracker.MISS_GRACE] arama boyunca son yeri kalır, sonra null.
+         * Sinan Bey (beta.100, 3418, 3420, 3421): telefon tek aramada ıskalanınca süzgeç o an kapanıyor, gönderinin
+         * açıklaması hem balonda hem altyazıda, haber kaynağı ("Weazel News") ve makale satırı altyazıda çıkıyordu. Açık
+         * telefon artık izleyicinin toleransıyla tutulur ve son yerinde gevşek doğrulanır ([GamePhoneGeometry.locate] near;
+         * Mac/iPhone ve Windows ile aynı).
+         */
+        /**
+         * Doğrulanmamış telefon adayının (sıkı aramada yanları zayıf kalan; [GamePhoneGeometry.Probe.weak]) ekranındaki
+         * satırların en çok bekletildiği süre (ms). Sonraki aramada adayın yerinde gevşek doğrulama telefonu bulursa süzgeç
+         * telefonu tutar, bulamazsa satırlar süre dolunca altyazıya geçer (#1251: telefon mesajları telefon bulunana dek
+         * altyazı gibi çevriliyordu; Mac/iPhone ve Windows ile aynı).
+         */
+        const val CANDIDATE_HOLD_MS = 1500L
+
+        /**
+         * Aramadan sonra doğrulanmamış telefon adayı ve ilk görüldüğü an: aday yoksa null; önceki adayın yakınındaysa ilk
+         * görüldüğü an korunur (bekletme süresi uzamaz), değilse şimdi başlar.
+         */
+        fun candidate(weak: ScreenPhoneCard.Handset?, previous: ScreenPhoneCard.Handset?, since: Long,
+                      now: Long): Pair<ScreenPhoneCard.Handset?, Long> {
+            if (weak == null) return null to 0L
+            fun region(box: TextBox) = CropRegion(box.top, box.bottom, box.left, box.right)
+            val same = previous != null && region(weak.bounds).isClose(region(previous.bounds), 0.035)
+            return weak to if (same && now >= since) since else now
+        }
+
+        /** Doğrulanmamış adayın satırları hâlâ bekletilir mi ([CANDIDATE_HOLD_MS]). */
+        fun holdsCandidate(candidate: ScreenPhoneCard.Handset?, since: Long, now: Long): Boolean =
+            candidate != null && now >= since && now - since < CANDIDATE_HOLD_MS
+
+        fun heldPhone(found: ScreenPhoneCard.Handset?, shown: ScreenPhoneCard.Handset?,
+                      misses: Int): Pair<ScreenPhoneCard.Handset?, Int> {
+            if (found != null) return found to 0
+            if (shown == null || misses >= GamePhoneTracker.MISS_GRACE) return null to 0
+            return shown to misses + 1
+        }
+
+        /**
          * Satır ekrandan bundan uzun süre önce kalktıysa geç gelen çevirisi gösterilmez (sonraki sahnenin üstüne düşmesin).
          * Yavaş çeviride (ücretsiz motor, zayıf işlemci) art arda gelen satırların çevirisi satır kalktıktan bir iki saniye
          * sonra gelir; sınır 1 sn iken üç satırlık konuşmanın yalnız ilki görünüyordu. Süre satırın kalktığı andan, satır
@@ -138,6 +177,8 @@ class SubtitlePipeline(
     private val stabilizer = SubtitleStabilizer(clock = now)
     /** Konuşma değişirken sabit duran görev/HUD satırları (GTA 6). */
     private val stickyRows = StickyRows()
+    /** Kamerayla kayan yazı (plaka, tabela) altyazı alanına girse de altyazı sayılmaz ([SceneMotion]). */
+    private val sceneMotion = SceneMotion()
     /** Bu oturumda kesin altyazının okunduğu yükseklikler: oradaki kısa satır sahne yazısı sayılmaz ([SceneText]). */
     private val subtitleBand = SubtitleBand()
     /** Oyunun altyazısı koyu yazı mı (açık zemindeki koyu yazı kuralı o oturumda kapanır, [InkTone]; GitHub #1124). */
@@ -159,6 +200,13 @@ class SubtitlePipeline(
      * ([ScreenTextDetector.noteDialogue]): konuşma sürerken menü sayılmaz (#1240). Mac/iPhone ve Windows aynı.
      */
     @Volatile var onDialogue: (() -> Unit)? = null
+
+    /**
+     * Altyazı alanında menünün geçmiş listesi okundu ([Reading.isHistoryList]; her okumada). Uygulama ekran yazısı
+     * dedektörüne ([ScreenTextDetector.noteList]) ve menü göndericisine ([MenuHeldSender.forget]) bildirir: liste ekranda
+     * durdukça menü sürer, listeden bekletilen satır menü kapanınca altyazı olarak gönderilmez. Mac/iPhone ve Windows aynı.
+     */
+    @Volatile var onList: (() -> Unit)? = null
     /**
      * Doğruysa bu karede okunan blok [echo]'ya kaydedilmez: ekranda menü var, altyazı bekletiliyor; okunan menü satırları
      * altyazı sayılmaz (yoksa menünün kendi çevirisi metin eşleşmesiyle atılırdı). Windows: EchoPaused.
@@ -207,6 +255,7 @@ class SubtitlePipeline(
 
     /** Uzun süredir değişmeyen ortalı blok (haber bandı) yeni beliren bloğun yanında altyazı sayılmadı (GitHub #933). */
     private fun logStale(texts: List<String>) {
+        if (texts.isNotEmpty()) countReject("sabit blok (${Reading.STALE_MS / 1000} sn değişmeyen)")
         val key = texts.joinToString("\n")
         if (key == loggedStale) return
         loggedStale = key
@@ -215,15 +264,29 @@ class SubtitlePipeline(
         onLog?.invoke("sabit blok atlandı: \"$excerpt\" ${Reading.STALE_MS / 1000} sn'dir değişmiyor, yanında yeni ortalı blok var")
     }
 
-    /** Sahne yazısı sayılıp atılan blok günlüğe nedeniyle bir kez yazılır (GitHub #822). */
+    /**
+     * Sahne yazısı sayılıp atılan blok günlüğe nedeniyle bir kez yazılır (GitHub #822). Her eleme nedeniyle sayılır
+     * ([RejectTally]): satır sonunda o nedenin sayısı, dakikada bir neden başına özet.
+     */
     private fun logSceneText(text: String, reason: String) {
         val key = "$text|$reason"
-        if (key in loggedSceneText) return
-        loggedSceneText.addLast(key)
-        if (loggedSceneText.size > 20) loggedSceneText.removeFirst()
+        val fresh = key !in loggedSceneText
+        if (fresh) {
+            loggedSceneText.addLast(key)
+            if (loggedSceneText.size > 20) loggedSceneText.removeFirst()
+        }
         val excerpt = text.replace('\n', ' ').let { if (it.length > 120) it.take(120) + "…" else it }
-        onLog?.invoke("sahne yazısı: \"$excerpt\" altyazı sayılmadı ($reason)")
+        val line = if (fresh) "sahne yazısı: \"$excerpt\" altyazı sayılmadı ($reason)" else null
+        for (entry in rejects.note(reason, line, now())) onLog?.invoke(entry)
     }
+
+    /** Kendi satırı ayrıca yazılan eleme (telefon, sabit blok) yalnız sayılır ([RejectTally]). */
+    private fun countReject(reason: String) {
+        for (entry in rejects.note(reason, null, now())) onLog?.invoke(entry)
+    }
+
+    /** Altyazı sayılmayan satırların neden başına sayacı ([RejectTally]; beta.103 kaçan altyazı). */
+    private val rejects = RejectTally()
     private val mission = MissionLine()
     /** Düşürülen ya da bekletilen satırın nedeni, sınırlı ve tekrarsız ([DropLog]). */
     private val drops = DropLog(now)
@@ -310,10 +373,13 @@ class SubtitlePipeline(
     /**
      * Bir karenin okuması ve okunan alanın karedeki yeri. [signature]: bölgenin izi ([RegionSignature.of]); okuma boş
      * dönse de satırın yeri değişmediyse satır silinmez (parlak zemin). [darkInk]: okunan alanın görüntüsünde satır kutusu
-     * açık zeminde koyu yazı mı ([InkTone.sampler]; kâğıt ilan altyazı değildir, GitHub #1124).
+     * açık zeminde koyu yazı mı ([InkTone.sampler]; kâğıt ilan altyazı değildir, GitHub #1124). [packageLook]: satırın
+     * görünüşü ([PackageText.sampler]; ürün/ambalaj yazısı altyazı değildir). [unconfirmed]: [phone] doğrulanmamış aday
+     * ([CANDIDATE_HOLD_MS]); ekranındaki satırlar yine altyazı sayılmaz, günlükte "telefon adayı" yazılır.
      */
     fun process(raw: Reading, area: TextBox, signature: ByteArray? = null, capturedAt: Long? = null, ocrMs: Int? = null,
-                phone: ScreenPhoneCard.Handset? = null, reused: Boolean = false, darkInk: ((TextBox) -> Boolean)? = null) {
+                phone: ScreenPhoneCard.Handset? = null, reused: Boolean = false, darkInk: ((TextBox) -> Boolean)? = null,
+                packageLook: ((TextBox, List<TextBox>) -> PackageText.Look?)? = null, unconfirmed: Boolean = false) {
         frameAt = capturedAt
         frameOcrMs = ocrMs
         synchronized(lock) {
@@ -331,13 +397,21 @@ class SubtitlePipeline(
         // kendi yerindedir. Kullanıcı bildirimleri (X, beta.79): telefonun alt kısmındaki mesajlar (telefon ortaya yakın
         // tutulunca bütün sohbet) altyazı sanılıp ekranın ortasında tek uzun satır olarak çevriliyordu (Mac, Windows ile aynı).
         if (phone != null) {
-            val kept = seen.lines.filter { line -> line.box?.let { !ScreenPhoneCard.holds(it.placedIn(area), phone) } ?: true }
+            val kept = seen.lines.filter { line ->
+                line.box?.let {
+                    val placed = it.placedIn(area)
+                    !(if (unconfirmed) ScreenPhoneCard.holdsUnconfirmed(line.text, placed, phone) else ScreenPhoneCard.holds(placed, phone))
+                } ?: true
+            }
             if (kept.size < seen.lines.size) {
                 val text = seen.lines.filter { it !in kept }.joinToString(" ") { it.text }
                 val fresh = synchronized(lock) { (text != loggedPhone).also { loggedPhone = text } }
                 val excerpt = if (text.length > 120) text.take(120) + "…" else text
-                if (fresh) onLog?.invoke("telefon yazısı: \"$excerpt\" telefonun ekranında, altyazı sayılmadı")
+                if (fresh) onLog?.invoke(
+                    if (unconfirmed) "telefon adayı: \"$excerpt\" telefon doğrulanana dek bekletildi, altyazı sayılmadı"
+                    else "telefon yazısı: \"$excerpt\" telefonun ekranında, altyazı sayılmadı")
                 seen = Reading(kept)
+                countReject(if (unconfirmed) "telefon adayı bekletti" else "telefon yazısı")
             }
         }
         if (ownLines.isNotEmpty()) {
@@ -347,13 +421,23 @@ class SubtitlePipeline(
                 "yok sayıldı (görüntü kaynağı CouchSubs'ın OBS katmanını da içeriyor; OBS'te Kaynak projektörünü seçin)")
         }
         val rows = seen.withoutButtonPrompts().withoutOcrNoise().joiningRows()
+        // Menünün geçmiş listesi ([Reading.isHistoryList]; sabit satır süzgecinden önce: liste bir satır kayınca yalnız yeni
+        // satır "sabit değil" kalıp altyazı seçiliyordu): hiçbir satırı altyazı olmaz, konuşan adlı satırı menü durumunu
+        // bitirmez, bekçi de listeden satır çevirmez.
+        val listed = rows.isHistoryList
+        if (listed) onList?.invoke()
         var missionChanged = false
         var missionRegion: CropRegion? = null
         var noticesChanged = false
         var noticeAreas: List<ExtraArea> = emptyList()
         var filteredRows = Reading(emptyList())
         val reading = synchronized(lock) {
-            val filtered = stickyRows.filter(rows, now())
+            // Kamerayla kayan yazı (plaka, tabela, dükkân adı) altyazı değildir ([SceneMotion], GitHub #1259).
+            val moving = sceneMotion.filter(stickyRows.filter(rows, now()), area, now())
+            for (line in sceneMotion.removed) logSceneText(line.text, SceneMotion.REASON)
+            // Hareketsiz ürün/ambalaj yazısı (bira kutusu, süt kartonu) altyazı değildir ([PackageText], Sinan Bey beta.101).
+            val (filtered, packaged) = PackageText.filter(moving, area, packageLook)
+            for (line in packaged) logSceneText(line.text, PackageText.REASON)
             filteredRows = filtered
             if (mission.observe(stickyRows.removed, area, now())) {
                 missionChanged = true
@@ -369,7 +453,8 @@ class SubtitlePipeline(
             // Açık zemindeki koyu yazı (duvardaki kâğıt ilan) altyazı değildir ([InkTone], GitHub #1124); oyunun altyazısı
             // koyu yazıysa ([DarkInkStyle]) renge bakılmaz.
             val darkBlocks = mutableListOf<Reading>()
-            filtered.subtitleBlock(area, subtitleBand, notices = { block ->
+            if (listed) logSceneText(rows.text, Reading.LIST_REASON)
+            (if (listed) Reading.Empty else filtered).subtitleBlock(area, subtitleBand, notices = { block ->
                 edge.add(Reading(block.lines.map { it.copy(box = it.box?.placedIn(area)) }))
             }, age = { stickyRows.unchangedMs(it, readAt) }, stale = { block -> staleTexts += block.lines.map { it.text } },
                 darkInk = if (darkInkStyle.isGameStyle) null else darkInk) { block, reason ->
@@ -491,6 +576,11 @@ class SubtitlePipeline(
             result
         }
         val forced = synchronized(lock) {
+            // Menü listesi okunurken bekçi saymaz: listenin bir satırı 10 sn sonra süzgeçleri atlayıp altyazı olmasın.
+            if (listed) {
+                silence = SilenceWatch()
+                return@synchronized null
+            }
             watchSilence(raw, listOf("kendi altyazısı" to ownLines, "telefon yazısı" to seen.lines,
                 "kumanda ipucu ya da okuma gürültüsü" to rows.lines, "sabit satır (görev/HUD)" to filteredRows.lines,
                 "altyazı bloğu seçilmedi (sahne yazısı, menü ya da başka blok)" to reading.lines), area)
@@ -888,9 +978,11 @@ class SubtitlePipeline(
         lastShownSource = null
         pairs.clear()
         stickyRows.reset()
+        sceneMotion.reset()
         subtitleBand.reset()
         darkInkStyle.reset()
         loggedSceneText.clear()
+        rejects.reset()
         settled.reset()
         loggedStale = ""
         mission.reset()

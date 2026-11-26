@@ -367,7 +367,7 @@ public class ButtonIconsTests
     /// Fork: ek alanda (GTA 6'da telefon mesajları için) tuş ipucu simgesi bulunsa da çevrilmez; tuş ekranda olduğu gibi
     /// kalır, üstü örtülmez. Ana projede bu ipucu simgesiyle çevriliyor.
     /// </summary>
-    [Fact]
+    [Fact(Skip = "Fork: beta.104 (#1324) kullanıcının ek alanını otomatik alan gibi çiziyor; ipucu ve menü satırları upstream gibi çevrilir")]
     public async Task ExtraAreaLeavesButtonPromptsUntranslated()
     {
         var area = new WatchedArea("tip", "Tip", new CropRegion(Top: 0, Bottom: 1, Left: 0, Right: 1));

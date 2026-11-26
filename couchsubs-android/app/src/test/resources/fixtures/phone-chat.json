@@ -666,7 +666,7 @@
    ]
   },
   {
-   "name": "ana ekran: bildirim bileşeni yerinde, saat ve hava atlanır, uygulama adı çevrilmez",
+   "name": "ana ekran: bildirim bileşeni tek kart (başlık + sayaç), saat ve hava atlanır, uygulama adı çevrilmez",
    "pose": [
     0.78,
     0.17,
@@ -723,12 +723,8 @@
    ],
    "groups": [
     [
-     "home",
-     "Reminders"
-    ],
-    [
-     "home",
-     "10 Notifications"
+     "widget",
+     "Reminders\n10 Notifications"
     ]
    ]
   },
@@ -1289,7 +1285,7 @@
  ],
  "panels": [
   {
-   "name": "ana ekran: bildirim bileşeni yerinde, saat ve hava atlanır, uygulama adı çevrilmez",
+   "name": "ana ekran: bildirim bileşeni tek kart (başlık + sayaç), saat ve hava atlanır, uygulama adı çevrilmez",
    "lines": [
     {
      "text": "14:36",
@@ -1338,7 +1334,7 @@
     }
    ],
    "groups": [
-    "Reminders 10 Notifications"
+    "Reminders\n10 Notifications"
    ]
   },
   {
@@ -1518,7 +1514,13 @@
      "left": 0.1,
      "right": 0.7,
      "line": 0.018,
-     "unchanged": true
+     "unchanged": true,
+     "box": [
+      0.6,
+      0.20463,
+      0.7,
+      0.23463
+     ]
     },
     {
      "role": "incoming",
@@ -1528,7 +1530,13 @@
      "left": 0.05,
      "right": 0.6,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.25756,
+      0.7,
+      0.28756
+     ]
     },
     {
      "role": "outgoing",
@@ -1538,7 +1546,13 @@
      "left": 0.4,
      "right": 0.95,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.30387,
+      0.7,
+      0.33387
+     ]
     },
     {
      "role": "incoming",
@@ -1548,7 +1562,13 @@
      "left": 0.05,
      "right": 0.6,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.35019,
+      0.7,
+      0.38019
+     ]
     },
     {
      "role": "outgoing",
@@ -1558,7 +1578,13 @@
      "left": 0.4,
      "right": 0.95,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.3965,
+      0.7,
+      0.4265
+     ]
     },
     {
      "role": "incoming",
@@ -1568,7 +1594,13 @@
      "left": 0.05,
      "right": 0.6,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.44282,
+      0.7,
+      0.47282
+     ]
     },
     {
      "role": "outgoing",
@@ -1578,7 +1610,13 @@
      "left": 0.4,
      "right": 0.95,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.48913,
+      0.7,
+      0.51913
+     ]
     }
    ],
    "card": [
@@ -1597,7 +1635,7 @@
    ]
   },
   {
-   "name": "uzun sohbet: kart uzar, eskiler düşer",
+   "name": "uzun sohbet: balonlar alttan yukarı itilir, eskiler düşer",
    "pose": [
     0.78,
     0.3,
@@ -1613,7 +1651,13 @@
      "left": 0.05,
      "right": 0.6,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.32729,
+      0.7,
+      0.35729
+     ]
     },
     {
      "role": "outgoing",
@@ -1623,7 +1667,13 @@
      "left": 0.4,
      "right": 0.95,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.36013,
+      0.7,
+      0.39013
+     ]
     },
     {
      "role": "incoming",
@@ -1633,7 +1683,13 @@
      "left": 0.05,
      "right": 0.6,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.39297,
+      0.7,
+      0.42297
+     ]
     },
     {
      "role": "outgoing",
@@ -1643,7 +1699,13 @@
      "left": 0.4,
      "right": 0.95,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.42581,
+      0.7,
+      0.45581
+     ]
     },
     {
      "role": "incoming",
@@ -1653,7 +1715,13 @@
      "left": 0.05,
      "right": 0.6,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.45865,
+      0.7,
+      0.48865
+     ]
     },
     {
      "role": "outgoing",
@@ -1663,7 +1731,13 @@
      "left": 0.4,
      "right": 0.95,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.49149,
+      0.7,
+      0.52149
+     ]
     },
     {
      "role": "incoming",
@@ -1673,7 +1747,13 @@
      "left": 0.05,
      "right": 0.6,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.52432,
+      0.7,
+      0.55432
+     ]
     },
     {
      "role": "outgoing",
@@ -1683,7 +1763,13 @@
      "left": 0.4,
      "right": 0.95,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.55716,
+      0.7,
+      0.58716
+     ]
     },
     {
      "role": "incoming",
@@ -1693,7 +1779,13 @@
      "left": 0.05,
      "right": 0.6,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.59,
+      0.7,
+      0.62
+     ]
     },
     {
      "role": "outgoing",
@@ -1703,7 +1795,13 @@
      "left": 0.4,
      "right": 0.95,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.62284,
+      0.7,
+      0.65284
+     ]
     },
     {
      "role": "incoming",
@@ -1713,7 +1811,13 @@
      "left": 0.05,
      "right": 0.6,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.65568,
+      0.7,
+      0.68568
+     ]
     },
     {
      "role": "outgoing",
@@ -1723,16 +1827,23 @@
      "left": 0.4,
      "right": 0.95,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.68852,
+      0.7,
+      0.71852
+     ]
     }
    ],
    "card": [
     0.4887187,
-    0.03,
+    0.0328,
     0.7087187,
     0.97
    ],
    "kept": [
+    "m6",
     "m7",
     "m8",
     "m9",
@@ -1769,7 +1880,13 @@
      "left": 0.1,
      "right": 0.7,
      "line": 0.018,
-     "unchanged": false
+     "unchanged": false,
+     "box": [
+      0.6,
+      0.31049,
+      0.7,
+      0.34049
+     ]
     }
    ],
    "card": [
@@ -2016,7 +2133,7 @@
      ],
      "sig": [
       100,
-      70,
+      200,
       0
      ],
      "expect": "wait"
@@ -2030,7 +2147,289 @@
      ],
      "sig": [
       100,
-      70,
+      200,
+      0
+     ],
+     "expect": "refresh"
+    }
+   ]
+  },
+  {
+   "name": "elde sallanan telefon (yer ve yazı birkaç piksel oynuyor) yerindeki çeviriyi kaldırmaz",
+   "hides": true,
+   "steps": [
+    {
+     "settle": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      100,
+      0,
+      0,
+      2,
+      0
+     ]
+    },
+    {
+     "phone": [
+      0.72,
+      0.18,
+      0.88,
+      0.86
+     ],
+     "sig": [
+      100,
+      0,
+      0,
+      2,
+      1
+     ],
+     "expect": "keep"
+    },
+    {
+     "phone": [
+      0.69,
+      0.16,
+      0.85,
+      0.84
+     ],
+     "sig": [
+      100,
+      0,
+      0,
+      2,
+      -1
+     ],
+     "expect": "keep"
+    },
+    {
+     "phone": [
+      0.73,
+      0.19,
+      0.89,
+      0.87
+     ],
+     "sig": [
+      100,
+      0,
+      0,
+      2,
+      2
+     ],
+     "expect": "keep"
+    },
+    {
+     "phone": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      100,
+      0,
+      0,
+      2,
+      0
+     ],
+     "expect": "keep"
+    }
+   ]
+  },
+  {
+   "name": "değişen sohbet ilk yoklamada yerindeki çeviriyi kaldırmaz, durulunca yeniden çevrilir",
+   "hides": true,
+   "steps": [
+    {
+     "settle": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      100,
+      0,
+      0
+     ]
+    },
+    {
+     "phone": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      40,
+      0,
+      0
+     ],
+     "expect": "wait"
+    },
+    {
+     "phone": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      40,
+      0,
+      0
+     ],
+     "expect": "refresh"
+    }
+   ]
+  },
+  {
+   "name": "tek yoklamalık değişim geri dönerse çeviri kalır",
+   "hides": true,
+   "steps": [
+    {
+     "settle": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      100,
+      0,
+      0
+     ]
+    },
+    {
+     "phone": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      40,
+      0,
+      0
+     ],
+     "expect": "wait"
+    },
+    {
+     "phone": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      100,
+      0,
+      0
+     ],
+     "expect": "keep"
+    },
+    {
+     "phone": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      40,
+      0,
+      0
+     ],
+     "expect": "wait"
+    },
+    {
+     "phone": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      100,
+      0,
+      0
+     ],
+     "expect": "keep"
+    }
+   ]
+  },
+  {
+   "name": "durulmayan ekranda yerindeki çeviri ikinci değişimde kalkar",
+   "hides": true,
+   "steps": [
+    {
+     "settle": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      100,
+      0,
+      0
+     ]
+    },
+    {
+     "phone": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      40,
+      0,
+      0
+     ],
+     "expect": "wait"
+    },
+    {
+     "phone": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      200,
+      0,
+      0
+     ],
+     "expect": "hide"
+    },
+    {
+     "phone": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      0,
+      0,
+      0
+     ],
+     "expect": "wait"
+    },
+    {
+     "phone": [
+      0.7,
+      0.17,
+      0.86,
+      0.85
+     ],
+     "sig": [
+      0,
+      0,
       0
      ],
      "expect": "refresh"

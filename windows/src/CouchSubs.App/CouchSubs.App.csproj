@@ -67,6 +67,11 @@
     <Resource Include="..\..\..\design\yeni-arayuz\reklam\*.jpg" Link="Assets\reklam\%(Filename)%(Extension)" />
     <!-- ShellWindow.xaml pencere simgesi olarak bunu okur; ApplicationIcon yalnız exe simgesidir. -->
     <Resource Include="Assets\CouchSubs.ico" />
+    <!-- Ekran yazısının dar ailesi (Barlow Condensed, SIL OFL 1.1: Fonts/OFL.txt): yerinde birebir çizim Mac ve TV ile aynı
+         yazı tipiyle ölçülür ve çizilir (Views/ScreenTextCanvas.cs). -->
+    <Resource Include="Fonts\BarlowCondensed-Medium.ttf" />
+    <Resource Include="Fonts\BarlowCondensed-Bold.ttf" />
+    <None Update="Fonts\OFL.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- TV uygulaması paketleri (scripts/package-tv.sh, package-tizen.sh ve Android derlemesi üretir); geliştirici modu açık TV'ye kurulur. -->

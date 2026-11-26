@@ -613,8 +613,14 @@ final class SamsungInstaller {
     private let profiles: URL
     private let adbKey: () throws -> AdbKey
     private let signIn: (() throws -> SamsungAccount)?
-    private let progress: (InstallStep) -> Void
+    private let report: (InstallStep) -> Void
     private let log: InstallLog
+    /// Adımların süreleri (testlerde kısaltılır); verilmezse `TVStall.limit(for:)`.
+    var stallLimits: (String) -> TimeInterval? = TVStall.limit(for:)
+    /// Sürmekte olan denemenin bekçisi.
+    private var stall: TVStall?
+    /// Bu çağrıda paket kuruldu mu (ikinci deneme güncel bulsa da "kuruldu" sayılır).
+    private var installCompleted = false
     /// Son `vd_applist` okunabildi mi ("CouchSubs yok" ile "bilinmiyor" ayrılsın).
     private var lastListRead = false
     /// Son okunan `vd_applist` çıktısı (TV'deki uygulamanın bizim olup olmadığına bakmak için).
@@ -626,8 +632,32 @@ final class SamsungInstaller {
         self.profiles = profiles
         self.adbKey = adbKey
         self.signIn = signIn
-        self.progress = progress
+        self.report = progress
         self.log = log
+    }
+
+    /// Yeni adım: bekçinin süresi baştan başlar, arayüz adımı yazar.
+    private func progress(_ step: InstallStep) {
+        stall?.enter(step)
+        report(step)
+    }
+
+    /// Takılma ya da bağlantı kopması: yeni bağlantıyla bir kez daha denenir.
+    static func isRetryable(_ error: Error) -> Bool {
+        if error is TVStepTimeout || error is StreamClosed || error is ConnectFailed { return true }
+        return (error as? SamsungInstallFailure)?.error == .connectionLost
+    }
+
+    /// Güncellemeden önce TV'de çalışan CouchSubs kapatılır (`was_kill`, uygulama ve paket kimliğiyle; bekçinin kapat-aç'ıyla
+    /// aynı komutlar): kurulum açık sayfanın altından paketi değiştirmesin, sonra açılan uygulama yeni sürümü temiz yüklesin.
+    /// Kapatılamazsa (uygulama zaten kapalı, eski TV komutu tanımıyor) kurulum yine sürer. Windows/Mac ve Android ile aynı.
+    static func closeOverSdb(shell: (String) throws -> String, pause: () -> Void, log: (String) -> Void) {
+        for id in [appId, packageId] {
+            let reply: String
+            do { reply = try shell("0 was_kill \(id)") } catch { reply = "\(error)" }
+            log("Güncellemeden önce eski uygulama kapatılıyor (0 was_kill \(id)): \(reply.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        pause()
     }
 
     static func isTooOld(_ platform: String) -> Bool { !platform.isEmpty && Versions.isNewer(minimumTizen, than: platform) }
@@ -656,15 +686,21 @@ final class SamsungInstaller {
 
     /// TV'deki sürüm (kurmadan); TV'ye bağlanılamazsa hata.
     func installedVersion() throws -> String? {
-        let device = try connect()
-        defer { device.close() }
-        return readInstalledVersion(device)
+        try TVLane.shared.run(host: host, "sürüm denetimi", log: { log.write($0) }) {
+            let device = try connect()
+            defer { device.close() }
+            return readInstalledVersion(device)
+        }
     }
 
     /// TV'deki durum (kurmadan): sürüm, kesin "CouchSubs yok" ya da bilinmiyor (liste okunamadı, aynı kimlikle başka
     /// uygulama). TV'ye bağlanılamazsa hata. Telefonun sessiz sürüm denetimi "yok"u ayırmıyordu; TV'den silinen uygulama
     /// telefonda "kurulu" kalıyordu (#1158).
     func installedPresence() throws -> TVAppVersionCheck.Outcome {
+        try TVLane.shared.run(host: host, "sürüm denetimi", log: { log.write($0) }) { try installedPresenceNow() }
+    }
+
+    private func installedPresenceNow() throws -> TVAppVersionCheck.Outcome {
         let device = try connect()
         defer { device.close() }
         let version = readInstalledVersion(device)
@@ -680,29 +716,57 @@ final class SamsungInstaller {
 
     /// Kurulu TV uygulamasını geliştirici bağlantısıyla (sdb, `was_execute`) açar; arka plandaysa öne getirir (bekçi, bkz.
     /// `SamsungLauncher`; Mac ve Windows'taki samsung-open ile aynı). sdb izin sormaz, TV'de bildirim çıkarmaz.
-    /// Geliştirici modu kapalıysa ya da Host PC IP başka cihazınsa false.
-    func openApp() -> Bool {
-        log.write("--- Samsung: TV uygulaması bağlı değil, açılıyor (TV \(host))")
+    /// Geliştirici modu kapalıysa ya da Host PC IP başka cihazınsa `.failed`; uygulama zaten çalışıyorsa `.resumed`.
+    /// `restart`: uygulama önce `was_kill` ile kapatılır, sonra açılır (sayfa temiz yüklenir; #1248).
+    ///
+    /// Aynı TV'de kurulum ya da başka bir sdb oturumu sürüyorsa sırası beklenir (#1223; `TVLane`).
+    func openApp(restart: Bool = false) -> SamsungSdbOpen {
+        TVLane.shared.run(host: host, restart ? "kapatıp açma" : "açma", log: { log.write($0) }) { openAppNow(restart: restart) }
+    }
+
+    private func openAppNow(restart: Bool) -> SamsungSdbOpen {
+        log.write(restart ? "--- Samsung: TV uygulaması çalışıyor ama bağlanmadı, kapatılıp açılıyor (TV \(host))"
+                          : "--- Samsung: TV uygulaması bağlı değil, açılıyor (TV \(host))")
         do {
             let device = try connect()
             defer { device.close() }
-            let reply = try device.shell("0 was_execute \(Self.appId)")
-            log.write("Uygulama açılıyor: \(reply.trimmingCharacters(in: .whitespacesAndNewlines))")
-            return SamsungLauncher.sdbLaunched(reply)
+            return try SamsungLauncher.openOverSdb(restart: restart, appId: Self.appId, packageId: Self.packageId,
+                                                   shell: { try device.shell($0) }, pause: { Thread.sleep(forTimeInterval: 1.5) },
+                                                   log: { log.write($0) })
         } catch {
             log.write("Uygulama açılamadı: \(error)")
-            return false
+            return .failed
         }
     }
 
     /// TV'deki CouchSubs yoksa ya da `version`'dan eskiyse imzalayıp kurar, sonra açar.
     /// `replaceForeign`: TV'de CouchSubs kimliğiyle başka bir uygulama varsa kullanıcı onayladı; o kaldırılıp CouchSubs kurulur.
+    ///
+    /// Aynı TV'de kurulum zaten sürüyorsa yenisi başlatılmaz, sürenin sonucu döner; bekçinin sdb açması kurulum bitene
+    /// kadar bekler (#1223; `TVLane`, Windows, Mac ve Android ile aynı).
     func ensureInstalled(wgt: () throws -> [UInt8], version: String?, replaceForeign: Bool = false) throws -> Result {
+        try TVLane.shared.install(host: host, log: { log.write($0) }) {
+            try ensureInstalledNow(wgt: wgt, version: version, replaceForeign: replaceForeign)
+        }
+    }
+
+    private func ensureInstalledNow(wgt: () throws -> [UInt8], version: String?, replaceForeign: Bool) throws -> Result {
         log.write("--- Samsung kurulumu (iPhone) başlıyor: TV \(host), paket \(version ?? "?")")
+        installCompleted = false
         do {
-            let result = try installCore(wgt: wgt, version: version, replaceForeign: replaceForeign)
+            // Her adımın süre sınırı var (TVStall); takılırsa ya da bağlantı koparsa yeni bağlantıyla bir kez daha denenir.
+            let found = try TVStall.retryOnce(log: log, retryable: Self.isRetryable) { _ in
+                let watch = TVStall(limits: stallLimits)
+                stall = watch
+                defer { stall = nil }
+                return try watch.run { try installCore(wgt: wgt, version: version, replaceForeign: replaceForeign) }
+            }
+            let result = Result(version: found.version, installed: found.installed || installCompleted)
             log.write(result.installed ? "Kurulum tamam." : "TV'de \(result.version) sürümü var; kurulum gerekmedi.")
             return result
+        } catch let timeout as TVStepTimeout {
+            log.write("HATA connectionLost: \(timeout.gaveUp)")
+            throw SamsungInstallFailure(error: .connectionLost, detail: timeout.gaveUp)
         } catch let failure as SamsungInstallFailure {
             log.write("HATA \(failure.error): \(failure.detail ?? "")")
             throw failure
@@ -719,6 +783,8 @@ final class SamsungInstaller {
         progress(.connecting)
         let device = try connect()
         defer { device.close() }
+        // Takılınca bağlantı kapatılır: bekleyen okuma hatayla döner (soketin 120 sn'lik süresi beklenmez).
+        stall?.onStall { device.close() }
         progress(.reading)
         let capabilities = try device.capability()
         let platform = capabilities["platform_version"]?.trimmingCharacters(in: .whitespaces) ?? ""
@@ -790,6 +856,10 @@ final class SamsungInstaller {
             log.write("Tizen \(platform): imza SHA-512 ile üretildi (#71'de çalışan paketle aynı).")
         }
         log.write("Paket imzalandı (\(signed.count) bayt).")
+        if onTv != nil {
+            stall?.enter("closing")
+            Self.closeOverSdb(shell: { try device.shell($0) }, pause: { Thread.sleep(forTimeInterval: 1.5) }, log: { log.write($0) })
+        }
         progress(.installing)
         do {
             var lean = false
@@ -799,6 +869,7 @@ final class SamsungInstaller {
                 self.log.write("Tizen \(platform): yalın paket hazırlandı (\(LegacyTizenPackage.leanRemovedNames) de çıkarıldı), imza SHA-256.")
                 return ("yalın paket", package)
             }, keepExisting: legacy && (onTv != nil || !listRead))
+            installCompleted = true
             if legacy { log.write("Tizen \(platform): \(lean ? "yalın paket SHA-256" : "tam paket SHA-512") imzayla kuruldu.") }
         } catch let failure as SamsungInstallFailure {
             if failure.error == .certificateRejected {
@@ -901,10 +972,21 @@ final class SamsungInstaller {
         return version
     }
 
+    /// Kurulumdan sonra açar. TV "resumed" derse eski sayfa hâlâ çalışıyordur (yeni sürüm yüklenmedi, akışa bağlanmıyor;
+    /// #1248): uygulama kapatılıp yeniden açılır (Windows, Mac ve Android ile aynı).
     private func launch(_ device: SdbConnection) {
         progress(.launching)
-        let output = (try? device.shell("0 was_execute \(Self.appId)")) ?? "açılamadı"
-        log.write("Uygulama açılıyor: \(output.trimmingCharacters(in: .whitespacesAndNewlines))")
+        let shell: (String) throws -> String = { try device.shell($0) }
+        let pause = { Thread.sleep(forTimeInterval: 1.5) }
+        guard let opened = try? SamsungLauncher.openOverSdb(restart: false, appId: Self.appId, packageId: Self.packageId,
+                                                            shell: shell, pause: pause, log: { log.write($0) }) else {
+            log.write("Uygulama açılıyor: açılamadı")
+            return
+        }
+        guard opened == .resumed else { return }
+        log.write("Uygulama zaten çalışıyordu (eski sayfa); kapatılıp yeniden açılıyor")
+        _ = try? SamsungLauncher.openOverSdb(restart: true, appId: Self.appId, packageId: Self.packageId,
+                                             shell: shell, pause: pause, log: { log.write($0) })
     }
 
     /// Tizen 2.4–4.0: cihaz profili TV'ye gönderilir (`deviceProfileRemotePath`); Tizen 2.x'te `/home/developer`'a

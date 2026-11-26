@@ -57,23 +57,62 @@ public class ScreenPhoneCardTests
     }
 
     /// <summary>
-    /// Çeviriler balonların üstündeyken sohbet kayınca/değişince ilk yoklamada kalkar (Hide), durulunca yeniden çevrilir;
-    /// kartlı izleme eskisi gibi bekler (Mac ile aynı).
+    /// Çeviriler balonların üstündeyken sohbet kayınca/değişince ilk yoklamada kalkmaz (elde sallanan telefon, #1253):
+    /// durulunca yeniden çevrilir; durulmadan değişmeye devam ederse ikinci yoklamada kalkar. Kartlı izleme gizlemez (Mac
+    /// ile aynı).
     /// </summary>
     [Fact]
-    public void InPlaceTranslationsLeaveAsSoonAsTheChatMoves()
+    public void InPlaceTranslationsLeaveOnlyWhenTheChatKeepsChanging()
     {
         byte[] a = [.. Enumerable.Repeat((byte)40, 768)], b = [.. Enumerable.Repeat((byte)200, 768)];
+        byte[] c = [.. Enumerable.Repeat((byte)120, 768)];
         var place = new TextBox(0.6, 0.2, 0.8, 0.85);
         var inPlace = new ScreenPhoneFollow { HidesOnChange = true };
         var card = new ScreenPhoneFollow();
         inPlace.Settled(place, a);
         card.Settled(place, a);
         Assert.Equal(ScreenPhoneFollow.Step.Keep, inPlace.Next(place, a));
-        Assert.Equal(ScreenPhoneFollow.Step.Hide, inPlace.Next(place, b));
+        Assert.Equal(ScreenPhoneFollow.Step.Wait, inPlace.Next(place, b));
         Assert.Equal(ScreenPhoneFollow.Step.Refresh, inPlace.Next(place, b));
+        inPlace.Settled(place, b);
+        Assert.Equal(ScreenPhoneFollow.Step.Wait, inPlace.Next(place, a));
+        Assert.Equal(ScreenPhoneFollow.Step.Hide, inPlace.Next(place, c));
+        Assert.Equal(ScreenPhoneFollow.Step.Refresh, inPlace.Next(place, c));
         Assert.Equal(ScreenPhoneFollow.Step.Wait, card.Next(place, b));
-        Assert.Equal(ScreenPhoneFollow.Step.Refresh, card.Next(place, b));
+        Assert.Equal(ScreenPhoneFollow.Step.Wait, card.Next(place, c));
+        Assert.Equal(ScreenPhoneFollow.Step.Refresh, card.Next(place, c));
+    }
+
+    /// <summary>
+    /// Elde sallanan telefonun izi (#1253): ince ızgarada birkaç örnek kayan sohbet, hücre ortalaması ve yatay kaydırmalı
+    /// karşılaştırmayla değişmiş sayılmaz; yeni mesajla kayan sohbet değişmiş sayılır (Mac ve Android ile aynı deneme).
+    /// </summary>
+    [Fact]
+    public void SwayingPhoneSignatureStaysTheSame()
+    {
+        const int width = ReadScheduler.SignatureWidth, height = ReadScheduler.SignatureHeight;
+        const int fineWidth = width * ScreenPhoneFollow.SubColumns, fineHeight = height * ScreenPhoneFollow.SubRows;
+        // Sohbet: 20 ince satırda bir balon (sırayla solda gri, sağda yeşil), balonun ortasında kelimeler.
+        static byte[] Chat(int dx, int dy) => [.. Enumerable.Range(0, fineWidth * fineHeight).Select(index =>
+        {
+            int x = index % fineWidth - dx, y = index / fineWidth - dy;
+            var k = (int)Math.Floor(y / 20.0);
+            var r = y - k * 20;
+            var (left, right, color) = k % 2 == 0 ? (8, 160, 80) : (96, 248, 140);
+            if (r < 4 || r >= 16 || x < left || x >= right) return (byte)25;
+            return (byte)(r >= 6 && r < 14 && (x - left) % 32 < 24 ? 200 : color);
+        })];
+        var still = ScreenPhoneFollow.Average(Chat(0, 0), width, height);
+        foreach (var (dx, dy) in new[] { (2, 1), (-4, 1), (6, -1), (3, 0), (-2, -1), (5, 1) })
+        {
+            var swayed = ScreenPhoneFollow.Average(Chat(dx, dy), width, height);
+            Assert.True(ScreenPhoneFollow.ChangedShare(still, swayed) <= ScreenPhoneFollow.ChangeShare, $"{dx},{dy}");
+        }
+        foreach (var scroll in new[] { 8, 10, 16 })
+        {
+            var moved = ScreenPhoneFollow.Average(Chat(0, -scroll), width, height);
+            Assert.True(ScreenPhoneFollow.ChangedShare(still, moved) > ScreenPhoneFollow.ChangeShare, $"{scroll}");
+        }
     }
 
     [Fact]
@@ -148,13 +187,17 @@ public class ScreenPhoneCardTests
         };
         var pose = new GamePhoneGeometry.Pose(Upright[0], Upright[1], Upright[2], Upright[3]);
         var panel = RegionWatcher.ArrangedPhone(items, pose, 16.0 / 9, new PhonePanelOptions());
-        Assert.Equal([ScreenPhoneCard.PanelPart.Card, ScreenPhoneCard.PanelPart.Title, ScreenPhoneCard.PanelPart.Theirs,
-                      ScreenPhoneCard.PanelPart.Mine], panel.Select(item => item.Panel!.Value));
+        // Sohbetin üstündeki kişi adı çizilmez (Sinan Bey, beta.100 3400/3402).
+        Assert.Equal([ScreenPhoneCard.PanelPart.Card, ScreenPhoneCard.PanelPart.Theirs, ScreenPhoneCard.PanelPart.Mine],
+                     panel.Select(item => item.Panel!.Value));
+        Assert.Equal([ScreenPhoneCard.BackdropText, "Bugün yanıtla.", "Kamerayı aç."], panel.Select(item => item.Translation));
         var card = panel[0].Box;
         Assert.True(card.Right <= pose.Bounds.Left || card.Left >= pose.Bounds.Right);
-        Assert.Equal(ScreenPhoneCard.IncomingColor, panel[2].Style);
-        Assert.Equal(ScreenPhoneCard.OutgoingColor, panel[3].Style);
-        Assert.True(panel[2].Box.Left < panel[3].Box.Left && panel[2].Box.Top < panel[3].Box.Top);
+        // Örneklenmiş renk yok: yedek renkler; panel hizalı.
+        Assert.Equal(ScreenPhoneCard.IncomingColor, panel[1].Style);
+        Assert.Equal(ScreenPhoneCard.OutgoingColor, panel[2].Style);
+        Assert.True(panel[0].Aligned);
+        Assert.True(panel[1].Box.Left < panel[2].Box.Left && panel[1].Box.Top < panel[2].Box.Top);
         Assert.Equal("card", ScreenPhoneCard.PanelPart.Card.Json());
 
         var bubbles = RegionWatcher.ArrangedPhone(items, pose, 16.0 / 9, new PhonePanelOptions(Enabled: false));
@@ -174,27 +217,140 @@ public class ScreenPhoneCardTests
             OnPhone("On my way", "Yoldayım", ScreenPhoneCard.Role.Outgoing, 0.3, 0.6, 0.93),
         ], phone);
         Assert.Equal("Arabayı bul", laid[0].Translation);
-        Assert.Equal(5, laid.Count);
+        // Sohbetin üstündeki kişi adı ("Brian") çizilmez (Sinan Bey, beta.100 3400/3402).
+        Assert.Equal(4, laid.Count);
+        Assert.DoesNotContain(laid, item => item.Translation == "Brian");
         var backdrop = laid[1];
         Assert.True(ScreenPhoneCard.IsBackdrop(backdrop));
         Assert.Equal(phone.Bounds.Top, backdrop.Box.Top);
         Assert.Equal(phone.Bounds.Bottom, backdrop.Box.Bottom);
         Assert.True(backdrop.Box.Right < phone.Bounds.Left);
-        // Kişi adı çevrilmese de kartın başlığıdır: ortalı, kalın; yazı TV'de okunacak boyda.
-        Assert.Equal("Brian", laid[2].Translation);
-        Assert.Equal("center", laid[2].Look?.Align);
-        Assert.True(laid[2].Look?.Bold);
         Assert.Equal(ScreenPhoneCard.MinLine, laid[2].LineHeight);
         var width = backdrop.Box.Right - backdrop.Box.Left;
-        Assert.Equal(ScreenPhoneCard.IncomingColor, laid[3].Style);
-        Assert.Equal(backdrop.Box.Left + width * 0.05, laid[3].Box.Left, 9);
-        Assert.Equal(ScreenPhoneCard.OutgoingColor, laid[4].Style);
-        Assert.Equal("right", laid[4].Look?.Align);
-        Assert.Equal(backdrop.Box.Right - width * 0.05, laid[4].Box.Right, 9);
+        Assert.Equal(ScreenPhoneCard.IncomingColor, laid[2].Style);
+        Assert.Equal(backdrop.Box.Left + width * 0.05, laid[2].Box.Left, 9);
+        Assert.Equal(ScreenPhoneCard.OutgoingColor, laid[3].Style);
+        Assert.Equal("right", laid[3].Look?.Align);
+        Assert.Equal(backdrop.Box.Right - width * 0.05, laid[3].Box.Right, 9);
         // Satırlar üst üste binmez ve kartın içinde kalır.
         for (var i = 2; i + 1 < laid.Count; i++) Assert.True(laid[i].Box.Bottom <= laid[i + 1].Box.Top);
         Assert.All(laid.Skip(2), item => Assert.True(item.Box.Left >= backdrop.Box.Left && item.Box.Right <= backdrop.Box.Right
             && item.Box.Top >= backdrop.Box.Top && item.Box.Bottom <= backdrop.Box.Bottom));
+    }
+
+    /// <summary>
+    /// Hizalı panel (Mac testAlignedPanelPutsEachBubbleAtTheHeightOfItsEnglishBubble ile aynı): her Türkçe balon telefondaki
+    /// İngilizce balonuyla aynı yükseklikte (üst kenarı ±birkaç piksel), çakışan balon en az kaydırmayla aşağı itilir; balon
+    /// telefonun balon renginde, giden sağa, gelen sola yaslı; kişi adı panelin üstünde küçük başlık; aynı içerik aynı çıktı.
+    /// </summary>
+    [Fact]
+    public void AlignedPanelPutsEachBubbleAtTheHeightOfItsEnglishBubble()
+    {
+        var phone = Handset(Upright);
+        ScreenTranslation.Item Message(string source, string translation, ScreenPhoneCard.Role role, double top, PhoneTextStyle? style) =>
+            OnPhone(source, translation, role, (top - phone.Bounds.Top) / (phone.Bounds.Bottom - phone.Bounds.Top)) with
+            {
+                Box = new TextBox(0.72, top, 0.84, top + 0.02), Style = style,
+            };
+        var cream = new PhoneTextStyle("#F0E8E0", "#282828");
+        var blue = new PhoneTextStyle("#D0D8F0", "#282828");
+        var header = OnPhone("Brian", "Brian", ScreenPhoneCard.Role.Header, 0.02, unchanged: true) with { Box = new TextBox(0.76, 0.24, 0.80, 0.26) };
+        List<ScreenTranslation.Item> items =
+        [
+            header,
+            Message("Where are you", "Neredesin", ScreenPhoneCard.Role.Incoming, 0.30, cream),
+            Message("On my way", "Yoldayım", ScreenPhoneCard.Role.Outgoing, 0.42, blue),
+            // Uzun Türkçe: altındaki balonun İngilizcesiyle çakışır, o balon aşağı itilir.
+            Message("Bring the stuff", string.Concat(Enumerable.Repeat("Malzemeleri getir hemen ", 6)), ScreenPhoneCard.Role.Incoming, 0.50, cream),
+            Message("Ok", "Tamam", ScreenPhoneCard.Role.Outgoing, 0.53, null),
+        ];
+        var laid = ScreenPhoneCard.Layout(items, phone);
+        Assert.Equal(laid, ScreenPhoneCard.Layout(items, phone));
+        var panel = ScreenPhoneCard.PanelOf(laid)!;
+        Assert.True(panel.Aligned);
+        double line = panel.Card.LineHeight, pixel = 1.0 / 1080;
+        var rows = panel.Messages;
+        double[] english = [0.30, 0.42, 0.50];
+        for (var i = 0; i < 3; i++)
+            Assert.True(Math.Abs(rows[i].Box.Top + line * ScreenPhoneCard.BubblePadding / 2 - english[i]) <= 3 * pixel, rows[i].Translation);
+        Assert.True(rows[3].Box.Top > ScreenPhoneCard.AlignedTop(items[4], line));
+        Assert.Equal(rows[2].Box.Bottom + line * ScreenPhoneCard.BubbleSpacing, rows[3].Box.Top, 9);
+        Assert.True(panel.Card.Box.Bottom >= rows[3].Box.Bottom);
+        Assert.Equal(cream, rows[0].Style);
+        Assert.Equal(blue, rows[1].Style);
+        Assert.Equal(ScreenPhoneCard.OutgoingColor, rows[3].Style);
+        Assert.True(rows[0].Box.Left < rows[1].Box.Left);
+        Assert.Equal(rows[1].Box.Right, rows[3].Box.Right, 9);
+        // Sohbetin üstündeki kişi adı çizilmez (Sinan Bey, beta.100 3400/3402); balonlar hizalı kalır.
+        Assert.Null(panel.Title);
+        Assert.DoesNotContain(laid, item => item.Panel == ScreenPhoneCard.PanelPart.Title || item.Translation == header.Translation);
+        Assert.Equal(ScreenPhoneCard.IncomingColor, ScreenPhoneCard.BubbleColor(GamePhonePalette.Neutral, ScreenPhoneCard.IncomingColor));
+        Assert.Equal("#17181B", ScreenPhoneCard.BubbleColor(new PhoneTextStyle("#F0E8E0", "#E8E0D8"), ScreenPhoneCard.IncomingColor).Foreground);
+    }
+
+    /// <summary>
+    /// Saydam altyazı penceresi (Mac testStackedPanelInTheOverlayWindowKeepsTheAlignedLook ile aynı): hizalı panelin
+    /// görünümü aynen (kartsız balonlar, telefonun balon rengi), balonlar alanın telefon tarafındaki kenarında alt alta,
+    /// sırası ve aralıklarıyla; yazı alt sınırın altına inmez, küçülmez; aynı içerik birebir aynı çıktı.
+    /// </summary>
+    [Fact]
+    public void StackedPanelInTheOverlayWindowKeepsTheAlignedLook()
+    {
+        static ScreenTranslation.Item Part(string text, ScreenPhoneCard.PanelPart panel, double top, double bottom,
+                                           PhoneTextStyle? style = null, string align = "left") =>
+            new(text, text, new TextBox(0.72, top, 0.9, bottom), 0.03)
+            {
+                Panel = panel, Style = style, Look = new TextLook(false, false, align, false, true),
+            };
+        var cream = new PhoneTextStyle("#F0E8E0", "#282828");
+        List<ScreenTranslation.Item> items =
+        [
+            Part(ScreenPhoneCard.BackdropText, ScreenPhoneCard.PanelPart.Card, 0.2, 0.8) with { Aligned = true },
+            Part("Brian", ScreenPhoneCard.PanelPart.Title, 0.2, 0.24),
+            Part("Neredesin", ScreenPhoneCard.PanelPart.Theirs, 0.30, 0.36, cream),
+            // Boşluk 0,6 satır (0,018): saydam pencerede de 0,6 satır kalır.
+            Part("Yoldayım", ScreenPhoneCard.PanelPart.Mine, 0.378, 0.438, null, "right"),
+            // Okunmayan yazı rengi: zemine göre koyu yazı.
+            Part("Tamam", ScreenPhoneCard.PanelPart.Theirs, 0.6, 0.66, new PhoneTextStyle("#F0E8E0", "#E8E0D8")),
+        ];
+        var panel = ScreenPhoneCard.PanelOf(items)!;
+        var stacked = ScreenPhoneCard.Stacked(panel, 1600, 400, 20);
+        var again = ScreenPhoneCard.Stacked(ScreenPhoneCard.PanelOf(items)!, 1600, 400, 20);
+        Assert.Equal(stacked.Card, again.Card);
+        Assert.Equal(stacked.Title, again.Title);
+        Assert.Equal(stacked.Messages, again.Messages);
+        // Kartsız: hizalı panel olarak çizilir.
+        Assert.True(stacked.Aligned);
+        var line = stacked.Card.LineHeight;
+        Assert.Equal(20, line * 400 * 0.85, 9);
+        Assert.Equal(1, stacked.Card.Box.Right, 9);
+        Assert.Equal(400, (stacked.Card.Box.Right - stacked.Card.Box.Left) * 1600, 6);
+        var rows = stacked.Messages;
+        Assert.Equal(["Neredesin", "Yoldayım", "Tamam"], rows.Select(row => row.Translation));
+        Assert.Equal(stacked.Card.Box.Left, rows[0].Box.Left, 9);
+        Assert.Equal(1, rows[1].Box.Right, 9);
+        Assert.Equal(0.6 * line, rows[1].Box.Top - rows[0].Box.Bottom, 9);
+        Assert.Equal(ScreenPhoneCard.StackedGapMax * line, rows[2].Box.Top - rows[1].Box.Bottom, 9);
+        Assert.Equal(0, stacked.Title!.Box.Top);
+        Assert.True(stacked.Title.Box.Bottom < rows[0].Box.Top);
+        Assert.Equal(cream, rows[0].Style);
+        Assert.Equal(ScreenPhoneCard.OutgoingColor, rows[1].Style);
+        Assert.Equal("#17181B", rows[2].Style!.Foreground);
+        // Telefon solda: sütun sol kenarda, giden balon sütunun sağında.
+        var leftItems = items.ToList();
+        leftItems[0] = leftItems[0] with { Box = new TextBox(0.1, 0.2, 0.3, 0.8) };
+        var left = ScreenPhoneCard.Stacked(ScreenPhoneCard.PanelOf(leftItems)!, 1600, 400, 20);
+        Assert.Equal(0, left.Card.Box.Left);
+        Assert.Equal(left.Card.Box.Right, left.Messages[1].Box.Right, 9);
+        // Punto alt sınırı.
+        var tiny = ScreenPhoneCard.Stacked(panel, 1600, 400, 6);
+        Assert.Equal(ScreenPhoneCard.StackedMinFont, tiny.Card.LineHeight * 400 * 0.85, 9);
+        // Alan dolarsa yazı küçülmez, en eski mesajlar düşer; son mesaj görünür.
+        var shortPanel = ScreenPhoneCard.Stacked(panel, 1600, 90, 20);
+        Assert.Equal(20, shortPanel.Card.LineHeight * 90 * 0.85, 9);
+        Assert.Equal("Tamam", shortPanel.Messages[^1].Translation);
+        Assert.True(shortPanel.Messages.Count < 3);
+        Assert.True(shortPanel.Messages[^1].Box.Bottom <= 1 + 1e-9);
     }
 
     [Fact]
@@ -226,33 +382,57 @@ public class ScreenPhoneCardTests
         };
         var laid = ScreenPhoneCard.Layout([blue, gray, OnPhone("Lucia", "Lucia", ScreenPhoneCard.Role.Contact, 0.6, unchanged: true),
             OnPhone("You coming?", "Geliyor musun?", ScreenPhoneCard.Role.Preview, 0.65)], Handset(Upright));
-        Assert.Equal(ScreenPhoneCard.OutgoingColor, laid[1].Style);
-        Assert.Equal(ScreenPhoneCard.IncomingColor, laid[2].Style);
-        Assert.True(laid[3].Look?.Bold);
+        // Balon telefondaki balonun renginde (mavi giden, gri gelen); taraf da renkten (Mac ile aynı).
+        Assert.Equal(ScreenPhoneCard.PanelPart.Mine, laid[1].Panel);
+        Assert.Equal(blue.Style, laid[1].Style);
+        Assert.Equal(ScreenPhoneCard.PanelPart.Theirs, laid[2].Panel);
+        Assert.Equal(gray.Style, laid[2].Style);
+        // Liste satırı (ad + önizleme) tek kart: sola yaslı, telefonun satır kartı renginde (örnek yoksa yedek).
+        Assert.Equal(4, laid.Count);
+        Assert.Equal(ScreenPhoneCard.PanelPart.Row, laid[3].Panel);
         Assert.Equal("left", laid[3].Look?.Align);
-        Assert.Equal(ScreenPhoneCard.CardColor, laid[4].Style);
+        Assert.Equal("Lucia", laid[3].ListRow?.Name);
+        Assert.Equal("Geliyor musun?", laid[3].ListRow?.Preview);
+        Assert.Equal("Lucia\nGeliyor musun?", laid[3].Translation);
+        Assert.Equal(ScreenPhoneCard.RowColor, laid[3].Style);
     }
 
+    /// <summary>
+    /// Telefonun ana ekranı sohbet değildir; uygulama adı ("WhatUp") çevrilmez. Bileşen (başlık + sayaç: "Reminders /
+    /// 10 Notifications") telefonun boş tarafında tek kart olur (Sinan Bey, beta.100 3397: bileşen çevrilmiyordu): kalın
+    /// başlık, altında sayaç, kartın üstü bileşenin İngilizcesiyle aynı hizada; telefonun üstüne yazılmaz (Mac ile aynı).
+    /// </summary>
     [Fact]
-    public void HomeScreenIsTranslatedInPlaceWithoutACard()
+    public void HomeScreenWidgetBecomesOneCardBesideThePhone()
     {
-        // Telefonun ana ekranı sohbet değildir: kart kurulmaz, bileşenin yazıları kendi yerinde kalır, uygulama adı ("WhatUp")
-        // çevrilmez. Önceden ana ekran sohbet kartı sayılıyor, çeviri telefonun yanında tek blok oluyordu (X'teki bildirim).
         var vector = Vectors().GetProperty("cases").EnumerateArray().First(c => c.GetProperty("name").GetString()!.StartsWith("ana ekran: bildirim"));
         var phone = Handset(Numbers(vector.GetProperty("pose")), vector.GetProperty("aspect").GetDouble());
         var reading = new Reading(vector.GetProperty("lines").EnumerateArray()
             .Select(line => new TextLine(line.GetProperty("text").GetString()!, Box(Numbers(line.GetProperty("box"))))));
         var groups = ScreenTranslation.ScreenGroups(reading, phone);
         var words = new Dictionary<string, string> { ["Reminders"] = "Hatırlatıcılar", ["10 Notifications"] = "10 Bildirim" };
-        var items = groups.Select(group => new ScreenTranslation.Item(group.Paragraphs[0], words[group.Paragraphs[0]], group.Box, group.LineHeight)
+        var items = groups.Select(group => new ScreenTranslation.Item(string.Join('\n', group.Paragraphs),
+            string.Join('\n', group.Paragraphs.Select(paragraph => words[paragraph])), group.Box, group.LineHeight)
         {
             Phone = group.Phone,
         }).ToList();
         var shown = ScreenTranslation.Present(items, phone);
-        Assert.Equal(["Hatırlatıcılar", "10 Bildirim"], shown.Select(item => item.Translation));
-        Assert.DoesNotContain(shown, ScreenPhoneCard.IsBackdrop);
-        Assert.Equal(groups.Select(group => group.Box), shown.Select(item => item.Box));
-        Assert.All(shown, item => Assert.True(item.Box.Left >= phone.Bounds.Left && item.Box.Right <= phone.Bounds.Right));
+        Assert.Equal(shown, ScreenTranslation.Present(items, phone)); // aynı içerik birebir aynı çıktı
+        var cards = shown.Where(item => item.Panel == ScreenPhoneCard.PanelPart.Row).ToList();
+        var card = Assert.Single(cards);
+        var widget = card.ListRow!;
+        Assert.True(widget.Widget);
+        Assert.Equal("Hatırlatıcılar", widget.Name);
+        Assert.Equal("10 Bildirim", widget.Preview);
+        Assert.NotNull(widget.PortraitSpot); // bileşenin simgesi kesilir
+        Assert.True(card.Box.Right <= phone.Bounds.Left + 1e-9 || card.Box.Left >= phone.Bounds.Right - 1e-9); // kart telefonun yanında
+        Assert.Equal(ScreenPhoneCard.AlignedTop(items[0], card.LineHeight), card.Box.Top, 9);
+        Assert.True(Math.Abs(card.Box.Top - groups[0].Box.Top) < 0.03); // kart bileşenin hizasında
+        var json = SubtitleServer.ItemJson(card, phone: true);
+        Assert.Equal("row", json["panel"]);
+        var row = Assert.IsType<SortedDictionary<string, object>>(json["row"]);
+        Assert.Equal(true, row["widget"]);
+        Assert.Equal("Hatırlatıcılar", row["name"]);
     }
 
     [Fact]
@@ -390,8 +570,10 @@ public class ScreenPhoneCardTests
             {
                 var top = message.GetProperty("top").GetDouble();
                 var role = Enum.Parse<ScreenPhoneCard.Role>(message.GetProperty("role").GetString()!, ignoreCase: true);
+                // İngilizce balonun karedeki kutusu (hizalı panel bu yüksekliğe dizer).
+                var english = message.TryGetProperty("box", out var given) ? Box(Numbers(given)) : new TextBox(0.8, 0.2, 0.9, 0.22);
                 items.Add(new ScreenTranslation.Item(message.GetProperty("source").GetString()!, message.GetProperty("translation").GetString()!,
-                                                     new TextBox(0.8, 0.2, 0.9, 0.22), message.GetProperty("line").GetDouble())
+                                                     english, message.GetProperty("line").GetDouble())
                 {
                     Unchanged = message.GetProperty("unchanged").GetBoolean(),
                     Phone = new ScreenPhoneCard.Placement(role, new TextBox(message.GetProperty("left").GetDouble(), top,
@@ -403,7 +585,16 @@ public class ScreenPhoneCardTests
             Assert.True(ScreenPhoneCard.IsBackdrop(laid[outsideCount]), name);
             var rows = laid.Skip(outsideCount + 1).Where(item => item.Phone?.Role != ScreenPhoneCard.Role.Header).ToList();
             var line = rows[0].LineHeight;
-            for (var i = 0; i + 1 < rows.Count; i++) Assert.True(rows[i + 1].Box.Top - rows[i].Box.Bottom >= line * 0.5 - 1e-9, name);
+            for (var i = 0; i + 1 < rows.Count; i++)
+            {
+                Assert.True(rows[i + 1].Box.Top - rows[i].Box.Bottom >= line * 0.5 - 1e-9, name);
+                // Hizalı: balon İngilizce balonunun yüksekliğinde; çakışırsa üsttekinin altına en az kaydırmayla itilir
+                // (ekranın alt payına dayanmış panelde satırlar alttan yukarı itilir).
+                var wanted = ScreenPhoneCard.AlignedTop(items.First(item => item.Source == rows[i + 1].Source), line);
+                if (rows[^1].Box.Bottom < 1 - ScreenPhoneCard.ScreenMargin - 1e-9)
+                    Assert.Equal(Math.Max(wanted, rows[i].Box.Bottom + line * ScreenPhoneCard.BubbleSpacing), rows[i + 1].Box.Top, 9);
+            }
+            Assert.True(laid[outsideCount].Aligned, name);
             Assert.All(laid.Skip(outsideCount + 1), item => Assert.True(item.Box.Left >= card.Left && item.Box.Right <= card.Right
                 && item.Box.Top >= card.Top - 1e-9 && item.Box.Bottom <= card.Bottom + 1e-9, name));
             Assert.True(card.Top >= ScreenPhoneCard.ScreenMargin - 1e-9, name);
@@ -436,15 +627,23 @@ public class ScreenPhoneCardTests
     [Fact]
     public void SharedFollowVectors()
     {
+        // [taban, sayı, değer] ya da [taban, sayı, değer, şerit, kayma]: ilk "sayı" örnek "değer", gerisi "taban"; şerit
+        // verilirse 64 sütunluk izde "şerit" genişliğinde, "kayma" sütun sağa kaymış dikey şeritler de "değer".
         static byte[] Signature(JsonElement spec)
         {
-            var v = Numbers(spec);
-            return [.. Enumerable.Range(0, 768).Select(i => (byte)(i < v[1] ? v[2] : v[0]))];
+            var v = Numbers(spec).Select(n => (int)n).ToArray();
+            return [.. Enumerable.Range(0, 768).Select(i =>
+            {
+                if (i < v[1]) return (byte)v[2];
+                if (v.Length >= 5 && v[3] > 0 && (i % 64 - v[4] + 64) / v[3] % 2 == 1) return (byte)v[2];
+                return (byte)v[0];
+            })];
         }
         foreach (var vector in Vectors().GetProperty("follow").EnumerateArray())
         {
             var name = vector.GetProperty("name").GetString();
-            var follow = new ScreenPhoneFollow();
+            var hides = vector.TryGetProperty("hides", out var flag) && flag.GetBoolean();
+            var follow = new ScreenPhoneFollow { HidesOnChange = hides };
             var index = 0;
             foreach (var step in vector.GetProperty("steps").EnumerateArray())
             {
@@ -526,6 +725,20 @@ public class ScreenPhoneCardTests
         Assert.False(ScreenPhoneCard.Holds(Box([0.30, 0.86, 0.70, 0.91]), phone));
         Assert.False(ScreenPhoneCard.Holds(Box([0.46, 0.90, 0.54, 0.94]), phone));
         Assert.False(ScreenPhoneCard.Holds(Box([0.949, 0.93197, 0.99577, 0.95692]), phone));
+    }
+
+    /// <summary>
+    /// Doğrulanmamış telefon adayı yalnız ekranının içindeki adsız satırları bekletir: telefonun altındaki satır ve konuşan
+    /// adlı altyazı geçer (beta.103 kaçan altyazı; Mac ve Android aynı).
+    /// </summary>
+    [Fact]
+    public void UnconfirmedCandidateHoldsOnlyUnnamedLinesOnItsScreen()
+    {
+        var phone = Handset([0.50375, 0.12444, 0.46125, 0.68444]);
+        Assert.True(ScreenPhoneCard.HoldsUnconfirmed("Kingfishers a message. Hit", Box([0.39415, 0.47436, 0.54888, 0.52616]), phone));
+        Assert.False(ScreenPhoneCard.HoldsUnconfirmed("Locating...", Box([0.3974, 0.74924, 0.4632, 0.79995]), phone));
+        Assert.False(ScreenPhoneCard.HoldsUnconfirmed("Lucia: Hit the gas", Box([0.39415, 0.47436, 0.54888, 0.52616]), phone));
+        Assert.False(ScreenPhoneCard.HoldsUnconfirmed("Get in", Box([0.46, 0.90, 0.54, 0.94]), phone));
     }
 
     private sealed class Fixed(string text) : ITextTranslator

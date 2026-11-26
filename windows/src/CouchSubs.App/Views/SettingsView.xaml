@@ -36,7 +36,7 @@
                     <StackPanel x:Name="Nav">
                         <c:NavItem Content="{t:T 'Basics'}" Hint="{t:T 'Translation, Sound'}" Icon="&#xE9E9;" Tint="{DynamicResource amberBrush}" Tag="0" Checked="OnNav" Margin="{t:Sp '0,0,0,xxs'}" />
                         <c:NavItem Content="{t:T 'Subtitle Appearance'}" Hint="{t:T 'Size, Colors'}" Icon="&#xE8D2;" Tint="{DynamicResource peachBrush}" Tag="1" Checked="OnNav" Margin="{t:Sp '0,0,0,xxs'}" />
-                        <c:NavItem Content="{t:T 'Advanced'}" Hint="{t:T 'Engine, Experimental'}" Icon="&#xE713;" Tint="{DynamicResource logoBackBrush}" Tag="2" Checked="OnNav" />
+                        <c:NavItem Content="{t:T 'Advanced'}" Hint="{t:T 'Engine, On-Screen Text'}" Icon="&#xE713;" Tint="{DynamicResource logoBackBrush}" Tag="2" Checked="OnNav" />
                         <Border Height="1" Background="{DynamicResource borderBrush}" Margin="{t:Sp 's,xs'}" />
                         <c:NavItem Content="{t:T 'Subtitle Area'}" Hint="{t:T 'Frame, Extra Areas'}" Icon="&#xE8B3;" Tint="{DynamicResource oliveBrush}" Tag="3" Checked="OnNav" Margin="{t:Sp '0,0,0,xxs'}" />
                         <c:NavItem Content="{t:T 'Game Packs'}" Hint="{t:T 'Ready Translations'}" Icon="&#xE7B8;" Tint="{DynamicResource oliveBrush}" Tag="4" Checked="OnNav" Margin="{t:Sp '0,0,0,xxs'}" />
@@ -54,7 +54,7 @@
         <TabControl x:Name="Sections" Grid.Column="2" Style="{StaticResource SettingsPageTabs}" SelectionChanged="OnSection">
             <!-- ───── Temel ───── -->
             <TabItem x:Name="BasicsSection">
-                <Grid Margin="{t:Sp '0,0,0,l'}">
+                <Grid Margin="{t:Sp '0,0,0,l'}" c:Responsive.StackBelow="{x:Static c:Responsive.TwoColumnMin}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="{t:Sp l}" />
@@ -128,7 +128,7 @@
 
             <!-- ───── Gelişmiş ───── -->
             <TabItem x:Name="TranslationSection">
-                <Grid Margin="{t:Sp '0,0,0,l'}">
+                <Grid Margin="{t:Sp '0,0,0,l'}" c:Responsive.StackBelow="{x:Static c:Responsive.TwoColumnMin}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="{t:Sp l}" />
@@ -137,14 +137,17 @@
                     <c:Card Title="{t:T 'Translation engine'}" VerticalAlignment="Top">
                         <c:SpacedStack>
                             <!-- Motor seçimi (Mac AdvancedSettings): her motor bir seçenek kartı (1 px kenarlık, seçiliyken 2 px amber + hafif
-                                 amber dolgu). Seçili motor kodda gizli Engine kutusunda tutulur (eski ayar yolları aynen çalışır). -->
+                                 amber dolgu). Seçili motor kodda gizli Engine kutusunda tutulur (eski ayar yolları aynen çalışır).
+                                 GroupName YOK: kartlar aynı panelin çocukları olarak kendi aralarında gruplanır. WPF aynı GroupName'li
+                                 düğmeleri görünmeyen sekmelerde (görsel kökü yok) birbirine bağlar; Dublaj kartının "engine" grubu
+                                 Ayarlar'a her girişte buradaki seçimi siliyordu (#1298). -->
                             <c:SpacedStack x:Name="EngineOptions" Gap="xs">
-                                <c:OptionCard GroupName="engine" Tag="Free" Content="{t:T 'Free Translation'}" Description="{t:T 'On this computer, offline'}" MinHeight="72" Checked="OnEngineOption" />
-                                <c:OptionCard GroupName="engine" Tag="Gemini" Content="Google Gemini" Description="{t:T 'Better translation with a free Google key.'}" MinHeight="72" Checked="OnEngineOption" />
-                                <c:OptionCard GroupName="engine" Tag="DeepL" Content="DeepL" Description="{t:T 'With your own DeepL key.'}" MinHeight="72" Checked="OnEngineOption" />
-                                <c:OptionCard GroupName="engine" Tag="OpenAi" Content="OpenAI" Description="{t:T 'With your own key.'}" MinHeight="72" Checked="OnEngineOption" />
-                                <c:OptionCard GroupName="engine" Tag="Claude" Content="Anthropic Claude" Description="{t:T 'With your own key.'}" MinHeight="72" Checked="OnEngineOption" />
-                                <c:OptionCard GroupName="engine" Tag="Local" Content="{t:T 'Local Model'}" Description="{t:T 'Ollama or LM Studio; no quota.'}" MinHeight="72" Checked="OnEngineOption" />
+                                <c:OptionCard Tag="Free" Content="{t:T 'Free Translation'}" Description="{t:T 'On this computer, offline'}" MinHeight="72" Checked="OnEngineOption" />
+                                <c:OptionCard Tag="Gemini" Content="Google Gemini" Description="{t:T 'Better translation with a free Google key.'}" MinHeight="72" Checked="OnEngineOption" />
+                                <c:OptionCard Tag="DeepL" Content="DeepL" Description="{t:T 'With your own DeepL key.'}" MinHeight="72" Checked="OnEngineOption" />
+                                <c:OptionCard Tag="OpenAi" Content="OpenAI" Description="{t:T 'With your own key.'}" MinHeight="72" Checked="OnEngineOption" />
+                                <c:OptionCard Tag="Claude" Content="Anthropic Claude" Description="{t:T 'With your own key.'}" MinHeight="72" Checked="OnEngineOption" />
+                                <c:OptionCard Tag="Local" Content="{t:T 'Local Model'}" Description="{t:T 'Ollama or LM Studio; no quota.'}" MinHeight="72" Checked="OnEngineOption" />
                             </c:SpacedStack>
                             <c:Unit>
                                 <StackPanel>
@@ -255,30 +258,28 @@
                         </c:SpacedStack>
                     </c:Card>
                     <c:SpacedStack Grid.Column="2" Gap="l">
-                        <!-- Deneysel: kartı komple saran ince turuncu-kırmızı kenarlık (sol şerit yok); çeviriyi yavaşlatabilir. -->
-                        <c:Card Title="{t:T 'Experimental'}" Kind="Experimental">
+                        <!-- Ekran yazıları: Mac, iPhone, Android ile aynı başlık, ad ve sıra. -->
+                        <c:Card Title="{t:T 'On-screen text'}">
                             <c:SpacedStack>
-                                <TextBlock Style="{StaticResource HintText}"
-                                           Text="{t:T 'These settings may slow down or interrupt translation. If there\'s a problem, go back to the defaults.'}" />
-                                <c:SwitchRow x:Name="AutoScreenText" Content="{t:T 'Automatically translate on-screen text (experimental)'}"
-                                             Description="{t:T 'Text boxes that appear on screen (objectives, help, messages) are found and translated in place. Counters, the map and short labels are skipped.'}"
+                                <c:SwitchRow x:Name="AutoScreenText" Content="{t:T 'Translate On-Screen Text Automatically'}"
+                                             Description="{t:T 'Objectives, menus and other text on the screen.'}"
                                              Checked="OnAutoScreenText" Unchecked="OnAutoScreenText" />
-                                <!-- Otomatik ekran yazısının türleri: yalnız ayar açıkken görünür; dört platformda aynı ad ve sıra (bkz. ScreenTextKind). -->
+                                <!-- Otomatik ekran yazısının türleri: yalnız ayar açıkken görünür; dört platformda aynı ad ve sıra (bkz. ScreenTextKind).
+                                     Telefon türü ayrı satır değil: tek "GTA 6 Telefonunu Çevir" anahtarı onu da yazar (TranslatesGamePhone). -->
                                 <c:Unit x:Name="ScreenTextKindsPanel" Title="{t:T 'Which on-screen text to translate'}" Hint="{t:T 'Translate the screen always translates everything.'}">
                                     <c:SpacedStack Gap="xs">
-                                        <CheckBox x:Name="ScreenTextPhone" Content="{t:T 'Phone (GTA 6 phone)'}" Checked="OnScreenTextKind" Unchecked="OnScreenTextKind" />
                                         <CheckBox x:Name="ScreenTextMission" Content="{t:T 'Mission and objective text'}" Checked="OnScreenTextKind" Unchecked="OnScreenTextKind" />
                                         <CheckBox x:Name="ScreenTextHelp" Content="{t:T 'Help boxes and actions (button prompts)'}" Checked="OnScreenTextKind" Unchecked="OnScreenTextKind" />
                                         <CheckBox x:Name="ScreenTextMenus" Content="{t:T 'Menus (pause, map, settings)'}" Checked="OnScreenTextKind" Unchecked="OnScreenTextKind" />
                                         <CheckBox x:Name="ScreenTextOther" Content="{t:T 'Other on-screen text'}" Checked="OnScreenTextKind" Unchecked="OnScreenTextKind" />
                                     </c:SpacedStack>
                                 </c:Unit>
-                                <c:SwitchRow x:Name="AutoReadGamePhone" Content="{t:T 'Automatically translate the GTA 6 phone (experimental)'}"
+                                <c:SwitchRow x:Name="AutoReadGamePhone" Content="{t:T 'Translate the GTA 6 Phone'}"
+                                             Description="{t:T 'Each message is translated over its own bubble.'}"
                                              Checked="OnAutoReadGamePhone" Unchecked="OnAutoReadGamePhone" />
-                                <!-- Fork: İngilizce bilmeyenler için ek alanlarda tuş ipuçları ve etiketler de çevrilir. -->
-                                <c:SwitchRow x:Name="TranslateButtonPrompts" Content="{t:T 'Translate button prompts too'}"
-                                             Description="{t:T 'In extra areas, button prompts (“Press △ to call Lucia”) and action labels (“SIT”) are translated too; the button icon stays in the translation. Off: only messages and sentences are translated.'}"
-                                             Checked="OnTranslateButtonPrompts" Unchecked="OnTranslateButtonPrompts" />
+                                <c:SwitchRow x:Name="SetTextApart" Content="{t:T 'Set On-Screen Text Apart from Subtitles'}"
+                                             Description="{t:T 'On-screen text keeps its own colours and place, and never looks like the subtitle box.'}"
+                                             Checked="OnSetTextApart" Unchecked="OnSetTextApart" />
                                 <!-- GTA 6 telefon mesajları (otomatik okuma ve "Ekranı çevir"): Yanda Panel (varsayılan) ya da Balonların Üstünde;
                                      Mac, iPhone, Android ile aynı ad ve seçenekler. -->
                                 <c:Unit Title="{t:T 'GTA 6 Phone Messages'}"
@@ -290,11 +291,11 @@
                                         </UniformGrid>
                                     </Border>
                                 </c:Unit>
-                                <Button Content="{t:T 'Restore Defaults'}" Style="{StaticResource CompactButton}" Click="OnExperimentalDefaults" />
+                                <Button Content="{t:T 'Restore Defaults'}" Style="{StaticResource CompactButton}" Click="OnScreenTextDefaults" />
                             </c:SpacedStack>
                         </c:Card>
-                        <!-- Gelişmiş: yazı tanıma, sık okuma ve kötü okunan satırların bekleme süreleri (SubtitlePipeline.PackWait / CleanWait). -->
-                        <c:Card Title="{t:T 'Advanced'}">
+                        <!-- Altyazı okuma: yazı tanıma, sık okuma ve kötü okunan satırların bekleme süreleri (SubtitlePipeline.PackWait / CleanWait). -->
+                        <c:Card Title="{t:T 'Subtitle reading'}">
                             <c:SpacedStack>
                                 <!-- Yazı tanıma: Windows'unki ya da gelişmiş (PP-OCRv6, PaddleOcrReader). -->
                                 <c:Unit x:Name="OcrEnginePanel" Title="{t:T 'Text recognition'}">
@@ -314,7 +315,7 @@
                                         <TextBlock x:Name="AdvancedOcrError" Style="{StaticResource ErrorText}" Margin="{t:Sp '0,unitHint,0,0'}" Visibility="Collapsed" />
                                     </StackPanel>
                                 </c:Unit>
-                                <c:SwitchRow x:Name="FastSubtitleDetection" Content="{t:T 'Check unchanged subtitle areas more often'}"
+                                <c:SwitchRow x:Name="FastSubtitleDetection" Content="{t:T 'Check Unchanged Subtitle Areas More Often'}"
                                              Description="{t:T 'When the subtitle area looks unchanged, read it again after 2 frames instead of 20. Uses more CPU.'}"
                                              Checked="OnFastSubtitleDetection" Unchecked="OnFastSubtitleDetection" />
                                 <TextBlock Style="{StaticResource HintText}"
@@ -340,7 +341,7 @@
                                     <TextBlock Style="{StaticResource HintText}" Margin="{t:Sp '0,unitHint,0,0'}"
                                                Text="{t:T 'When a line looks cut off (no sentence ending, such as a mission text with a colored word), the full line is awaited for at most this long. Its effect is small: at 0 s a few more lines arrive cut off. Recommended: 0.3 s.'}" />
                                 </StackPanel>
-                                <Button Content="{t:T 'Restore defaults'}" Style="{StaticResource CompactButton}" HorizontalAlignment="Left" Click="OnWaitDefaults" />
+                                <Button Content="{t:T 'Restore Defaults'}" Style="{StaticResource CompactButton}" Click="OnWaitDefaults" />
                             </c:SpacedStack>
                         </c:Card>
                     </c:SpacedStack>
@@ -350,7 +351,7 @@
             <!-- ───── Altyazı Alanı ───── -->
             <TabItem x:Name="AreaTab">
                 <c:SpacedStack Gap="l" Margin="{t:Sp '0,0,0,l'}">
-                    <Grid>
+                    <Grid c:Responsive.StackBelow="{x:Static c:Responsive.TwoColumnMin}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="{t:Sp l}" />
@@ -553,9 +554,6 @@
                             <c:SwitchRow x:Name="SpeakerColors" Content="{t:T 'Color speaker names'}"
                                          Description="{t:T 'Only the speaker\'s name gets its own color; the line stays in your Text color.'}"
                                          Checked="OnSpeakerColors" Unchecked="OnSpeakerColors" />
-                            <c:SwitchRow x:Name="SetTextApart" Content="{t:T 'Set on-screen text apart from subtitles'}"
-                                         Description="{t:T 'On-screen text keeps its own colours and place, and never looks like the subtitle box.'}"
-                                         Checked="OnSetTextApart" Unchecked="OnSetTextApart" />
                             <c:SwitchRow x:Name="GameAreaPresets" Content="{t:T 'Use ready areas for known games'}"
                                          Description="{t:T 'When a game with ready areas (such as GTA 6) is being played, its help box and messages are read and translated automatically. Your own extra areas take precedence.'}"
                                          Checked="OnGameAreaPresets" Unchecked="OnGameAreaPresets" />
@@ -573,7 +571,7 @@
 
             <!-- ───── Çıkış Ekranları ───── -->
             <TabItem x:Name="OutputSection">
-                <Grid Margin="{t:Sp '0,0,0,l'}">
+                <Grid Margin="{t:Sp '0,0,0,l'}" c:Responsive.StackBelow="{x:Static c:Responsive.TwoColumnMin}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="{t:Sp l}" />
@@ -807,7 +805,7 @@
 
             <!-- ───── Konsol ve Kaynak ───── -->
             <TabItem x:Name="PictureSourceSection">
-                <Grid Margin="{t:Sp '0,0,0,l'}">
+                <Grid Margin="{t:Sp '0,0,0,l'}" c:Responsive.StackBelow="{x:Static c:Responsive.TwoColumnMin}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="{t:Sp l}" />
@@ -1025,26 +1023,26 @@
                                              Description="{t:T 'Uses the game subtitle colour and size, covers the game subtitle and puts the translation where you drag it. When off, the stream window, OBS and the TV use the Subtitle Appearance and Placement settings of CouchSubs.'}"
                                              Checked="OnStreamOwnLook" Unchecked="OnStreamOwnLook" />
                                 <c:SpacedStack x:Name="StreamOwnLookPanel">
-                                    <c:SwitchRow x:Name="StreamMatchGameColor" Content="{t:T 'Use the game\'s subtitle colour'}"
-                                                 Checked="OnStreamMatchGameColor" Unchecked="OnStreamMatchGameColor" />
-                                    <c:SwitchRow x:Name="StreamMatchGameSize" Content="{t:T 'Match the game\'s subtitle size'}"
-                                                 Checked="OnStreamMatchGameSize" Unchecked="OnStreamMatchGameSize" />
-                                    <c:Unit Title="{t:T 'Game subtitle'}">
-                                        <ComboBox x:Name="StreamCoverChoice" SelectionChanged="OnStreamCover">
-                                            <ComboBoxItem Content="{t:T 'Cover with a dark box'}" Tag="Dark" />
-                                            <ComboBoxItem Content="{t:T 'Blur it (no background)'}" Tag="Blur" />
-                                            <ComboBoxItem Content="{t:T 'Leave it (translation above)'}" Tag="None" />
-                                        </ComboBox>
-                                    </c:Unit>
-                                    <c:Unit Title="{t:T 'Translation position'}">
-                                        <DockPanel>
-                                            <Button DockPanel.Dock="Right" Content="{t:T 'Reset position'}" Margin="{t:Sp 'xs,0,0,0'}" Click="OnStreamResetPosition" />
-                                            <ComboBox x:Name="StreamPlacementChoice" SelectionChanged="OnStreamPlacement">
-                                                <ComboBoxItem Content="{t:T 'On the game subtitle'}" Tag="OnGameSubtitle" />
-                                                <ComboBoxItem Content="{t:T 'Where I drag it'}" Tag="Free" />
-                                            </ComboBox>
-                                        </DockPanel>
-                                    </c:Unit>
+                                    <c:SwitchRow x:Name="StreamMatchGameColor" Content="{t:T 'Use the game\'s subtitle colour'}"
+                                                 Checked="OnStreamMatchGameColor" Unchecked="OnStreamMatchGameColor" />
+                                    <c:SwitchRow x:Name="StreamMatchGameSize" Content="{t:T 'Match the game\'s subtitle size'}"
+                                                 Checked="OnStreamMatchGameSize" Unchecked="OnStreamMatchGameSize" />
+                                    <c:Unit Title="{t:T 'Game subtitle'}">
+                                        <ComboBox x:Name="StreamCoverChoice" SelectionChanged="OnStreamCover">
+                                            <ComboBoxItem Content="{t:T 'Cover with a dark box'}" Tag="Dark" />
+                                            <ComboBoxItem Content="{t:T 'Blur it (no background)'}" Tag="Blur" />
+                                            <ComboBoxItem Content="{t:T 'Leave it (translation above)'}" Tag="None" />
+                                        </ComboBox>
+                                    </c:Unit>
+                                    <c:Unit Title="{t:T 'Translation position'}">
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Content="{t:T 'Reset position'}" Margin="{t:Sp 'xs,0,0,0'}" Click="OnStreamResetPosition" />
+                                            <ComboBox x:Name="StreamPlacementChoice" SelectionChanged="OnStreamPlacement">
+                                                <ComboBoxItem Content="{t:T 'On the game subtitle'}" Tag="OnGameSubtitle" />
+                                                <ComboBoxItem Content="{t:T 'Where I drag it'}" Tag="Free" />
+                                            </ComboBox>
+                                        </DockPanel>
+                                    </c:Unit>
                                     <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap"
                                                Text="{t:T 'Drag the translation with the mouse in the stream window to move it; the game subtitle then stays visible too.'}" />
                                 </c:SpacedStack>

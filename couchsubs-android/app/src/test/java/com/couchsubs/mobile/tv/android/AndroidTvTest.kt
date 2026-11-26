@@ -34,7 +34,7 @@ class AndroidTvTest {
 
     private fun installer(adbd: FakeAdbd, key: AdbKey, steps: MutableList<InstallStep> = mutableListOf(), pairing: AndroidTvInstaller.Pairing? = null,
                           pairer: (AdbKey, AndroidTvInstaller.Pairing) -> Unit = { _, _ -> }) =
-        AndroidTvInstaller("127.0.0.1", adbd.port, { key }, pairing, { steps += it }, pairer = pairer)
+        AndroidTvInstaller("127.0.0.1", adbd.port, { key }, pairing, { steps += it }, pairer = pairer).apply { exitWaitMs = 0 }
 
     private inline fun <reified T : Throwable> expect(block: () -> Unit): T {
         try {
@@ -133,6 +133,184 @@ class AndroidTvTest {
         assertTrue(AndroidTvInstaller.canInstallExisting(multiProfile))
         assertTrue(AndroidTvInstaller.installExistingSucceeded("Package com.couchsubs.tv installed for user: 0\n"))
         assertFalse(AndroidTvInstaller.installExistingSucceeded("Failure [NameNotFoundException]"))
+    }
+
+    /**
+     * Güncellemede TV'de çalışan eski uygulama önce kapatılır (kapanma isteği, durum denetimi, hâlâ çalışıyor ya da
+     * bilinmiyorsa am force-stop; #1221), sonra kurulur ve temiz açılır.
+     */
+    @Test
+    fun updateStopsTheRunningAppBeforeInstalling() {
+        val key = tempKey()
+        var installed = false
+        val adbd = FakeAdbd(services = { service, _ ->
+            when {
+                service.startsWith("shell:dumpsys") -> dumpsys(if (installed) "0.9.104" else "0.9.90")
+                service.startsWith("exec:cmd package install") -> { installed = true; "Success\n" }
+                else -> ""
+            }
+        }).start()
+        val result = installer(adbd, key).ensureInstalled({ apk }, "0.9.104")
+        assertEquals(AndroidTvInstaller.Result("0.9.104", true), result)
+        val exit = adbd.opened.indexOf(AndroidTvInstaller.EXIT_COMMAND)
+        val check = adbd.opened.indexOf(AndroidTvInstaller.RUNNING_COMMAND)
+        val stop = adbd.opened.indexOf(AndroidTvInstaller.FORCE_STOP_COMMAND)
+        val install = adbd.opened.indexOfFirst { it.startsWith("exec:cmd package install") }
+        // Kapanma isteği de "am start -n" ile başlar: temiz açılış kurulumdan sonraki, çıkış bayrağı olmayan am start'tır.
+        val open = adbd.opened.indexOfLast { it.startsWith("shell:am start -n") && it != AndroidTvInstaller.EXIT_COMMAND }
+        assertTrue(adbd.opened.joinToString(" | "),
+            exit >= 0 && check > exit && stop > check && install > stop && open > install)
+        adbd.join()
+    }
+
+    /**
+     * Bekçinin "kapat ve aç" denemesi (uygulama çalışıyordu ama 10 sn'de bağlanmadı): önce kapanma isteği (#1221), uygulama
+     * hâlâ çalışıyorsa ya da bilinemiyorsa am force-stop, sonra am start (Samsung'daki was_kill + was_execute ile aynı sıra).
+     */
+    @Test
+    fun restartAsksTheAppToExitThenForceStopsThenStarts() {
+        val key = tempKey()
+        val adbd = FakeAdbd(authorized = mutableListOf(key.publicKey), services = { _, _ -> "Starting: Intent { cmp=com.couchsubs.tv/.MainActivity }\n" }).start()
+        val output = AndroidTvInstaller("127.0.0.1", adbd.port, { key }).apply { lane = com.couchsubs.mobile.tv.TvLane(); exitWaitMs = 0 }
+            .open(null, restart = true)
+        assertTrue(output.startsWith("Starting"))
+        assertEquals(listOf(AndroidTvInstaller.EXIT_COMMAND, AndroidTvInstaller.RUNNING_COMMAND, AndroidTvInstaller.FORCE_STOP_COMMAND,
+            "shell:am start -n com.couchsubs.tv/.MainActivity"), adbd.opened)
+        adbd.join()
+    }
+
+    /**
+     * #1221: TV uygulaması kapanma isteğiyle kapandıysa (HDMI'yı kendisi bıraktı) am force-stop gönderilmez; MediaTek'li
+     * Philips Google TV'de öldürülen işlem HDMI'yı bırakmıyor, giriş TV kapatılana kadar siyah kalıyordu.
+     */
+    @Test
+    fun appThatExitsOnRequestIsNotForceStopped() {
+        val key = tempKey()
+        val adbd = FakeAdbd(authorized = mutableListOf(key.publicKey), services = { service, _ ->
+            if (service == AndroidTvInstaller.RUNNING_COMMAND) "    * Hist #0: ActivityRecord{2a1d9e1 u0 com.google.android.tvlauncher/.MainActivity t1}\n"
+            else "Starting: Intent { cmp=com.couchsubs.tv/.MainActivity }\n"
+        }).start()
+        AndroidTvInstaller("127.0.0.1", adbd.port, { key }).apply { lane = com.couchsubs.mobile.tv.TvLane(); exitWaitMs = 0 }
+            .open(null, restart = true)
+        assertEquals(listOf(AndroidTvInstaller.EXIT_COMMAND, AndroidTvInstaller.RUNNING_COMMAND,
+            "shell:am start -n com.couchsubs.tv/.MainActivity"), adbd.opened)
+        adbd.join()
+    }
+
+    @Test
+    fun forceStopIsNeededOnlyWhileTheAppStillShowsOrTheListCannotBeRead() {
+        val launcher = "    * Hist #0: ActivityRecord{2a1d9e1 u0 com.google.android.tvlauncher/.MainActivity t1}"
+        val ours = "    * Hist #1: ActivityRecord{6c1b2f0 u0 com.couchsubs.tv/.MainActivity t42}"
+        assertFalse(AndroidTvInstaller.needsForceStop(launcher))
+        assertTrue(AndroidTvInstaller.needsForceStop("$ours\n$launcher"))
+        assertTrue(AndroidTvInstaller.needsForceStop("$launcher\n    ServiceRecord{1f2e u0 com.couchsubs.tv/.OverlayService}"))
+        assertTrue(AndroidTvInstaller.needsForceStop(""))
+        assertTrue(AndroidTvInstaller.needsForceStop("/system/bin/sh: grep: not found"))
+        assertEquals("shell:am start -n com.couchsubs.tv/.MainActivity --ez exit true", AndroidTvInstaller.EXIT_COMMAND)
+    }
+
+    /** Güncel uygulamayı açarken TV "zaten çalışıyor, öne getirildi" derse eski ekran kapatılıp temiz açılır. */
+    @Test
+    fun upToDateAppThatWasAlreadyRunningIsRestarted() {
+        val key = tempKey()
+        val adbd = FakeAdbd(services = { service, _ ->
+            when {
+                service.startsWith("shell:dumpsys") -> dumpsys("0.9.104")
+                service.startsWith("shell:am start") ->
+                    "Starting: Intent { cmp=com.couchsubs.tv/.MainActivity }\nWarning: Activity not started, its current task has been brought to the front\n"
+                else -> ""
+            }
+        }).start()
+        assertEquals(AndroidTvInstaller.Result("0.9.104", false), installer(adbd, key).ensureInstalled({ apk }, "0.9.104"))
+        val start = "shell:am start -n com.couchsubs.tv/.MainActivity"
+        assertEquals(listOf(start, AndroidTvInstaller.EXIT_COMMAND, AndroidTvInstaller.FORCE_STOP_COMMAND, start),
+            adbd.opened.filter { it.startsWith("shell:am ") })
+        adbd.join()
+    }
+
+    /**
+     * #1223: aynı TV'ye kurulum sürerken gelen ikinci kurulum isteği (ikinci "güncelle") yeni ADB oturumu açmaz, sürenin
+     * sonucunu alır.
+     */
+    @Test
+    fun secondInstallOnTheSameTvJoinsTheRunningOne() {
+        val key = tempKey()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val adbd = FakeAdbd(services = { service, _ ->
+            when {
+                service.startsWith("shell:dumpsys") -> { release.await(); dumpsys("0.9.104") }
+                else -> ""
+            }
+        }).start()
+        val lane = com.couchsubs.mobile.tv.TvLane()
+        val logFile = java.io.File.createTempFile("tvinstall", ".log").apply { deleteOnExit() }
+        fun make() = AndroidTvInstaller("127.0.0.1", adbd.port, { key }, log = com.couchsubs.mobile.tv.samsung.InstallLog(logFile))
+            .apply { this.lane = lane }
+        var first: AndroidTvInstaller.Result? = null
+        val worker = thread { first = make().ensureInstalled({ apk }, "0.9.104") }
+        Thread.sleep(150)
+        assertTrue(lane.isInstalling("127.0.0.1"))
+        val joiner = thread { Thread.sleep(100); release.countDown() }
+        val second = make().ensureInstalled({ apk }, "0.9.104")
+        worker.join()
+        joiner.join()
+        assertEquals(first, second)
+        val text = logFile.readText()
+        assertEquals(1, Regex("--- Android TV kurulumu").findAll(text).count())
+        assertTrue(text.contains("yeni kurulum başlatılmadı"))
+        adbd.join()
+    }
+
+    /**
+     * TV kurulum akışına yanıt vermiyor: önceden 120 sn'lik okuma süresinden sonra "bağlantı koptu" deniyordu, yeniden
+     * deneme yoktu. Bekçi adımın süresi dolunca bağlantıyı kapatır, yeni bağlantıyla bir kez daha dener.
+     */
+    @Test
+    fun stalledInstallIsRetriedOnceOnAFreshConnection() {
+        val key = tempKey()
+        var installs = 0
+        var installed = false
+        val adbd = FakeAdbd(toleratesDrop = true, services = { service, _ ->
+            when {
+                service.startsWith("shell:dumpsys") -> dumpsys(if (installed) "0.9.104" else "0.9.90")
+                service.startsWith("exec:cmd package install") -> {
+                    installs++
+                    // İlk kurulumda TV takılıyor (kurmuyor, yanıt vermiyor); ikinci bağlantıda kuruyor.
+                    if (installs == 1) Thread.sleep(1_500) else installed = true
+                    "Success\n"
+                }
+                else -> ""
+            }
+        }).start(connections = 2)
+        val logFile = java.io.File.createTempFile("tvinstall", ".log").apply { deleteOnExit() }
+        val installer = AndroidTvInstaller("127.0.0.1", adbd.port, { key }, log = com.couchsubs.mobile.tv.samsung.InstallLog(logFile))
+        installer.stallLimits = { if (it == "installing") 300L else 10_000L }
+        installer.exitWaitMs = 0
+        val result = installer.ensureInstalled({ apk }, "0.9.104")
+        assertTrue(result.installed)
+        assertEquals("0.9.104", result.version)
+        assertTrue(logFile.readText().contains("bir kez daha deneniyor"))
+        adbd.join()
+    }
+
+    /** İkinci denemede de takılırsa kullanıcıya "bağlantı koptu, tekrar dene" (CONNECTION_LOST) ve sebebi gösterilir. */
+    @Test
+    fun secondStallEndsWithConnectionLost() {
+        val key = tempKey()
+        val adbd = FakeAdbd(toleratesDrop = true, services = { service, _ ->
+            when {
+                service.startsWith("shell:dumpsys") -> dumpsys("0.9.90")
+                service.startsWith("exec:cmd package install") -> { Thread.sleep(1_000); "Success\n" }
+                else -> ""
+            }
+        }).start(connections = 2)
+        val installer = installer(adbd, key)
+        installer.stallLimits = { if (it == "installing") 300L else 10_000L }
+        installer.exitWaitMs = 0
+        val error = expect<AndroidInstallException> { installer.ensureInstalled({ apk }, "0.9.104") }
+        assertEquals(AndroidInstallError.CONNECTION_LOST, error.error)
+        assertTrue(error.detail!!.contains("bir kez daha denendi"))
+        adbd.join()
     }
 
     @Test

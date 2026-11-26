@@ -80,8 +80,43 @@ internal static partial class GamePhoneText
     /// başlığı (ya da başlık okunamadıysa "…" ile kesilmiş en az iki önizleme) gerekir. Önceden iki başlığın ikisi de
     /// okunmalıydı: sallanan telefonda biri her okumada kaçıyor, liste bir sohbet balonları bir düz satırlar olarak gidip
     /// geliyordu (LG, beta.93). Kişi adları da atılıyordu; şimdi listede adıyla görünür. Mac ile aynı.
+    ///
+    /// Liste değilse ve ekran sohbet dışıysa (<see cref="PhoneScreen.KindOf"/>: gönderi, haber, makale, hava, fitness,
+    /// ayarlar, eklenti) satırlar kartlarına ayrılır (<see cref="TextLine.PhoneCard"/>); çevrilmeyen satırlar (kullanıcı adı,
+    /// saat, geri düğmesi, konum, fotoğraf yazısı, kaynak adı) atılır. Ana ekran kendi kurallarında kalır
+    /// (<see cref="PhoneChat.IsHomeScreen"/>; Mac/iPhone ve Android ile aynı).
     /// </summary>
     internal static Reading ForTranslation(Reading reading)
+    {
+        var list = Listed(reading);
+        if (list.Lines.Any(line => line.ListRole.HasValue) || PhoneChat.IsHomeScreen(list.Lines)) return list;
+        return Screen(reading) ?? list;
+    }
+
+    /// <summary>Sohbet dışı ekranın kartları (<see cref="PhoneScreen.Cards"/>); ekran sohbetse ya da satırların düz yeri bilinmiyorsa null.</summary>
+    internal static Reading? Screen(Reading reading)
+    {
+        var all = reading.Lines.Where(line => line.PhoneBox.HasValue).ToList();
+        if (all.Count == 0) return null;
+        var lines = all.Select(line => new PhoneScreen.Line(line.Text, line.PhoneBox!.Value)).ToList();
+        var kind = PhoneScreen.KindOf(lines);
+        if (kind == PhoneScreen.Kind.Chat) return null;
+        var result = new List<TextLine>();
+        var cards = PhoneScreen.Cards(lines, kind);
+        for (var number = 0; number < cards.Count; number++)
+        {
+            var card = cards[number];
+            for (var position = 0; position < card.Lines.Count; position++)
+                result.Add(all[card.Lines[position]] with
+                {
+                    ListRole = ScreenPhoneCard.Role.Card,
+                    PhoneCard = new PhoneScreen.Mark(number, card.Titled && position == 0, card.Bold),
+                });
+        }
+        return new Reading(result);
+    }
+
+    private static Reading Listed(Reading reading)
     {
         var lines = new List<TextLine>();
         foreach (var line in reading.Lines)
@@ -179,6 +214,78 @@ internal static partial class GamePhoneText
         return word[start..end];
     }
 
+    /// <summary>
+    /// Önizleme satırın sağ kenarına bu kadar yakınsa (düz ekranda) ve cümle sonu yoksa telefon onu "…" koymadan kesmiştir
+    /// ("$ in your mailbox. You bailed": aslı "...You bailed me out again bro!").
+    /// </summary>
+    internal const double ClipEdge = 0.88;
+
+    /// <summary>
+    /// "…" olmadan kesilmiş önizlemenin çevrilecek kısmı: sözcükler kalır (son sözcük tam görünüyor), sondaki bağlaç/edat
+    /// atılır. Sinan Bey (beta.100, 3399): "$ in your mailbox. You bailed" bağlamsız çevrilip "Posta kutunda. Beni aradın"
+    /// oluyordu. Cümle sonuyla biten ya da tek sözcüklük önizleme kesik sayılmaz (null). Mac ile aynı.
+    /// </summary>
+    internal static string? ClippedInput(string text)
+    {
+        var value = text.Trim();
+        if (value.Length == 0 || ".!?…\"')".Contains(value[^1])) return null;
+        var words = value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).ToList();
+        if (words.Count < 2) return null;
+        while (words.Count > 1 && DanglingWords.Contains(TrimPunctuation(words[^1].ToLowerInvariant()))) words.RemoveAt(words.Count - 1);
+        var core = string.Join(' ', words).TrimEnd(',', ';', ':', '-', '–', '—').Trim();
+        return core.Any(char.IsLetter) ? core : null;
+    }
+
+    /// <summary>Kesik önizlemenin motora giden hâli: sonuna "..." eklenir; motor metnin kesik olduğunu görür, sonunu tamamlamaz.</summary>
+    internal static string CutHint(string core) => core + "...";
+
+    /// <summary>Kaynağın başındaki para simgesi ("$ in your mailbox") çeviride düştüyse başa geri konur. Mac ile aynı.</summary>
+    internal static string KeepingLeadingSymbol(string source, string translation)
+    {
+        var value = source.Trim();
+        if (value.Length == 0 || char.GetUnicodeCategory(value[0]) != System.Globalization.UnicodeCategory.CurrencySymbol
+            || translation.Contains(value[0])) return translation;
+        var glued = value.Length > 1 && !char.IsWhiteSpace(value[1]);
+        return value[0] + (glued ? "" : " ") + translation.Trim();
+    }
+
+    /// <summary>
+    /// Sohbetten tam çevirisi bilinen mesajın kesik önizlemesi: önizlemenin (kesik ya da "…"sız kesilmiş) sadeleştirilmiş
+    /// hâliyle başlayan bilinen en kısa mesajın çevirisinin aynı oranda başı + "...". Uydurma değil, sohbette gösterilen
+    /// çevirinin kendisidir. Önizleme en az <see cref="PreviewLetters"/> harf olmalı; bulunmazsa null. Mac ile aynı.
+    /// </summary>
+    internal const int PreviewLetters = 8;
+    internal static string? KnownPreview(string preview, IReadOnlyDictionary<string, string> known)
+    {
+        var core = preview.Trim().TrimEnd('.', '…');
+        var words = TextMatch.Normalize(core).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // "…" ile kesilen önizlemenin son sözcüğü yarımdır ("Coa"): eşleşmeye girmez.
+        var head = string.Join(' ', IsCut(preview) && words.Length > 1 ? words[..^1] : words);
+        if (head.Count(char.IsLetter) < PreviewLetters) return null;
+        var best = known
+            .Where(pair =>
+            {
+                var full = TextMatch.Normalize(pair.Key);
+                return full.Length > head.Length + 2 && full.StartsWith(head, StringComparison.Ordinal);
+            })
+            .OrderBy(pair => pair.Key.Length).ThenBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => (KeyValuePair<string, string>?)pair).FirstOrDefault();
+        if (best is not { } chosen) return null;
+        var ratio = head.Length / (double)Math.Max(1, TextMatch.Normalize(chosen.Key).Length);
+        var target = (int)Math.Ceiling(chosen.Value.Length * ratio);
+        var all = chosen.Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var taken = new List<string>();
+        var length = 0;
+        foreach (var word in all)
+        {
+            if (taken.Count > 0 && length + 1 + word.Length > target + 2) break;
+            length += (taken.Count == 0 ? 0 : 1) + word.Length;
+            taken.Add(word);
+        }
+        if (taken.Count >= all.Length) return null;
+        return CutTranslation(string.Join(' ', taken));
+    }
+
     /// <summary>Kesik önizlemenin çevirisi: sondaki noktalama atılıp "..." eklenir (telefondaki gibi kesik görünür). Mac ile aynı.</summary>
     internal static string CutTranslation(string translation) =>
         translation.Trim().TrimEnd('.', ',', ';', ':', '…', '–', '—', '-').Trim() + "...";
@@ -254,6 +361,7 @@ internal static partial class GamePhoneText
     /// </summary>
     internal static IReadOnlyList<ScreenTranslation.Group> Groups(Reading reading)
     {
+        if (reading.Lines.Any(line => line.PhoneCard.HasValue)) return CardGroups(reading);
         var home = PhoneChat.IsHomeScreen(reading.Lines);
         reading = new Reading(PhoneChat.WithoutAppNames(reading.Lines));
         List<ScreenTranslation.Group> groups = [];
@@ -267,8 +375,8 @@ internal static partial class GamePhoneText
             if (run.Count == 0) return;
             if (flat)
             {
-                var clean = new Reading(run).WithButtonIcons().WithoutButtonPrompts().WithoutOcrNoise(true).Lines
-                    .Where(l => l.Box.HasValue && ScreenTranslation.IsWords(l.Text)).ToArray();
+                var clean = WithoutRepeatedLines(new Reading(run).WithButtonIcons().WithoutButtonPrompts().WithoutOcrNoise(true).Lines
+                    .Where(l => l.Box.HasValue && ScreenTranslation.IsWords(l.Text)).ToArray());
                 if (clean.Length > 0)
                 {
                     // Aynı balona sarılan satırlar birlikte çevrilir; TV konumu özgün oyun kutularından gelir.
@@ -277,7 +385,7 @@ internal static partial class GamePhoneText
                     var icons = clean.SelectMany(l => l.Icons ?? []).ToArray();
                     // Düz ekrandaki yeri: sohbet panelinde tarafı (sol/sağ) ve sırası bundan çıkar (Roles).
                     var spot = run.Select(Layout).Aggregate((a, b) => a.Union(b));
-                    groups.Add(new ScreenTranslation.Group([string.Join(' ', clean.Select(l => l.Text))], box,
+                    groups.Add(new ScreenTranslation.Group([WithoutRepeat(string.Join(' ', clean.Select(l => l.Text)))], box,
                         heights[heights.Length / 2], icons.Length == 0 ? null : [icons])
                     {
                         Phone = new ScreenPhoneCard.Placement(
@@ -300,7 +408,106 @@ internal static partial class GamePhoneText
         Finish();
         var kept = groups.Count <= ScreenTranslation.MaxGroups ? groups : groups.GetRange(0, ScreenTranslation.MaxGroups);
         if (listed && flat && kept.Count > 0) return kept;
-        return Roles(kept, home);
+        var placed = Roles(kept, home);
+        return home ? Widgets(placed) : placed;
+    }
+
+    /// <summary>
+    /// Sohbet dışı ekranın kartları (<see cref="ForTranslation"/> işaretledi): her kart bir grup, telefondaki sırasıyla.
+    /// Başlıklı kartın başlığı ayrı paragraf (kalın çizilir), gövdesi tek paragraf; alt satıra sarılmış cümle birleşir
+    /// (tireyle bölünmüş sözcük boşluksuz). Grubun rolü <see cref="ScreenPhoneCard.Role.Card"/>, düz ekrandaki yeri kartın
+    /// satırlarının birleşimi (Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    internal static IReadOnlyList<ScreenTranslation.Group> CardGroups(Reading reading)
+    {
+        var marked = reading.Lines.Where(line => line.PhoneCard.HasValue && line.Box.HasValue && line.PhoneBox.HasValue).ToList();
+        var groups = new List<ScreenTranslation.Group>();
+        foreach (var number in marked.Select(line => line.PhoneCard!.Value.Card).Distinct().Order())
+        {
+            var run = marked.Where(line => line.PhoneCard!.Value.Card == number).ToList();
+            var clean = new Reading(run).WithoutOcrNoise(true).Lines
+                .Where(line => line.Box.HasValue && line.PhoneBox.HasValue && ScreenTranslation.IsWords(line.Text)).ToList();
+            if (clean.Count == 0) continue;
+            var mark = run[0].PhoneCard!.Value;
+            var titled = clean.Count >= 2 && clean[0].PhoneCard?.Title == true;
+            static string Joined(IEnumerable<TextLine> lines)
+            {
+                var text = "";
+                foreach (var line in lines)
+                {
+                    var part = line.Text.Trim(' ', '\t');
+                    if (text.Length == 0) text = part;
+                    else if (text.EndsWith('-')) text += part;
+                    else text += " " + part;
+                }
+                return text;
+            }
+            IReadOnlyList<string> paragraphs = titled ? [clean[0].Text.Trim(' ', '\t'), Joined(clean.Skip(1))] : [Joined(clean)];
+            var boxes = clean.Select(line => line.Box!.Value).ToList();
+            var spots = clean.Select(line => line.PhoneBox!.Value).ToList();
+            var heights = spots.Select(spot => spot.Bottom - spot.Top).Order().ToList();
+            groups.Add(new ScreenTranslation.Group(paragraphs, boxes.Skip(1).Aggregate(boxes[0], (a, b) => a.Union(b)),
+                heights[(heights.Count - 1) / 2])
+            {
+                Phone = new ScreenPhoneCard.Placement(ScreenPhoneCard.Role.Card, spots.Skip(1).Aggregate(spots[0], (a, b) => a.Union(b)),
+                    titled, mark.Bold),
+            });
+        }
+        return groups.Count <= ScreenTranslation.MaxGroups ? groups : groups.GetRange(0, ScreenTranslation.MaxGroups);
+    }
+
+    /// <summary>"Reminders 10 Notifications": bir-üç sözcüklük harfli başlık ve ardından sayaç; değilse null. Mac ile aynı.</summary>
+    internal static (string Title, string Counter)? WidgetParts(string text)
+    {
+        var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        for (var count = 1; count <= 3 && count < words.Length; count++)
+        {
+            string title = string.Join(' ', words[..count]), counter = string.Join(' ', words[count..]);
+            if (PhoneChat.IsCounter(counter) && !title.Any(char.IsNumber) && title.Any(char.IsLetter)) return (title, counter);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Ana ekranda bileşen başlığı ve hemen altındaki sayaç ("Reminders" / "6 Notifications") tek grup olur: panelde tek kart
+    /// (<see cref="ScreenPhoneCard.Role.Widget"/>; "Ekranı çevir"de <see cref="PhoneChat.IsWidget"/>). Başlığın solunda simge
+    /// olduğundan ikisi ayrı blok okunuyordu ve bileşen çevrilmiyordu (Sinan Bey, beta.100 3397). Mac ile aynı.
+    /// </summary>
+    internal static IReadOnlyList<ScreenTranslation.Group> Widgets(IReadOnlyList<ScreenTranslation.Group> groups)
+    {
+        var result = new List<ScreenTranslation.Group>();
+        foreach (var group in groups)
+        {
+            var text = string.Join(' ', group.Paragraphs);
+            // Başlık ve sayaç tek satır grubu okunduysa ("Reminders 10 Notifications") ikiye ayrılır.
+            if (group.Phone is { Role: ScreenPhoneCard.Role.Home } home && group.Paragraphs.Count == 1 && WidgetParts(text) is { } split)
+            {
+                result.Add(group with
+                {
+                    Paragraphs = [split.Title, split.Counter],
+                    Icons = null,
+                    Phone = new ScreenPhoneCard.Placement(ScreenPhoneCard.Role.Widget, home.Spot),
+                });
+                continue;
+            }
+            if (PhoneChat.IsCounter(text) && group.Phone?.Spot is { } spot && result.Count > 0 && result[^1] is var last
+                && last.Phone?.Spot is { } above && last.Phone.Role == ScreenPhoneCard.Role.Home && last.Paragraphs.Count == 1
+                && !PhoneChat.IsCounter(last.Paragraphs[0])
+                && last.Paragraphs[0].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length is >= 1 and <= 3
+                && spot.Top >= above.Top && spot.Top - above.Bottom < (above.Bottom - above.Top) * PhoneChat.HomeGap
+                && spot.Left <= above.Left + PhoneChat.LeftAlign && above.Left - spot.Left <= PhoneChat.WidgetIndent)
+            {
+                result[^1] = last with
+                {
+                    Paragraphs = [last.Paragraphs[0], text],
+                    Box = last.Box.Union(group.Box),
+                    Phone = new ScreenPhoneCard.Placement(ScreenPhoneCard.Role.Widget, above.Union(spot)),
+                };
+                continue;
+            }
+            result.Add(group);
+        }
+        return result;
     }
 
     /// <summary>
@@ -329,6 +536,43 @@ internal static partial class GamePhoneText
     }
 
     private static bool EndsSentence(string text) => text.TrimEnd().LastOrDefault() is '.' or '!' or '?';
+
+    /// <summary>
+    /// Art arda iki kez yazılmış metin ("A. B. A. B.") bir kez: OCR aynı satırı iki kutuda okuyunca ya da motor çeviriyi iki
+    /// kez yazınca balonda aynı paragraf art arda iki kez görünüyordu (X, 22 Kas). Metin sözcük sözcük ikiye bölünür (en az
+    /// dört sözcük); iki yarı aynı mesajsa (<see cref="PhoneSteady.SameReading"/>) ilk yarı kalır (Mac ile aynı).
+    /// </summary>
+    internal static string WithoutRepeat(string text)
+    {
+        var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length < 4 || words.Length % 2 != 0) return text;
+        int half = words.Length / 2;
+        string first = string.Join(' ', words.Take(half)), second = string.Join(' ', words.Skip(half));
+        if (!TextMatch.Normalize(first).Any(char.IsLetter) || !PhoneSteady.SameReading(first, second)) return text;
+        return first;
+    }
+
+    /// <summary>
+    /// Aynı balonda bir öncekiyle aynı (<see cref="PhoneSteady.SameReading"/>) ya da bir öncekinin içinde kalan satır atılır:
+    /// soluk satır bazen hem tam hem parça olarak iki kutuda okunur (Mac ile aynı).
+    /// </summary>
+    internal static TextLine[] WithoutRepeatedLines(IReadOnlyList<TextLine> lines)
+    {
+        var kept = new List<TextLine>();
+        foreach (var line in lines)
+        {
+            if (kept.Count > 0)
+            {
+                var previous = kept[^1];
+                string a = TextMatch.Normalize(previous.Text), b = TextMatch.Normalize(line.Text);
+                if (PhoneSteady.SameReading(previous.Text, line.Text)
+                    || (b.Length >= 6 && 2 * b.Length >= a.Length && b.Count(char.IsLetter) >= 4 && a.Contains(b, StringComparison.Ordinal)))
+                    continue;
+            }
+            kept.Add(line);
+        }
+        return [.. kept];
+    }
 
     private static bool BreaksBlock(TextBox previous, TextBox next, bool afterFlatSentence)
     {

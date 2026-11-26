@@ -33,8 +33,7 @@ class TextPaintTest {
         val rects = frame.getJSONArray("rects")
         for (k in rects.length() - 1 downTo 0) {
             val rect = rects.getJSONObject(k)
-            val b = doubles(rect.getJSONArray("box"))
-            if (x >= b[0] && x < b[2] && y >= b[1] && y < b[3]) return pack(TextPainter.rgb(rect.getString("color")))
+            if (inside(rect, x, y)) return pack(TextPainter.rgb(rect.getString("color")))
         }
         val background = frame.getJSONObject("background")
         val from = TextPainter.rgb(background.getString("from"))
@@ -57,6 +56,112 @@ class TextPaintTest {
 
     private fun pack(c: TextPainter.Rgb) = (c.r shl 16) or (c.g shl 8) or c.b
 
+    /** Yuvarlak köşeli dikdörtgen (Mac `inside` ile aynı): köşedeki nokta, merkezi köşe dairesindeyse; `tail` köşesi köşeli. */
+    private fun inside(rect: JSONObject, x: Int, y: Int): Boolean {
+        val b = doubles(rect.getJSONArray("box"))
+        if (!(x >= b[0] && x < b[2] && y >= b[1] && y < b[3])) return false
+        val radius = rect.optInt("radius", 0)
+        if (radius <= 0) return true
+        val px = x + 0.5
+        val py = y + 0.5
+        val rr = radius.toDouble()
+        val left = px < b[0] + rr
+        val right = px > b[2] - rr
+        val top = py < b[1] + rr
+        val bottom = py > b[3] - rr
+        if (!((left || right) && (top || bottom))) return true
+        val tail = rect.optString("tail", "")
+        if (bottom && ((left && tail == "left") || (right && tail == "right"))) return true
+        val cx = if (left) b[0] + rr else b[2] - rr
+        val cy = if (top) b[1] + rr else b[3] - rr
+        return (px - cx) * (px - cx) + (py - cy) * (py - cy) <= rr * rr
+    }
+
+    /**
+     * Çizim kipi ([TextPaint.mode]): desenli zeminde yanına yazma (önce sol, yer yoksa sağ), simge örtülmez, köşeli düz
+     * kutu örtülür, yuvarlak panel küçük ikizle (resim, kuyruk) üstte ya da altta, yer yoksa örtme; menü ve türsüz yazı hep
+     * örtülür. Ortak vakalar fixtures/text-paint.json → modes (Mac, Windows aynı).
+     */
+    @Test
+    fun sharedModeVectors() {
+        val frames = fixture.getJSONArray("modes")
+        for (f in 0 until frames.length()) {
+            val frame = frames.getJSONObject(f)
+            val width = frame.getInt("width")
+            val height = frame.getInt("height")
+            val w = width.toDouble()
+            val h = height.toDouble()
+            val raw = frame.getJSONArray("targets")
+            val targets = (0 until raw.length()).map { k ->
+                val t = raw.getJSONObject(k)
+                val b = doubles(t.getJSONArray("box"))
+                TextPainter.Target(TextBox(b[0] / w, b[1] / h, b[2] / w, b[3] / h), t.getDouble("line") / h, t.getInt("rows"),
+                    t.getString("bg"), t.getString("fg"), t.getBoolean("upper"), t.getString("align"), t.optInt("words", 0),
+                    if (t.has("kind")) ScreenTextKind.valueOf(t.getString("kind").uppercase()) else null, t.optBoolean("prompt", false))
+            }
+            val paints = TextPainter.paints(targets, width, height) { x, y -> pixel(frame, x, y) }
+            val expects = frame.getJSONArray("expect")
+            val id = frame.getString("id")
+            assertEquals(id, expects.length(), paints.size)
+            fun px(b: TextBox?) = b?.let { listOf(it.left * w, it.top * h, it.right * w, it.bottom * h) }
+            for (k in 0 until minOf(expects.length(), paints.size)) {
+                val e = expects.getJSONObject(k)
+                val paint = paints[k]
+                val name = "$id#$k"
+                assertEquals(name, e.getString("mode"), paint.mode)
+                fun box(key: String, got: List<Double>?, tolerance: Double = 1.01) {
+                    if (!e.has(key) || e.isNull(key)) return
+                    val want = doubles(e.getJSONArray(key))
+                    assertTrue("$name $key yok", got != null && got.size == want.size)
+                    got!!.zip(want).forEach { (a, b) -> near(a, b, tolerance, "$name $key $got") }
+                }
+                box("spot", px(paint.spot))
+                box("room", px(paint.spotRoom)?.let { listOf(it[0], it[2]) })
+                box("twin", px(paint.twin))
+                box("portrait", px(paint.portrait))
+                box("portraitTwin", px(paint.portraitTwin))
+                // Kenar çizgisi [üst, sağ, alt, sol] piksel.
+                box("edge", paint.edge?.let { listOf(it.top * h, it.right * h, it.bottom * h, it.left * h) }, 0.51)
+                // hug: ikiz özgün yazıyı her yanda en çok bu kadar satır aşar; yanına yazılan Türkçenin yeri özgünün satır
+                // yüksekliğinde ve genişliğinde, Türkçeler birbirine binmez (tuş çubuğu, beta.103).
+                if (frame.has("hug")) {
+                    val tb = doubles(raw.getJSONObject(k).getJSONArray("box"))
+                    val pad = frame.getDouble("hug") * raw.getJSONObject(k).getDouble("line")
+                    paint.twin?.let { twin ->
+                        assertTrue("$name dev ikiz", (twin.right - twin.left) * w <= tb[2] - tb[0] + 2 * pad &&
+                            (twin.bottom - twin.top) * h <= tb[3] - tb[1] + 2 * pad)
+                    }
+                    val spot = paint.spot
+                    if (paint.mode == TextPaint.MODE_BESIDE && spot != null) {
+                        val cover = paint.cover
+                        near((spot.bottom - spot.top) * h, (cover.bottom - cover.top) * h, 0.5, "$name satır yüksekliği")
+                        assertTrue(name, (spot.bottom - spot.top) * h <= tb[3] - tb[1] + 2.0 * TextPainter.MARGIN_MAX)
+                        near((spot.right - spot.left) * w, (cover.right - cover.left) * w, 0.5, "$name genişlik")
+                        for (j in k + 1 until paints.size) {
+                            val o = paints[j].spot ?: continue
+                            if (paints[j].mode != TextPaint.MODE_BESIDE) continue
+                            assertTrue("$name ile #$j binişiyor", !(minOf(o.right, spot.right) > maxOf(o.left, spot.left) &&
+                                minOf(o.bottom, spot.bottom) > maxOf(o.top, spot.top)))
+                        }
+                    }
+                }
+                if (e.has("radius")) near(paint.radius * h, e.getDouble("radius"), 1.5, "$name radius")
+                if (e.has("scale")) near(paint.scale, e.getDouble("scale"), 0.001, "$name scale")
+                if (e.has("twin")) {
+                    assertEquals("$name kuyruk", if (e.isNull("tail")) null else e.getString("tail"), paint.tail)
+                    if (e.isNull("portrait")) assertNull("$name resim", paint.portrait)
+                }
+                // Örtmeyen kipte Türkçe özgün yazıya (ve kutunun ucundaki simgeye) binmez.
+                val room = paint.spotRoom
+                if (paint.mode != TextPaint.MODE_COVER && room != null) {
+                    val tb = doubles(raw.getJSONObject(k).getJSONArray("box"))
+                    assertTrue("$name özgüne biner", !(room.right * w > tb[0] + 0.5 && room.left * w < tb[2] - 0.5 &&
+                        room.bottom * h > tb[1] + 0.5 && room.top * h < tb[3] - 0.5))
+                }
+            }
+        }
+    }
+
     @Test
     fun sharedPaintVectors() {
         val frames = fixture.getJSONArray("paint")
@@ -71,7 +176,7 @@ class TextPaintTest {
                 val t = raw.getJSONObject(k)
                 val b = doubles(t.getJSONArray("box"))
                 TextPainter.Target(TextBox(b[0] / w, b[1] / h, b[2] / w, b[3] / h), t.getDouble("line") / h, t.getInt("rows"),
-                    t.getString("bg"), t.getString("fg"), t.getBoolean("upper"), t.getString("align"))
+                    t.getString("bg"), t.getString("fg"), t.getBoolean("upper"), t.getString("align"), t.optInt("words", 0))
             }
             val paints = TextPainter.paints(targets, width, height) { x, y -> pixel(frame, x, y) }
             val expects = frame.getJSONArray("expect")
@@ -104,6 +209,10 @@ class TextPaintTest {
                 }
                 if (expect.has("group")) assertEquals(name, if (expect.isNull("group")) null else expect.getInt("group"), paint.group)
                 if (expect.has("pitch")) near(paint.pitch * h, expect.getDouble("pitch"), 0.5, "$name satır aralığı")
+                if (expect.has("side")) {
+                    val want = if (expect.isNull("side")) null else expect.getString("side")
+                    assertEquals("$name simge yanı", want, paint.iconSide)
+                }
             }
         }
     }
@@ -228,5 +337,104 @@ class TextPaintTest {
             assertNotNull("sol taraf boş", paint.grow)
             assertTrue(paint.grow!!.left < paint.cover.left - 0.05)
         }
+    }
+
+    /**
+     * #1255: kare dışına taşan kutu (sol, sağ, üst, alt) boş alan taramasını sonsuz döngüye sokmaz; ölçüm biter ve kutular
+     * kareye kırpılır. Nokta okuması kenara sabitlenir; sayaç bütçeyi aşarsa (eski kodda sonsuz döngü) farklı renk döner ki
+     * deneme takılmasın, sonra bütçe aşımı hata sayılır.
+     */
+    @Test
+    fun paintsEndsWhenBoxOverflowsFrame() {
+        val width = 200
+        val height = 100
+        val budget = 2_000_000
+        val boxes = listOf(
+            TextBox(-0.08, 0.4, 0.3, 0.6),
+            TextBox(0.7, 0.4, 1.08, 0.6),
+            TextBox(0.3, -0.1, 0.6, 0.15),
+            TextBox(0.3, 0.85, 0.6, 1.1),
+            TextBox(-0.2, -0.2, 1.2, 1.2),
+        )
+        for (box in boxes) {
+            var calls = 0
+            val target = TextPainter.Target(box, 0.1, 1, "#202020", "#F0F0F0", false, "center")
+            val paints = TextPainter.paints(listOf(target), width, height) { x, y ->
+                calls++
+                if (calls > budget) return@paints 0xFF0000
+                val cx = x.coerceIn(0, width - 1)
+                val cy = y.coerceIn(0, height - 1)
+                val fx = cx.toDouble() / width
+                val fy = cy.toDouble() / height
+                val ink = fx > maxOf(0.0, box.left) + 0.02 && fx < minOf(1.0, box.right) - 0.02 && cy % 4 == 0 &&
+                    fy > maxOf(0.0, box.top) && fy < minOf(1.0, box.bottom)
+                if (ink) 0xF0F0F0 else 0x202020
+            }
+            assertTrue("sonsuz döngü: $box", calls <= budget)
+            assertEquals(1, paints.size)
+            for (b in listOfNotNull(paints[0].cover, paints[0].grow)) {
+                assertTrue("$box: $b", b.left >= 0 && b.top >= 0 && b.right <= 1 && b.bottom <= 1)
+                assertTrue("$box: $b", b.left <= b.right && b.top <= b.bottom)
+            }
+        }
+    }
+
+    /** #1264: komşusu olmayan, ekranın ortasındaki tek satır (görev yazısı) ortalı; kenardaki tek satır hizasını korur. */
+    @Test
+    fun loneCenteredLineIsCentered() {
+        assertEquals("center", ScreenFit.loneAlign(TextBox(0.385, 0.94, 0.614, 0.97), 1))
+        assertNull(ScreenFit.loneAlign(TextBox(0.385, 0.94, 0.614, 0.97), 2))
+        assertNull(ScreenFit.loneAlign(TextBox(0.05, 0.1, 0.3, 0.13), 1))
+    }
+
+    /** #1267: gösterilen satırın zemini açıktan koyuya dönünce (seçim kaydı) eski kutular hemen kalkar. */
+    @Test
+    fun selectionMoveIsSeenFromTheFlippedBackground() {
+        val box = TextBox(0.02, 0.2, 0.27, 0.25)
+        val shown = listOf(box to "#E8E8F0")
+        assertTrue(RegionWatcher.selectionMoved(shown, listOf(box to "#202030")))
+        assertTrue(!RegionWatcher.selectionMoved(shown, listOf(box to "#E0E0E8")))
+        assertTrue(!RegionWatcher.selectionMoved(shown, listOf(TextBox(0.02, 0.3, 0.27, 0.35) to "#202030")))
+    }
+
+    /** #1266, #1267: okunan yazının sözcük sayısında simge sanılan karakterler sayılmaz. */
+    @Test
+    fun iconGlyphsAreNotWords() {
+        assertEquals(1, TextPainter.words("I Map"))
+        assertEquals(2, TextPainter.words("II Photo Studio"))
+        assertEquals(1, TextPainter.words("SELECT ⊗"))
+        assertEquals(2, TextPainter.words("Retry Checkpoint"))
+    }
+
+    /**
+     * Beta.100 (3407–3409): tek satır okunan sekme çubuğu her karede aynı çevrilir (motora gitmez); kart başlıkları ve
+     * sekme adları sözlükte; haritanın yer adı ve soluk okunan parçası çevrilmez.
+     */
+    @Test
+    fun tabBarIsStableAndPlaceNamesKept() {
+        assertEquals("JASON & LUCIA HARİTA ÖZET", UiCommands.translateLabelLoosely("JASON & LUCIA MAP BRIEF"))
+        assertEquals("JASON & LUCIA HARİTA ÖZET İLERLEME", UiCommands.translateLabelLoosely("JASON & LUCIA MAP BRIEF PROGRESS"))
+        assertEquals("HARİTA ÖZET", UiCommands.translateLabelLoosely("MAP BRIEF"))
+        assertNull("yalnız BÜYÜK HARFLİ çubuk", UiCommands.translateTabs("Map Brief"))
+        assertNull("sözlükte olmayan sözcük motora gider", UiCommands.translateTabs("MAP SOMETHING"))
+        for (label in listOf("VEHICLES", "WEAPONS", "ANIMALS", "ADD MARKER", "Map")) assertNotNull(label, UiCommands.translateLabel(label))
+        for (place in listOf("Peregrine Bay", "Shoeless Keys", "Key Lento", "Gambit Bay", "ne Bay")) {
+            assertTrue(place, ScreenTranslation.keepsNames(place))
+        }
+        for (text in listOf("Add Marker", "Bay", "Go to the Bay", "KEY BINDINGS", "Ambient Sound")) {
+            assertTrue(text, !ScreenTranslation.keepsNames(text))
+        }
+    }
+
+    /** Beta.100 (3385): menüdeki otomatik alanla kesişen hazır alan okunmaz (tuş listesi iki alana bölünmesin). */
+    @Test
+    fun presetYieldsToMenuArea() {
+        val phone = ExtraArea(GameAreaPresets.PHONE_ID, "Messages", CropRegion(top = 0.45, bottom = 0.80, left = 0.72, right = 0.99))
+        var menu = ExtraArea("auto-1", ScreenTextDetector.NAME, CropRegion(top = 0.70, bottom = 0.96, left = 0.80, right = 0.98), auto = true)
+        assertEquals("menü dışında hazır alan kalır", listOf(phone.id, "auto-1"), RegionWatcher.yieldingPresets(listOf(phone, menu)).map { it.id })
+        menu = menu.copy(menu = true)
+        assertEquals(listOf("auto-1"), RegionWatcher.yieldingPresets(listOf(phone, menu)).map { it.id })
+        menu = menu.copy(region = CropRegion(top = 0.05, bottom = 0.12, left = 0.4, right = 0.9))
+        assertEquals("kesişmeyen hazır alan kalır", listOf(phone.id, "auto-1"), RegionWatcher.yieldingPresets(listOf(phone, menu)).map { it.id })
     }
 }

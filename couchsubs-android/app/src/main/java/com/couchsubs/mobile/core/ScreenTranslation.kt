@@ -52,6 +52,12 @@ object ScreenTranslation {
          * eski TV kutuları yerinde çizer (Mac ile aynı).
          */
         val panel: ScreenPhoneCard.PanelPart? = null,
+        /**
+         * Panelin zemininde ([ScreenPhoneCard.PanelPart.CARD]): parçalar akışla değil kutularının yerinde çizilir; her
+         * Türkçe balon telefondaki İngilizce balonuyla aynı yükseklikte ([ScreenPhoneCard.layout], JSON `aligned`). Eski TV
+         * yok sayar (Mac ile aynı).
+         */
+        val aligned: Boolean = false,
         /** Kutunun genişleyebileceği yatay alan (simgelere ve komşu yazıya kadar; [ScreenFit]); null ise bilinmiyor. */
         val room: TextBox? = null,
         /** Özgün yazının satır sayısı ([Group.rows]). */
@@ -61,6 +67,11 @@ object ScreenTranslation {
          * [TextPainter]); null ise eski çizim.
          */
         val paint: TextPaint? = null,
+        /**
+         * Sohbet listesinin satırı ya da ana ekran bileşeni tek kartta (`panel == ROW`; JSON `row`). Eski TV yok sayar
+         * (iPhone ile aynı).
+         */
+        val listRow: ScreenPhoneCard.ListRow? = null,
     ) {
         /** Birden çok parça var: satır satır, sola yaslı gösterilir. */
         val paragraphs: Boolean get() = translation.contains('\n')
@@ -85,7 +96,18 @@ object ScreenTranslation {
         val all = withImages(groups(reading, wholeScreen = true, handset = phone, frame = frame, color = color), frame)
         val chat = chatTitle(all)
         val made = sortedMapOf<Int, Item>()
-        fun shown() = ScreenFit.fitted(present(made.values.toList(), phone, phoneCard, panelScale), frame, color)
+        // Telefon listesi kartlarının avatarı, rozeti ve seçim çerçevesi bu kareden ([PhoneListLook]).
+        val looks = PhoneListLook()
+        fun shown(): List<Item> {
+            var items = present(made.values.toList(), phone, phoneCard, panelScale)
+            if (frame != null && frame.isValid && items.any { it.listRow != null }) {
+                items = looks.apply(items, frame.width, frame.height,
+                    color ?: { x, y -> frame.at(x, y).let { (it shl 16) or (it shl 8) or it } })
+            }
+            // Liste kartı kendi kutusunda çizilir; yerinde birebir çizim ölçüleri ([ScreenFit]) ona uygulanmaz.
+            return ScreenFit.fitted(items.filter { it.panel != ScreenPhoneCard.PanelPart.ROW }, frame, color) +
+                items.filter { it.panel == ScreenPhoneCard.PanelPart.ROW }
+        }
         // Simgeler çeviride uydurma adlarla korunur (IconText); sözlükteki kısa etiketler çevirmene gitmez, fiyatlar
         // adla korunur (PriceText).
         val prepared = all.map { group -> group.paragraphs.map { IconText.protect(it) } }
@@ -646,9 +668,41 @@ object ScreenTranslation {
      * Yalnız özel adlardan oluşan yazı ("JASON & LUCIA", "Bonnie & Clyde"): "&" ile bağlı, her biri bir iki sözcüklük,
      * büyük harfle başlayan adlar. Çevirmene gitmez; çevirisi aslıdır (kutusu çizilmez, özgün yazı görünür kalır).
      */
+    /**
+     * Haritadaki yer adı ("Peregrine Bay", "Key Lento") ve soluk okunan parçası ("ne Bay"): iki-üç sözcük, yalnız harf, son
+     * ya da ilk sözcük yer türü, BÜYÜK HARFLİ değil; çevrilmez (Mac/Windows ile aynı).
+     */
+    fun isPlaceName(text: String): Boolean {
+        val words = text.split(' ').filter { it.isNotEmpty() }
+        if (words.size !in 2..3 || TextStyleSampler.isUpper(text)) return false
+        if (!words.all { w -> w.all { it.isLetter() || it in "'’-." } && w.any { it.isLetter() } }) return false
+        if (!words.drop(1).all { it.first().isUpperCase() }) return false
+        return words.last() in placeWords || words.first() in placeWords
+    }
+
+    private val placeWords = setOf("Bay", "Key", "Keys", "Island", "Islands", "Beach", "Harbor", "Harbour", "Lake", "River", "Creek", "Cove", "Reef", "Springs", "Heights", "Hills", "Park", "Marina", "Inlet", "Lagoon", "Everglades", "Glades", "Shores", "Shore")
+
+    /**
+     * Ürün/marka adı ("HARBOR LAGER", "Glacier Water", "VANILLA SHAKE"): iki-üç sözcük, yalnız harf, her sözcük büyük harfle
+     * başlar, son sözcük ürün türü, hiçbiri eylem ya da bağlaç/edat değil. Çevrilmez; etkileşim listesinde de olduğu gibi
+     * kalır (Sinan Bey beta.101; Mac/Windows ile aynı).
+     */
+    fun isProductName(text: String): Boolean {
+        val body = if (text.isNotEmpty() && text.last() in "!?") text.dropLast(1) else text
+        val words = body.split(' ').filter { it.isNotEmpty() }
+        if (words.size !in 2..3) return false
+        if (!words.all { w -> w.any { it.isLetter() } && w.all { it.isLetter() || it in "'’-&" } && w.first { it.isLetter() }.isUpperCase() }) return false
+        val upper = words.map { it.uppercase(java.util.Locale.ROOT) }
+        return upper.last() in productWords && upper.none { it in productStops }
+    }
+
+    private val productWords = setOf("BEER", "LAGER", "ALE", "STOUT", "CIDER", "WINE", "VODKA", "WHISKEY", "WHISKY", "RUM", "GIN", "TEQUILA", "BOURBON", "WATER", "SODA", "COLA", "POP", "JUICE", "LEMONADE", "SHAKE", "SMOOTHIE", "MILK", "COFFEE", "TEA", "CHIPS", "CRISPS", "CEREAL")
+
+    private val productStops = setOf("DRINK", "TAKE", "EAT", "OPEN", "CLOSE", "BUY", "SELL", "GRAB", "USE", "PICK", "GET", "PUT", "DROP", "GIVE", "POUR", "SIP", "CHUG", "ORDER", "MAKE", "COOK", "CHECK", "LOOK", "INSPECT", "EXAMINE", "STEAL", "THROW", "SHARE", "OFFER", "FILL", "A", "AN", "THE", "OF", "SOME", "MORE", "NO", "AND", "OR", "WITH", "TO", "FOR", "YOUR", "MY", "ANY")
+
     fun keepsNames(text: String): Boolean {
         val plain = IconText.plain(text).trim()
-        if (isTitleMark(plain)) return true
+        if (isTitleMark(plain) || isPlaceName(plain) || isProductName(plain)) return true
         val parts = plain.split(" & ")
         if (parts.size < 2) return false
         // BÜYÜK HARFLİ yazıda her ad tek sözcük: "JASON & LUCIA MAP" (sekmeler tek satır okununca) ad değildir.

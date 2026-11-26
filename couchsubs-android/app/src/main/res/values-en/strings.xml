@@ -330,9 +330,8 @@
     <string name="settings_ask_game_short">If no pack recognises the game, asked once two minutes after translation starts.</string>
     <string name="settings_game_area_presets">Use ready areas for known games</string>
     <string name="settings_game_area_presets_short">When a game with ready areas (such as GTA 6) is being played, its help box and messages are read and translated automatically. Your own extra areas take precedence.</string>
-    <string name="auto_screen_text_notice">Automatic on-screen text translation is experimental; you can turn it on in Settings.</string>
+    <string name="auto_screen_text_notice">Automatic on-screen text translation was turned off; you can turn it on in Settings › Advanced › On-screen text.</string>
     <string name="settings_screen_text_kinds">Which on-screen text to translate</string>
-    <string name="settings_screen_text_phone">Phone (GTA 6 phone)</string>
     <string name="settings_screen_text_mission">Mission and objective text</string>
     <string name="settings_screen_text_help">Help boxes and actions (button prompts)</string>
     <string name="settings_screen_text_menus">Menus (pause, map, settings)</string>
@@ -502,6 +501,8 @@
     <string name="tvinstall_lg_err_restart_needed">Developer mode looks on (the TV\'s Key Server answers), but the TV refuses the install connection. Unplug the TV for 30 seconds and plug it back in (or press RESTART in the Developer Mode app), then open the Developer Mode app, check that Dev Mode Status is on, turn on Key Server and try again. On some TVs that use webOS Hub this connection may be closed in the TV\'s software; the TV app then cannot be installed this way.</string>
     <string name="tvinstall_lg_err_dev_mode_off">The TV is on at this address, but developer mode is off. Open the Developer Mode app on the TV: Dev Mode Status must be on (it turns off by itself when its time runs out; turn it on again and the TV restarts). Then turn on Key Server and try again.</string>
     <string name="tvinstall_lg_err_tv_not_found">The TV isn\'t responding at this address (is it on and on the same network?) It wasn\'t found on the network either. Turn the TV on, check its IP address in the TV\'s Settings › Network, and pick the right TV from the list above.</string>
+    <string name="tvinstall_lg_err_clock">The TV\'s date and time are wrong, so it rejected the TV app package (ipk verified failed). On the TV, open Settings › General › System › Time &amp; Timer › Time, turn off Set Automatically, enter today\'s date and time, then restart the TV and try again.</string>
+    <string name="tvinstall_lg_err_verify">The TV could not verify the TV app package (ipk verified failed). Check that the TV\'s date and time are right (Settings › General › System › Time &amp; Timer), unplug the TV for 30 seconds, plug it back in and try again. If it fails again, send us the reason below.</string>
     <string name="tvinstall_lg_err_key_server">Key Server is off. Turn it on in the Developer Mode app and keep the app on screen.</string>
     <string name="tvinstall_lg_err_passphrase">The passphrase is not correct. Check it on the TV screen.</string>
     <string name="tvinstall_lg_err_key_refused">The TV refused the key. Open Key Server and type the passphrase again.</string>
@@ -667,6 +668,9 @@
     <string name="channel_connection">Connection</string>
     <string name="connection_lost_title">PS5 connection lost</string>
     <string name="connection_lost_body">Subtitles stopped. Open CouchSubs to reconnect.</string>
+    <string name="tv_lost_away_title">TV connection lost</string>
+    <string name="tv_lost_away_body">The TV lost the connection while CouchSubs was in the background. Keep CouchSubs open while you play; open it now and it reconnects by itself.</string>
+    <string name="tv_lost_away_note">Keep CouchSubs open: the TV lost the connection while CouchSubs was in the background, so subtitles stayed on the phone. Keep the app on screen while you play; it reconnects to the TV by itself.</string>
     <string name="psn_sign_out">Sign out of PSN and reset the account</string>
     <string name="psn_sign_out_title">Sign out of PSN?</string>
     <string name="psn_sign_out_body">The second PSN account and the PS5 pairing are removed from this phone. To translate again, sign in with Sony and pair the PS5 again.</string>
@@ -740,7 +744,7 @@
     <string name="set_appearance">Subtitle Appearance</string>
     <string name="set_appearance_hint">Size, Colors</string>
     <string name="set_advanced">Advanced</string>
-    <string name="set_advanced_hint">Engine, Experimental</string>
+    <string name="set_advanced_hint">Engine, On-Screen Text</string>
     <string name="set_area">Subtitle Area</string>
     <string name="set_area_hint">Frame, Extra Areas</string>
     <string name="set_packs">Game Packs</string>
@@ -809,11 +813,11 @@
     <string name="set_show_speaker_name">Show Speaker Name</string>
     <string name="set_gemini_paid">I use a paid Gemini API key</string>
     <string name="set_gemini_paid_note">Paid API keys may incur charges. Google still enforces quotas.</string>
-    <string name="set_experimental">Experimental</string>
-    <string name="set_experimental_note">These settings may slow down or interrupt translation. If there\'s a problem, go back to the defaults.</string>
+    <string name="set_screen_text">On-screen text</string>
+    <string name="set_reading">Subtitle reading</string>
     <string name="set_auto_screen">Translate On-Screen Text Automatically</string>
     <string name="set_auto_screen_note">Objectives, menus and other text on the screen.</string>
-    <string name="set_auto_phone">Translate the GTA 6 Phone Automatically</string>
+    <string name="set_auto_phone">Translate the GTA 6 Phone</string>
     <string name="set_auto_phone_note">Each message is translated over its own bubble.</string>
     <string name="set_apart">Set On-Screen Text Apart from Subtitles</string>
     <string name="set_fast_check">Check Unchanged Subtitle Areas More Often</string>
@@ -916,4 +920,11 @@
     <string name="tv_remove_pairing">Remove Pairing</string>
     <string name="tv_remove_pairing_title">Remove Pairing?</string>
     <string name="tv_remove_pairing_confirm">The paired TV will be removed. You can choose a TV again with Change the TV.</string>
+    <string name="online_issue_title">%1$s is not translating right now</string>
+    <string name="online_issue_invalid">%1$s did not accept this key. Copy it again from your account page.</string>
+    <string name="online_issue_quota">Your %1$s account has no credit left or has reached its limit.</string>
+    <string name="online_issue_model">%1$s did not accept the request. Choose the other model or try again later.</string>
+    <string name="online_issue_unreachable">%1$s could not be reached. Check your internet connection.</string>
+    <string name="online_issue_busy">%1$s is busy or did not answer in time. Try again in a moment, or choose the faster model.</string>
+    <string name="online_issue_meanwhile">Meanwhile the free translation is used.</string>
 </resources>

@@ -148,7 +148,16 @@ public final class ScreenTextDetector: @unchecked Sendable {
                     if tile.isRejected && tile.rejected.distance(mask) > Self.maskChange { tile.isRejected = false }
                     tiles[index] = tile
                     // Koyu/yarı saydam zeminde açık yazı (576 noktada: 24..288 parlak, en az 144 koyu).
-                    let textLike = (24...288).contains(bright) && dark >= 144
+                    // Menüde açık zeminde koyu yazı da (seçili menü satırı: açık degrade şerit, koyu "Map"; #1267). Seçili
+                    // satır aday olmuyor, alan onu dışarıda bırakıyordu: "Map" seçim kayana dek çevrilmiyordu. Menü dışında
+                    // açık sahne (gökyüzü, kar) yazı sanılmasın diye yalnız menüde.
+                    // Menüde kontur yazı da (#1268): GTA 6 haritasının tuş listesi ("2D VIEW", "ADD MARKER") ve görev satırı
+                    // doğrudan açık, desenli haritanın üstünde beyaz harf + koyu kontur; yarı saydam kartın haritaya binen
+                    // yarısı da yalnız orta tonda. Karoda ne yeterince koyu zemin ne açık zemin var; tuş listesinden yalnız
+                    // hazır alana düşen "RECENTER" çevriliyor, kartın yazısı kartın ortasında kesiliyordu (kesik okuma).
+                    let textLike = ((24...288).contains(bright) && dark >= 144)
+                        || (menu && (24...288).contains(dark) && bright >= 144)
+                        || (menu && Self.outlined(bright: bright, dark: dark))
                     candidate[index] = textLike && now - tile.stableSince >= Self.stableMs && !tile.isRejected
                         // Menü durumunda altyazı alanı dışlanmaz (menü satırları orada da olabilir).
                         && (menu || !Self.excluded(column, row, excluded))
@@ -159,7 +168,7 @@ public final class ScreenTextDetector: @unchecked Sendable {
             // Menü dışında tek karoluk bileşen (kısa etiket, simge) alan olmaz.
             // Menü dışında yalnız arayüz kanıtı olan bileşen alan olur: düz panel zemini ve yerinde sabitlik. Oyun dünyasındaki
             // yazı (poster, plaka, tabela) dokulu zeminde ya da kamerayla kayarak durur, çevrilmez (Windows ile aynı).
-            let components = inMenu ? all : all.filter { $0.tiles.count >= 2 && isInterface($0.cells, $0.tiles, now: now) }
+            let components = inMenu ? Self.menuColumns(all) : all.filter { $0.tiles.count >= 2 && isInterface($0.cells, $0.tiles, now: now) }
             let ranked = components.enumerated()
                 .sorted { ($0.element.tiles.count, -$0.offset) > ($1.element.tiles.count, -$1.offset) }
                 .map(\.element).prefix(inMenu ? Self.menuMaxAreas : Self.maxAreas)
@@ -200,6 +209,8 @@ public final class ScreenTextDetector: @unchecked Sendable {
     /// konuşma satırı olmaz.
     public func noteDialogue(now: Int) {
         lock.withLock {
+            // Menünün geçmiş listesi az önce okundu: konuşan adlı satır listenin satırıdır (kaydırılırken tek satır okunabilir).
+            if let listed = listAt, now - listed <= Self.listMs { return }
             dialogueAt = now
             guard menu else { return }
             menu = false
@@ -209,9 +220,21 @@ public final class ScreenTextDetector: @unchecked Sendable {
         }
     }
 
+    /// Menü listesi okunduktan sonra bu kadar süre konuşan adlı satır menüyü bitirmez, menü de süresi dolmuş sayılmaz.
+    public static let listMs = 1500
+    private var listAt: Int?
+
+    /// Altyazı alanında menünün geçmiş listesi okundu (`Reading.isHistoryList`, Sinan Bey beta.100 3380-3383): ekranda menü
+    /// vardır. Menü durumu liste durdukça sürer (`menuLifeMs` dolmaz; listeye bakarken menü bitip satırlar dünya yazısı
+    /// sayılıyor, kimi satır çevrilmiyordu) ve `listMs` boyunca konuşan adlı satır (`noteDialogue`) menüyü bitirmez.
+    public func noteList(now: Int) {
+        lock.withLock { listAt = now }
+    }
+
     /// Çeviri durdu ya da oturum sıfırlandı: alanlar ve karo durumu silinir.
     public func reset() {
         lock.withLock {
+            listAt = nil
             tiles = [Tile](repeating: Tile(), count: tiles.count)
             tracked.removeAll()
             lastSample = nil
@@ -256,6 +279,13 @@ public final class ScreenTextDetector: @unchecked Sendable {
             }
         }
         return result
+    }
+
+    /// Kontur yazı karosu (576 noktada): açık harf noktaları ve koyu kontur noktaları ikisi de `outlineMin`..288; geri
+    /// kalanı orta ton (açık harita, yarı saydam kartın haritaya binen yanı). Yalnız menüde (açık sahne yazı sanılmasın).
+    static let outlineMin = 24
+    static func outlined(bright: Int, dark: Int) -> Bool {
+        (outlineMin...288).contains(bright) && (outlineMin...288).contains(dark)
     }
 
     private static func excluded(_ column: Int, _ row: Int, _ regions: [CropRegion]) -> Bool {
@@ -341,6 +371,35 @@ public final class ScreenTextDetector: @unchecked Sendable {
         return result
     }
 
+    /// Menüde aynı sütunda (sol kenarları en çok `columnSlack` karo farklı; iki tek satırlık bileşende aynı karo) alt alta duran bileşenler arada bir boş karo
+    /// satırı olsa da birleşir: dikey menünün satırları tek alanda okunur, Türkçeleri tek grupta aynı yana yazılır. Satır
+    /// aralığı karo boyuna denk gelince bir satır ("Settings") ayrı alana düşüp kendi başına yerleşiyordu (#1339).
+    static let columnSlack = 1
+
+    static func menuColumns(_ components: [(cells: Cells, tiles: [Int])]) -> [(cells: Cells, tiles: [Int])] {
+        var result = components
+        var changed = true
+        while changed {
+            changed = false
+            outer: for i in result.indices {
+                for j in result.indices where j > i {
+                    let a = result[i].cells, b = result[j].cells
+                    // Tek satırlık iki bileşende (ortalı başlık ve alt başlığı) sol kenar aynı karoda olmalı.
+                    let slack = a.bottom > a.top || b.bottom > b.top ? columnSlack : 0
+                    guard abs(a.left - b.left) <= slack, a.top <= b.bottom + 2, b.top <= a.bottom + 2 else { continue }
+                    let union = Cells(left: min(a.left, b.left), top: min(a.top, b.top),
+                                      right: max(a.right, b.right), bottom: max(a.bottom, b.bottom))
+                    guard Double(union.area) <= maxShare * Double(columns * rows) else { continue }
+                    result[i] = (union, result[i].tiles + result[j].tiles)
+                    result.remove(at: j)
+                    changed = true
+                    break outer
+                }
+            }
+        }
+        return result
+    }
+
     /// Menü durumu: en az üç ayrı bileşen var ve bileşenlerin dışındaki karoların çoğu düşük kenar enerjili (bulanık ya
     /// da karartılmış zemin). Menüye ilk girişte bileşenlerin en çok 300 ms arayla birlikte belirmiş olması da gerekir;
     /// menüde gezinirken (seçim çerçevesi değişince) durum, menüye girildiğindeki bileşenlerden biri (karolarının en az
@@ -399,7 +458,9 @@ public final class ScreenTextDetector: @unchecked Sendable {
         }) {
             // Menüde bir şey değişmeden (gezinme, seçim) `menuLifeMs` geçti: menü sayılmaz, altyazı yeniden okunur. Aynı
             // yazılar yeniden menü sayılmaz; menü ancak sonradan beliren yazılarla yeniden açılır (`menuFloor`).
-            let activity = menuAnchors.map { tiles[$0].stableSince }.max() ?? menuEnteredAt
+            var activity = menuAnchors.map { tiles[$0].stableSince }.max() ?? menuEnteredAt
+            // Menünün geçmiş listesi altyazı alanında okunuyor (`noteList`): menü yerinde, süresi dolmaz.
+            if let listed = listAt, now - listed <= Self.listMs { activity = max(activity, listed) }
             if now - max(activity, menuEnteredAt) <= Self.menuLifeMs { return true }
             menuFloor = now
             menuExpired = true
@@ -444,6 +505,10 @@ public final class ScreenTextDetector: @unchecked Sendable {
             area.seen = now
             area.menu = inMenu
             matched.insert(ObjectIdentifier(area))
+        }
+        // Bileşenlerden birinin içinde kalan eşleşmemiş alan (birleşen menü sütununun eski parçası) ikinci kez okunmaz.
+        tracked.removeAll { area in
+            !matched.contains(ObjectIdentifier(area)) && components.contains { $0.cells.overlap(area.cells) >= 1 }
         }
         for area in tracked where !matched.contains(ObjectIdentifier(area)) && area.tiles.contains(where: { candidate[$0] }) {
             area.seen = now

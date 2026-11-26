@@ -58,13 +58,19 @@ object ScreenFit {
         if (indices.isEmpty()) return items
         val paints = TextPainter.paints(indices.map { target(items[it]) }, width, height, color)
         val result = items.toMutableList()
-        for ((k, i) in indices.withIndex()) if (k < paints.size) result[i] = result[i].copy(paint = paints[k])
+        for ((k, i) in indices.withIndex()) {
+            if (k >= paints.size) continue
+            // Kutunun ucunda simge varsa yazı simgeye yaslanır (#1266, #1267).
+            val side = paints[k].iconSide
+            val look = result[i].look
+            result[i] = result[i].copy(paint = paints[k], look = if (side != null && look != null) look.copy(align = side) else look)
+        }
         return result
     }
 
     internal fun target(item: ScreenTranslation.Item): TextPainter.Target =
         TextPainter.Target(item.box, item.lineHeight, if (item.paragraphs) max(2, item.rows) else item.rows,
-            item.surface!!.background, item.surface.foreground, item.look!!.upper, item.look.align)
+            item.surface!!.background, item.surface.foreground, item.look!!.upper, item.look.align, TextPainter.words(item.source))
 
     /**
      * Konuşma satırı (#1224, #1255, #1259): konuşan adıyla başlar ("Lucia: Evet.") ya da küçük harf taşıyan tek satır olup
@@ -220,12 +226,24 @@ object ScreenFit {
                 rights >= 2 && rights > lefts -> "right"
                 lefts >= 2 -> "left"
                 row >= 2 -> "center"
+                column.isEmpty() && row == 0 -> loneAlign(box, items[i].rows)
                 else -> null
             }
             if (align != null) result[i] = result[i].copy(look = result[i].look!!.copy(align = align))
         }
         return result
     }
+
+    /** Ekranın yatay ortasından en çok bu kadar (kareye oranla) uzaktaki yalnız satır ortalıdır. */
+    const val CENTER_TOLERANCE = 0.02
+
+    /**
+     * Komşusu olmayan tek satırın hizası (#1264): ortası ekranın ortasındaysa (görev yazısı "Go to the motel kitchen with
+     * Lucia", altyazı gibi ortalı) "center". Tek satırın kendi kutusundan hiza çıkmıyor, sola yaslı sayılıyordu; Türkçesi
+     * kısa olunca yazı kutunun soluna kayıyor, sağında boş zemin kalıyordu. Değilse null (hiza değişmez).
+     */
+    fun loneAlign(box: TextBox, rows: Int): String? =
+        if (rows <= 1 && abs((box.left + box.right) / 2 - 0.5) <= CENTER_TOLERANCE) "center" else null
 
     internal fun uniform(items: List<ScreenTranslation.Item>, aspect: Double): List<ScreenTranslation.Item> {
         val labels = items.indices.filter { takesPart(items[it]) && items[it].rows <= 1 }
@@ -336,19 +354,33 @@ object ScreenFit {
         val text: String, val left: Double, val top: Double, val right: Double, val bottom: Double,
         growLeft: Double? = null, growRight: Double? = null, val line: Double, pitch: Double? = null, val rows: Int = 1,
         val align: String = "left", val group: Int? = null,
+        /** Yazı küçülmez (ikiz kutu, beta.100: "aynı punto, küçültme yok"): sığmazsa satır kırılır, kutu aşağı uzar. */
+        val keepSize: Boolean = false,
     ) {
         val growLeft: Double = min(left, growLeft ?: left)
         val growRight: Double = max(right, growRight ?: right)
         val pitch: Double = pitch ?: line
 
         companion object {
-            /** Ekrana oranlı öğeden (`Item.paint` olmalı) [width] x [height] piksellik çizim alanına. */
+            /**
+             * Ekrana oranlı öğeden (`Item.paint` olmalı) [width] x [height] piksellik çizim alanına. Örtmeyen kipte
+             * ([TextPaint.mode]) yazı `spot`'a, `spotRoom` içinde dizilir; ikizde yazı boyu `scale` katında. Yanına yazılan
+             * Türkçe özgüne yaslanır (solundaysa sağa, sağındaysa sola). Mac/iPhone ve Windows ile aynı.
+             */
             fun of(item: ScreenTranslation.Item, width: Double, height: Double): ExactInput? {
                 val paint = item.paint ?: return null
-                return ExactInput(item.translation, paint.cover.left * width, paint.cover.top * height,
-                    paint.cover.right * width, paint.cover.bottom * height, paint.grow?.let { it.left * width },
-                    paint.grow?.let { it.right * width }, max(1.0, item.lineHeight * height), max(1.0, paint.pitch * height),
-                    if (item.paragraphs) max(2, item.rows) else item.rows, item.look?.align ?: "left", paint.group)
+                val free = if (paint.mode != TextPaint.MODE_COVER) paint.spot else null
+                val box = free ?: paint.cover
+                val room = if (free != null) paint.spotRoom else paint.grow
+                val scale = if (paint.mode == TextPaint.MODE_TWIN) paint.scale else 1.0
+                var align = item.look?.align ?: "left"
+                if (paint.mode == TextPaint.MODE_BESIDE) {
+                    if (box.right <= paint.cover.left) align = "right" else if (box.left >= paint.cover.right) align = "left"
+                }
+                return ExactInput(item.translation, box.left * width, box.top * height, box.right * width, box.bottom * height,
+                    room?.let { it.left * width }, room?.let { it.right * width }, max(1.0, item.lineHeight * height * scale),
+                    max(1.0, paint.pitch * height * scale), if (item.paragraphs) max(2, item.rows) else item.rows, align,
+                    if (paint.mode == TextPaint.MODE_TWIN) null else paint.group, keepSize = paint.mode == TextPaint.MODE_TWIN)
             }
         }
     }
@@ -395,7 +427,7 @@ object ScreenFit {
         fun isLabel(item: ExactInput) = item.rows <= 1 && !item.text.contains('\n')
         val natural = items.indices.map { i -> if (isLabel(items[i])) measure(items[i].text, base[i]) else 0.0 }
         val scale = items.indices.map { i ->
-            if (!isLabel(items[i]) || natural[i] <= 0) 1.0
+            if (!isLabel(items[i]) || natural[i] <= 0 || items[i].keepSize) 1.0
             else max(EXACT_GROUP_MIN, min(1.0, (items[i].growRight - items[i].growLeft) / natural[i]))
         }.toMutableList()
         for (list in members.values) {
@@ -458,7 +490,7 @@ object ScreenFit {
         }
         var laid = layout()
         fun tall(laid: Laid) = (laid.lines.size - 1) * laid.gap + row * factor
-        while (tall(laid) > coverHeight + 1 && factor > EXACT_PARAGRAPH_MIN + 1e-6) {
+        while (!item.keepSize && tall(laid) > coverHeight + 1 && factor > EXACT_PARAGRAPH_MIN + 1e-6) {
             factor = max(EXACT_PARAGRAPH_MIN, Math.round((factor - 0.05) * 100) / 100.0)
             laid = layout()
         }

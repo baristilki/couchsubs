@@ -790,7 +790,7 @@ public partial class RegionWatcherTests
     }
 
     [Fact]
-    public async Task ReturningToASeenMessageReusesOnlyItsExactTextUntilThePhoneCloses()
+    public async Task ReturningToASeenMessageReusesOnlyItsExactTextEvenAfterThePhoneCloses()
     {
         var reader = new Reader();
         var translator = new Translator();
@@ -806,7 +806,9 @@ public partial class RegionWatcherTests
         watcher.RemovePanel(phone.Id);
         using var reopened = new CancellationTokenSource();
         await watcher.PassAsync(Shade(20), [phone with { PanelLifetime = reopened.Token }]);
-        Assert.Equal(["Meet May at 15.", "Meet May at 50.", "Meet May at 15."], translator.Calls);
+        // Telefonun açılışları arasında hafıza kalır (PhoneMemory, X 22 Kas): yeniden açılan telefonda aynı mesaj yeniden
+        // çevrilmez; sayısı değişen mesaj yine ayrı mesajdır.
+        Assert.Equal(["Meet May at 15.", "Meet May at 50."], translator.Calls);
     }
 
     [Fact]
@@ -969,14 +971,17 @@ public partial class RegionWatcherTests
         }
         await Read(List("Suggested", 0));
         var shown = server.Blocks[^1]!;
-        var rows = shown.Where(item => item.Panel == ScreenPhoneCard.PanelPart.Note).ToList();
-        Assert.Equal(["TR: Suggested", "Cal", "TR: in your mailbox. You bailed", "Brian", "TR: Ok. There's some cash...",
-                      "TR: Messages", "Donnie", "Joey", "TR: Hey this is Joey...", "Shirley", "TR: Oh that's nice hon...",
-                      "Rusty Anchor"], rows.Select(item => item.Translation));
-        Assert.All(rows, item => Assert.Equal("left", item.Look?.Align)); // liste sola yaslı, ortalı not değil
-        Assert.Equal(["TR: Suggested", "Cal", "Brian", "TR: Messages", "Donnie", "Joey", "Shirley", "Rusty Anchor"],
-            rows.Where(item => item.Look?.Bold == true).Select(item => item.Translation));
-        Assert.Equal(0, rows.Zip(rows.Skip(1)).Count(pair => pair.First.Box.Top >= pair.Second.Box.Top)); // telefondaki sıra
+        // Bölüm başlıkları küçük başlık (sola yaslı, kalın not); her kişi satırı tek kart (ad + önizleme; Sinan Bey, beta.100
+        // 3399). "…" ile ya da satır sonunda kesilmiş önizleme kesik çevrilir, "$" düşmez (Mac ile aynı).
+        var notes = shown.Where(item => item.Panel == ScreenPhoneCard.PanelPart.Note).ToList();
+        Assert.Equal(["TR: Suggested", "TR: Messages"], notes.Select(item => item.Translation));
+        Assert.All(notes, item => Assert.True(item.Look?.Align == "left" && item.Look?.Bold == true)); // başlık sola yaslı, kalın
+        var cards = shown.Where(item => item.ListRow is not null).Select(item => item.ListRow!).ToList();
+        Assert.Equal(["Cal", "Brian", "Donnie", "Joey", "Shirley", "Rusty Anchor"], cards.Select(card => card.Name));
+        Assert.Equal(["TR: $ in your mailbox. You bailed...", "TR: Ok. There's some cash...", "", "TR: Hey this is Joey...",
+                      "TR: Oh that's nice hon...", ""], cards.Select(card => card.Preview));
+        var rows = shown.Where(item => item.Panel is ScreenPhoneCard.PanelPart.Note or ScreenPhoneCard.PanelPart.Row).ToList();
+        Assert.Equal(0, rows.Zip(rows.Skip(1)).Count(pair => pair.First.Box.Bottom > pair.Second.Box.Top + 1e-9)); // telefondaki sıra, üst üste binmez
         string[] names = ["Cal", "Brian", "Joey", "Donnie", "Shirley", "Rusty Anchor"];
         Assert.DoesNotContain(translator.Calls, call => names.Contains(call)); // adlar çevrilmez
         Assert.DoesNotContain(translator.Calls, call => call.Contains("Coa")); // yarım sözcük çeviriye gitmez
@@ -999,7 +1004,8 @@ public partial class RegionWatcherTests
         await Read(chat);
         Assert.True(server.Sent.Count > sent);
         var after = server.Blocks[^1]!;
-        Assert.DoesNotContain(after, item => item.Panel == ScreenPhoneCard.PanelPart.Note && item.Look?.Align == "left");
+        Assert.DoesNotContain(after, item => item.Panel == ScreenPhoneCard.PanelPart.Row
+                                             || (item.Panel == ScreenPhoneCard.PanelPart.Note && item.Look?.Align == "left"));
     }
 
     [Theory]
@@ -1199,7 +1205,8 @@ public partial class RegionWatcherTests
         foreach (var shade in new byte[] { 10, 60, 110, 160, 210 }) await watcher.PassAsync(Shade(shade), [Quest]);
         Assert.Equal(5, reader.Count);
         Assert.Equal(["Talk to Arthur"], translator.Calls);
-        Assert.Equal(["TR: Talk to Arthur"], server.Sent.Select(s => s.Text));
+        // Zemin rengi değişince kutunun rengi güncellenir (özgün stil); çeviri aynı kalır.
+        Assert.Equal(["TR: Talk to Arthur"], server.Sent.Select(s => s.Text).Distinct());
     }
 
     [Fact]
@@ -1383,7 +1390,7 @@ public partial class RegionWatcherTests
 
     /// <summary>Tek grup (alt alta sarılmış tek yazı) eskisi gibi tek kutudur, blok gönderilmez.</summary>
     [Fact]
-    public async Task OneGroupIsSentWithoutBlocks()
+    public async Task OneGroupIsSentAsOneStyledBlock()
     {
         var reader = new Reader { Lines = [Line("Find the blacksmith and ask him", 0.2), Line("to repair your sword.", 0.3)] };
         var translator = new Translator { Map = _ => "Demirciyi bul ve kılıcını onarmasını iste." };
@@ -1393,7 +1400,10 @@ public partial class RegionWatcherTests
         await watcher.PassAsync(Shade(10), [Quest]);
         Assert.Equal(["Find the blacksmith and ask him to repair your sword."], translator.Calls);
         Assert.Equal(["Demirciyi bul ve kılıcını onarmasını iste."], server.Sent.Select(s => s.Text));
-        Assert.Equal([null], server.Blocks);
+        // Kullanıcının alanında da özgün stilinde tek blok (#1324: tek siyah kutu tuş simgelerini örtüyordu).
+        var block = Assert.Single(Assert.Single(server.Blocks)!);
+        Assert.Equal("Demirciyi bul ve kılıcını onarmasını iste.", block.Translation);
+        Assert.NotNull(block.Paint);
     }
 
     /// <summary>Çevirisi aslıyla aynı grup (ad) blok olarak gönderilmez; İngilizcesi görünür kalır.</summary>
@@ -1459,18 +1469,21 @@ public partial class RegionWatcherTests
         Assert.Equal(InQuest(new TextBox(0.76, 0.65, 0.92, 0.75)), blocks[1].Box);
     }
 
-    /// <summary>Menü satırlarını bölme yalnız GTA 6'da: başka oyunda (ya da oyun bilinmiyorsa) yerleşim değişmez.</summary>
-    [Theory(Skip = "Fork: GTA 6 dışında ek alanda etiketler çevrilmez (bkz. MenuIsNotTranslatedOutsideGta6)")]
+    /// <summary>
+    /// Kullanıcının alanı otomatik alan gibi gruplanır (#1324; Mac ve Android aynı): kısa menü satırları her oyunda kendi
+    /// bloğudur, her biri kendi yerine çizilir.
+    /// </summary>
+    [Theory]
     [InlineData("Red Dead Redemption 2")]
     [InlineData(null)]
-    public async Task MenuRowsStayInOneBoxOutsideGta6(string? game)
+    public async Task MenuRowsAreOneBlockPerRowInEveryGame(string? game)
     {
         var reader = new Reader { Lines = Gta6Menu() };
         var server = new Server();
         var watcher = new RegionWatcher(reader, new Translator(), server) { Game = () => game };
         await watcher.PassAsync(Shade(10), [Quest]);
         await watcher.PassAsync(Shade(10), [Quest]);
-        Assert.Equal([null], server.Blocks);
+        Assert.Equal(3, Assert.Single(server.Blocks)!.Count);
     }
 
     /// <summary>Fork: yazı tanımanın kestiği kalıntılar çevrilmez; kısa mesajlar kalır.</summary>
@@ -1485,7 +1498,7 @@ public partial class RegionWatcherTests
     public void OcrFragmentIsDropped(string text, bool fragment) => Assert.Equal(fragment, RegionWatcher.IsFragment(text));
 
     /// <summary>Fork: menü satırları yalnız GTA 6'da çevrilir; başka oyunda ek alanda etiketler çevrilmez.</summary>
-    [Theory]
+    [Theory(Skip = "Fork: beta.104 (#1324) kullanıcının ek alanını otomatik alan gibi çiziyor; ipucu ve menü satırları upstream gibi çevrilir")]
     [InlineData("Red Dead Redemption 2")]
     [InlineData(null)]
     public async Task MenuIsNotTranslatedOutsideGta6(string? game)
@@ -1561,7 +1574,7 @@ public partial class RegionWatcherTests
         await Show(watcher, reader, "SET DESTINATIPN EXIT", 90);
         await Show(watcher, reader, "SET DESTINATION EXIT", 170);
         Assert.Equal(["SET DESTINATION EXIT"], translator.Calls);
-        Assert.Single(server.Sent);
+        Assert.Equal(["TR: SET DESTINATION EXIT"], server.Sent.Select(s => s.Text).Distinct());
     }
 
     /// <summary>Yalnız bir sözcüğü değişen görev, o hâlde kalırsa birkaç tur sonra gösterilir.</summary>

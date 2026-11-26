@@ -27,11 +27,15 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
     private TaskCompletionSource<bool>? browserEnded;
     private bool started;
     private int frameBusy;
+    /// <summary>Oynatıcının JPEG kareleri yazdığı paylaşılan arabellek (#1314, bkz. <see cref="ShareFrameBuffer"/>).</summary>
+    private CoreWebView2SharedBuffer? frameBuffer;
     /// <summary>İlk kare gelene kadar anahtar kare isteği ve tanı satırı (bkz. <see cref="XboxFirstFrameWatch"/>).</summary>
     private XboxFirstFrameWatch? watch;
     private DispatcherTimer? watchTimer;
     private long connectedAt;
     private bool keyframeReady;
+    /// <summary>Xbox'ın SDP yanıtında seçtiği görüntü kodeği (tanı satırı için, #1252); her yeni SDP'de yenilenir.</summary>
+    private string? negotiatedCodec;
     /// <summary>Bu WebRTC bağlantısında okumaya giden kare sayısı ve ilk karenin anı (bağlantı bitince özet satırı).</summary>
     private long connectionFrames;
     private long firstFrameAt;
@@ -317,12 +321,44 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
         {
             try
             {
-                if (result.IsSuccess) browser?.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(new { kind = "start", legacyFrameRate, playAudio = playAudioNow }));
+                if (result.IsSuccess)
+                {
+                    ShareFrameBuffer(environment);
+                    browser?.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(new { kind = "start", legacyFrameRate, playAudio = playAudioNow }));
+                }
                 else browserEnded?.TrySetResult(true);
             }
             catch { browserEnded?.TrySetResult(true); }
         };
         browser.CoreWebView2.Navigate("https://couchsubs-xbox.local/player.html");
+    }
+
+    /// <summary>
+    /// Kare baytları için paylaşılan arabellek (#1314): sayfa JPEG'i buraya ikili yazar, iletide yalnız uzunluk gelir
+    /// (base64 yok). Kurulamazsa sayfa eski yoldan (base64) gönderir.
+    /// </summary>
+    private void ShareFrameBuffer(CoreWebView2Environment environment)
+    {
+        try
+        {
+            frameBuffer?.Dispose();
+            frameBuffer = environment.CreateSharedBuffer(XboxPlayerPipe.FrameBufferBytes);
+            browser?.CoreWebView2?.PostSharedBufferToScript(frameBuffer, CoreWebView2SharedBufferAccess.ReadWrite, "{\"kind\":\"frameBuffer\"}");
+        }
+        catch (Exception error)
+        {
+            frameBuffer = null;
+            Log($"kare arabelleği paylaşılamadı, kareler base64 gelecek: {error.Message}");
+        }
+    }
+
+    /// <summary>Sayfanın paylaşılan arabelleğe yazdığı JPEG'in kopyası (ileti geldiği anda; sayfa sonrakini frameDone'dan sonra yazar).</summary>
+    private byte[]? ReadSharedFrame(long length)
+    {
+        var shared = frameBuffer;
+        if (shared == null) return null;
+        using var stream = shared.OpenStream();
+        return XboxPlayerPipe.ReadFrame(stream, length, (long)shared.Size);
     }
 
     private async void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs eventArgs)
@@ -335,7 +371,18 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
             {
                 case "frame":
                     if (Interlocked.Exchange(ref frameBusy, 1) != 0) return;
-                    OfferFrame(message.GetProperty("image").GetString()!);
+                    OfferFrame(message.GetProperty("image").GetString()!, null);
+                    break;
+                case "frameBinary":
+                    if (Interlocked.Exchange(ref frameBusy, 1) != 0) return;
+                    byte[]? jpeg = null;
+                    try { jpeg = ReadSharedFrame(message.GetProperty("length").GetInt64()); }
+                    catch (Exception error) { Log($"kare arabelleği okunamadı: {error.Message}"); }
+                    OfferFrame(null, jpeg);
+                    break;
+                case "pipe":
+                    // Oynatıcının 10 sn'lik özeti: yakalama ana iş parçacığını ne kadar tuttu, kare onayı aralıkları (#1314).
+                    Log(XboxPlayerPipe.Describe(message));
                     break;
                 case "ice":
                     // RTCPeerConnection.iceConnectionState: görüntü bekçisi asıl ICE durumunu görür (Mac/iPhone, Android gibi).
@@ -426,7 +473,8 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
                         video.GetProperty("height").GetInt32(), video.TryGetProperty("visibility", out var visibility) ? visibility.GetString() : null,
                         video.GetProperty("callbacks").GetInt64());
                     Log(XboxStreamStats.Describe(TimeSpan.FromMilliseconds(Environment.TickCount64 - connectedAt),
-                        watch?.FrameSeen ?? Interlocked.Read(ref firstFrameAt) != 0, watch?.KeyframesRequested ?? 0, message.GetProperty("stats"), picture));
+                        watch?.FrameSeen ?? Interlocked.Read(ref firstFrameAt) != 0, watch?.KeyframesRequested ?? 0, message.GetProperty("stats"), picture,
+                        negotiatedCodec));
                     break;
                 case "rpc":
                     var id = message.GetProperty("id").GetInt32();
@@ -440,6 +488,7 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
                     try
                     {
                         var result = await bridge.CallAsync(command, args);
+                        if (command == "sdp") LogSdp(args, result);
                         browser?.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(new { kind = "reply", id, value = result }));
                     }
                     catch (Exception error)
@@ -454,6 +503,17 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
             StateChanged?.Invoke(SessionState.Disconnected(DisconnectKind.Other, error.Message));
             browserEnded?.TrySetResult(true);
         }
+    }
+
+    /// <summary>Teklif edilen ve Xbox'ın seçtiği görüntü kodekleri günlüğe; seçilen kodek tanı satırına (#1252).</summary>
+    private void LogSdp(object? args, JsonElement result)
+    {
+        var offer = args is JsonElement { ValueKind: JsonValueKind.Object } request && request.TryGetProperty("sdp", out var o) && o.ValueKind == JsonValueKind.String
+            ? o.GetString() : null;
+        var answer = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("sdp", out var a) && a.ValueKind == JsonValueKind.String
+            ? a.GetString() : null;
+        negotiatedCodec = XboxSdp.Negotiated(answer);
+        Log(XboxSdp.Summary(offer, answer));
     }
 
     /// <summary>
@@ -549,17 +609,24 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
     /// yavaşlayınca kareler WebView2 ileti kuyruğunda birikiyor, saniyeler önceki kare okunuyordu. Bitince oynatıcıya
     /// haber verilir; oynatıcı ancak o zaman yeni kare gönderir.
     /// </summary>
-    private void OfferFrame(string data)
+    /// <remarks>Kare ya paylaşılan arabellekten kopyalanmış JPEG baytları (<paramref name="jpeg"/>) ya da eski yolun base64
+    /// data URL'sidir (<paramref name="dataUrl"/>); ikisi de yoksa yalnız "frameDone" gider.</remarks>
+    private void OfferFrame(string? dataUrl, byte[]? jpeg)
     {
         var view = browser;
         _ = Task.Run(() =>
         {
             try
             {
-                var comma = data.IndexOf(',');
-                if (comma >= 0)
+                var bytes = jpeg;
+                if (bytes == null && dataUrl != null)
                 {
-                    var frame = DecodeJpeg(Convert.FromBase64String(data[(comma + 1)..]));
+                    var comma = dataUrl.IndexOf(',');
+                    if (comma >= 0) bytes = Convert.FromBase64String(dataUrl[(comma + 1)..]);
+                }
+                if (bytes != null)
+                {
+                    var frame = DecodeJpeg(bytes);
                     Interlocked.Increment(ref connectionFrames);
                     FrameReceived?.Invoke(frame);
                 }
@@ -668,6 +735,8 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
         browser?.Dispose();
         window = null;
         browser = null;
+        frameBuffer?.Dispose();
+        frameBuffer = null;
     }
 
     public void Stop()

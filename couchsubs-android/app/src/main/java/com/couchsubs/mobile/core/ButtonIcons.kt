@@ -217,7 +217,8 @@ object ButtonIcons {
         if (core.uppercase() in names) return true
         if (core.length != 1) return false
         val c = core[0]
-        if (c.isDigit() || c == 'a' || c == 'I' || c == '-' || c == '–' || c == '—' || c == '&') return false
+        // Para simgesi ("$ in your mailbox") yazının kendisidir, kumanda simgesi değil (beta.100: listede "$" düşüyordu).
+        if (c.isDigit() || Character.getType(c) == Character.CURRENCY_SYMBOL.toInt() || c == 'a' || c == 'I' || c == '-' || c == '–' || c == '—' || c == '&') return false
         return c.isUpperCase() || c == 'o' || c == 'x' || !c.isLetter()
     }
 
@@ -574,6 +575,17 @@ object ButtonIcons {
             // Her satırın başında süzgeç türü: 0 (yok).
             System.arraycopy(frame.luma, (top + y) * frame.stride + left, raw, y * (width + 1) + 1, width)
         }
+        return encode(raw, width, height, colorType = 0)
+    }
+
+    /** [rgb] (satır satır, nokta başına 3 bayt R, G, B) [width]×[height] noktasını 8 bit renkli PNG'ye çevirir. */
+    fun pngRgb(rgb: ByteArray, width: Int, height: Int): ByteArray {
+        val raw = ByteArray(height * (width * 3 + 1))
+        for (y in 0 until height) System.arraycopy(rgb, y * width * 3, raw, y * (width * 3 + 1) + 1, width * 3)
+        return encode(raw, width, height, colorType = 2)
+    }
+
+    private fun encode(raw: ByteArray, width: Int, height: Int, colorType: Int): ByteArray {
         val deflater = Deflater(Deflater.BEST_COMPRESSION)
         val compressed = try {
             deflater.setInput(raw)
@@ -595,7 +607,7 @@ object ButtonIcons {
         writeBigEndian(header, 0, width)
         writeBigEndian(header, 4, height)
         header[8] = 8 // bit derinliği
-        header[9] = 0 // gri
+        header[9] = colorType.toByte() // 0: gri, 2: renkli
         chunk(png, "IHDR", header)
         chunk(png, "IDAT", compressed)
         chunk(png, "IEND", ByteArray(0))

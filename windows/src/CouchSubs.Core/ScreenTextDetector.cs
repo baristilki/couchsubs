@@ -49,6 +49,13 @@ public sealed class ScreenTextDetector
     private const int MaskChange = 24;
     /// <summary>Yazı benzeri karo: parlak nokta sayısı bu aralıkta ve koyu nokta en az bu kadar (144'te 6..72, 36).</summary>
     private const int BrightMin = 24, BrightMax = 288, DarkMin = 144;
+
+    /// <summary>
+    /// Kontur yazı karosu (576 noktada): açık harf noktaları ve koyu kontur noktaları ikisi de 24..288; geri kalanı orta ton
+    /// (açık harita, yarı saydam kartın haritaya binen yanı). Yalnız menüde (açık sahne yazı sanılmasın). Mac ile aynı.
+    /// </summary>
+    internal static bool Outlined(int bright, int dark) =>
+        bright is >= BrightMin and <= BrightMax && dark is >= BrightMin and <= BrightMax;
     private const double MaxShare = 0.35;
     private const double KeepOverlap = 0.30;
 
@@ -175,7 +182,16 @@ public sealed class ScreenTextDetector
                     sampleMask.CopyTo(previous);
                     tile.HasLast = true;
                     if (tile.IsRejected && Distance(rejectedMasks.AsSpan(index * Words, Words), sampleMask) > MaskChange) tile.IsRejected = false;
-                    var textLike = bright is >= BrightMin and <= BrightMax && dark >= DarkMin;
+                    // Menüde açık zeminde koyu yazı da (seçili menü satırı: açık degrade şerit, koyu "Map"; #1267). Seçili satır
+                    // aday olmuyor, alan onu dışarıda bırakıyordu: "Map" seçim kayana dek çevrilmiyordu. Menü dışında açık sahne
+                    // (gökyüzü, kar) yazı sanılmasın diye yalnız menüde (Mac ile aynı).
+                    // Menüde kontur yazı da (#1268): GTA 6 haritasının tuş listesi ("2D VIEW", "ADD MARKER") ve görev satırı
+                    // doğrudan açık, desenli haritanın üstünde beyaz harf + koyu kontur; yarı saydam kartın haritaya binen
+                    // yarısı da yalnız orta tonda. Tuş listesinden yalnız hazır alana düşen "RECENTER" çevriliyor, kartın
+                    // yazısı kartın ortasında kesiliyordu (Mac ile aynı).
+                    var textLike = (bright is >= BrightMin and <= BrightMax && dark >= DarkMin)
+                        || (menu && dark is >= BrightMin and <= BrightMax && bright >= DarkMin)
+                        || (menu && Outlined(bright, dark));
                     anywhere[index] = textLike && now - tile.StableSince >= StableMs && !tile.IsRejected && !Excluded(column, row, excluded);
                     candidate[index] = anywhere[index] && (subtitle is not { } area || !Excluded(column, row, [area]));
                 }
@@ -186,7 +202,7 @@ public sealed class ScreenTextDetector
             // Menü dışında yalnız arayüz kanıtı olan bileşen alan olur: düz panel zemini ve yerinde sabitlik. Oyun dünyasındaki
             // yazı (poster, plaka, tabela) dokulu zeminde ya da kamerayla kayarak durur, çevrilmez.
             List<(Cells Cells, List<int> Tiles)> components;
-            if (inMenu) components = all;
+            if (inMenu) components = MenuColumns(all);
             else
             {
                 // Bölgeleri kesişen bileşenler tek alan (tuş çubuğu iki alana bölünüp kesik okunuyordu); sütunda hizalı en az üç
@@ -244,6 +260,8 @@ public sealed class ScreenTextDetector
     {
         lock (gate)
         {
+            // Menünün geçmiş listesi az önce okundu: konuşan adlı satır listenin satırıdır (kaydırırken tek satır okunabilir).
+            if (listAt is { } listed && now - listed <= ListMs) return;
             dialogueAt = now;
             if (!menu) return;
             menu = false;
@@ -256,6 +274,21 @@ public sealed class ScreenTextDetector
     /// <summary>Konuşma satırı okunduktan sonra bu kadar süre menü durumu açılmaz.</summary>
     public const int DialogueMs = 1500;
     private long? dialogueAt;
+
+    /// <summary>Menü listesi okunduktan sonra bu kadar süre konuşan adlı satır menüyü bitirmez, menü de süresi dolmuş sayılmaz.</summary>
+    public const int ListMs = 1500;
+    private long? listAt;
+
+    /// <summary>
+    /// Altyazı alanında menünün geçmiş listesi okundu (Reading.IsHistoryList, Sinan Bey beta.100 3380-3383): ekranda menü
+    /// vardır. Menü durumu liste durdukça sürer (<see cref="MenuLifeMs"/> dolmaz; listeye bakarken menü bitip satırlar dünya
+    /// yazısı sayılıyor, kimi satır çevrilmiyordu) ve <see cref="ListMs"/> boyunca konuşan adlı satır
+    /// (<see cref="NoteDialogue"/>) menüyü bitirmez (Mac/iPhone, Android ile aynı).
+    /// </summary>
+    public void NoteList(long now)
+    {
+        lock (gate) listAt = now;
+    }
 
     /// <summary>Çeviri durdu ya da oturum sıfırlandı: alanlar ve karo durumu silinir.</summary>
     public void Reset()
@@ -271,6 +304,7 @@ public sealed class ScreenTextDetector
             menuAnchors = [];
             menuFloor = null;
             dialogueAt = null;
+            listAt = null;
         }
     }
 
@@ -509,6 +543,8 @@ public sealed class ScreenTextDetector
             // Menüde bir şey değişmeden (gezinme, seçim) MenuLifeMs geçti: menü sayılmaz, altyazı yeniden gösterilir. Aynı
             // yazılar yeniden menü sayılmaz; menü ancak sonradan beliren yazılarla yeniden açılır (menuFloor).
             var activity = menuAnchors.Count == 0 ? menuEnteredAt : menuAnchors.Max(index => tiles[index].StableSince);
+            // Menünün geçmiş listesi altyazı alanında okunuyor (NoteList): menü yerinde, süresi dolmaz.
+            if (listAt is { } listed && now - listed <= ListMs) activity = Math.Max(activity, listed);
             if (now - Math.Max(activity, menuEnteredAt) <= MenuLifeMs) return true;
             menuFloor = now;
             menuExpired = true;
@@ -520,6 +556,37 @@ public sealed class ScreenTextDetector
         if (!menu) menuEnteredAt = now;
         menuAnchors = components.SelectMany(item => item.Tiles).ToHashSet();
         return true;
+    }
+
+    /// <summary>
+    /// Menüde aynı sütunda (sol kenarları en çok <see cref="ColumnSlack"/> karo farklı; iki tek satırlık bileşende aynı karo)
+    /// alt alta duran bileşenler arada bir boş karo satırı olsa da birleşir: dikey menünün satırları tek alanda okunur,
+    /// Türkçeleri tek grupta aynı yana yazılır. Satır aralığı karo boyuna denk gelince bir satır ("Settings") ayrı alana düşüp
+    /// kendi başına yerleşiyordu (#1339). Mac ve Android aynı.
+    /// </summary>
+    internal const int ColumnSlack = 1;
+
+    internal static List<(Cells Cells, List<int> Tiles)> MenuColumns(List<(Cells Cells, List<int> Tiles)> input)
+    {
+        var items = input.Select(item => (item.Cells, Tiles: new List<int>(item.Tiles))).ToList();
+        for (var changed = true; changed;)
+        {
+            changed = false;
+            for (var i = 0; i < items.Count && !changed; i++)
+                for (var j = i + 1; j < items.Count && !changed; j++)
+                {
+                    var (a, b) = (items[i].Cells, items[j].Cells);
+                    // Tek satırlık iki bileşende (ortalı başlık ve alt başlığı) sol kenar aynı karoda olmalı.
+                    var slack = a.Bottom > a.Top || b.Bottom > b.Top ? ColumnSlack : 0;
+                    if (Math.Abs(a.Left - b.Left) > slack || a.Top > b.Bottom + 2 || b.Top > a.Bottom + 2) continue;
+                    var union = new Cells(Math.Min(a.Left, b.Left), Math.Min(a.Top, b.Top), Math.Max(a.Right, b.Right), Math.Max(a.Bottom, b.Bottom));
+                    if (union.Area > MaxShare * Columns * Rows) continue;
+                    items[i] = (union, [.. items[i].Tiles, .. items[j].Tiles]);
+                    items.RemoveAt(j);
+                    changed = true;
+                }
+        }
+        return [.. items.Select(item => (item.Cells, item.Tiles))];
     }
 
     private void Update(List<(Cells Cells, List<int> Tiles)> components, bool[] candidate, long now, bool inMenu)
@@ -549,6 +616,8 @@ public sealed class ScreenTextDetector
             existing.Menu = inMenu;
             matched.Add(existing);
         }
+        // Bileşenlerden birinin içinde kalan eşleşmemiş alan (birleşen menü sütununun eski parçası) ikinci kez okunmaz.
+        tracked.RemoveAll(item => !matched.Contains(item) && components.Any(component => component.Cells.Overlap(item.Cells) >= 1));
         foreach (var item in tracked)
             if (!matched.Contains(item) && item.Tiles.Any(index => candidate[index])) item.Seen = now;
         tracked.RemoveAll(item => now - item.Seen >= ExpireMs);

@@ -29,6 +29,52 @@ public protocol ReadRescuer: AnyObject, Sendable {
     func abandon()
     /// Asıl okuyucu düzeldi; yedek kapatılabilir.
     func standDown()
+    /// Yedek, asıl okuyucunun düzeyinde (isabetli) okuyor mu. Asıl okuyucu süreç genelinde kilitli kaldığında yedek
+    /// kalıcı okuyucu olur; isabetli okuyorsa kullanıcıya uyarı gösterilmez (#1307).
+    var isFullQuality: Bool { get }
+    /// Asıl okuyucu süreç genelinde kilitli kaldı (`isPrimaryParked`): yedek artık geçici değil, kalıcı okuyucudur;
+    /// isabetli düzeye hemen geçmeli (#1333). Eskiden yedek iki dakika hızlı düzeyde okuyordu, altyazılar bozuk geliyordu.
+    func preferFullQuality()
+}
+
+public extension ReadRescuer {
+    var isFullQuality: Bool { true }
+    func preferFullQuality() {}
+}
+
+/// Süren bir okumanın iptali (#1333). Okuma kuyruğunun iş parçacığında `ReadQueue.currentCancellation` ile alınır;
+/// okuyucu (Vision) süren isteğini `run(onCancel:)` ile kaydeder. Takılan okuma bırakılınca (`ReadQueue.abandonStall`)
+/// istek iptal edilir: Vision isteği ancak böyle süreç genelindeki kilidi bırakır. Eskiden bırakılan istek hiç dönmüyor,
+/// kilidi oturum boyunca tutuyordu; yeniden kurulan okuyucu da hemen takılıyor, asıl okuyucuya bir daha dönülmüyordu.
+public final class ReadCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var onCancel: (() -> Void)?
+
+    public init() {}
+
+    public var isCancelled: Bool { lock.withLock { cancelled } }
+
+    /// `body` sürerken iptal gelirse `onCancel` çağrılır (başka iş parçacığından). Önceden iptal edildiyse `body`
+    /// çalıştırılmaz, `CancellationError` atılır.
+    public func run<T>(onCancel: @escaping () -> Void, _ body: () throws -> T) throws -> T {
+        try lock.withLock { () throws -> Void in
+            if cancelled { throw CancellationError() }
+            self.onCancel = onCancel
+        }
+        defer { lock.withLock { self.onCancel = nil } }
+        return try body()
+    }
+
+    /// Süren isteği iptal eder; sonraki `run` hemen `CancellationError` atar.
+    public func cancel() {
+        let handler: (() -> Void)? = lock.withLock {
+            guard !cancelled else { return nil }
+            cancelled = true
+            return onCancel
+        }
+        handler?()
+    }
 }
 
 /// Yazı tanıma (Vision) çağrılarının tek sırası (#385, #507, #679).
@@ -58,6 +104,23 @@ public protocol ReadRescuer: AnyObject, Sendable {
 ///   sınırında bitirince yedek kapatılır, uyarı kalkar. Eskiden takılan Vision isteği hiç dönmezse Mac'te okumalar
 ///   oturum boyunca yedekte kalıyor, "yazı okuması yanıt vermiyor" uyarısı kalkmıyordu; uygulamayı yeniden açmak da
 ///   kısa süre sonra yeniden takılınca düzeltmiyordu.
+/// - **Kilit süreç genelindeyse yeniden kurmak boşunadır** (#1307): yeniden kurulan okuyucu tek okuma bitiremeden
+///   takılırsa takılma bırakılan okumanın tuttuğu Vision kilidindendir; yeni okuyucu kurmak her seferinde bir takılı
+///   iş parçacığı daha bırakır ve yine takılır. Asıl okuyucu "kilitli" sayılır (`isPrimaryParked`): bırakma durur,
+///   okumalar yedekte sürer (Mac'te yedek ayrı süreçtir, takılırsa öldürülüp yenisi açılır). Kilit serbest kalınca
+///   takılı okuma kendiliğinden biter ve asıl okuyucuya dönülür; bırakılan okumalar bitince bırakma yeniden denenebilir.
+///   Eskiden 3 kez yeniden kurulup her biri 3 sn içinde takılıyor, sınır dolunca 5 sn'de bir boşuna deneniyor, ana
+///   okuyucuya bir saatten uzun dönülmüyor, uyarı ekranda kalıyordu. Kilitli kalınca yedekten hemen isabetli düzey
+///   istenir (`preferFullQuality`, #1333).
+/// - **Bırakılan okuma iptal edilir** (#1333): kilidi tutan, takılan Vision isteğidir; bırakılırken iptal edilir
+///   (`ReadCancellation`, `VNRequest.cancel`), kilit serbest kalır, bırakılan okuma biter ve yeniden kurulan okuyucu
+///   okuyabilir. Eskiden bırakılan istek kendi hâline bırakılıyordu: kullanıcı günlüklerinde (beta.99–101) hiçbiri bir
+///   saat içinde bile dönmedi, ana okuyucu oturum boyunca kilitli kaldı. İptal yalnız bu süreçte isabetli düzeyde en
+///   az bir okuma bittiyse istenir (`cancelsAbandonedRead`): ilk açılışta isabetli model derlenirken (30–90 sn) iptal,
+///   derlemeyi her seferinde baştan başlatırdı.
+/// - **Bırakma sınırı ardışıktır**: sınır (`maxAbandons`) sağlıklı okumayla (yeniden kurulan okuyucu art arda
+///   `recoverAfterReads` okumayı süresinde bitirdi) ya da bırakılan okumalar bitince sıfırlanır; bitmeyen bırakılmış okuma
+///   sayısı ayrıca `maxAbandons × 3` ile sınırlıdır (her biri bir iş parçacığı tutar).
 public final class ReadQueue: @unchecked Sendable {
     public static let shared = ReadQueue(degradeAfterStalls: 2, subtitleTimeoutMs: ReadQueue.defaultSubtitleTimeoutMs,
                                          abandonStallAfterMs: ReadQueue.defaultAbandonStallAfterMs)
@@ -104,10 +167,13 @@ public final class ReadQueue: @unchecked Sendable {
         /// Bırakılan takılı okuma sonunda bitti; `stillStuck`: hâlâ bitmemiş bırakılan okuma sayısı.
         case abandonedFinished(stillStuck: Int)
         /// `ms`'dir dönmeyen okuma bırakıldı, asıl okuyucu yeniden kuruldu (`abandonStall`). `rescued`: yeni okuyucu
-        /// sınanırken okumalar yedekte sürüyor.
-        case abandoned(ms: Int, rescued: Bool)
+        /// sınanırken okumalar yedekte sürüyor. `cancelled`: bırakılan istek iptal edildi (kilidi bırakması beklenir).
+        case abandoned(ms: Int, rescued: Bool, cancelled: Bool)
         /// Yeniden kurulan okuyucu art arda `reads` okumayı sınırında bitirdi: asıl okuyucuya dönüldü, yedek kapatıldı.
         case recoveredAfterRebuild(reads: Int)
+        /// Yeniden kurulan okuyucu tek okuma bitiremeden takıldı: Vision kilidi bırakılan okumada (`stillStuck` bitmemiş
+        /// bırakılmış okuma). Yeniden kurma durur; `rescued`: okumalar yedekte sürer. Kilit serbest kalınca dönülür (#1307).
+        case parked(stillStuck: Int, rescued: Bool)
     }
 
     /// Dönmeyen okumanın ayrıntısı.
@@ -139,6 +205,8 @@ public final class ReadQueue: @unchecked Sendable {
         var limitMs: Int?
         /// Süresi doldu, çağırana haber verildi; iş hâlâ sürüyor olabilir.
         var expired = false
+        /// Bırakılırken süren isteği iptal etmeye yarar.
+        let cancellation = ReadCancellation()
         let work: @Sendable () -> Void
         let fail: @Sendable (Error) -> Void
         init(priority: ReadPriority, detail: String, droppable: Bool,
@@ -161,13 +229,21 @@ public final class ReadQueue: @unchecked Sendable {
         var abandoned = false
         /// Takılı sayılan okumanın başladığı an (takılmanın süresi bundan ölçülür).
         var stallStarted: Int?
+        /// Bu kuyrukta süresinde biten okuma sayısı (yeniden kurulan okuyucu hiç okuyabildi mi).
+        var completed = 0
         init(label: String) { queue = DispatchQueue(label: label, qos: .userInitiated) }
     }
 
     private let lock = NSLock()
     private var primary: Lane
     private var primaryGeneration = 0
+    /// Bırakılmış, henüz bitmemiş okuma sayısı (her biri bir iş parçacığı tutar).
     private var abandonedStalls = 0
+    /// Son sağlıklı dönemden beri art arda bırakma sayısı; yeniden kurulan okuyucu sınamayı geçince ya da bırakılan
+    /// okumalar bitince sıfırlanır.
+    private var abandonStreak = 0
+    /// Asıl okuyucunun takılması süreç geneli (Vision kilidi bırakılan okumada): yeniden kurmak boşuna (#1307).
+    private var parked = false
     private var rescue: Lane
     private let label: String
     private var rescueGeneration = 0
@@ -199,12 +275,19 @@ public final class ReadQueue: @unchecked Sendable {
     private let recoverAfterReads: Int
     /// Okuyucu yeniden kuruldu ve sınanıyor: art arda sınırında biten okuma sayısı; nil: sınanmıyor.
     private var probation: Int?
+    /// Bırakılan okuma iptal edilsin mi (o an sorulur). Varsayılan: bu süreçte isabetli düzeyde okuma bitti mi
+    /// (`VisionReader.hasReadAccurately`); model daha derlenirken iptal edilmez.
+    private let cancelsAbandonedRead: @Sendable () -> Bool
 
     public init(label: String = "com.couchsubs.ocr", timeoutMs: Int = ReadQueue.defaultTimeoutMs,
                 maxRescueFailures: Int = ReadQueue.defaultMaxRescueFailures, degradeAfterStalls: Int? = nil,
                 subtitleTimeoutMs: Int? = nil, subtitleTimeoutCapMs: Int? = nil,
                 fastLevelHoldMs: Int = ReadQueue.defaultFastLevelHoldMs, abandonStallAfterMs: Int? = nil,
-                recoverAfterReads: Int = ReadQueue.defaultRecoverAfterReads) {
+                recoverAfterReads: Int = ReadQueue.defaultRecoverAfterReads,
+                abandonRetryMs: Int = ReadQueue.defaultAbandonRetryMs,
+                cancelsAbandonedRead: @escaping @Sendable () -> Bool = { VisionReader.hasReadAccurately }) {
+        self.cancelsAbandonedRead = cancelsAbandonedRead
+        self.abandonRetryMs = abandonRetryMs
         self.abandonStallAfterMs = abandonStallAfterMs
         self.recoverAfterReads = max(1, recoverAfterReads)
         self.degradeAfterStalls = degradeAfterStalls
@@ -260,11 +343,15 @@ public final class ReadQueue: @unchecked Sendable {
     /// takılmanın süresi (ms), bırakılmadıysa nil.
     @discardableResult
     public func abandonStall(olderThanMs: Int, maxAbandons: Int = ReadQueue.defaultMaxAbandons) -> Int? {
+        var stuck: Item?
         let abandoned: Int? = lock.withLock {
-            guard let since = primary.stalledSince, abandonedStalls < maxAbandons else { return nil }
+            guard let since = primary.stalledSince, !parked, abandonStreak < maxAbandons,
+                  abandonedStalls < maxAbandons * Self.outstandingAbandonFactor else { return nil }
             let ms = Self.uptimeMs() - (primary.stallStarted ?? since - timeoutMs)
             guard ms >= olderThanMs else { return nil }
             abandonedStalls += 1
+            abandonStreak += 1
+            stuck = primary.running
             primary.abandoned = true
             primaryGeneration += 1
             // Eski kuyruğun bekleyenleri yoktur (takılınca yedeğe taşındı ya da hata aldı); takılan iş orada kalır.
@@ -275,17 +362,44 @@ public final class ReadQueue: @unchecked Sendable {
             return ms
         }
         guard let abandoned else { return nil }
+        // Takılan istek iptal edilir: süreç genelindeki kilidi bırakır, bırakılan okuma biter (`finished`), yeniden kurulan
+        // okuyucu okuyabilir (#1333). Yeni kuyruğa okuma verilmeden önce istenir.
+        let cancelled = stuck != nil && cancelsAbandonedRead()
+        if cancelled { stuck?.cancellation.cancel() }
         let (current, rescued) = lock.withLock { (primary, rescueUsable) }
-        onEvent?(.abandoned(ms: abandoned, rescued: rescued))
+        onEvent?(.abandoned(ms: abandoned, rescued: rescued, cancelled: cancelled))
         pump(current)
         return abandoned
     }
 
-    /// iPhone'da süreç başına bırakılabilecek takılı okuma sayısı (her biri bir iş parçacığını tutar).
+    /// Sağlıklı okuma olmadan art arda bırakılabilecek takılı okuma sayısı.
     public static let defaultMaxAbandons = 3
+    /// Bitmemiş bırakılmış okuma en çok `maxAbandons` × bu kadar olabilir (her biri bir iş parçacığı tutar).
+    static let outstandingAbandonFactor = 3
+
+    /// Asıl okuyucu süreç genelinde kilitli (yeniden kurulan okuyucu da tek okuma bitiremeden takıldı); okumalar yedekte,
+    /// kilit serbest kalınca dönülür (#1307).
+    public var isPrimaryParked: Bool { lock.withLock { parked } }
+
+    /// Kullanıcıya "yazı okuması yanıt vermiyor, yedekten sürüyor" uyarısı gösterilmeli mi. Asıl okuyucu kilitli ve yedek
+    /// isabetli düzeyde okuyorsa (Mac: ayrı süreç) yedek kalıcı okuyucudur; altyazı tam kalitede gelir, uyarı gösterilmez.
+    /// Uygulamayı yeniden açmak gerekmez: yedek takılırsa öldürülüp yenisi açılır (#1307).
+    public var showsRescueNotice: Bool {
+        lock.lock()
+        let rescuing = isRescuingLocked
+        let isParked = parked
+        let rescuer = _rescuer
+        lock.unlock()
+        guard rescuing else { return false }
+        guard isParked, let rescuer else { return true }
+        return !rescuer.isFullQuality
+    }
 
     /// Takılıyken (ya da yeniden kurulan okuyucu sınanırken) okumalar yedekten mi geliyor.
-    public var isRescuing: Bool { lock.withLock { (primary.stalledSince != nil || probation != nil) && rescueUsable } }
+    public var isRescuing: Bool { lock.withLock { isRescuingLocked } }
+
+    /// Kilit altında okunur.
+    private var isRescuingLocked: Bool { (primary.stalledSince != nil || probation != nil) && rescueUsable }
 
     /// Arka plan okumalarının aralığı bununla çarpılır: altyazı okuması sırada beklediyse 2, çok beklediyse 4; asıl
     /// okuyucu takılıyken 4 (yedek yalnız altyazıya yetsin).
@@ -303,6 +417,12 @@ public final class ReadQueue: @unchecked Sendable {
     }
 
     private static let rescuerKey = "com.couchsubs.ocr.rescuer"
+    private static let cancellationKey = "com.couchsubs.ocr.cancellation"
+
+    /// Okuma kuyruğunun iş parçacığında süren okumanın iptali (`VisionReader` isteğini buna kaydeder); kuyruk dışında nil.
+    public static var currentCancellation: ReadCancellation? {
+        Thread.current.threadDictionary[cancellationKey] as? ReadCancellation
+    }
     private final class RescuerBox { let rescuer: ReadRescuer; init(_ rescuer: ReadRescuer) { self.rescuer = rescuer } }
 
     private var rescueUsable: Bool { _rescuer != nil && rescueFailures < maxRescueFailures }
@@ -457,9 +577,11 @@ public final class ReadQueue: @unchecked Sendable {
             lane.running = item
             if lane === primary {
                 if item.priority == .subtitle { lastSubtitleWaitMs = now - item.submitted }
-                // Hızlı düzeyin süresi dolduysa isabetli düzeye dönülür (bırakılmış, bitmemiş okuma yoksa: iPhone'da
-                // o okumalar Vision'ı hâlâ tutuyor olabilir). Yeniden takılırsa bir takılmada yine hızlı düzeye geçilir.
-                if let since = fastLevelSince, now - since >= fastLevelHoldMs, abandonedStalls == 0 {
+                // Hızlı düzeyin süresi dolduysa isabetli düzeye dönülür: bırakılmış, bitmemiş okuma yoksa ya da yeniden
+                // kurulan okuyucu art arda `recoverAfterReads` okumayı süresinde bitirdiyse (bırakılan okuma hiç bitmese
+                // de Vision artık serbest; eskiden bu durumda oturum boyunca hızlı düzeyde kalınıyordu, #1307). Yeniden
+                // takılırsa bir takılmada yine hızlı düzeye geçilir.
+                if let since = fastLevelSince, now - since >= fastLevelHoldMs, abandonedStalls == 0 || abandonStreak == 0 {
                     fastLevelSince = nil
                     VisionReader.useFastLevel = false
                     stalls = max(0, (degradeAfterStalls ?? 1) - 1)
@@ -477,9 +599,12 @@ public final class ReadQueue: @unchecked Sendable {
         let item = next.item
         let limitMs = next.limitMs
         lane.queue.async { [self] in
-            if let rescuer = next.rescuer { Thread.current.threadDictionary[Self.rescuerKey] = RescuerBox(rescuer) }
+            let thread = Thread.current.threadDictionary
+            if let rescuer = next.rescuer { thread[Self.rescuerKey] = RescuerBox(rescuer) }
+            thread[Self.cancellationKey] = item.cancellation
             item.work()
-            Thread.current.threadDictionary.removeObject(forKey: Self.rescuerKey)
+            thread.removeObject(forKey: Self.rescuerKey)
+            thread.removeObject(forKey: Self.cancellationKey)
             finished(item, on: lane)
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(limitMs)) { [self, weak item, weak lane] in
@@ -491,9 +616,11 @@ public final class ReadQueue: @unchecked Sendable {
     private func finished(_ item: Item, on lane: Lane) {
         var events: [Event] = []
         var standDown: ReadRescuer?
+        var rearm: Lane?
         lock.withLock {
             guard lane.running === item else { return }
             lane.running = nil
+            if !item.expired { lane.completed += 1 }
             let now = Self.uptimeMs()
             // Asıl okuyucudaki altyazı okumasının süresi uyarlanan sınıra (`subtitleLimit`) katılır; takılı sayılıp sonra
             // biten okumanınki de (yavaşlayan cihazın gerçek süresi).
@@ -508,6 +635,14 @@ public final class ReadQueue: @unchecked Sendable {
                 lane.abandoned = false
                 abandonedStalls = max(0, abandonedStalls - 1)
                 events.append(.abandonedFinished(stillStuck: abandonedStalls))
+                if abandonedStalls == 0 {
+                    // Bırakılan okumaların hepsi bitti: kilit serbest, art arda bırakma sınırı sıfırlanır.
+                    abandonStreak = 0
+                    parked = false
+                }
+                // Sınır ya da kilit yüzünden durdurulan bırakma, takılma sürüyorsa yeniden kurulur (aralıklı boşuna
+                // deneme yok; yalnız bırakılan okuma bitince).
+                if primary.stalledSince != nil, !parked { rearm = primary }
             } else if lane === primary {
                 if let since = lane.stalledSince {
                     // Takılan okuma sonunda bitti: asıl okuyucu yeniden kullanılır.
@@ -515,6 +650,7 @@ public final class ReadQueue: @unchecked Sendable {
                     lane.stalledSince = nil
                     lane.stallStarted = nil
                     probation = nil
+                    parked = false
                     rescueFailures = 0
                     rescueBorrowed = false
                     standDown = _rescuer
@@ -534,6 +670,8 @@ public final class ReadQueue: @unchecked Sendable {
                     probation = passed + 1
                     if passed + 1 >= recoverAfterReads {
                         probation = nil
+                        // Yeniden kurulan okuyucu sağlıklı: art arda bırakma sınırı sıfırlanır.
+                        abandonStreak = 0
                         rescueFailures = 0
                         rescueBorrowed = false
                         standDown = _rescuer
@@ -549,6 +687,8 @@ public final class ReadQueue: @unchecked Sendable {
         }
         standDown?.standDown()
         events.forEach { onEvent?($0) }
+        // Bırakılan okuma bitince takılı okuma da bitebilir (kilit serbest kaldı); bırakmadan önce bir süre beklenir.
+        if let rearm { scheduleAbandon(rearm, inMs: abandonRetryMs) }
         pump(lane)
     }
 
@@ -558,6 +698,8 @@ public final class ReadQueue: @unchecked Sendable {
         var abandon: ReadRescuer?
         var stranded: [Item] = []
         var abandonIn: Int?
+        var parkedEvent: Event?
+        var promote: ReadRescuer?
         let stuck: Bool = lock.withLock {
             guard lane.running === item, !item.expired else { return false }
             item.expired = true
@@ -570,7 +712,15 @@ public final class ReadQueue: @unchecked Sendable {
                 lane.stallStarted = item.started ?? item.submitted
                 // Yeniden kurulan okuyucu da takıldıysa sınama biter, okumalar yine yedekte.
                 probation = nil
-                if let abandonStallAfterMs { abandonIn = abandonStallAfterMs - stall.ms }
+                if abandonedStalls > 0, lane.completed == 0 {
+                    // Yeniden kurulan okuyucu tek okuma bitiremeden takıldı: kilit bırakılan okumada (süreç geneli).
+                    // Yeni okuyucu kurmak boşuna; takılı okuma kilit serbest kalınca kendiliğinden biter (#1307).
+                    parked = true
+                    parkedEvent = .parked(stillStuck: abandonedStalls, rescued: rescueUsable)
+                    promote = rescueUsable ? _rescuer : nil
+                } else if let abandonStallAfterMs {
+                    abandonIn = abandonStallAfterMs - stall.ms
+                }
                 // Bekleyenler yedeğe taşınır; yedek yoksa beklemeden hata alırlar.
                 let waiting = lane.pending
                 lane.pending = []
@@ -589,7 +739,10 @@ public final class ReadQueue: @unchecked Sendable {
         }
         guard stuck else { return }
         abandon?.abandon()
+        // Asıl okuyucu kilitli: yedek kalıcı okuyucudur, isabetli düzeye hemen geçer (#1333).
+        promote?.preferFullQuality()
         if let event { onEvent?(event) }
+        if let parkedEvent { onEvent?(parkedEvent) }
         if let abandonIn { scheduleAbandon(lane, inMs: abandonIn) }
         // `resume` bir kez teslim eder: iş sonradan bitse de çağıran süre aşımını almış olur.
         item.fail(ReadQueueError.timedOut(ms: item.limitMs ?? timeoutMs))
@@ -598,24 +751,33 @@ public final class ReadQueue: @unchecked Sendable {
         pump(next)
     }
 
-    /// Takılan asıl okuyucu `abandonStallAfterMs` dolunca hâlâ takılıysa bırakılır. Bırakılamadıysa (`maxAbandons`
-    /// dolu: önceki bırakılan okumalar henüz bitmedi) takılma sürdükçe yeniden denenir.
+    /// Takılan asıl okuyucu `abandonStallAfterMs` dolunca hâlâ takılıysa bırakılır. Bırakılamadıysa (sınır dolu ya da
+    /// asıl okuyucu kilitli) aralıklı yeniden denenmez: eskiden 5 sn'de bir boşuna deneniyordu (#1307). Bırakılan okuma
+    /// bitince (`finished`) yeniden kurulur.
     private func scheduleAbandon(_ lane: Lane, inMs: Int) {
         guard let abandonStallAfterMs else { return }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(max(1, inMs))) { [self, weak lane] in
             guard let lane else { return }
             let stalledFor: Int? = lock.withLock {
+                abandonChecks += 1
                 guard lane === primary, let since = lane.stalledSince else { return nil }
                 return Self.uptimeMs() - (lane.stallStarted ?? since - timeoutMs)
             }
             guard let stalledFor else { return }
-            if stalledFor >= abandonStallAfterMs, abandonStall(olderThanMs: abandonStallAfterMs) != nil { return }
-            scheduleAbandon(lane, inMs: stalledFor < abandonStallAfterMs ? abandonStallAfterMs - stalledFor : Self.abandonRetryMs)
+            if stalledFor >= abandonStallAfterMs {
+                abandonStall(olderThanMs: abandonStallAfterMs)
+                return
+            }
+            scheduleAbandon(lane, inMs: abandonStallAfterMs - stalledFor)
         }
     }
 
-    /// Bırakılamayan takılmanın yeniden denenme aralığı (ms).
-    static let abandonRetryMs = 5_000
+    /// Bırakılan okuma bitince takılmanın yeniden bırakılmadan önce beklenen süre (ms): takılı okuma da o arada bitebilir.
+    public static let defaultAbandonRetryMs = 5_000
+    private let abandonRetryMs: Int
+    /// Zamanlanmış bırakma denetimlerinin sayısı (testler: sınır doluyken boşuna denenmediğini görür).
+    private var abandonChecks = 0
+    var abandonCheckCount: Int { lock.withLock { abandonChecks } }
 
     /// Sonucu yalnız bir kez teslim eden sarmalayıcı.
     private final class Once<T: Sendable>: @unchecked Sendable {

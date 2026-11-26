@@ -45,6 +45,16 @@ public static class ScreenTranslation
         /// çizer, eski TV kutuları yerinde çizer (Mac ile aynı).
         /// </summary>
         public ScreenPhoneCard.PanelPart? Panel { get; init; }
+        /// <summary>
+        /// Panelin zemininde (<c>Card</c>): parçalar akışla değil kutularının yerinde çizilir; her Türkçe balon telefondaki
+        /// İngilizce balonuyla aynı yükseklikte (<see cref="ScreenPhoneCard.Layout"/>, JSON <c>aligned</c>). Eski TV yok sayar.
+        /// </summary>
+        public bool Aligned { get; init; }
+        /// <summary>
+        /// Sohbet listesinin satırı ya da ana ekran bileşeni tek kartta (<c>Panel == Row</c>; JSON <c>row</c>). Eski TV yok
+        /// sayar (Mac ile aynı).
+        /// </summary>
+        public ScreenPhoneCard.ListRow? ListRow { get; init; }
         /// <summary>Kutunun genişleyebileceği yatay alan (simgelere ve komşu yazıya kadar; <see cref="ScreenFit"/>); null ise bilinmiyor.</summary>
         public TextBox? Room { get; init; }
         /// <summary>Özgün yazının satır sayısı (<see cref="Group.Rows"/>).</summary>
@@ -154,6 +164,16 @@ public static class ScreenTranslation
         var groups = ReadGroups(reading, false, frame, wholeScreen: true, handset: phone);
         var chat = ChatTitle(groups);
         var keep = phone is not null;
+        // Telefon listesi kartlarının avatarı, rozeti ve seçim çerçevesi bu kareden (PhoneListLook).
+        var looks = new PhoneListLook();
+        IReadOnlyList<Item> Fitted(IReadOnlyList<Item> laid)
+        {
+            var items = Present(laid, phone, phoneCard, panelScale);
+            if (frame is not null) items = looks.Apply(items, frame);
+            // Liste kartı kendi kutusunda çizilir; yerinde birebir çizim ölçüleri (ScreenFit) ona uygulanmaz.
+            return [.. ScreenFit.Fitted([.. items.Where(item => item.Panel != ScreenPhoneCard.PanelPart.Row)], frame),
+                    .. items.Where(item => item.Panel == ScreenPhoneCard.PanelPart.Row)];
+        }
         if (frame is not null)
             groups = [.. groups.Select(group => group.Icons is null ? group
                 : group with { Icons = [.. group.Icons.Select(icons => ButtonIcons.WithImages(icons, frame))] })];
@@ -187,7 +207,7 @@ public static class ScreenTranslation
                     if (part.Any(text => text is null)) continue;
                     if (Build(group, protectedGroups[g], [.. part.Select(text => text!)], keep) is { } item) laid.Add(Styled(item, frame));
                 }
-                return ScreenFit.Fitted(Present(laid, phone, phoneCard, panelScale), frame);
+                return Fitted(laid);
             }
             if (asked.Count > 0)
             {
@@ -208,7 +228,7 @@ public static class ScreenTranslation
             return all;
         }
         var made = new SortedDictionary<int, Item>();
-        IReadOnlyList<Item> Shown() => ScreenFit.Fitted(Present([.. made.Values], phone, phoneCard, panelScale), frame);
+        IReadOnlyList<Item> Shown() => Fitted([.. made.Values]);
         // Önce çevirmene gitmeyecek gruplar (sözlük, bu ekranda daha önce çevrilmiş yazı): çeviri beklemeden hemen çizilir.
         var waiting = new List<int>();
         for (var g = 0; g < groups.Count; g++)
@@ -296,7 +316,7 @@ public static class ScreenTranslation
     internal static IReadOnlyList<Item> Present(IReadOnlyList<Item> items, ScreenPhoneCard.Handset? phone, bool card = true,
                                                 double textScale = 1) =>
         WithoutDuplicates([.. (phone is not null && card ? ScreenPhoneCard.Layout(items, phone, textScale)
-            : items.Select(item => item with { Bubble = item.Phone?.Role is { } role && role != ScreenPhoneCard.Role.Home }))
+            : items.Select(item => item with { Bubble = item.Phone?.Role.InCard() == true }))
             .Where(item => !item.Unchanged)]);
 
     // --- Aynı yerde tek çizim (#827) ---
@@ -733,10 +753,43 @@ public static class ScreenTranslation
     /// Yalnız özel adlardan oluşan yazı ("JASON &amp; LUCIA", "Bonnie &amp; Clyde"): "&amp;" ile bağlı, her biri bir iki
     /// sözcüklük (BÜYÜK HARFLİ yazıda tek sözcüklük), büyük harfle başlayan adlar. Çevirmene gitmez; çevirisi aslıdır (kutusu çizilmez, özgün yazı görünür kalır).
     /// </summary>
+    /// <summary>Haritadaki yer adı ("Peregrine Bay", "Key Lento") ve soluk okunan parçası ("ne Bay"): iki-üç sözcük, yalnız
+    /// harf, son ya da ilk sözcük yer türü, BÜYÜK HARFLİ değil; çevrilmez (Mac/Android ile aynı).</summary>
+    public static bool IsPlaceName(string text)
+    {
+        var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length < 2 || words.Length > 3 || TextStyleSampler.IsUpper(text)) return false;
+        if (!words.All(w => w.All(c => char.IsLetter(c) || "'’-.".Contains(c)) && w.Any(char.IsLetter))) return false;
+        if (!words.Skip(1).All(w => char.IsUpper(w[0]))) return false;
+        return PlaceWords.Contains(words[^1]) || PlaceWords.Contains(words[0]);
+    }
+
+    private static readonly HashSet<string> PlaceWords = new() { "Bay", "Key", "Keys", "Island", "Islands", "Beach", "Harbor", "Harbour", "Lake", "River", "Creek", "Cove", "Reef", "Springs", "Heights", "Hills", "Park", "Marina", "Inlet", "Lagoon", "Everglades", "Glades", "Shores", "Shore" };
+
+    /// <summary>
+    /// Ürün/marka adı ("HARBOR LAGER", "Glacier Water", "VANILLA SHAKE"): iki-üç sözcük, yalnız harf, her sözcük büyük harfle
+    /// başlar, son sözcük ürün türü, hiçbiri eylem ya da bağlaç/edat değil. Çevrilmez; etkileşim listesinde de olduğu gibi
+    /// kalır (Sinan Bey beta.101; Mac/Android ile aynı).
+    /// </summary>
+    public static bool IsProductName(string text)
+    {
+        var body = text.Length > 0 && "!?".Contains(text[^1]) ? text[..^1] : text;
+        var words = body.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length < 2 || words.Length > 3) return false;
+        if (!words.All(w => w.Any(char.IsLetter) && w.All(c => char.IsLetter(c) || "'’-&".Contains(c))
+                            && char.IsUpper(w.First(char.IsLetter)))) return false;
+        var upper = words.Select(w => w.ToUpperInvariant()).ToList();
+        return ProductWords.Contains(upper[^1]) && !upper.Any(ProductStops.Contains);
+    }
+
+    private static readonly HashSet<string> ProductWords = ["BEER", "LAGER", "ALE", "STOUT", "CIDER", "WINE", "VODKA", "WHISKEY", "WHISKY", "RUM", "GIN", "TEQUILA", "BOURBON", "WATER", "SODA", "COLA", "POP", "JUICE", "LEMONADE", "SHAKE", "SMOOTHIE", "MILK", "COFFEE", "TEA", "CHIPS", "CRISPS", "CEREAL"];
+
+    private static readonly HashSet<string> ProductStops = ["DRINK", "TAKE", "EAT", "OPEN", "CLOSE", "BUY", "SELL", "GRAB", "USE", "PICK", "GET", "PUT", "DROP", "GIVE", "POUR", "SIP", "CHUG", "ORDER", "MAKE", "COOK", "CHECK", "LOOK", "INSPECT", "EXAMINE", "STEAL", "THROW", "SHARE", "OFFER", "FILL", "A", "AN", "THE", "OF", "SOME", "MORE", "NO", "AND", "OR", "WITH", "TO", "FOR", "YOUR", "MY", "ANY"];
+
     public static bool KeepsNames(string text)
     {
         var plain = IconText.Plain(text).Trim();
-        if (IsTitleMark(plain)) return true;
+        if (IsTitleMark(plain) || IsPlaceName(plain) || IsProductName(plain)) return true;
         var parts = plain.Split(" & ");
         if (parts.Length < 2) return false;
         // BÜYÜK HARFLİ yazıda her ad tek sözcük: "JASON & LUCIA MAP" (sekmeler tek satır okununca) ad değildir.

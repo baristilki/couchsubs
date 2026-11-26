@@ -72,14 +72,18 @@ public enum ScreenFit {
         let targets = indices.map { i in target(items[i]) }
         let paints = TextPainter.paints(targets, width: width, height: height, color: color)
         var result = items
-        for (k, i) in indices.enumerated() where k < paints.count { result[i].paint = paints[k] }
+        for (k, i) in indices.enumerated() where k < paints.count {
+            result[i].paint = paints[k]
+            // Kutunun ucunda simge varsa yazı simgeye yaslanır (#1266, #1267).
+            if let side = paints[k].iconSide { result[i].look?.align = side }
+        }
         return result
     }
 
     static func target(_ item: ScreenTranslation.Item) -> TextPainter.Target {
         TextPainter.Target(box: item.box, lineHeight: item.lineHeight, rows: item.paragraphs ? max(2, item.rows) : item.rows,
                            background: item.style!.background, foreground: item.style!.foreground,
-                           upper: item.look!.upper, align: item.look!.align)
+                           upper: item.look!.upper, align: item.look!.align, words: TextPainter.words(item.source))
     }
 
     /// Konuşma satırı (#1224, #1255, #1259): konuşan adıyla başlar ("Lucia: Evet.") ya da küçük harf taşıyan tek satır olup
@@ -239,8 +243,20 @@ public enum ScreenFit {
             if rights.count >= 2, rights.count > lefts.count { result[i].look?.align = .right }
             else if lefts.count >= 2 { result[i].look?.align = .left }
             else if row.count >= 2 { result[i].look?.align = .center }
+            else if column.isEmpty, row.isEmpty, let lone = loneAlign(box, rows: items[i].rows) { result[i].look?.align = lone }
         }
         return result
+    }
+
+    /// Ekranın yatay ortasından en çok bu kadar (kareye oranla) uzaktaki yalnız satır ortalıdır.
+    public static let centerTolerance = 0.02
+
+    /// Komşusu olmayan tek satırın hizası (#1264): ortası ekranın ortasındaysa (görev yazısı "Go to the motel kitchen with
+    /// Lucia", altyazı gibi ortalı) ortalı. Tek satırın kendi kutusundan hiza çıkmıyor, sola yaslı sayılıyordu; Türkçesi
+    /// kısa olunca yazı kutunun soluna kayıyor, sağında boş zemin kalıyordu. Değilse nil (hiza değişmez).
+    public static func loneAlign(_ box: TextBox, rows: Int) -> TextLook.Align? {
+        guard rows <= 1, abs((box.left + box.right) / 2 - 0.5) <= centerTolerance else { return nil }
+        return .center
     }
 
     /// Eş öğeler (aynı satırda ya da aynı sütunda, BÜYÜK HARF/kalınlık aynı, satır yüksekliği yakın) aynı boyda.
@@ -337,10 +353,13 @@ public enum ScreenFit {
         public var rows: Int
         public var align: TextLook.Align
         public var group: Int?
+        /// Yazı küçülmez (ikiz kutu, beta.100: "aynı punto, küçültme yok"): sığmazsa satır kırılır, kutu aşağı uzar.
+        public var keepSize: Bool
 
         public init(text: String, left: Double, top: Double, right: Double, bottom: Double, growLeft: Double? = nil,
                     growRight: Double? = nil, line: Double, pitch: Double? = nil, rows: Int = 1, align: TextLook.Align = .left,
-                    group: Int? = nil) {
+                    group: Int? = nil, keepSize: Bool = false) {
+            self.keepSize = keepSize
             self.text = text
             self.left = left
             self.top = top
@@ -355,15 +374,24 @@ public enum ScreenFit {
             self.group = group
         }
 
-        /// Ekrana oranlı öğeden (`Item.paint` olmalı) `width` x `height` piksellik çizim alanına.
+        /// Ekrana oranlı öğeden (`Item.paint` olmalı) `width` x `height` piksellik çizim alanına. Örtmeyen kipte
+        /// (`TextPaint.mode`) yazı `spot`'a, `spotRoom` içinde dizilir; ikizde yazı boyu `scale` katında. Yanına yazılan
+        /// Türkçe özgüne yaslanır (solundaysa sağa, sağındaysa sola).
         public init?(_ item: ScreenTranslation.Item, width: Double, height: Double) {
             guard let paint = item.paint else { return nil }
-            self.init(text: item.translation, left: paint.cover.left * width, top: paint.cover.top * height,
-                      right: paint.cover.right * width, bottom: paint.cover.bottom * height,
-                      growLeft: paint.grow.map { $0.left * width }, growRight: paint.grow.map { $0.right * width },
-                      line: max(1, item.lineHeight * height), pitch: max(1, paint.pitch * height),
-                      rows: item.paragraphs ? max(2, item.rows) : item.rows, align: item.look?.align ?? .left,
-                      group: paint.group)
+            let free = paint.mode != .cover ? paint.spot : nil
+            let box = free ?? paint.cover
+            let room = free != nil ? paint.spotRoom : paint.grow
+            let scale = paint.mode == .twin ? paint.scale : 1
+            var align = item.look?.align ?? .left
+            if paint.mode == .beside {
+                if box.right <= paint.cover.left { align = .right } else if box.left >= paint.cover.right { align = .left }
+            }
+            self.init(text: item.translation, left: box.left * width, top: box.top * height, right: box.right * width,
+                      bottom: box.bottom * height, growLeft: room.map { $0.left * width }, growRight: room.map { $0.right * width },
+                      line: max(1, item.lineHeight * height * scale), pitch: max(1, paint.pitch * height * scale),
+                      rows: item.paragraphs ? max(2, item.rows) : item.rows, align: align,
+                      group: paint.mode == .twin ? nil : paint.group, keepSize: paint.mode == .twin)
         }
     }
 
@@ -406,7 +434,7 @@ public enum ScreenFit {
         func isLabel(_ item: ExactInput) -> Bool { item.rows <= 1 && !item.text.contains("\n") }
         let natural = items.indices.map { i in isLabel(items[i]) ? measure(items[i].text, base[i]) : 0 }
         var scale = items.indices.map { i -> Double in
-            guard isLabel(items[i]), natural[i] > 0 else { return 1 }
+            guard isLabel(items[i]), natural[i] > 0, !items[i].keepSize else { return 1 }
             return max(exactGroupMin, min(1, (items[i].growRight - items[i].growLeft) / natural[i]))
         }
         for list in members.values where list.count >= 2 {
@@ -469,7 +497,7 @@ public enum ScreenFit {
         func tall(_ laid: (font: Double, lines: [String], gap: Double)) -> Double {
             Double(laid.lines.count - 1) * laid.gap + row * factor
         }
-        while tall(laid) > coverHeight + 1, factor > exactParagraphMin + 1e-6 {
+        while !item.keepSize, tall(laid) > coverHeight + 1, factor > exactParagraphMin + 1e-6 {
             factor = max(exactParagraphMin, ((factor - 0.05) * 100).rounded() / 100)
             laid = layout()
         }

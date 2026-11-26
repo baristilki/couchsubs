@@ -112,6 +112,13 @@ final class PhoneModel: ObservableObject {
     private var tvReconnectTask: Task<Void, Never>?
     /// Çeviri bir süredir sürüyor ama TV uygulaması bağlanmadı: TV kartının altında ne yapılacağı söylenir.
     @Published private(set) var tvWaitingLong = false
+    /// #1303: uygulama arka plandayken TV bağlantısı koptu: ana ekranda "CouchSubs'ı açık tutun" notu (kullanıcı kapatana ya da
+    /// çeviri durana kadar). Android ile aynı.
+    @Published private(set) var tvLostWhileAway = false
+    /// Arka plan gezisi ve TV bağlantısı (bkz. `TVAway`).
+    private var tvAway = TVAway()
+    /// Arka plandayken TV bağlantısı koptu: uygulama, etkin değilse yerel bildirim gösterir. Testlerde boş.
+    var onTVLostWhileAway: () -> Void = {}
     /// TV uygulamasını kendiliğinden açmanın son denemesi neden olmadı (TV kartının altında tek satır); açıldıysa nil.
     @Published private(set) var tvOpenProblem: TVOpenProblem?
     /// Kayıtlı TV adresi hiç yanıt vermiyor (kapılar zaman aşımında; "reddedildi" yanıt sayılır): kart "Yanıt vermiyor —
@@ -157,8 +164,8 @@ final class PhoneModel: ObservableObject {
     /// Görüntü bir dakikadır geliyor ama bu çeviride tek altyazı satırı gösterilmedi: "oyunun kendi altyazısını açın"
     /// ipucu (CouchSubsCore SubtitleOffTip; GitHub #503, #566, #572).
     @Published private(set) var showsSubtitleOffTip = false
-    /// Otomatik ekran yazısı göçle kapatıldı (beta.63'te açıktı): bu oturumda bir kez "deneysel; Ayarlar'dan
-    /// açabilirsiniz" bilgisi görünür. Kullanıcı ayarı değiştirince kalkar.
+    /// Otomatik ekran yazısı göçle kapatıldı (beta.63'te açıktı): bu oturumda bir kez "kapatıldı; Ayarlar › Gelişmiş ›
+    /// Ekran yazıları'ndan açabilirsiniz" bilgisi görünür. Kullanıcı ayarı değiştirince kalkar.
     @Published private(set) var showsAutoScreenTextNotice = false
     /// Telefon çevirisi kapalıyken GTA 6'nın telefon listesi altyazı yolunda sahne yazısı sayılıp atıldı: oturumda bir kez
     /// "Telefon çevirisi kapalı, açmak ister misiniz?" (`GamePhoneHint`, #1202; Mac ile aynı).
@@ -913,6 +920,8 @@ final class PhoneModel: ObservableObject {
         tvWaitingLong = false
         tvOpenProblem = nil
         endTVReconnecting()
+        tvAway.reset()
+        tvLostWhileAway = false
         SessionHealth.saveMark(nil, defaults)
         runningSince = nil
         packInUse = nil
@@ -972,6 +981,10 @@ final class PhoneModel: ObservableObject {
     /// oturumu kapatılıp açılmaz: eskiden her dönüşte kapatılıyor, PS5'te ikinci hesap girip çıkıyordu.
     func becameActive(afterBackground: Bool = true) {
         if afterBackground { onResumedFromBackground() }
+        // #1303: TV giderken bağlıydı, dönüşte bağlı değil (iPhone askıdayken kopma olayı gelmez).
+        if tvAway.away, tvAway.returned(at: Date().timeIntervalSinceReferenceDate, linked: tvClients > 0) {
+            noteTVLostWhileAway("dönüşte TV bağlı değil")
+        }
         // iOS askıdayken altyazı sunucusunun dinleyicisini kapatabiliyor; dönüşte açık değilse yeniden açılır.
         // Dinleyici "açık" görünse de askıdan sonra bağlantı kabul etmeyebilir: kendi adresinden sorulur, yanıt yoksa
         // yeniden açılır (TV uygulaması telefonu bulamıyor, telefon "TV uygulaması bekleniyor"da kalıyordu).
@@ -996,6 +1009,7 @@ final class PhoneModel: ObservableObject {
     /// (pencere açılınca uyarı kalkar). Deneme modunda PS5 yok, uyarı da yok.
     func enteredBackground() {
         if isRunning { markBackground(true) }
+        if isRunning, settings.output.showsOnTV, !demoMode { tvAway.left(linked: tvClients > 0) }
         guard isRunning, !demoMode, notifiesDisconnect else { return }
         onPausedInBackground()
     }
@@ -1091,6 +1105,9 @@ final class PhoneModel: ObservableObject {
     /// yeniden bağlanır.
     private func tvLost(stale: Bool) {
         guard isRunning, settings.output.showsOnTV, !demoMode, tvClients == 0 else { return }
+        if tvAway.lost(at: Date().timeIntervalSinceReferenceDate) {
+            noteTVLostWhileAway(stale ? "alındı gelmedi" : "bağlantı kapandı")
+        }
         tvReconnecting = true
         tvReconnectTask?.cancel()
         tvReconnectTask = Task { [weak self] in
@@ -1102,6 +1119,20 @@ final class PhoneModel: ObservableObject {
             SubtitleLog.write("TV alındı göndermiyor: TV uygulaması yeniden açılıyor")
             if keeper == nil { startKeeper() } else { keeper?.reconnect() }
         }
+    }
+
+    /// #1303: TV bağlantısı uygulama arka plandayken koptu: ana ekranda not, uygulama etkin değilse bildirim; günlüğe yazılır
+    /// (kullanıcı günlüğünde "altyazı yalnız telefonda kaldı"nın nedeni görünsün).
+    private func noteTVLostWhileAway(_ why: String) {
+        guard isRunning, settings.output.showsOnTV, !demoMode else { return }
+        SubtitleLog.write("TV bağlantısı uygulama arka plandayken koptu (\(why)); \"CouchSubs'ı açık tutun\" uyarısı gösterildi")
+        tvLostWhileAway = true
+        onTVLostWhileAway()
+    }
+
+    /// Ana ekrandaki "CouchSubs'ı açık tutun" notu kapatıldı.
+    func dismissTVLostWhileAway() {
+        tvLostWhileAway = false
     }
 
     private func endTVReconnecting() {
@@ -1392,6 +1423,11 @@ final class PhoneModel: ObservableObject {
                                         server: sender, scheduler: scheduler)
         // Altyazı alanında konuşan adıyla satır okundu: ekranda menü yok (#1240).
         pipeline.onDialogue = { [weak self] in self?.screenTextDetector?.noteDialogue(now: SubtitleStabilizer.uptimeMs()) }
+        // Altyazı alanında menünün geçmiş listesi okundu: menü sürer, listeden bekletilen satır gönderilmez.
+        pipeline.onList = { [weak self, weak sender] in
+            self?.screenTextDetector?.noteList(now: SubtitleStabilizer.uptimeMs())
+            sender?.forget()
+        }
         pipeline.echoPaused = { [weak self] in self?.screenTextDetector?.inMenu == true }
         pipeline.showSpeakerNames = settings.showSpeakerNames
         pipeline.applyWaits(from: settings)
@@ -1426,6 +1462,14 @@ final class PhoneModel: ObservableObject {
             SubtitleLog.write("telefon ipucu: telefon çevirisi kapalı, telefon listesi altyazı yolunda atıldı (\(reason))")
             self.showsGamePhoneHint = true
         }
+        // Telefon çevirisi kapalıyken de altyazı hattı GTA 6'da telefonu arar (yalnız bulmak için; okumaz, çevirmez): ekranındaki
+        // satırlar altyazı sayılmaz, telefon art arda bulunursa oturumda bir kez ipucu (#1282; Mac, Windows, Android ile aynı).
+        pipeline.onPhoneLooked = { [weak self] found in
+            guard let self, self.gamePhoneHint.observePhone(found: found, readsPhone: self.settings.readsGamePhone,
+                                                            game: self.gameChoice.game?.name) else { return }
+            SubtitleLog.write("telefon ipucu: telefon çevirisi kapalı, GTA 6 telefonu ekranda bulundu")
+            self.showsGamePhoneHint = true
+        }
         pipeline.onReadResult = { [weak self] error in
             // Takılıyken her kare beklemeden `stuck` alır; takılma uzarsa (`ReadQueue.defaultAbandonStallAfterMs`) okuma
             // kendiliğinden bırakılır, altyazı yeni kuyrukta sürer (Mac ile aynı).
@@ -1439,10 +1483,12 @@ final class PhoneModel: ObservableObject {
             case .rescueFailed: break
             case .abandonedFinished(let still):
                 SubtitleLog.write("bırakılan takılı okuma sonunda bitti (bitmeyen bırakılmış okuma: \(still))")
-            case .abandoned(let ms, _):
-                SubtitleLog.write("takılan okuma bırakıldı, okuyucu yeniden kuruldu: okuma \(ms) ms'dir dönmüyordu; okuma yeni okuyucuda hızlı düzeyde sürüyor")
+            case .abandoned(let ms, _, let cancelled):
+                SubtitleLog.write("takılan okuma bırakıldı, okuyucu yeniden kuruldu: okuma \(ms) ms'dir dönmüyordu\(cancelled ? " (istek iptal edildi)" : ""); okuma yeni okuyucuda hızlı düzeyde sürüyor")
             case .recoveredAfterRebuild(let reads):
                 SubtitleLog.write("okuma düzeldi (yeniden kurulumdan sonra): yeni okuyucu art arda \(reads) okumayı süresinde bitirdi")
+            case .parked(let still, _):
+                SubtitleLog.write("yeni okuyucu da tek okuma bitiremeden takıldı: yazı tanıma kilidi bırakılan okumada (bitmeyen: \(still)); yeniden kurma durdu, kilit serbest kalınca okuma sürecek")
             case .degraded(let stalls):
                 SubtitleLog.write("okuma \(stalls) kez takıldı; \(ReadQueue.shared.fastLevelHoldMs / 1000) sn hızlı düzeyde okunacak (Neural Engine yolu bırakıldı), sonra isabetli düzey yeniden denenecek")
             case .restored(let ms):
@@ -1455,13 +1501,11 @@ final class PhoneModel: ObservableObject {
                 if self?.readingStuck != stuck { self?.readingStuck = stuck }
             }
         }
+        // Çevrimiçi motor açıkken yerel yedeğin bu iPhone'da olmaması (iOS 26 öncesi) gösterilmez; motorun gerçek hatası
+        // (anahtar, kota, ağ) `onlineIssue` ile ana ekranda söylenir (GitHub #1322, Mac ile aynı).
         pipeline.onTranslationResult = { [weak self] error in
-            let status: TranslatorStatus = switch error {
-            case nil: .ready
-            case .needsDownload: .needsDownload
-            case .unsupported: .unsupported
-            }
-            self?.translatorStatus = status
+            guard let self else { return }
+            self.translatorStatus = TranslatorStatus.after(error, onlineActive: self.onlineTranslationActive)
         }
         // Ek alan okuyucusu yeni dil ve motorla, ilk ek alan karesinde yeniden kurulur.
         regionWatcher?.reset()
@@ -1482,9 +1526,9 @@ final class PhoneModel: ObservableObject {
         if readingStuck { readingStuck = false }
     }
 
-    /// Telefon ipucundaki "Aç": GTA 6 telefonunu otomatik çevir açılır.
+    /// Telefon ipucundaki "Aç": "GTA 6 Telefonunu Çevir" açılır.
     func enableGamePhone() {
-        settings.autoReadGamePhone = true
+        settings.translatesGamePhone = true
         showsGamePhoneHint = false
     }
 
@@ -1493,11 +1537,14 @@ final class PhoneModel: ObservableObject {
     /// Oyun telefonu yalnız ayar açıkken ve oynanan oyun GTA 6 iken izlenir (Mac'teki `configureGamePhone` ile aynı).
     private func configureGamePhone() {
         regionWatcher?.closePhone()
-        gamePhoneTracker = Self.tracksGamePhone(running: pipeline != nil, enabled: settings.readsGamePhone,
+        // Telefon GTA 6'da her zaman izlenir (telefon çevirisi kapalıyken de): açık telefonun ekranına otomatik ekran yazısı
+        // kutusu ve kenar bildirimi çizilmez (Sinan Bey, beta.100 3420–3425). Telefonun okunması ayara bağlıdır.
+        gamePhoneTracker = Self.tracksGamePhone(running: pipeline != nil, enabled: true,
                                                 game: gameChoice.game?.name) ? GamePhoneTracker() : nil
-        // Altyazı hattı telefonu yalnız GTA 6'da ve telefon ayarı açıkken arar: başka oyunda ya da karanlık sahnede yanlış
-        // bulunan telefon alt şeritteki altyazıyı silmesin (Mac, Windows, Android ile aynı).
-        pipeline?.findsPhone = gamePhoneTracker != nil
+        // Altyazı hattı telefonu yalnız GTA 6'da arar: başka oyunda ya da karanlık sahnede yanlış bulunan telefon alt şeritteki
+        // altyazıyı silmesin. Telefon ayarı kapalıyken de arar (#1282): telefonun mesaj listesi altyazı olarak çevrilip
+        // gidip geliyordu; bulunan telefonun satırları altyazı sayılmaz, ipucu gösterilir (Mac, Windows, Android ile aynı).
+        pipeline?.findsPhone = Self.tracksGamePhone(running: pipeline != nil, enabled: true, game: gameChoice.game?.name)
     }
 
     static func tracksGamePhone(running: Bool, enabled: Bool, game: String?) -> Bool {
@@ -1521,6 +1568,7 @@ final class PhoneModel: ObservableObject {
         watcher.skipsTurkish = settings.targetLanguage == "tr"
         watcher.translatesUiCommands = settings.sourceLanguage == "en" && settings.targetLanguage == "tr"
         watcher.onLog = { SubtitleLog.write($0) }
+        watcher.onTiming = { SubtitleLog.write($0) }
         // Okunup yazısız ya da gürültülü çıkan otomatik alan dedektöre bildirilir (o görüntüde yeniden önerilmez).
         watcher.onAutoRejected = { [weak self] id in self?.screenTextDetector?.reject(id) }
         // Menüde okunan tuş ipucu ya da görev/HUD yazısı menü bileşeni sayılmaz (#1240).
@@ -1567,14 +1615,22 @@ final class PhoneModel: ObservableObject {
         // Ek alanlar altyazıyla aynı OCR kuyruğunu kullanır; saniyede bir tur yeterlidir.
         // Kullanıcının ek alanı yoksa bilinen oyunun hazır alanları (GameAreaPresets; ör. GTA 6 yardım kutusu ve mesajlar).
         // Oyun telefonu açıkken ekranı ayrıca okunur; hazır alanlardaki telefon mesajı ve otomatik ekran yazısı o sırada okunmaz.
-        let pose = gamePhoneTracker?.sample(frame, now: capturedAt).pose
+        // Telefon görünüyorsa (`seen`) ekran yazısı ve kenar bildirimi telefona çizilmez; telefonun okunması ayarla (`pose`).
+        let tracking = DispatchTime.now().uptimeNanoseconds
+        let tracked = gamePhoneTracker?.sample(frame, now: capturedAt)
+        // Telefon izlemenin süresi ek alanların aşama süreleri satırına (StageTiming; Android ve Windows aynı).
+        if tracked?.sampled == true {
+            regionWatcher?.timing.add(RegionWatcher.stageTrack, nanoseconds: Int64(DispatchTime.now().uptimeNanoseconds - tracking))
+        }
+        let seen = tracked?.pose
+        let pose = settings.readsGamePhone ? seen : nil
         var areas = settings.watchedExtraAreas(game: gameChoice.game?.name, phoneOpen: pose != nil)
         if settings.autoScreenText, let missionRegion {
             areas.append(ExtraArea(id: MissionLine.areaId, name: "Mission", region: missionRegion, auto: true))
         }
         // Oyun telefonu açıkken telefonun yazıları telefon okuyucusundadır; kenar bildirimi sayılmaz.
-        if pose == nil { areas += noticeAreas }
-        areas += screenTextAreas(frame, capturedAt: capturedAt, watched: areas, phoneOpen: pose != nil)
+        if seen == nil { areas += noticeAreas }
+        areas += screenTextAreas(frame, capturedAt: capturedAt, watched: areas, phoneOpen: seen != nil)
         if regionWatcher == nil, !areas.isEmpty || pose != nil { regionWatcher = makeRegionWatcher(packLookup: current.packLookup) }
         regionWatcher?.offer(frame, areas: areas, phone: pose)
         // Ekranda menü açık (otomatik ekran yazısı menü durumunda): altyazı okunur ama gönderilmez, bekletilir; menü
@@ -1747,7 +1803,10 @@ final class PhoneModel: ObservableObject {
         } else {
             return local
         }
-        online.onFailureChanged = { [weak self] state in Task { @MainActor in self?.onlineIssue = state } }
+        online.onFailureChanged = { [weak self] state in
+            if let state { SubtitleLog.write("çevrimiçi motor çeviremedi: \(engine.rawValue) \(state); yedek: \(Translator.isAvailable ? "ücretsiz çeviri" : "yok, yalnız oyun paketleri (Apple çevirisi bu sürümde yok)")") }
+            Task { @MainActor in self?.onlineIssue = state }
+        }
         return online
     }
 
@@ -2041,7 +2100,7 @@ final class PhoneModel: ObservableObject {
     /// değişip durulunca ekran yeniden çevrilir (hafızadaki mesajlar hemen gelir), telefon aynıyken kartın süresi uzar,
     /// telefon kapanınca kart kalkar (Mac ile aynı).
     private func followPhone(in frame: CGImage) {
-        // Çeviriler balonların üstündeyken (kartsız) sohbet kayınca/değişince hemen kalkar (`ScreenPhoneFollow.hide`).
+        // Çeviriler balonların üstündeyken (kartsız) sohbet durulmadan değişmeyi sürdürürse kalkar (`ScreenPhoneFollow.hide`).
         let follow = screenFollow ?? ScreenPhoneFollow(hidesOnChange: !settings.phoneMessagesPanel)
         Task { [weak self] in
             guard let look = await Task.detached(priority: .utility, operation: { ScreenPhoneFollow.look(frame) }).value else {

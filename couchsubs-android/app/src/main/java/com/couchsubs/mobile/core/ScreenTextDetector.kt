@@ -24,6 +24,12 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
         const val MIN_BRIGHT = 24
         const val MAX_BRIGHT = 288
         const val MIN_DARK = 144
+
+        /**
+         * Kontur yazı karosu (576 noktada): açık harf noktaları ve koyu kontur noktaları ikisi de 24..288; geri kalanı orta
+         * ton (açık harita, yarı saydam kartın haritaya binen yanı). Yalnız menüde (açık sahne yazı sanılmasın).
+         */
+        fun outlined(bright: Int, dark: Int): Boolean = bright in MIN_BRIGHT..MAX_BRIGHT && dark in MIN_BRIGHT..MAX_BRIGHT
         /** Karo değişti sayılan en küçük fark (576 noktanın; 12×12'deki 6'nın dört katı). */
         const val HAMMING = 24
         const val STABLE_MS = 300L
@@ -35,11 +41,15 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
         const val ROW_REACH = 3
         /** İki bileşen de en az iki karo genişse aynı satırda en çok bu kadar sütun arayla birleşir. */
         const val WIDE_ROW_REACH = 4
+        /** Menü sütununun bileşenleri sol kenarları en çok bu kadar karo farklıysa birleşir ([menuColumns], #1339). */
+        const val COLUMN_SLACK = 1
         const val NAME = "Screen text"
         /** Menü durumu: en az bu kadar bileşen aynı 300 ms içinde belirip duruyor. */
         const val MENU_COMPONENTS = 3
         /** Menüde hiçbir yazı değişmeden bu kadar süre geçince menü durumu biter (altyazı okunur). */
         const val MENU_LIFE_MS = 5000L
+        /** Menü listesi okunduktan sonra bu kadar süre konuşan adlı satır menüyü bitirmez, menü de süresi dolmuş sayılmaz. */
+        const val LIST_MS = 1500L
         /** Konuşma satırı okunduktan sonra bu kadar süre menü durumu açılmaz ([noteDialogue]). */
         const val DIALOGUE_MS = 1500L
         /** Menü durumu: bileşenlerin dışındaki karoların en az bu kadarı bulanık/karartılmış (düşük sapmalı). */
@@ -208,7 +218,10 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
             // Koyu zeminde açık yazı ya da tersi: açık zeminde koyu yazı (menüde seçili satır).
             val dark = sample.dark[index]
             val normal = bright in MIN_BRIGHT..MAX_BRIGHT && dark >= MIN_DARK
-            val textLike = normal || (dark in MIN_BRIGHT..MAX_BRIGHT && bright >= MIN_DARK)
+            // Menüde kontur yazı da (#1268): GTA 6 haritasının tuş listesi ("2D VIEW", "ADD MARKER") ve görev satırı doğrudan
+            // açık, desenli haritanın üstünde beyaz harf + koyu kontur; yarı saydam kartın haritaya binen yarısı da yalnız orta
+            // tonda (Mac/iPhone, Windows ile aynı).
+            val textLike = normal || (dark in MIN_BRIGHT..MAX_BRIGHT && bright >= MIN_DARK) || (menu && outlined(bright, dark))
             inverse[index] = !normal
             if (!textLike || now - tile.stableSince < STABLE_MS || tile.rejected != null) continue
             val x = (index % COLUMNS + 0.5) / COLUMNS
@@ -267,7 +280,9 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
         // (Mac/iPhone, Windows ile aynı). Karanlık sahnede birlikte beliren sabit HUD yazıları da menü sanılabiliyor.
         var expired = false
         if (menu && wasMenu) {
-            val activity = maxOf(menuEnteredAt, menuAnchors.maxOfOrNull { tiles[it].stableSince } ?: menuEnteredAt)
+            // Menünün geçmiş listesi altyazı alanında okunuyor ([noteList]): menü yerinde, süresi dolmaz.
+            val listed = listAt?.takeIf { now - it <= LIST_MS } ?: 0L
+            val activity = maxOf(menuEnteredAt, menuAnchors.maxOfOrNull { tiles[it].stableSince } ?: menuEnteredAt, listed)
             if (now - activity > MENU_LIFE_MS) {
                 menu = false
                 menuFloor = now
@@ -288,7 +303,7 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
         // çevirisi ekranda kalıyordu (#1198; Mac/iPhone, Windows ile aynı).
         autos.removeAll { now - it.seen >= GONE_MS || (it.menu && !menu && (expired || it.seen != now)) }
         // Menüde tek karoluk kısa etiketler ("OFF", "ON") de alan olur.
-        var components = all
+        var components = (if (menu) menuColumns(all) else all)
             .filter { it.size >= if (menu) 1 else 2 }
             .mapNotNull { tilesOf -> regionOf(tilesOf)?.let { tilesOf to it } }
             .sortedByDescending { it.first.size }
@@ -325,6 +340,8 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
             autos.filter { it !in matched && overlap(it.region, region) >= 0.30 }
                 .maxByOrNull { overlap(it.region, region) }?.let { matched.add(it); owner[members] = it }
         }
+        // Bileşenlerden birinin içinde kalan eşleşmemiş alan (birleşen menü sütununun eski parçası) ikinci kez okunmaz.
+        autos.removeAll { auto -> auto !in matched && components.any { (_, region) -> overlap(region, auto.region) >= 1 - 1e-9 } }
         for ((members, region) in components) {
             val match = owner[members]
             if (match != null) {
@@ -375,6 +392,8 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
      * alanında konuşma satırı olmaz.
      */
     fun noteDialogue(now: Long = clock()): Unit = synchronized(lock) {
+        // Menünün geçmiş listesi az önce okundu: konuşan adlı satır listenin satırıdır (kaydırılırken tek satır okunabilir).
+        if (listAt?.let { now - it <= LIST_MS } == true) return
         dialogueAt = now
         if (!menu) return
         menu = false
@@ -383,8 +402,19 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
         autos.removeAll { it.menu }
     }
 
+    private var listAt: Long? = null
+
+    /**
+     * Altyazı alanında menünün geçmiş listesi okundu ([Reading.isHistoryList], Sinan Bey beta.100 3380-3383): ekranda
+     * menü vardır. Menü durumu liste durdukça sürer ([MENU_LIFE_MS] dolmaz; listeye bakarken menü bitip satırlar dünya
+     * yazısı sayılıyor, kimi satır çevrilmiyordu) ve [LIST_MS] boyunca konuşan adlı satır ([noteDialogue]) menüyü
+     * bitirmez (Mac/iPhone, Windows ile aynı).
+     */
+    fun noteList(now: Long = clock()): Unit = synchronized(lock) { listAt = now }
+
     /** Çeviri durdu ya da oturum yenilendi: alanlar ve karo durumu sıfırlanır. */
     fun reset(): Unit = synchronized(lock) {
+        listAt = null
         for (index in 0 until TILES) tiles[index] = Tile()
         autos.clear()
         menu = false
@@ -452,6 +482,36 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
         val edge = ring.isNotEmpty() && ring.count { kotlin.math.abs(sample.mean[it] - ground) > 25 } >= 0.6 * ring.size
         debug?.invoke("panel ${members.size}k zemin %.0f sapma %.1f aynıTon %d/%d kenar $edge".format(ground, deviation, same.size, grounds.size))
         return sameTone && deviation <= if (edge) PANEL_EDGE_DEVIATION else PANEL_DEVIATION
+    }
+
+    /**
+     * Menüde aynı sütunda (sol kenarları en çok [COLUMN_SLACK] karo farklı; iki tek satırlık bileşende aynı karo) alt alta
+     * duran bileşenler arada bir boş karo satırı olsa da birleşir: dikey menünün satırları tek alanda okunur, Türkçeleri tek
+     * grupta aynı yana yazılır. Satır aralığı karo boyuna denk gelince bir satır ("Settings") ayrı alana düşüp kendi başına
+     * yerleşiyordu (#1339). Mac/iPhone ve Windows aynı.
+     */
+    internal fun menuColumns(list: List<List<Int>>): List<List<Int>> {
+        val groups = list.map { it.toMutableList() }.toMutableList()
+        var changed = true
+        while (changed) {
+            changed = false
+            loop@ for (i in groups.indices) for (j in i + 1 until groups.size) {
+                val aRows = groups[i].map { it / COLUMNS }
+                val bRows = groups[j].map { it / COLUMNS }
+                val aLeft = groups[i].minOf { it % COLUMNS }
+                val bLeft = groups[j].minOf { it % COLUMNS }
+                // Tek satırlık iki bileşende (ortalı başlık ve alt başlığı) sol kenar aynı karoda olmalı.
+                val slack = if (aRows.max() > aRows.min() || bRows.max() > bRows.min()) COLUMN_SLACK else 0
+                if (kotlin.math.abs(aLeft - bLeft) > slack || aRows.min() > bRows.max() + 2 || bRows.min() > aRows.max() + 2) continue
+                val union = groups[i] + groups[j]
+                if (regionOf(union) == null) continue
+                groups[i] = union.toMutableList()
+                groups.removeAt(j)
+                changed = true
+                break@loop
+            }
+        }
+        return groups
     }
 
     /** Genişletilmiş bölgeleri kesişen bileşenler birleşir; birleşimi çok büyük olan ayrı kalır. */

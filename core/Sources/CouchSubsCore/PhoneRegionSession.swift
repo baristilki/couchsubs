@@ -16,9 +16,11 @@ final class PhoneRegionSession {
 
         func isPresent() -> Bool { absence() == nil }
 
-        /// Telefon bu karede yoksa ya da izlenen yerden çok uzaktaysa nedeni (`PhoneTrace`); yerindeyse nil.
+        /// Telefon bu karede yoksa ya da izlenen yerden çok uzaktaysa nedeni (`PhoneTrace`); yerindeyse nil. İzleyici gibi
+        /// açık telefonun yerinde gevşek doğrulama da denenir: önceden yalnız sıkı arama vardı, izleyicinin açık tuttuğu
+        /// telefonun turları "PhoneMissing" ile atlanıyordu (#1251; Windows ile aynı).
         func absence() -> String? {
-            guard let found = GamePhoneGeometry.locate(frame) else { return PhoneTrace.missing }
+            guard let found = GamePhoneGeometry.locate(frame, near: pose) else { return PhoneTrace.missing }
             return region.isClose(to: found.bounds, tolerance: 0.035) ? nil
                 : PhoneTrace.displaced(PhoneTrace.shift(found.bounds, region))
         }
@@ -52,8 +54,13 @@ final class PhoneRegionSession {
     private var task: Task<Void, Never>?
     private var page: Page?
     private var rendered: [ScreenTranslation.Item] = []
-    private var translations: [String: String] = [:]
-    private var keys: [String] = []
+    /// Telefonun açılışları arasında kalan çeviriler ve panelin yazı boyu (`PhoneMemory`); izleyici verir.
+    var memory = PhoneMemory()
+    /// Yanda Panel'in kilitli telefon yeri ve yazı boyu (#1152): el titremesiyle değişmez; hafızada kalır.
+    private var steady: PhonePanelSteady {
+        get { memory.steady }
+        set { memory.steady = newValue }
+    }
     private var nextBubble = 0
     private var anchors: [(prefix: String, x: Double, y: Double)] = []
     private var needsWork = false
@@ -86,8 +93,6 @@ final class PhoneRegionSession {
     private var sentOptions: PhonePanelOptions?
     /// Son gönderilen düzen ve Yanda Panel'in dayandığı telefon yeri (`PhoneSteady.steadyPose`, `samePicture`).
     private var sentShown: [ScreenTranslation.Item] = []
-    /// Yanda Panel'in kilitli telefon yeri ve yazı boyu (#1152): el titremesiyle değişmez.
-    private var steady = PhonePanelSteady()
     /// Boş okumanın art arda kaç turdur sürdüğü: `PhoneSteady.missTurns` tur (~1,35 sn) sürmeden ekran silinmez.
     private var empties = 0
     /// "Telefonu Türkçe çiz" (deneysel, yalnız Mac; `PhoneAnchorSession`, `PhoneTwin`). Verilirse okuma çapayı kurar;
@@ -346,10 +351,19 @@ final class PhoneRegionSession {
         var unique: Set<String> = []
         missing = missing.filter { unique.insert($0).inserted }
         // Listede "…" ile kesilmiş önizleme kesik çevrilir, yarım sözcük uydurulmaz (`GamePhoneText.cutInput`).
-        let previews = Set(groups.filter { $0.phone?.role == .preview }.flatMap(\.paragraphs))
-        let cuts = missing.map { previews.contains($0) ? GamePhoneText.cutInput($0) : nil }
+        // "…" koymadan satır sonunda kesilmiş önizleme de kesik çevrilir (`GamePhoneText.clippedInput`); motora "..." ile
+        // gider, sonu tamamlanmaz (Sinan Bey, beta.100 3399).
+        // Sohbet dışı ekranın kartlarında da (gönderinin "…" ile kesilmiş açıklaması, haber başlığı) sonu tamamlanmaz
+        // (Sinan Bey, beta.100 3416: "Pour some goddamn sugar o…" tamamlanarak çevriliyordu).
+        let previews = Set(groups.filter { $0.phone?.role == .preview || $0.phone?.role == .card }.flatMap(\.paragraphs))
+        let clipped = Set(groups.filter { $0.phone?.role == .preview && ($0.phone?.spot.right ?? 0) >= GamePhoneText.clipEdge }
+            .flatMap(\.paragraphs))
+        let cuts = missing.map { source -> String? in
+            guard previews.contains(source) else { return nil }
+            return GamePhoneText.cutInput(source) ?? (clipped.contains(source) ? GamePhoneText.clippedInput(source) : nil)
+        }
         let inputs = zip(missing, cuts).map { source, cut in
-            let text = IconText.protect(cut ?? source).text
+            let text = IconText.protect(cut.map(GamePhoneText.cutHint) ?? source).text
             return english ? GamePhoneText.englishModelInput(text) : text
         }
         do {
@@ -365,7 +379,8 @@ final class PhoneRegionSession {
                     note("PhoneSession", "motor boş çeviri döndü, gösterilmedi", source)
                     continue
                 }
-                let shown = cuts[index] == nil ? translated : GamePhoneText.cutTranslation(translated)
+                let shown = cuts[index] == nil ? translated
+                    : GamePhoneText.cutTranslation(GamePhoneText.keepingLeadingSymbol(source, translated))
                 remember(source, shown)
                 available[source] = shown
             }
@@ -548,11 +563,7 @@ final class PhoneRegionSession {
     }
 
     private func remember(_ source: String, _ translation: String) {
-        if translations[source] == nil {
-            if keys.count >= 2 * ScreenTranslation.maxGroups { translations[keys.removeFirst()] = nil }
-            keys.append(source)
-        }
-        translations[source] = translation
+        memory.remember(source, translation)
     }
 
     /// Paketten, hafızadan ya da zaten Türkçe olduğu için hazır çeviriler. Kişinin adı (sohbet başlığı) çevrilmez: "Rose"
@@ -566,7 +577,12 @@ final class PhoneRegionSession {
                     result[text] = text
                     continue
                 }
-                let known = packLookup?(IconText.plain(text))?.text ?? PhoneSteady.translation(of: text, in: translations)
+                // Ekranda aynı yerde duran balonun daha bozuk okunuşu da yeniden çevrilmez (`PhoneSteady.shownTranslation`).
+                // Listedeki kesik önizlemenin tam mesajı sohbette çevrildiyse o çevirinin başı + "..." (`knownPreview`).
+                let known = packLookup?(IconText.plain(text))?.text ?? memory.translation(of: text)
+                    ?? (group.paragraphs.count == 1
+                        ? PhoneSteady.shownTranslation(of: IconText.plain(text), at: group.phone?.spot, in: rendered) : nil)
+                    ?? (group.phone?.role == .preview ? GamePhoneText.knownPreview(IconText.plain(text), in: memory.known) : nil)
                 result[text] = known ?? ((skipsTurkish && TurkishText.isSure(text)) ? text : nil)
             }
         }
@@ -579,7 +595,10 @@ final class PhoneRegionSession {
         let keepUnchanged = options.enabled
         return page.bubbles.compactMap { bubble in
             let group = bubble.group
-            let result = group.paragraphs.compactMap { GamePhoneText.keepIdentifiers($0, translation: translations[$0]) }
+            // Motorun aynı cümleyi art arda iki kez yazdığı çeviri tek kez gösterilir (`GamePhoneText.withoutRepeat`).
+            let result = group.paragraphs.compactMap {
+                GamePhoneText.keepIdentifiers($0, translation: translations[$0].map(GamePhoneText.withoutRepeat))
+            }
             guard result.count == group.paragraphs.count,
                   var item = ScreenTranslation.item(group, group.paragraphs.map(IconText.protect), result,
                                                     keepUnchanged: keepUnchanged) else { return nil }
@@ -589,7 +608,10 @@ final class PhoneRegionSession {
     }
 
     private func publish(_ fresh: [ScreenTranslation.Item]) {
-        var items = fresh
+        // Aynı mesaj bir kez (`PhoneSteady.withoutRepeats`); ekrandaki mesajın Türkçesi okuma okuma değişmez
+        // (`PhoneSteady.keptTranslations`).
+        var items = PhoneSteady.withoutRepeats(fresh)
+        if !rendered.isEmpty { items = PhoneSteady.keptTranslations(items, previous: rendered) }
         let now = lastPass ?? 0
         if let region = latest?.region {
             let height = region.bottom - region.top
@@ -612,6 +634,10 @@ final class PhoneRegionSession {
         let placed = fresh.isEmpty ? nil : latest.map { steady.steadyPose($0.pose, now: now) }
         let options = self.options
         let sameOptions = sentOptions == options
+        // Yazı boyu grup için bir kez ölçülür, kilitlidir (`PhonePanelSteady.steadyLine`). Balonların Üstünde'de de bütün
+        // mesaj balonları bu tek boyda (`PhoneSteady.uniformLine`); yapışık çizimde boyu çapanın dönüşümü taşır.
+        let line = fresh.isEmpty ? nil : steady.steadyLine(ScreenPhoneCard.measuredLine(items), now: now)
+        if !options.enabled, anchor == nil { items = PhoneSteady.uniformLine(items, line: line) }
         guard rendered != items || (!sameOptions && !items.isEmpty) else { return }
         // Aynı yazı bir iki piksel oynadıysa (OCR kutusu, yüzey örneği) yeniden gönderilmez; gerçek hareket birikince gider.
         let dx = 2.0 / Double(frameSize.width), dy = 2.0 / Double(frameSize.height)
@@ -623,8 +649,11 @@ final class PhoneRegionSession {
         sentOptions = options
         // Panel telefonun el titremesiyle kaymaz, yazı boyu değişmez (`PhonePanelSteady`); TV'de aynı görünen gönderi
         // yinelenmez.
-        let line = steady.steadyLine(ScreenPhoneCard.measuredLine(items), now: now)
-        let shown = Self.arranged(items, pose: placed?.pose, frameSize: frameSize, options: options, line: line)
+        var shown = Self.arranged(items, pose: placed?.pose, frameSize: frameSize, options: options, line: line)
+        // Liste kartlarının avatarı, rozeti ve seçim çerçevesi kareden (satır başına bir kez kesilip saklanır;
+        // `PhoneListLook`). Yapışık çeviride kutular başvuru koordinatında olduğundan kesilmez.
+        if sentAnchor == nil, let frame = latest?.frame { shown = memory.rows.apply(shown, frame: frame) }
+        if sameOptions { shown = PhoneSteady.steadyCard(shown, previous: sentShown) }
         if sameOptions, PhoneSteady.samePicture(shown, sentShown) {
             // Çeviriler aynı ama özgün mesajlar değişti: yeni mesaj TV'ye gitmedi (yalnız bu durum günlüğe).
             let sources = shown.map(\.source)

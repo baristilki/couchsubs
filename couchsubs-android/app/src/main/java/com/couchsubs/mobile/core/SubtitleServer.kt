@@ -136,6 +136,8 @@ class SubtitleServer(
     @Volatile var hasLegacyClient = false
         private set
     var onLegacyClient: (() -> Unit)? = null
+    /** 403 alan Origin değerleri günlüğe bir kez yazılır (GitHub #1132; uygulamanın günlüğü, [DropLog.sink]). */
+    private val rejectedOrigins = SubtitleAccess.RejectedOrigins()
     fun rotateKey(key: String) {
         val closing = synchronized(lock) {
             accessKey = key
@@ -150,6 +152,18 @@ class SubtitleServer(
 
         /** Oyun içi telefonun çevirisini taşıyan ek alanın kimliği (Mac/iPhone ve Windows ile aynı). */
         const val GAME_PHONE_ID = "game-phone"
+
+        /**
+         * Okuma turu bu kadar süredir dönmüyorsa (uygulama donmuş, tur takılmış) gösterilen alanlar TV'de yenilenmez ve
+         * yeni bağlanan TV'ye yinelenmez: TV onları 15 sn'lik ömrü dolunca kendisi kaldırır. Yenileme kendi zamanlayıcısıyla
+         * döndüğü için uygulama donsa da sürüyor, son çeviri TV'de sonsuza dek kalıyordu (#1271; Mac/iPhone, Windows aynı).
+         */
+        const val REGION_ALIVE_MS = 20_000L
+
+        /** Gösterilen alanlar yenilenir mi: tur hiç bildirilmediyse (eski akış) ya da en son [REGION_ALIVE_MS] içinde döndüyse. */
+        fun keepsRegions(aliveAt: Long, now: Long): Boolean = aliveAt < 0 || now - aliveAt <= REGION_ALIVE_MS
+
+        private fun uptimeMs(): Long = System.nanoTime() / 1_000_000
 
         /**
          * Eski TV uygulamaları (0.9.7'den önce) `clear` gelir gelmez satırı kaldırır. Oyundaki satır ekrandan ~1 sn'de
@@ -337,11 +351,51 @@ class SubtitleServer(
                 json["cover"] = boxJson(paint.cover)
                 paint.grow?.let { json["grow"] = boxJson(it) }
                 paint.group?.let { json["group"] = it }
+                // Çizim kipi ([TextPaint.mode]; TV uygulaması 0.9.108): yanına yazma ya da ikiz panel. Eski TV alanları yok
+                // sayıp yukarıdaki örtüyle çizer.
+                val spot = paint.spot
+                val room = paint.spotRoom
+                if (paint.mode != TextPaint.MODE_COVER && spot != null && room != null) {
+                    json["mode"] = paint.mode
+                    json["spot"] = boxJson(spot)
+                    json["spotRoom"] = boxJson(room)
+                    val twin = paint.twin
+                    if (paint.mode == TextPaint.MODE_TWIN && twin != null) {
+                        json["twinBox"] = boxJson(twin)
+                        json["radius"] = Json.Decimal(Math.round(paint.radius.coerceIn(0.0, 1.0) * 10000) / 10000.0)
+                        json["scale"] = Json.Decimal(Math.round(paint.scale.coerceIn(0.0, 1.0) * 10000) / 10000.0)
+                        paint.tail?.let { json["tail"] = it }
+                        // Kenar çizgisi (TV uygulaması 0.9.109; eski TV yok sayar).
+                        val edge = paint.edge
+                        if (edge != null && isRgb(edge.color)) {
+                            fun unit(v: Double) = Json.Decimal(Math.round(v.coerceIn(0.0, 1.0) * 10000) / 10000.0)
+                            json["edge"] = mapOf("color" to edge.color, "top" to unit(edge.top), "right" to unit(edge.right),
+                                "bottom" to unit(edge.bottom), "left" to unit(edge.left))
+                        }
+                        val image = paint.portraitImage
+                        val at = paint.portraitTwin
+                        if (image != null && at != null) json["icon"] = mapOf("src" to image, "box" to boxJson(at))
+                    }
+                }
             }
             // Telefon mesajı kendi balonunda: TV çeviriyi balona sığdırır (eski TV yok sayar, özgün stilde çizer).
             if (item.bubble) json["bubble"] = true
             // Telefonun yanındaki sohbet panelinin parçası: yeni TV paneli akışla çizer; eski TV alanı yok sayar.
             item.panel?.let { json["panel"] = it.wire }
+            // Hizalı panel (TV uygulaması 0.9.106): parçalar kutularının yerinde, zeminsiz; eski TV akışla çizer (Mac ile aynı).
+            if (item.aligned) json["aligned"] = true
+            // Liste kartı (TV uygulaması 0.9.110): avatar, kalın ad, önizleme, rozet, seçim çerçevesi. Eski TV yok sayar,
+            // `text`'i (ad ve önizleme iki satır) yerinde çizer (iPhone ile aynı).
+            item.listRow?.let { json["row"] = rowJson(it) }
+            return json
+        }
+
+        fun rowJson(row: ScreenPhoneCard.ListRow): Map<String, Any> {
+            val json = linkedMapOf<String, Any>("name" to row.name, "preview" to row.preview)
+            row.avatar?.let { json["avatar"] = it }
+            row.badge?.let { json["badge"] = it }
+            row.selected?.takeIf(::isRgb)?.let { json["selected"] = it }
+            if (row.widget) json["widget"] = true
             return json
         }
 
@@ -408,6 +462,16 @@ class SubtitleServer(
 
     /** [liveRegions]'ın yenilenme aralığı; [start]'tan önce ayarlanır (testler kısaltır). */
     internal var regionRefreshMs = REGION_REFRESH_MS
+
+    /** Ek alanların okuma turunun en son döndüğü an ([regionsAlive]; -1: hiç bildirilmedi). */
+    @Volatile private var regionAliveAt = -1L
+
+    /** Ek alanların okuma turu döndü ([RegionSender.regionsAlive]). */
+    override fun regionsAlive() {
+        regionAliveAt = uptimeMs()
+    }
+
+    private fun regionsFresh(): Boolean = keepsRegions(regionAliveAt, uptimeMs())
 
     /** "Ekran yazılarını altyazıdan ayır" (bkz. [styleFrame]); değişince [sendStyle] yeniden çağrılmalı. */
     @Volatile var setApart: Boolean = true
@@ -773,6 +837,7 @@ class SubtitleServer(
             val access = SubtitleAccess.authorize(request, checkedKey, allowLegacy)
             val cors = SubtitleAccess.cors(request)
             if (access.status != 200) {
+                if (access.status == 403) rejectedOrigins.line(request)?.let { line -> DropLog.sink?.invoke(line) }
                 respondAndClose(socket, if (access.status == 403) "403 Forbidden" else "401 Unauthorized", cors = if (access.status == 403) "" else cors)
                 return
             }
@@ -933,7 +998,7 @@ class SubtitleServer(
      * yeniden çizilmez). [lock] tutulurken çağrılır.
      */
     private fun regionReplay(tv: Boolean): String {
-        val live = if (tv) liveRegions.entries.sortedBy { it.key } else emptyList()
+        val live = if (tv && regionsFresh()) liveRegions.entries.sortedBy { it.key } else emptyList()
         val out = StringBuilder(frame("region-sync", mapOf("ids" to live.map { it.key })))
         for ((_, json) in live) out.append(keptFrame(json))
         return out.toString()
@@ -944,6 +1009,7 @@ class SubtitleServer(
      * 15 sn'lik ömrü dolup kalkmasın. Telefon kartı kendi okumasıyla sık güncellenir.
      */
     internal fun refreshRegions() {
+        if (!regionsFresh()) return
         synchronized(lock) {
             for ((id, json) in liveRegions.entries.sortedBy { it.key }) {
                 if (id != GAME_PHONE_ID) broadcast(keptFrame(json), subtitle = true)

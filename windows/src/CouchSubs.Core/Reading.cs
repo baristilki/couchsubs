@@ -46,6 +46,11 @@ public sealed record TextLine(string Text, TextBox? Box = null, double? Confiden
     /// başlığı. Liste değilse null. Mac ile aynı.
     /// </summary>
     internal ScreenPhoneCard.Role? ListRole { get; init; }
+    /// <summary>
+    /// Telefonun sohbet dışı ekranında (<see cref="PhoneScreen"/>) satırın kartı: kaçıncı kart, kartın başlık satırı mı, kart
+    /// kalın başlık mı. Kartsızsa null (Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    internal PhoneScreen.Mark? PhoneCard { get; init; }
 }
 
 /// <summary>Yazı tanımanın bulduğu bir sözcük ve yeri (okunan alanın kenarlarına oranla).</summary>
@@ -257,6 +262,12 @@ public sealed class Reading
                                  Action<Reading>? stale = null, Func<TextBox, bool>? darkInk = null)
     {
         if (Lines.Count == 0 || Lines.Any(line => line.Box is null)) return IsActionLabel ? Empty : this;
+        // Menünün konuşma/yardım geçmişi listesi (IsHistoryList) altyazı değildir: hiçbir satırı altyazı seçilmez.
+        if (IsHistoryList)
+        {
+            dropped?.Invoke(this, ListReason);
+            return Empty;
+        }
         var blocks = new List<List<TextLine>>();
         foreach (var line in Lines.OrderBy(line => line.Box!.Value.Top))
         {
@@ -286,13 +297,24 @@ public sealed class Reading
         // Görev satırı altyazıyla aynı anda belirince ayrı blok olur (aralık ya da yazı boyu farkı): konuşan adı taşıyan
         // blok altyazıdır ("Lucia: …" görevin üstünde de dursa).
         centered = WithoutStale(centered, age, stale);
-        if (centered.FirstOrDefault(reading => SpeakerPrefix.Parse(reading.Lines[0].Text) is not null) is { } spoken) return spoken;
+        // Aynı anda konuşan kişilerin alt alta duran ayrı blokları (SpokenTogether) tek altyazıda, her biri kendi satırında.
+        if (centered.FirstOrDefault(IsSpoken) is { } spoken) return SpokenTogether(spoken, centered, area);
         if (centered.Count > 0)
         {
             var lowest = centered.MaxBy(reading => reading.Box!.Value.Bottom)!;
             return ObjectiveBelow(lowest, centered, area) ?? lowest;
         }
-        return candidates.Where(reading => WordCount(reading.Text) >= 3).MaxBy(reading => reading.Box!.Value.Bottom) ?? Empty;
+        // Ortalanmış blok yoksa en alttaki en az üç sözcüklü blok. Bu oturumda altyazının okunduğu yükseklik biliniyorsa
+        // ondan uzak, açıklama paragrafına benzeyen blok (IsDescription) altyazı değildir (GitHub #1293: kayıt menüsünün
+        // sola yaslı görev açıklaması altyazı sanılıp çevriliyordu). Mac ve Android aynı.
+        return candidates.Where(reading =>
+        {
+            if (WordCount(reading.Text) < 3) return false;
+            if (band is null || band.IsEmpty || band.Contains(reading.Box!.Value.PlacedIn(area))
+                || !IsDescription(reading, area)) return true;
+            dropped?.Invoke(reading, OffBandReason);
+            return false;
+        }).MaxBy(reading => reading.Box!.Value.Bottom) ?? Empty;
     }
 
     /// <summary>
@@ -311,10 +333,41 @@ public sealed class Reading
             .Where(reading => reading.Box!.Value.PlacedIn(area) is var other && other.Bottom <= box.Top + height * 0.25
                               && box.Top - other.Bottom <= height * 3)
             .MaxBy(reading => reading.Box!.Value.Bottom);
-        return above is not null && Letters(lowest.Text) <= StickyRows.JoinedShare * Letters(above.Text) ? above : null;
+        if (above is null) return null;
+        // Görev yazısı konuşmadan belirgin küçük yazıyla (IsSmallerObjective): konuşma kısa olsa da ("Okay.") altyazı
+        // üstteki bloktur; görev uzun diye konuşmayı yutmaz.
+        if (above.Lines[^1].Box is { } upperBox && upperBox.PlacedIn(area) is var upper
+            && IsSmallerObjective(lowest.Text, height, upper.Bottom - upper.Top, above.Lines[^1].Text)) return above;
+        return Letters(lowest.Text) <= StickyRows.JoinedShare * Letters(above.Text) ? above : null;
+    }
+
+    /// <summary>
+    /// Konuşma satırı, altındaki görev/hedef satırının yazısından en az bu kat büyükse görev ayrı bloktur
+    /// (<see cref="IsSmallerObjective"/>). Büyük harfle başlayan kuyruksuz kısa satırın ("Go on.") kutusu en çok ~1,45 kat
+    /// alçak çıkar; GTA 6 ve RDR2'nin görev yazısı konuşmanın yarısından da küçüktür (Mac/Android: aynı eşik).
+    /// </summary>
+    internal const double ObjectiveScale = 1.6;
+
+    /// <summary>
+    /// <paramref name="text"/> satırı, üstündeki konuşma satırının (yüksekliği <paramref name="upper"/>) altında duran
+    /// görev/hedef yazısı mı: konuşan adı taşımıyor, büyük harfle başlıyor, ikisi de küçük harf taşıyor (BÜYÜK HARFLİ
+    /// tabela satırları bölünmez) ve yazısı konuşmanınkinden en az
+    /// <see cref="ObjectiveScale"/> kat küçük. Kullanıcı bildirimi (beta.100, GTA 6): kısa görev yazısı (en çok üç sözcük)
+    /// konuşmanın devamı sayılıp yazı boyu karşılaştırılmıyor, "Come on Lose the cops" diye tek altyazı çevriliyordu.
+    /// Küçük harfle başlayan devam satırı ("now.") bu kurala girmez (GitHub #715; Mac/Android: aynı kural).
+    /// </summary>
+    internal static bool IsSmallerObjective(string text, double height, double upper, string spoken)
+    {
+        if (height <= 0 || SpeakerPrefix.Parse(text) is not null || !text.Any(char.IsLower) || !spoken.Any(char.IsLower))
+            return false;
+        var first = text.FirstOrDefault(char.IsLetter);
+        return first != default && char.IsUpper(first) && upper >= ObjectiveScale * height;
     }
 
     private static int Letters(string text) => text.Count(char.IsLetter);
+
+    /// <summary>Konuşan adlı satırın üstünde ayrılan satır: kısa büyük harfli tabela ya da harfsiz sayı (GitHub #1097).</summary>
+    private static bool IsHudLine(string text) => SceneText.IsSignLine(text) || SceneText.IsNumber(text);
 
     /// <summary>
     /// Konuşmayla aynı bloğa düşen plaka/tabela satırları ayrı blok olur (sonra <see cref="SceneText"/> ya da
@@ -324,13 +377,22 @@ public sealed class Reading
     /// (<see cref="SceneText.IsSignLine"/>; konuşan adı yeni konuşmanın ilk satırıdır) ve küçük harfli konuşmanın altında,
     /// cümlenin devamı olmayan, rakam taşıyan kısa büyük harfli satır ("AKB 51"). Tümü büyük harfli altyazının devamı
     /// ("LUCIA: GET / DOWN!", "I'm with the / FBI.") ayrılmaz (Mac: Reading.withoutSignLines, Android: Reading.withoutSignLines).
+    /// Harfsiz sayı satırı (HUD sayacı, "88", "19") konuşan adlı satırın üstündeyse ya da bloğun başındaysa da ayrılır
+    /// (GitHub #1097: "88 / Lucia: …" tek altyazı çevriliyordu).
     /// </summary>
     internal static List<List<TextLine>> WithoutSignLines(List<TextLine> block)
     {
         var speaker = Enumerable.Range(1, Math.Max(0, block.Count - 1))
             .FirstOrDefault(i => SpeakerPrefix.Parse(block[i].Text) is not null, -1);
-        if (speaker > 0 && block.Take(speaker).All(line => SceneText.IsSignLine(line.Text)))
+        if (speaker > 0 && block.Take(speaker).All(line => IsHudLine(line.Text)))
             return [block.Take(speaker).ToList(), .. WithoutSignLines(block.Skip(speaker).ToList())];
+        // Baştaki HUD satırları (en az biri harfsiz sayı: "14", "MANATEES / 10") büyük harfle başlayan, küçük harfli konuşmanın
+        // üstünden ayrılır (GitHub #1097). Büyük harfli ürün satırı ("59 / PED T-SHIRT") bölünmez; SceneText onu bütün atar.
+        // Konuşmanın ortasındaki sayı cevabı bölünmez.
+        var hud = block.TakeWhile(line => IsHudLine(line.Text)).Count();
+        if (hud >= 1 && hud < block.Count && block.Take(hud).Any(line => SceneText.IsNumber(line.Text))
+            && block[hud].Text.FirstOrDefault(char.IsLetter) is var letter && char.IsUpper(letter) && block[hud].Text.Any(char.IsLower))
+            return [block.Take(hud).ToList(), .. WithoutSignLines(block.Skip(hud).ToList())];
         if (block.Count < 2 || SpeakerPrefix.Parse(block[0].Text) is null || !block[0].Text.Any(char.IsLower)) return [block];
         var cut = Enumerable.Range(1, block.Count - 1).FirstOrDefault(i =>
             SceneText.IsSignLine(block[i].Text) && block[i].Text.Any(char.IsDigit) && !Continues(block[i - 1].Text, block[i].Text), -1);
@@ -398,6 +460,8 @@ public sealed class Reading
         var last = block[^1].Box!.Value.PlacedIn(area);
         double own = box.Bottom - box.Top, previous = last.Bottom - last.Top;
         var height = Math.Max(own, previous);
+        // Konuşmanın altındaki küçük görev yazısı devam satırı sayılmaz (IsSmallerObjective).
+        if (IsSmallerObjective(text, own, previous, block[^1].Text)) return false;
         var continuing = Continues(block[^1].Text, text);
         var wide = continuing && WordCount(block[^1].Text) >= ContinuationMinWords;
         if (box.Top - last.Bottom > height * (wide ? ContinuationGap : LineGap) || box.Top < last.Top) return false;
@@ -444,6 +508,128 @@ public sealed class Reading
 
     /// <summary>Menü satırlarının sol ya da sağ kenarı bu kadar içinde hizalı (okunan alana oranla).</summary>
     internal const double MenuEdge = 0.012;
+
+    /// <summary>Menü listesi sayılıp atılan okumanın günlük nedeni (<see cref="IsHistoryList"/>).</summary>
+    public const string ListReason = "menü listesi (eşit aralıklı satırlar), altyazı değil";
+    /// <summary>Liste satırlarının aralığı satır yüksekliğinin en az bu katı (altyazının satırları bitişiktir).</summary>
+    internal const double ListPitch = 1.8;
+    /// <summary>Aralık bundan büyükse ayrı yazılardır.</summary>
+    internal const double ListMaxPitch = 4.0;
+    /// <summary>Ardışık aralıklar en çok bu oranda farklı.</summary>
+    internal const double ListSpread = 1.3;
+
+    /// <summary>
+    /// Okuma menünün geçmiş listesi mi (GTA 6 duraklatma menüsü "Map Özeti": diyalog/yardım/görev geçmişi). Sinan Bey
+    /// beta.100 (3380-3383): listenin konuşan adlı satırlarından biri her karede altyazı sanılıp altta siyah kutuda
+    /// gösteriliyor, konuşan adı yüzünden menü durumu da bitiyordu (#1240). Liste: yatayda üst üste duran (aynı sütun),
+    /// aralarında boşluk olan (<see cref="ListPitch"/>..<see cref="ListMaxPitch"/> satır boyu) ve eşit aralıklı
+    /// (<see cref="ListSpread"/>) en az üç satır; ya da konuşan adıyla başlayan, sol kenarları hizalı
+    /// (<see cref="MenuEdge"/>) iki satır (Mac/iPhone: Reading.isHistoryList, Android: Reading.isHistoryList).
+    /// </summary>
+    public bool IsHistoryList
+    {
+        get
+        {
+            var rows = Lines.Where(line => line.Box is not null && line.Text.Any(char.IsLetter))
+                .OrderBy(line => line.Box!.Value.Top).ToList();
+            if (rows.Count < 2) return false;
+            var heights = rows.Select(line => line.Box!.Value.Bottom - line.Box!.Value.Top).OrderBy(h => h).ToList();
+            var height = heights[heights.Count / 2];
+            if (height <= 0) return false;
+            static bool Column(TextBox a, TextBox b)
+            {
+                var overlap = Math.Min(a.Right, b.Right) - Math.Max(a.Left, b.Left);
+                return overlap > 0 && overlap >= 0.5 * Math.Min(a.Right - a.Left, b.Right - b.Left);
+            }
+            for (var start = 0; start < rows.Count; start++)
+            {
+                var run = new List<int> { start };
+                double? first = null;
+                while (true)
+                {
+                    var current = run[^1];
+                    var next = -1;
+                    for (var j = current + 1; j < rows.Count; j++)
+                        if (Column(rows[current].Box!.Value, rows[j].Box!.Value)) { next = j; break; }
+                    if (next < 0) break;
+                    var pitch = rows[next].Box!.Value.Top - rows[current].Box!.Value.Top;
+                    if (pitch < ListPitch * height || pitch > ListMaxPitch * height) break;
+                    if (first is { } f && Math.Max(pitch, f) > ListSpread * Math.Min(pitch, f)) break;
+                    first ??= pitch;
+                    run.Add(next);
+                }
+                if (run.Count >= 3 && !CenteredSpeech(run.Select(index => rows[index].Box!.Value).ToList())) return true;
+                if (run.Count == 2 && run.All(index => SpeakerPrefix.Parse(rows[index].Text) is not null)
+                    && Math.Abs(rows[run[0]].Box!.Value.Left - rows[run[1]].Box!.Value.Left) <= MenuEdge) return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Satırlar ortaya hizalı ve boyları farklı mı (sol kenarları hizasız, ortaları hizalı): aynı anda konuşan kişilerin
+    /// ayrı altyazı blokları böyle durur (X, beta.100, GTA 6 kalabalık sahne). Menünün geçmiş listesi sola yaslıdır; üç
+    /// eşit aralıklı ortalı konuşma satırı liste sayılıp altyazının tamamı atılıyordu (Mac/iPhone ve Android aynı).
+    /// </summary>
+    internal static bool CenteredSpeech(IReadOnlyList<TextBox> boxes)
+    {
+        var lefts = boxes.Select(box => box.Left).ToList();
+        var centers = boxes.Select(box => (box.Left + box.Right) / 2).ToList();
+        return lefts.Max() - lefts.Min() > MenuEdge * 2 && centers.Max() - centers.Min() <= MenuEdge * 2;
+    }
+
+    internal const string OffBandReason = "ortalanmamış, altyazının okunduğu yükseklikten uzak (menü açıklaması)";
+
+    /// <summary>
+    /// Menü açıklaması paragrafı: en az iki satır, satırların sol kenarı hizalı (yarım satır boyu), en az
+    /// <see cref="DescriptionWords"/> sözcük, konuşan adı yok ve son satır cümleyi bitirmiyor (panelde kesik paragraf).
+    /// Önceden yükseklikten uzak her ortalanmamış blok atılıyordu (beta.103, iki kullanıcı: "bazı altyazıları kaçırıyor"):
+    /// sola yaslı tek satır, konuşan adlı ya da noktalamalı iki satırlık altyazı da gidiyordu. Mac ve Android aynı.
+    /// </summary>
+    internal static bool IsDescription(Reading block, TextBox area)
+    {
+        if (block.Lines.Count < 2 || IsSpoken(block) || WordCount(block.Text) < DescriptionWords
+            || SubtitleStabilizer.EndsSentence(block.Lines[^1].Text)) return false;
+        if (block.Lines.Any(line => line.Box is null)) return false;
+        var boxes = block.Lines.Select(line => line.Box!.Value.PlacedIn(area)).ToList();
+        var lefts = boxes.Select(box => box.Left).ToList();
+        return lefts.Max() - lefts.Min() <= (boxes[0].Bottom - boxes[0].Top) / 2;
+    }
+
+    /// <summary>Menü açıklaması sayılmak için en az sözcük (<see cref="IsDescription"/>).</summary>
+    internal const int DescriptionWords = 8;
+
+    private static bool IsSpoken(Reading block) => SpeakerPrefix.Parse(block.Lines[0].Text) is not null;
+
+    /// <summary>Ayrı konuşma blokları arasındaki en büyük boşluk (satır yüksekliğine oranla).</summary>
+    internal const double TogetherGap = 3.0;
+
+    /// <summary>
+    /// Kalabalık sahnede birden çok kişi aynı anda konuşur (GTA 6 yan konuşmaları; X, beta.100): ekranda alt alta, her biri
+    /// konuşan adıyla başlayan 2–3 ayrı blok durur. Önceden yalnız en üstteki seçiliyor, öbürleri atılıyordu. Adla başlayan
+    /// ilk bloğun altındaki, yine adla başlayan, aynı yazı boyundaki (1,25 kat) ve arası en çok <see cref="TogetherGap"/>
+    /// satır boyu olan bloklar yukarıdan aşağı tek altyazıda birleşir: her konuşan kendi satırında, adıyla. Arada adsız blok
+    /// (görev satırı) varsa birleştirme orada durur. Mac/iPhone (Reading.spokenTogether) ve Android (spokenTogether) aynı.
+    /// </summary>
+    private static Reading SpokenTogether(Reading first, List<Reading> centered, TextBox area)
+    {
+        var ordered = centered.OrderBy(reading => reading.Box!.Value.Top).ToList();
+        var start = ordered.FindIndex(reading => ReferenceEquals(reading, first));
+        if (start < 0) return first;
+        var lines = first.Lines.ToList();
+        foreach (var block in ordered.Skip(start + 1))
+        {
+            if (!IsSpoken(block) || lines[^1].Box is not { } upperBox || block.Lines[0].Box is not { } lowerBox) break;
+            var upper = upperBox.PlacedIn(area);
+            var lower = lowerBox.PlacedIn(area);
+            double own = lower.Bottom - lower.Top, previous = upper.Bottom - upper.Top;
+            if (own <= 0 || previous <= 0 || Math.Max(own, previous) > 1.25 * Math.Min(own, previous)
+                || lower.Top < upper.Bottom - Math.Min(own, previous) * 0.25
+                || lower.Top - upper.Bottom > Math.Max(own, previous) * TogetherGap) break;
+            lines.AddRange(block.Lines);
+        }
+        return lines.Count == first.Lines.Count ? first : new Reading(lines);
+    }
 
     /// <summary>Tek başına okunan etkileşim/HUD etiketi (GTA 6: "SIT", "• ADD TO TRUNK").</summary>
     internal bool IsActionLabel => Lines.Count == 1 && ButtonPrompts.IsActionLabel(Lines[0].Text);
@@ -496,6 +682,32 @@ public static class ButtonPrompts
 
     private static readonly char[] Separators = [' ', '\t', '+', '/'];
     private static readonly char[] Brackets = ['(', ')', '[', ']', '{', '}', '<', '>', '「', '」'];
+
+    /// <summary>
+    /// Tuş çubuğunun kendi başına tam bir istemi: tuş simgesiyle (kareden bulunmuş simge, tuş adı ya da işareti; "X"/"O"
+    /// ardından büyük harfle başlayan eylem) başlayan ya da biten, büyük harfle başlayan, fiille başlamayan en çok üç
+    /// sözcüklük parça ("◯ Back", "Select ✕", "O Back"). Aynı satırda yan yana iki böyle parça tek cümlenin parçaları
+    /// değil, ayrı istemlerdir (beta.103: tuş çubuğu tek satıra birleşip tek kutuda çiziliyordu). Mac isBarPiece,
+    /// Android isBarPiece aynı.
+    /// </summary>
+    public static bool IsBarPiece(string text)
+    {
+        var tokens = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length < 2) return false;
+        static bool Icon(string token)
+        {
+            if (token[0] == ButtonIcons.Marker) return true;
+            var bare = BracketIcons.TryGetValue(token, out var icon) ? icon : token.Trim(Brackets);
+            return bare.Length > 0 && Buttons.Contains(bare);
+        }
+        var words = tokens.Where(token => !Icon(token) && token.Any(char.IsLetter)).ToList();
+        // Eylem büyük harfle başlar, fiille başlamaz ("Press ✕" + "to jump" tek cümledir).
+        if (words.Count is 0 or > 3 || !char.IsUpper(words[0][0]) || Verbs.Contains(words[0]) ||
+            SubtitleStabilizer.EndsSentence(text))
+            return false;
+        if (Icon(tokens[0]) || Icon(tokens[^1])) return true;
+        return Lookalikes.Contains(tokens[0]) && char.IsUpper(tokens[1][0]);
+    }
 
     public static bool IsPrompt(string line)
     {

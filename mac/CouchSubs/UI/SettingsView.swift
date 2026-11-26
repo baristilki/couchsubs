@@ -89,7 +89,7 @@ struct AreaCards: View {
         }
         ExtraAreasCard()
         Card {
-            SwitchRow(title: "Automatically translate on-screen text (experimental)", isOn: $model.settings.autoScreenText)
+            SwitchRow(title: "Translate On-Screen Text Automatically", isOn: $model.settings.autoScreenText)
             HintText(text: "Text boxes that appear on screen (objectives, help, messages) are found and translated in place. Counters, the map and short labels are skipped.")
             // Türler yalnız ayar açıkken görünür; dört platformda aynı ad ve sıra (bkz. ScreenTextKind).
             if model.settings.autoScreenText { ScreenTextKindRows(settings: $model.settings) }
@@ -100,7 +100,7 @@ struct AreaCards: View {
             SwitchRow(title: "Use ready areas for known games", isOn: $model.settings.gameAreaPresets)
             HintText(text: "When a game with ready areas (such as GTA 6) is being played, its help box and messages are read and translated automatically. Your own extra areas take precedence.")
             Divider().overlay(Color.csBorder)
-            SwitchRow(title: "Automatically translate the GTA 6 phone (experimental)", isOn: $model.settings.autoReadGamePhone)
+            SwitchRow(title: "Translate the GTA 6 Phone", isOn: $model.settings.translatesGamePhone)
             // Dört platformda aynı ad ve seçenekler (iPhone: Profile, Windows: SettingsWindow, Android: ProfileScreens);
             // otomatik telefon okumasına ve "Ekranı çevir"e uygulanır, varsayılan Yanda Panel.
             DSTabs(selection: $model.settings.phoneMessagesPanel, items: [(true, "Side Panel"), (false, "On the Bubbles")])
@@ -1052,7 +1052,7 @@ struct ScreenTextKindRows: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DS.space("s")) {
             Text("Which on-screen text to translate").font(.dsBodyStrong).foregroundStyle(Color.dsText)
-            SwitchRow(title: "Phone (GTA 6 phone)", isOn: $settings.screenTextPhone)
+            // Telefon türü ayrı satır değil: tek "GTA 6 Telefonunu Çevir" anahtarı onu da yazar (`translatesGamePhone`).
             SwitchRow(title: "Mission and objective text", isOn: $settings.screenTextMission)
             SwitchRow(title: "Help boxes and actions (button prompts)", isOn: $settings.screenTextHelp)
             SwitchRow(title: "Menus (pause, map, settings)", isOn: $settings.screenTextMenus)
@@ -1179,17 +1179,8 @@ struct TranslationCard: View {
     /// Çevrimiçi motor hatasının kullanıcıya söylenişi (ayarlar ve ana ekran aynı metni kullanır). Yerel modelde
     /// `server` sunucunun adresini ve modeli iletiye koyar.
     static func describe(_ state: OnlineKeyState, engine: TranslationEngine, server: LocalAIServer? = nil) -> String {
-        if engine == .local { return describeLocal(state, server: server) }
-        let name = engine.displayName
-        return switch state {
-        case .valid: String(localized: "It works.")
-        case .invalid: String(format: String(localized: "%@ did not accept this key. Copy it again from your account page."), name)
-        case .quotaExceeded: String(format: String(localized: "Your %@ account has no credit left or has reached its limit."), name)
-        case .modelRejected: String(format: String(localized: "%@ did not accept the request. Choose the other model or try again later."), name)
-        case .unreachable: String(format: String(localized: "%@ could not be reached. Check your internet connection."), name)
-        case .busy: String(format: String(localized: "%@ is busy or did not answer in time. Try again in a moment, or choose the faster model."), name)
-        case .keychainWriteFailed: String(localized: "The API key could not be saved to the Mac keychain.")
-        }
+        OnlineIssueText.describe(state, engine: engine, server: server,
+                                 keychainFailure: String(localized: "The API key could not be saved to the Mac keychain."))
     }
 
     /// Yerel model sunucusunun (Ollama, LM Studio) hatası; sunucunun türüne göre ne yapılacağı söylenir (Windows ile aynı).

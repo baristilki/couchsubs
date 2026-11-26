@@ -337,9 +337,8 @@
     <string name="settings_ask_game_short">Oyun paketle tanınmazsa çeviri başladıktan iki dakika sonra bir kez sorulur.</string>
     <string name="settings_game_area_presets">Bilinen oyunlarda hazır alanları kullan</string>
     <string name="settings_game_area_presets_short">Hazır alanı olan bir oyun (ör. GTA 6) oynanırken yardım kutusu ve mesajlar kendiliğinden okunup çevrilir. Kendi ek alanlarınız varsa onlar kullanılır.</string>
-    <string name="auto_screen_text_notice">Ekran yazılarını otomatik çevirme deneysel; Ayarlar\'dan açabilirsiniz.</string>
+    <string name="auto_screen_text_notice">Ekran yazılarını otomatik çevirme kapatıldı; Ayarlar › Gelişmiş › Ekran yazıları\'ndan açabilirsiniz.</string>
     <string name="settings_screen_text_kinds">Hangi ekran yazıları çevrilsin</string>
-    <string name="settings_screen_text_phone">Telefon (GTA 6 telefonu)</string>
     <string name="settings_screen_text_mission">Görev ve hedef yazısı</string>
     <string name="settings_screen_text_help">Yardım kutuları ve eylemler (tuş ipuçları)</string>
     <string name="settings_screen_text_menus">Menüler (duraklatma, harita, ayarlar)</string>
@@ -511,6 +510,8 @@
     <string name="tvinstall_lg_err_restart_needed">Geliştirici modu açık görünüyor (TV\'nin Key Server\'ı yanıt veriyor) ama TV kurulum bağlantısını reddediyor. TV\'yi fişten çek, 30 saniye bekleyip yeniden tak (ya da Developer Mode uygulamasında RESTART\'a bas); sonra Developer Mode uygulamasını açıp Dev Mode Status\'un açık olduğuna bak, Key Server\'ı aç ve tekrar dene. webOS Hub kullanan bazı TV\'lerde bu bağlantı TV\'nin yazılımında kapalı olabilir; o zaman TV uygulaması bu yolla kurulamaz.</string>
     <string name="tvinstall_lg_err_dev_mode_off">TV bu adreste açık ama geliştirici modu kapalı. TV\'de Developer Mode uygulamasını aç: Dev Mode Status açık olmalı (süresi dolunca kendiliğinden kapanır; yeniden aç, TV yeniden başlar). Sonra Key Server\'ı açıp tekrar dene.</string>
     <string name="tvinstall_lg_err_tv_not_found">TV bu adreste yanıt vermiyor (açık ve aynı ağda mı?) TV ağda arandı, bulunamadı. TV\'yi aç, TV\'de Ayarlar › Ağ\'dan IP adresine bak ve yukarıdaki listeden doğru TV\'yi seç.</string>
+    <string name="tvinstall_lg_err_clock">TV\'nin tarihi ve saati yanlış olduğu için TV uygulama paketini reddetti (ipk verified failed). TV\'de Ayarlar › Genel › Sistem › Saat ve Zamanlayıcı › Saat\'i aç, Otomatik Olarak Ayarla\'yı kapat, bugünün tarihini ve saatini gir, sonra TV\'yi yeniden başlatıp tekrar dene.</string>
+    <string name="tvinstall_lg_err_verify">TV, TV uygulama paketini doğrulayamadı (ipk verified failed). TV\'nin tarih ve saatinin doğru olduğunu kontrol et (Ayarlar › Genel › Sistem › Saat ve Zamanlayıcı), TV\'nin fişini 30 saniye çekip yeniden tak ve tekrar dene. Yine olmazsa aşağıdaki sebebi bize gönder.</string>
     <string name="tvinstall_lg_err_key_server">Key Server kapalı. TV\'deki Developer Mode uygulamasında Key Server\'ı aç ve uygulamayı ekranda açık tut.</string>
     <string name="tvinstall_lg_err_passphrase">Passphrase doğru değil. TV ekranındakiyle karşılaştır.</string>
     <string name="tvinstall_lg_err_key_refused">TV anahtarı kabul etmedi. Key Server\'ı açıp Passphrase\'i yeniden yaz.</string>
@@ -676,6 +677,9 @@
     <string name="channel_connection">Bağlantı</string>
     <string name="connection_lost_title">PS5 bağlantısı koptu</string>
     <string name="connection_lost_body">Altyazı durdu. Yeniden bağlanmak için CouchSubs\'ı aç.</string>
+    <string name="tv_lost_away_title">TV bağlantısı koptu</string>
+    <string name="tv_lost_away_body">CouchSubs arka plandayken TV ile bağlantı koptu. Oynarken CouchSubs\'ı açık tutun; şimdi açın, kendiliğinden yeniden bağlanır.</string>
+    <string name="tv_lost_away_note">CouchSubs\'ı açık tutun: CouchSubs arka plandayken TV ile bağlantı koptu, altyazı yalnız telefonda kaldı. Oynarken uygulamayı ekranda açık tutun; TV\'ye kendiliğinden yeniden bağlanır.</string>
     <string name="psn_sign_out">PSN\'den çıkış yap ve hesabı sıfırla</string>
     <string name="psn_sign_out_title">PSN\'den çıkış yapılsın mı?</string>
     <string name="psn_sign_out_body">İkinci PSN hesabı ve PS5 eşleşmesi bu telefondan silinir. Yeniden çeviri yapmak için Sony ile giriş yap ve PS5\'i yeniden eşle.</string>
@@ -749,7 +753,7 @@
     <string name="set_appearance">Altyazı Görünümü</string>
     <string name="set_appearance_hint">Boyut, Renkler</string>
     <string name="set_advanced">Gelişmiş</string>
-    <string name="set_advanced_hint">Motor, Deneysel</string>
+    <string name="set_advanced_hint">Motor, Ekran Yazıları</string>
     <string name="set_area">Altyazı Alanı</string>
     <string name="set_area_hint">Çerçeve, Ek Alanlar</string>
     <string name="set_packs">Oyun Paketleri</string>
@@ -818,11 +822,11 @@
     <string name="set_show_speaker_name">Konuşanın Adını Göster</string>
     <string name="set_gemini_paid">Ücretli Gemini API anahtarı kullanıyorum</string>
     <string name="set_gemini_paid_note">Ücretli API anahtarı ücretlendirilebilir. Google\'ın kotaları yine geçerlidir.</string>
-    <string name="set_experimental">Deneysel</string>
-    <string name="set_experimental_note">Bu ayarlar çeviriyi yavaşlatabilir ya da kesebilir. Sorun olursa varsayılana dönün.</string>
+    <string name="set_screen_text">Ekran yazıları</string>
+    <string name="set_reading">Altyazı okuma</string>
     <string name="set_auto_screen">Ekran Yazılarını Otomatik Çevir</string>
     <string name="set_auto_screen_note">Görev, menü ve ekrandaki diğer yazılar.</string>
-    <string name="set_auto_phone">GTA 6 Telefonunu Otomatik Çevir</string>
+    <string name="set_auto_phone">GTA 6 Telefonunu Çevir</string>
     <string name="set_auto_phone_note">Her mesaj kendi balonunun üstünde çevrilir.</string>
     <string name="set_apart">Ekran Yazılarını Altyazıdan Ayır</string>
     <string name="set_fast_check">Değişmeyen Altyazı Alanını Daha Sık Oku</string>
@@ -926,4 +930,11 @@
     <string name="tv_remove_pairing">Eşleşmeyi Kaldır</string>
     <string name="tv_remove_pairing_title">Eşleşme Kaldırılsın mı?</string>
     <string name="tv_remove_pairing_confirm">Eşli TV kaldırılacak. TV\'yi Değiştir ile yeniden TV seçebilirsiniz.</string>
+    <string name="online_issue_title">%1$s şu an çevirmiyor</string>
+    <string name="online_issue_invalid">%1$s bu anahtarı kabul etmedi. Hesap sayfanızdan yeniden kopyalayın.</string>
+    <string name="online_issue_quota">%1$s hesabınızda bakiye kalmadı ya da sınıra ulaşıldı.</string>
+    <string name="online_issue_model">%1$s isteği kabul etmedi. Diğer modeli seçin ya da daha sonra yeniden deneyin.</string>
+    <string name="online_issue_unreachable">%1$s hizmetine ulaşılamadı. İnternet bağlantınızı denetleyin.</string>
+    <string name="online_issue_busy">%1$s şu an yoğun ya da zamanında yanıt vermedi. Biraz sonra yeniden deneyin ya da daha hızlı modeli seçin.</string>
+    <string name="online_issue_meanwhile">Bu arada ücretsiz çeviri kullanılıyor.</string>
 </resources>

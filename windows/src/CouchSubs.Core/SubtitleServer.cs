@@ -203,6 +203,8 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
     public event Action? LegacyClientConnected;
     public string AccessKey { get { lock (gate) return accessKey; } }
     public bool HasLegacyClient => Volatile.Read(ref legacySeen) != 0;
+    /// <summary>403 alan Origin değerleri günlüğe bir kez yazılır (GitHub #1132).</summary>
+    private readonly SubtitleAccess.RejectedOrigins rejectedOrigins = new();
 
     /// <summary>Anahtar değişince mevcut akışlar da kapanır; eski anahtar yeniden bağlanamaz.</summary>
     public void RotateKey(string key)
@@ -316,6 +318,23 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
     private Timer? regionTimer;
     /// <summary>Gösterilen ek alanların TV'de yenilenme aralığı (TV'deki 15 sn'lik ömrün üçte biri).</summary>
     internal TimeSpan RegionRefreshInterval { get; set; } = TimeSpan.FromSeconds(5);
+    /// <summary>Ek alanların okuma turunun en son döndüğü an (<see cref="RegionsAlive"/>; Environment.TickCount64).</summary>
+    private long regionAliveAt = -1;
+
+    /// <summary>
+    /// Okuma turu bu kadar süredir dönmüyorsa (uygulama donmuş, tur takılmış) gösterilen alanlar TV'de yenilenmez ve yeni
+    /// bağlanan TV'ye yinelenmez: TV onları 15 sn'lik ömrü dolunca kendisi kaldırır. Yenileme kendi zamanlayıcısıyla döndüğü
+    /// için uygulama donsa da sürüyor, son çeviri TV'de sonsuza dek kalıyordu (#1271). Mac ve Android ile aynı.
+    /// </summary>
+    public const int RegionAliveMs = 20_000;
+
+    /// <summary>Ek alanların okuma turu döndü (<see cref="IRegionSender.RegionsAlive"/>).</summary>
+    public void RegionsAlive() => Interlocked.Exchange(ref regionAliveAt, Environment.TickCount64);
+
+    /// <summary>Gösterilen alanlar yenilenir mi: tur hiç bildirilmediyse (eski akış) ya da en son <see cref="RegionAliveMs"/> içinde döndüyse.</summary>
+    internal static bool KeepsRegions(long aliveAt, long now) => aliveAt < 0 || now - aliveAt <= RegionAliveMs;
+
+    private bool RegionsFresh() => KeepsRegions(Interlocked.Read(ref regionAliveAt), Environment.TickCount64);
     /// <summary>GET ile verilen dosyalar: dublaj sesleri ve seslendirme modelinin ses örnekleri.</summary>
     private readonly Dictionary<string, (byte[] Data, string Type)> files = new(StringComparer.Ordinal);
     private readonly Queue<string> speechPaths = new();
@@ -805,7 +824,7 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
     }
 
     /// <summary>Yeriyle bir çeviri ("Ekranı çevir" öğesi ya da ek alan bloğu).</summary>
-    private static SortedDictionary<string, object> ItemJson(ScreenTranslation.Item item, bool phone)
+    internal static SortedDictionary<string, object> ItemJson(ScreenTranslation.Item item, bool phone)
     {
         var json = new SortedDictionary<string, object>
         {
@@ -850,11 +869,50 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
             json["cover"] = BoxJson(paint.Cover);
             if (paint.Grow is { } grow) json["grow"] = BoxJson(grow);
             if (paint.Group is { } group) json["group"] = group;
+            // Çizim kipi (TextPaint.Mode; TV uygulaması 0.9.108): yanına yazma ya da ikiz panel. Eski TV alanları yok sayıp
+            // yukarıdaki örtüyle çizer.
+            if (paint.Mode != PaintMode.Cover && paint.Spot is { } spot && paint.SpotRoom is { } spotRoom)
+            {
+                json["mode"] = paint.Mode;
+                json["spot"] = BoxJson(spot);
+                json["spotRoom"] = BoxJson(spotRoom);
+                if (paint.Mode == PaintMode.Twin && paint.Twin is { } twin)
+                {
+                    json["twinBox"] = BoxJson(twin);
+                    json["radius"] = Round(paint.Radius);
+                    json["scale"] = Round(paint.Scale);
+                    if (paint.Tail is { } tail) json["tail"] = tail;
+                    // Kenar çizgisi (TV uygulaması 0.9.109; eski TV yok sayar).
+                    if (paint.Edge is { } edge && IsRgb(edge.Color))
+                        json["edge"] = new SortedDictionary<string, object>
+                        {
+                            ["color"] = edge.Color, ["top"] = Round(edge.Top), ["right"] = Round(edge.Right),
+                            ["bottom"] = Round(edge.Bottom), ["left"] = Round(edge.Left),
+                        };
+                    if (paint.PortraitImage is { } image && paint.PortraitTwin is { } at)
+                        json["icon"] = new SortedDictionary<string, object> { ["src"] = image, ["box"] = BoxJson(at) };
+                }
+            }
         }
         // Telefon mesajı kendi balonunda: TV çeviriyi balona sığdırır (eski TV yok sayar, özgün stilde çizer).
         if (item.Bubble) json["bubble"] = true;
         // Telefonun yanındaki sohbet panelinin parçası: yeni TV paneli akışla çizer; eski TV alanı yok sayar.
         if (item.Panel is { } panel) json["panel"] = panel.Json();
+        // Hizalı panel (TV uygulaması 0.9.106): parçalar kutularının yerinde, zeminsiz; eski TV akışla çizer (Mac ile aynı).
+        if (item.Aligned) json["aligned"] = true;
+        // Liste kartı (TV uygulaması 0.9.110): avatar, kalın ad, önizleme, rozet, seçim çerçevesi. Eski TV yok sayar,
+        // `text`'i (ad ve önizleme iki satır) yerinde çizer (Mac ile aynı).
+        if (item.ListRow is { } row) json["row"] = RowJson(row);
+        return json;
+    }
+
+    internal static SortedDictionary<string, object> RowJson(ScreenPhoneCard.ListRow row)
+    {
+        var json = new SortedDictionary<string, object> { ["name"] = row.Name, ["preview"] = row.Preview };
+        if (row.Avatar is { } avatar) json["avatar"] = avatar;
+        if (row.Badge is { } badge) json["badge"] = badge;
+        if (row.Selected is { } selected && IsRgb(selected)) json["selected"] = selected;
+        if (row.Widget) json["widget"] = true;
         return json;
     }
 
@@ -972,6 +1030,7 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
             var checkedKey = AccessKey;
             var status = SubtitleAccess.Authorize(request, checkedKey, allowLegacy, out var legacy);
             var cors = SubtitleAccess.Cors(request);
+            if (status == 403 && rejectedOrigins.Line(request) is { } rejected) SubtitleLog.Write(rejected);
             if (status != 200) { await RespondAndClose(tcp, status == 403 ? "403 Forbidden" : "401 Unauthorized", cors: status == 403 ? "" : cors); return; }
             var method = request.Method;
             var path = request.Path;
@@ -1134,7 +1193,7 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
     /// </summary>
     private string RegionReplay(bool tv)
     {
-        var live = tv ? liveRegions.ToList() : [];
+        var live = tv && RegionsFresh() ? liveRegions.ToList() : [];
         var frames = new StringBuilder(Frame("region-sync", new SortedDictionary<string, object> { ["ids"] = live.Select(r => r.Key).ToList() }));
         foreach (var (_, data) in live) frames.Append(Frame("region", Kept(data)));
         return frames.ToString();
@@ -1149,6 +1208,7 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
     /// </summary>
     internal void RefreshRegions()
     {
+        if (!RegionsFresh()) return;
         List<SortedDictionary<string, object>> live;
         lock (gate) live = [.. liveRegions.Where(r => r.Key != "game-phone").Select(r => Kept(r.Value))];
         foreach (var data in live) Broadcast(Frame("region", data), subtitle: true);

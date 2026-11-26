@@ -182,8 +182,21 @@ final class FakeServices: AppServices {
     func checkSamsung(host: String) async -> SamsungPreflight { samsungCheck }
     /// Samsung TV'de kurulu sürüm (sahte TV'nin vd_applist'i); nil: uygulama yok.
     var samsungOnTV: String?
+    /// true ise bir sonraki Samsung kurulumu `releaseSamsungInstall`'a kadar sürer (TV'de kurulum uzun sürüyor).
+    var holdSamsungInstall = false
+    private(set) var heldSamsungInstall: CheckedContinuation<Void, Never>?
+    var samsungInstallCalls = 0
+    func releaseSamsungInstall() {
+        heldSamsungInstall?.resume()
+        heldSamsungInstall = nil
+    }
     func installSamsungApp(host: String, app: BundledTVApp,
                            onEvent: @escaping @Sendable (TVInstallEvent) -> Void) async throws -> (version: String, installed: Bool) {
+        samsungInstallCalls += 1
+        if holdSamsungInstall {
+            holdSamsungInstall = false
+            await withCheckedContinuation { heldSamsungInstall = $0 }
+        }
         if let onTV = samsungOnTV, !DevModeInstaller.isNewer(app.version, than: onTV) { return (onTV, false) }
         events.forEach(onEvent)
         if let installError { throw installError }
@@ -1451,6 +1464,18 @@ final class TVAppInstallTests: XCTestCase {
         XCTAssertTrue(TVAppCard.message(for: .installFailed, brand: .lg, reason: "Invalid package").contains(String(localized: "TV says:") + " Invalid package"))
     }
 
+    /// LG "ipk verified failed" (-5): saat çok gerideyse saati düzeltme adımları, değilse doğrulama ipucu; Samsung'un saat
+    /// metni değişmez (iPhone, Windows, Android aynı).
+    func testLgVerifyFailureGivesClockSteps() {
+        let clockSteps = String(localized: "The TV's date and time are wrong, so it rejected the TV app package (ipk verified failed). On the TV, open Settings › General › System › Time & Timer › Time, turn off Set Automatically, enter today's date and time, then restart the TV and try again.")
+        let verifyHint = String(localized: "The TV could not verify the TV app package (ipk verified failed). Check that the TV's date and time are right (Settings › General › System › Time & Timer), unplug the TV for 30 seconds, plug it back in and try again. If it fails again, send us the reason below.")
+        let clock = TVAppCard.message(for: .tvClockWrong, brand: .lg, reason: "ipk verified failed (errorCode -5); TV saati 2020-01-01 00:23:49 UTC")
+        XCTAssertTrue(clock.hasPrefix(clockSteps))
+        XCTAssertTrue(clock.contains("2020-01-01 00:23:49"))
+        XCTAssertTrue(TVAppCard.message(for: .installFailed, brand: .lg, reason: "ipk verified failed (errorCode -5); TV saati okunamadı").hasPrefix(verifyHint))
+        XCTAssertFalse(TVAppCard.message(for: .tvClockWrong, brand: .samsung, reason: nil).contains("ipk"))
+    }
+
     /// Samsung kısa basışta tam kapanmaz: "yeniden başlatın" diyen hatada güç tuşunun basılı tutulacağı yazar. Kurulum
     /// sırasında bağlantı koparsa HDMI-CEC (Anynet+) ve otomatik kaynak değiştirme anlatılır.
     func testSamsungFailureExplainsRestartAndSourceSwitching() {
@@ -1797,6 +1822,37 @@ final class TVAppInstallTests: XCTestCase {
     private let samsung = LGTV(name: "Samsung", host: "192.168.1.20", brand: .samsung)
     private let app = BundledTVApp(url: URL(fileURLWithPath: "/tmp/couchsubs-samsung_0.7.0.wgt"), version: "0.7.0")
 
+    /// #1223: "güncelle"ye arka arkaya basılınca aynı Samsung TV'ye birden çok kurulum başlıyordu (TV sdb bağlantılarını
+    /// kapattı). Kurulum sürerken düğmeler kapalı; yine gelen istek yeni kurulum başlatmaz, sürenin bitmesini bekler
+    /// (Windows ile aynı).
+    func testSecondUpdatePressWaitsForTheRunningSamsungInstall() async throws {
+        let services = FakeServices()
+        services.samsungDevMode = true
+        services.bundled[.samsung] = app
+        let model = model(services)
+        model.tv = samsung
+        await model.refreshTVApp()
+        XCTAssertEqual(services.brandInstalls.count, 1)
+        services.samsungOnTV = "0.6.0"
+        services.holdSamsungInstall = true
+        let calls = services.samsungInstallCalls
+        let first = Task { await model.updateTVApp() }
+        for _ in 0..<200 where services.heldSamsungInstall == nil { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertNotNil(services.heldSamsungInstall)
+        let second = Task { await model.updateTVApp() }
+        let third = Task { await model.reinstallTVApp() }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(services.samsungInstallCalls, calls + 1)
+        services.releaseSamsungInstall()
+        await first.value
+        await second.value
+        await third.value
+        XCTAssertEqual(services.samsungInstallCalls, calls + 1)
+        XCTAssertEqual(services.brandInstalls.count, 2)
+        XCTAssertEqual(TVInstallLog.tail(of: TVInstallLog.file).components(separatedBy: "yeni kurulum başlatılmadı").count - 1, 2)
+        XCTAssertEqual(model.tvApp, .upToDate("0.7.0"))
+    }
+
     func testSamsungWithDevModeOffShowsTheSteps() async {
         let services = FakeServices()
         services.bundled[.samsung] = app
@@ -1981,6 +2037,19 @@ final class TVAppInstallTests: XCTestCase {
         XCTAssertEqual(TVHelper.parse(#"{"event":"done","version":"0.9.10","installed":true}"#),
                        .finished(TVHelper.Result(version: "0.9.10", installed: true)))
         XCTAssertNil(TVHelper.parse("Unhandled exception."))
+    }
+
+    /// #1248: samsung-open "resumed"i ayrı bildirir (uygulama çalışıyor, yalnız öne geldi); bekçi bunu 8002'ye düşmeden
+    /// bekler, bağlanmazsa `--restart` ile kapatıp açar. Eski yardımcı `state` yazmaz: "installed" açıldı mı demektir.
+    func testHelperSamsungOpenStateIsRead() {
+        guard case .finished(let resumed)? = TVHelper.parse(#"{"event":"done","version":"","installed":true,"state":"resumed"}"#) else {
+            return XCTFail("done okunmadı")
+        }
+        XCTAssertEqual(TVHelper.sdbOpen(resumed), .resumed)
+        XCTAssertEqual(TVHelper.sdbOpen(TVHelper.Result(version: "", installed: true, state: "launched")), .launched)
+        XCTAssertEqual(TVHelper.sdbOpen(TVHelper.Result(version: "", installed: false, state: "failed")), .failed)
+        XCTAssertEqual(TVHelper.sdbOpen(TVHelper.Result(version: "", installed: true)), .launched)
+        XCTAssertEqual(TVHelper.sdbOpen(TVHelper.Result(version: "", installed: false)), .failed)
     }
 
     func testHelperErrorCodesMapToTheirOwnErrors() {

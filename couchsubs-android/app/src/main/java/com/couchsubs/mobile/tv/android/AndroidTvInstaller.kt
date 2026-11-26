@@ -3,6 +3,8 @@
 // kopya başka imzalıysa (Google Play'den kurulmuş) kendiliğinden kaldırılmaz; kullanıcı onaylarsa kaldırılır.
 package com.couchsubs.mobile.tv.android
 
+import com.couchsubs.mobile.tv.TvStall
+import com.couchsubs.mobile.tv.TvStepTimeoutException
 import com.couchsubs.mobile.tv.samsung.AdbKey
 import com.couchsubs.mobile.tv.samsung.InstallLog
 import com.couchsubs.mobile.tv.samsung.InstallStep
@@ -23,7 +25,7 @@ class AndroidTvInstaller(
     private val port: Int,
     private val adbKey: () -> AdbKey,
     private val pairing: Pairing? = null,
-    private val progress: (InstallStep) -> Unit = {},
+    progress: (InstallStep) -> Unit = {},
     private val log: InstallLog = InstallLog(null),
     private val connector: (AdbKey, () -> Unit) -> AdbConnection = { key, approve -> AdbConnection.connect(host, port, key, approve) },
     private val pairer: (AdbKey, Pairing) -> Unit = { key, pair -> AdbPairing.pair(host, pair.port, pair.code, key) },
@@ -37,8 +39,73 @@ class AndroidTvInstaller(
     data class Pairing(val port: Int, val code: String)
     data class Result(val version: String, val installed: Boolean)
 
+    private val report = progress
+
+    /** Adımların süreleri (ms; testlerde kısaltılır); verilmezse [TvStall.limitFor]. */
+    var stallLimits: (String) -> Long? = { TvStall.limitFor(it) }
+
+    /** Sürmekte olan denemenin bekçisi. */
+    private var stall: TvStall? = null
+
+    /** Bu çağrıda eşleme yapıldı (eşleme kodu tek kullanımlık: ikinci denemede yeniden eşlenmez). */
+    private var paired = false
+
+    /** Bu çağrıda APK kuruldu (ikinci deneme güncel bulsa da "kuruldu" sayılır). */
+    private var installCompleted = false
+
+    /** Yeni adım: bekçinin süresi baştan başlar, arayüz adımı yazar. */
+    private fun step(step: InstallStep) {
+        stall?.enter(step)
+        report(step)
+    }
+
+    /** Kibar kapanma isteğinden sonra uygulamanın kapanması için beklenen süre (testlerde kısaltılır). */
+    internal var exitWaitMs = EXIT_WAIT_MS
+
+    /**
+     * Çalışan uygulamayı kapatır (#1221): önce kendisinden kapanmasını ister ([EXIT_COMMAND]; HDMI girişini bırakır),
+     * [exitWaitMs] bekler, hâlâ çalışıyorsa (ya da bilinemiyorsa) `am force-stop`. Eskiden doğrudan `am force-stop`
+     * gönderiliyordu; MediaTek'li Philips Google TV'lerde bırakılmayan HDMI TV kapatılıp açılana kadar siyah kalıyordu.
+     * Günlüğe yazılacak sonucu döner. Windows/Mac (AndroidTvInstaller.StopAppAsync) ve iPhone (stopApp) ile aynı.
+     */
+    private fun stopApp(adb: AdbConnection): String {
+        val exit = runCatching { adb.run(EXIT_COMMAND).trim() }.getOrElse { it.message ?: "?" }
+        if (exitWaitMs > 0) Thread.sleep(exitWaitMs)
+        val after = try { adb.run(RUNNING_COMMAND) } catch (_: IOException) { "" }
+        if (!needsForceStop(after)) return "kapanma isteğiyle kapandı ($exit)"
+        val forced = runCatching { adb.run(FORCE_STOP_COMMAND).trim() }.getOrElse { it.message ?: "?" }
+        return "kapanma isteğinden ${exitWaitMs} ms sonra hâlâ çalışıyordu; am force-stop ($forced)"
+    }
+
     companion object {
         const val PACKAGE_NAME = "com.couchsubs.tv"
+
+        /** Çalışan uygulamayı kapatan komut (Windows/Mac ForceStopCommand, iPhone forceStopCommand ile aynı). */
+        const val FORCE_STOP_COMMAND = "shell:am force-stop $PACKAGE_NAME"
+
+        /**
+         * Uygulamadan kendisinin kapanmasını isteyen komut (TV 0.9.114+: MainActivity EXTRA_EXIT → HDMI bırakılır, ekran
+         * ve katman kapanır). Eski TV uygulaması bunu sıradan açılış sayar; o zaman [FORCE_STOP_COMMAND] gönderilir.
+         * Windows/Mac ExitCommand ve iPhone exitCommand ile aynı.
+         */
+        const val EXIT_COMMAND = "shell:am start -n $PACKAGE_NAME/.MainActivity --ez exit true"
+
+        /** Kapanma isteğinden sonra `am force-stop`'a kadar beklenen süre. */
+        const val EXIT_WAIT_MS = 1_500L
+
+        /**
+         * Kapanma isteğinden sonraki [RUNNING_COMMAND] çıktısına göre `am force-stop` gerekiyor mu: uygulama hâlâ
+         * görünüyorsa ya da çıktı okunamıyorsa (boş, `grep` yok: yığın satırı hiç yok) evet.
+         */
+        fun needsForceStop(runningOutput: String): Boolean = isRunning(runningOutput) || !runningOutput.contains("Hist")
+
+        /** Takılma ya da bağlantı kopması: yeni bağlantıyla bir kez daha denenir. */
+        fun isRetryable(error: Exception): Boolean = when (error) {
+            is TvStepTimeoutException -> true
+            is AndroidInstallException -> error.error == AndroidInstallError.CONNECTION_LOST
+            is IOException -> true
+            else -> false
+        }
         private const val PLAY_STORE = "com.android.vending"
         private const val TEMP_APK = "/data/local/tmp/couchsubs-tv.apk"
 
@@ -225,12 +292,31 @@ class AndroidTvInstaller(
      * @param allowReplace TV'deki kopya başka imzalıysa ya da bu kimlikle başka bir uygulama kuruluysa kaldırılıp kurulsun
      *   mu (yalnız kullanıcı onayıyla; masaüstündeki replaceForeign).
      */
-    fun ensureInstalled(apk: () -> ByteArray, version: String?, allowReplace: Boolean = false): Result {
+    fun ensureInstalled(apk: () -> ByteArray, version: String?, allowReplace: Boolean = false): Result =
+        // Aynı TV'de kurulum zaten sürüyorsa yenisi başlatılmaz, sürenin sonucu döner; bekçinin açma denemesi kurulum bitene
+        // kadar bekler (#1223; TvLane, Windows, Mac ve iPhone ile aynı).
+        lane.install(host, log::write) { ensureInstalledNow(apk, version, allowReplace) }
+
+    /** Aynı TV'nin ADB işlemlerini sıraya koyan kanal (testlerde ayrı kanal verilir). */
+    internal var lane: com.couchsubs.mobile.tv.TvLane = com.couchsubs.mobile.tv.TvLane.shared
+
+    private fun ensureInstalledNow(apk: () -> ByteArray, version: String?, allowReplace: Boolean): Result {
         log.write("--- Android TV kurulumu (telefon) başlıyor: TV $host:$port, paket $version${if (pairing != null) ", eşleme portu ${pairing.port}" else ""}")
+        paired = false
+        installCompleted = false
         try {
-            return installCore(apk, version, allowReplace).also {
+            // Her adımın süre sınırı var (TvStall); takılırsa ya da bağlantı koparsa yeni bağlantıyla bir kez daha denenir.
+            val found = TvStall.retryOnce(log::write, { isRetryable(it) }) {
+                val watch = TvStall(stallLimits)
+                stall = watch
+                try { watch.run { installCore(apk, version, allowReplace) } } finally { stall = null }
+            }
+            return Result(found.version, found.installed || installCompleted).also {
                 log.write(if (it.installed) "Kurulum tamam." else "TV'de ${it.version} sürümü var; kurulum gerekmedi.")
             }
+        } catch (error: TvStepTimeoutException) {
+            log.write("HATA ${AndroidInstallError.CONNECTION_LOST}: ${error.gaveUp}")
+            throw AndroidInstallException(AndroidInstallError.CONNECTION_LOST, error.gaveUp)
         } catch (error: AndroidInstallException) {
             log.write("HATA ${error.error}: ${error.detail}")
             throw error
@@ -244,9 +330,9 @@ class AndroidTvInstaller(
      * Yalnız TV'deki CouchSubs sürümünü okur (kurmaz, açmaz); uygulama yoksa null. Güncelleme denetimi için: TV bu
      * telefonu onaylamamışsa onay beklenmez, NOT_APPROVED ile vazgeçilir.
      */
-    fun installedVersion(): String? {
+    fun installedVersion(): String? = lane.run(host, "sürüm denetimi", log::write) {
         val key = adbKey()
-        return connector(key) { throw AndroidInstallException(AndroidInstallError.NOT_APPROVED, "denetimde onay beklenmez") }.use { adb ->
+        connector(key) { throw AndroidInstallException(AndroidInstallError.NOT_APPROVED, "denetimde onay beklenmez") }.use { adb ->
             // Bu kimlikle başka bir uygulama kuruluysa CouchSubs yok sayılır (denetim hiçbir şeyi kaldırmaz).
             adb.run("shell:dumpsys package $PACKAGE_NAME").let { if (isForeign(it)) null else installedVersionFromDumpsys(it) }
         }
@@ -259,9 +345,22 @@ class AndroidTvInstaller(
      * TV uygulaması da parametreli açılışta katmana dönüp ekranı kapatıyordu (X, Android TV 8, beta.74; Windows ve iPhone'la
      * aynı).
      */
-    fun open(params: String? = launchParams): String {
+    fun open(params: String? = launchParams, restart: Boolean = false): String =
+        // [restart]: uygulama çalışıyor olsa da kapatılıp (`am force-stop`) temiz açılır: bekçi uygulamayı çalışırken buldu
+        // ama uygulama 10 sn'de bağlanmadı (TvSessionLauncher.openAndroidTv; Samsung'daki #1248 ile aynı). Aynı TV'de kurulum ya
+        // da başka bir ADB oturumu sürüyorsa sırası beklenir (#1223; TvLane).
+        lane.run(host, if (restart) "kapatıp açma" else "açma", log::write) { openNow(params, restart) }
+
+    /** Uygulamayı kapatır ([stopApp]: kapanma isteği, gerekirse `am force-stop`) ve temiz açar (`am start`); `am start` çıktısı döner. */
+    private fun restartOn(adb: AdbConnection, params: String?): String {
+        log.write("Android TV uygulaması kapatılıyor: ${stopApp(adb)}")
+        return adb.run(startCommand(params)).trim()
+    }
+
+    private fun openNow(params: String?, restart: Boolean): String {
         val key = adbKey()
         return connector(key) { throw AndroidInstallException(AndroidInstallError.NOT_APPROVED, "açılışta onay beklenmez") }.use { adb ->
+            if (restart) return@use restartOn(adb, params)
             val running = try { adb.run(RUNNING_COMMAND) } catch (_: IOException) { "" }
             if (isRunning(running)) {
                 // Çalışan uygulama telefona bağlı değil (bekçi yalnız o zaman açar): kayıtlı eski bir adrese bağlı kalmış
@@ -274,24 +373,27 @@ class AndroidTvInstaller(
 
     private fun installCore(apk: () -> ByteArray, version: String?, allowReplace: Boolean): Result {
         val key = adbKey()
-        pairing?.let {
-            progress(InstallStep.PAIRING)
+        pairing?.takeUnless { paired }?.let {
+            step(InstallStep.PAIRING)
             pairer(key, it)
+            paired = true
             log.write("Eşleme tamam (port ${it.port}).")
         }
-        progress(InstallStep.CONNECTING)
+        step(InstallStep.CONNECTING)
         connector(key) {
             log.write("TV bu telefonu ilk kez görüyor; onay bekleniyor.")
-            progress(InstallStep.APPROVE_ON_TV)
+            step(InstallStep.APPROVE_ON_TV)
         }.use { adb ->
+            // Takılınca bağlantı kapatılır: bekleyen okuma hatayla döner.
+            stall?.onStall { adb.close() }
             log.write("ADB bağlantısı kuruldu (${if (adb.secure) "TLS" else "düz"}, en çok ${adb.maxData} bayt).")
-            progress(InstallStep.READING)
+            step(InstallStep.READING)
             var dumpsys = adb.run("shell:dumpsys package $PACKAGE_NAME")
             // Bu kimlikle başka imzalı bir uygulama: sürüme bakılmadan, Play'e ve kalıntı temizliğine geçilmeden önce sorulur.
             if (isForeign(dumpsys)) {
                 log.write("TV'de CouchSubs kimliğiyle başka bir uygulama kurulu (sürüm ${versionFromDumpsys(dumpsys)}, imza ${signatureHashes(dumpsys).joinToString()}).")
                 if (!allowReplace) throw AndroidInstallException(AndroidInstallError.FOREIGN_APP, "imza ${signatureHashes(dumpsys).joinToString()}")
-                progress(InstallStep.UNINSTALLING)
+                step(InstallStep.UNINSTALLING)
                 log.write("Diğer uygulama kaldırılıyor (kullanıcı onayladı): ${adb.run("shell:pm uninstall $PACKAGE_NAME").trim()}")
                 dumpsys = adb.run("shell:dumpsys package $PACKAGE_NAME")
             }
@@ -317,7 +419,12 @@ class AndroidTvInstaller(
             // kendiliğinden güncel kalır). Kullanıcı Play sayfasında Yükle'ye basmazsa APK ile kurulur.
             installFromPlay(adb, installed, fromPlay)?.let { return it }
 
-            progress(InstallStep.INSTALLING)
+            // Güncellemede TV'de çalışan eski uygulama önce kapatılır; kurulumdan sonra temiz açılır.
+            if (installed != null) {
+                stall?.enter("closing")
+                log.write("Güncellemeden önce eski uygulama kapatılıyor: ${stopApp(adb)}")
+            }
+            step(InstallStep.INSTALLING)
             val bytes = apk()
             var output = install(adb, bytes)
             if (needsReplace(output)) {
@@ -328,15 +435,16 @@ class AndroidTvInstaller(
                     else AndroidInstallError.FOREIGN_APP
                     throw AndroidInstallException(error, output.trim(), fromPlay)
                 }
-                progress(InstallStep.UNINSTALLING)
+                step(InstallStep.UNINSTALLING)
                 log.write("Eski kopya kaldırılıyor (kullanıcı onayladı): ${adb.run("shell:pm uninstall $PACKAGE_NAME").trim()}")
-                progress(InstallStep.INSTALLING)
+                step(InstallStep.INSTALLING)
                 output = install(adb, bytes)
             }
             if (!output.contains("Success")) {
                 val error = if (isStorageProblem(output)) AndroidInstallError.NOT_ENOUGH_SPACE else AndroidInstallError.INSTALL_FAILED
                 throw AndroidInstallException(error, output.trim().ifEmpty { "TV yanıt vermedi" })
             }
+            installCompleted = true
             grantOverlay(adb, log)
             val after = installedVersionFromDumpsys(adb.run("shell:dumpsys package $PACKAGE_NAME"))
             launch(adb)
@@ -357,7 +465,7 @@ class AndroidTvInstaller(
         val opened = adb.run(OPEN_PLAY_COMMAND)
         log.write("Play sayfası açılıyor: ${opened.trim()}")
         if (opened.contains("Error", ignoreCase = true)) return null
-        progress(InstallStep.OPEN_PLAY)
+        step(InstallStep.OPEN_PLAY)
         val deadline = System.currentTimeMillis() + playWaitMs
         while (System.currentTimeMillis() < deadline) {
             Thread.sleep(playPollMs)
@@ -392,9 +500,15 @@ class AndroidTvInstaller(
 
     /** Uygulamayı açar; açılmasa da kurulum başarılıdır. */
     private fun launch(adb: AdbConnection) {
-        progress(InstallStep.LAUNCHING)
+        step(InstallStep.LAUNCHING)
         try {
-            log.write("Uygulama açılıyor: ${adb.run(startCommand(launchParams)).trim()}")
+            val started = adb.run(startCommand(launchParams)).trim()
+            log.write("Uygulama açılıyor: $started")
+            // TV "zaten çalışıyor, öne getirildi" derse eski ekran kapatılıp temiz açılır (Samsung'daki "resumed" gibi, #1248).
+            if (started.contains("Activity not started")) {
+                log.write("Uygulama zaten çalışıyordu (eski ekran); kapatılıp (kapanma isteği, gerekirse am force-stop) yeniden açılıyor")
+                log.write("Uygulama açılıyor: ${restartOn(adb, launchParams)}")
+            }
         } catch (error: IOException) {
             log.write("Uygulama açılamadı (kurulum yine tamam): ${error.message}")
         }

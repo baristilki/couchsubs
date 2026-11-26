@@ -65,13 +65,19 @@ public static class ScreenFit
         var result = items.ToList();
         if (indices.Count == 0) return result;
         var paints = TextPainter.Paints([.. indices.Select(i => Target(items[i]))], width, height, color);
-        for (var k = 0; k < indices.Count && k < paints.Count; k++) result[indices[k]] = result[indices[k]] with { Paint = paints[k] };
+        for (var k = 0; k < indices.Count && k < paints.Count; k++)
+        {
+            var item = result[indices[k]] with { Paint = paints[k] };
+            // Kutunun ucunda simge varsa yazı simgeye yaslanır (#1266, #1267).
+            if (paints[k].IconSide is { } side && item.Look is { } look) item = item with { Look = look with { Align = side } };
+            result[indices[k]] = item;
+        }
         return result;
     }
 
     internal static TextPainter.Target Target(ScreenTranslation.Item item) =>
         new(item.Box, item.LineHeight, item.Paragraphs ? Math.Max(2, item.Rows) : item.Rows, item.Style!.Background,
-            item.Style.Foreground, item.Look!.Upper, item.Look.Align);
+            item.Style.Foreground, item.Look!.Upper, item.Look.Align, TextPainter.WordCount(item.Source));
 
     /// <summary>
     /// Konuşma satırı (#1224, #1255, #1259): konuşan adıyla başlar ("Lucia: Evet.") ya da küçük harf taşıyan tek satır olup
@@ -229,11 +235,23 @@ public static class ScreenFit
             var rights = column.Count(j => Math.Abs(items[j].Box.Right - box.Right) <= tolerance && Math.Abs(items[j].Box.Left - box.Left) > tolerance);
             var lefts = column.Count(j => Math.Abs(items[j].Box.Left - box.Left) <= tolerance && Math.Abs(items[j].Box.Right - box.Right) > tolerance);
             var row = labels.Count(j => j != i && RowOverlap(box, items[j].Box) >= 0.5);
-            var align = rights >= 2 && rights > lefts ? "right" : lefts >= 2 ? "left" : row >= 2 ? "center" : null;
+            var align = rights >= 2 && rights > lefts ? "right" : lefts >= 2 ? "left" : row >= 2 ? "center"
+                : column.Count == 0 && row == 0 ? LoneAlign(box, items[i].Rows) : null;
             if (align is not null) result[i] = result[i] with { Look = result[i].Look! with { Align = align } };
         }
         return result;
     }
+
+    /// <summary>Ekranın yatay ortasından en çok bu kadar (kareye oranla) uzaktaki yalnız satır ortalıdır.</summary>
+    public const double CenterTolerance = 0.02;
+
+    /// <summary>
+    /// Komşusu olmayan tek satırın hizası (#1264): ortası ekranın ortasındaysa (görev yazısı "Go to the motel kitchen with
+    /// Lucia", altyazı gibi ortalı) "center". Tek satırın kendi kutusundan hiza çıkmıyor, sola yaslı sayılıyordu; Türkçesi kısa
+    /// olunca yazı kutunun soluna kayıyor, sağında boş zemin kalıyordu. Değilse null (hiza değişmez).
+    /// </summary>
+    public static string? LoneAlign(TextBox box, int rows) =>
+        rows <= 1 && Math.Abs((box.Left + box.Right) / 2 - 0.5) <= CenterTolerance ? "center" : null;
 
     internal static List<ScreenTranslation.Item> Uniform(IReadOnlyList<ScreenTranslation.Item> items, double aspect)
     {
@@ -347,11 +365,14 @@ public static class ScreenFit
         public int Rows { get; init; }
         public string Align { get; init; }
         public int? Group { get; init; }
+        /// <summary>Yazı küçülmez (ikiz kutu, beta.100: "aynı punto, küçültme yok"): sığmazsa satır kırılır, kutu aşağı uzar.</summary>
+        public bool KeepSize { get; init; }
 
         public ExactInput(string text, double left, double top, double right, double bottom, double? growLeft = null,
                           double? growRight = null, double line = 0, double? pitch = null, int rows = 1, string align = "left",
-                          int? group = null)
+                          int? group = null, bool keepSize = false)
         {
+            KeepSize = keepSize;
             Text = text;
             Left = left;
             Top = top;
@@ -368,15 +389,28 @@ public static class ScreenFit
 
         /// <summary>
         /// Ekrana oranlı öğeden (<see cref="ScreenTranslation.Item.Paint"/> olmalı) <paramref name="width"/> x
-        /// <paramref name="height"/> piksellik çizim alanına; Paint yoksa null.
+        /// <paramref name="height"/> piksellik çizim alanına; Paint yoksa null. Örtmeyen kipte (<see cref="TextPaint.Mode"/>)
+        /// yazı <see cref="TextPaint.Spot"/>'a, <see cref="TextPaint.SpotRoom"/> içinde dizilir; ikizde yazı boyu
+        /// <see cref="TextPaint.Scale"/> katında. Yanına yazılan Türkçe özgüne yaslanır (solundaysa sağa, sağındaysa sola).
         /// </summary>
         public static ExactInput? From(ScreenTranslation.Item item, double width, double height)
         {
             if (item.Paint is not { } paint) return null;
-            return new ExactInput(item.Translation, paint.Cover.Left * width, paint.Cover.Top * height, paint.Cover.Right * width,
-                paint.Cover.Bottom * height, paint.Grow is { } g ? g.Left * width : null, paint.Grow is { } h ? h.Right * width : null,
-                Math.Max(1, item.LineHeight * height), Math.Max(1, paint.Pitch * height),
-                item.Paragraphs ? Math.Max(2, item.Rows) : item.Rows, item.Look?.Align ?? "left", paint.Group);
+            var free = paint.Mode != PaintMode.Cover ? paint.Spot : null;
+            var box = free ?? paint.Cover;
+            var room = free != null ? paint.SpotRoom : paint.Grow;
+            var scale = paint.Mode == PaintMode.Twin ? paint.Scale : 1;
+            var align = item.Look?.Align ?? "left";
+            if (paint.Mode == PaintMode.Beside)
+            {
+                if (box.Right <= paint.Cover.Left) align = "right";
+                else if (box.Left >= paint.Cover.Right) align = "left";
+            }
+            return new ExactInput(item.Translation, box.Left * width, box.Top * height, box.Right * width,
+                box.Bottom * height, room is { } g ? g.Left * width : null, room is { } h ? h.Right * width : null,
+                Math.Max(1, item.LineHeight * height * scale), Math.Max(1, paint.Pitch * height * scale),
+                item.Paragraphs ? Math.Max(2, item.Rows) : item.Rows, align, paint.Mode == PaintMode.Twin ? null : paint.Group,
+                paint.Mode == PaintMode.Twin);
         }
     }
 
@@ -426,7 +460,7 @@ public static class ScreenFit
         }
         static bool IsLabel(ExactInput item) => item.Rows <= 1 && !item.Text.Contains('\n');
         var natural = Enumerable.Range(0, count).Select(i => IsLabel(items[i]) ? measure(items[i].Text, baseSize[i]) : 0).ToArray();
-        var scale = Enumerable.Range(0, count).Select(i => !IsLabel(items[i]) || natural[i] <= 0 ? 1
+        var scale = Enumerable.Range(0, count).Select(i => !IsLabel(items[i]) || natural[i] <= 0 || items[i].KeepSize ? 1
             : Math.Max(ExactGroupMin, Math.Min(1, (items[i].GrowRight - items[i].GrowLeft) / natural[i]))).ToArray();
         foreach (var list in members.Values.Where(list => list.Count >= 2))
         {
@@ -499,7 +533,7 @@ public static class ScreenFit
         }
         double Tall((double Font, List<string> Lines, double Gap) laid) => ((laid.Lines.Count - 1) * laid.Gap) + (row * factor);
         var laid = Layout();
-        while (Tall(laid) > coverHeight + 1 && factor > ExactParagraphMin + 1e-6)
+        while (!item.KeepSize && Tall(laid) > coverHeight + 1 && factor > ExactParagraphMin + 1e-6)
         {
             factor = Math.Max(ExactParagraphMin, Math.Round((factor - 0.05) * 100, MidpointRounding.AwayFromZero) / 100);
             laid = Layout();

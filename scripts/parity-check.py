@@ -49,6 +49,16 @@ _DROID_TESTS = "couchsubs-android/app/src/test/java/com/couchsubs/mobile/core/"
 # ve ortak deneme dosyasını okuyan testi olmalı. (platform, dosya, düzenli ifade) üçlüleri; biri eksikse denetim kırmızı.
 # Android'de "RECENTER 13" gibi yanlış okunmuş tuş simgesi kutuda kalıyordu: markFree yalnız Mac ve Windows'taydı (#860).
 CAPABILITIES = {
+    "GTA 6 telefon paneli saydam altyazı penceresinde kartsız balonlar (stacked)": [
+        ("mac", _CORE + "ScreenPhoneCard.swift", r"public static func stacked\("),
+        ("mac", "mac/CouchSubs/UI/StreamWindow.swift", r"ScreenPhoneCard\.stacked\("),
+        ("windows", _WIN + "ScreenPhoneCard.cs", r"public static ChatPanel Stacked\("),
+        ("windows", "windows/src/CouchSubs.App/Views/PhoneBlocksCanvas.cs", r"ScreenPhoneCard\.Stacked\("),
+        ("android", _DROID + "ScreenPhoneCard.kt", r"fun stacked\("),
+        ("mac", _CORE_TESTS + "ScreenPhoneCardTests.swift", r"func testStackedPanelInTheOverlayWindowKeepsTheAlignedLook"),
+        ("windows", _WIN_TESTS + "ScreenPhoneCardTests.cs", r"void StackedPanelInTheOverlayWindowKeepsTheAlignedLook"),
+        ("android", _DROID_TESTS + "ScreenPhoneCardTest.kt", r"fun stackedPanelInTheOverlayWindowKeepsTheAlignedLook"),
+    ],
     "Görüntüden tuş simgesi bulma (markFree)": [
         ("mac", _CORE + "ButtonIcons.swift", r"static func markFree\("),
         ("windows", _WIN + "ButtonIcons.cs", r"public static TextLine MarkFree\("),
@@ -88,6 +98,26 @@ CAPABILITIES = {
         ("mac", _CORE_TESTS + "UiCommandsTests.swift", r"ui-commands\.json"),
         ("windows", _WIN_TESTS + "UiCommandsTests.cs", r"ui-commands\.json"),
         ("android", _DROID_TESTS + "UiCommandsTest.kt", r"ui-commands\.json"),
+    ],
+    # Sinan Bey beta.100 (3380-3383): menünün geçmiş listesi altyazı sanılmaz, satır parçaları birleşir, kesik satır
+    # çevrilmez, liste kayınca eski kutular kalkar; her platformun altyazı hattında ve ekran yazısında olmalı.
+    "Menü geçmiş listesi (IsHistoryList, JoinedPieces, CutAtAreaEdge, ListMoved, NoteList)": [
+        ("mac", _CORE + "Reading.swift", r"public var isHistoryList"),
+        ("mac", _CORE + "RegionWatcher.swift", r"static func listMoved\("),
+        ("mac", _CORE + "ScreenTextDetector.swift", r"public func noteList\("),
+        ("mac", "mac/CouchSubs/AppModel.swift", r"pipeline\.onList"),
+        ("mac", "couchsubs-ios/CouchSubs/PhoneModel.swift", r"pipeline\.onList"),
+        ("windows", _WIN + "Reading.cs", r"public bool IsHistoryList"),
+        ("windows", _WIN + "RegionWatcher.cs", r"static bool ListMoved\("),
+        ("windows", _WIN + "ScreenTextDetector.cs", r"public void NoteList\("),
+        ("windows", "windows/src/CouchSubs.Shell/AppController.cs", r"ListRead ="),
+        ("android", _DROID + "Reading.kt", r"val isHistoryList"),
+        ("android", _DROID + "Areas.kt", r"fun listMoved\("),
+        ("android", _DROID + "ScreenTextDetector.kt", r"fun noteList\("),
+        ("android", "couchsubs-android/app/src/main/java/com/couchsubs/mobile/service/TranslationService.kt", r"onList ="),
+        ("mac", _CORE_TESTS + "MenuListTests.swift", r"menu-list\.json"),
+        ("windows", _WIN_TESTS + "MenuListTests.cs", r"menu-list\.json"),
+        ("android", _DROID_TESTS + "MenuListTest.kt", r"menu-list\.json"),
     ],
     "Ortak deneme dosyası screen-menu.json": [
         ("mac", _CORE_TESTS + "ScreenMenuBarTests.swift", r"screen-menu\.json"),
@@ -177,6 +207,38 @@ CAPABILITIES = {
         ("mac", _CORE + "GamePacks.swift", r"if TurkishText\.looksTurkish\(text\) \{ return nil \}"),
         ("windows", "windows/src/CouchSubs.Translation/PackLookup.cs", r"if \(TurkishText\.LooksTurkish\(text\)\) return null;"),
         ("android", _DROID + "SubtitleSegmenter.kt", r"if \(TurkishText\.looksTurkish\(text\)\) return null"),
+    ],
+    # GitHub #1259: kamerayla kayan plaka/tabela altyazı alanına girse de altyazı sayılmaz; dört platformun hattında da.
+    "Kamerayla kayan yazıyı altyazıdan çıkarma (SceneMotion)": [
+        ("mac", _CORE + "Pipeline/SubtitlePipeline.swift", r"sceneMotion\.filter\("),
+        ("windows", _WIN + "SubtitlePipeline.cs", r"sceneMotion\.Filter\("),
+        ("android", _DROID + "SubtitlePipeline.kt", r"sceneMotion\.filter\("),
+    ],
+    # Sinan Bey beta.101: hareketsiz ürün/ambalaj yazısı (bira kutusu, süt kartonu) altyazı ve ekran yazısı sayılmaz.
+    "Ürün/ambalaj yazısını altyazıdan çıkarma (PackageText)": [
+        ("mac", _CORE + "Pipeline/SubtitlePipeline.swift", r"PackageText\.filter\("),
+        ("windows", _WIN + "SubtitlePipeline.cs", r"PackageText\.Filter\("),
+        ("android", _DROID + "SubtitlePipeline.kt", r"PackageText\.filter\("),
+    ],
+    "Ürün/ambalaj yazısını otomatik ekran yazısından çıkarma (PackageText)": [
+        ("mac", _CORE + "RegionWatcher.swift", r"PackageText\.filter\("),
+        ("windows", _WIN + "RegionWatcher.cs", r"PackageText\.Filter\("),
+        ("android", _DROID + "Areas.kt", r"PackageText\.filter\("),
+    ],
+    "Ürün/marka adı çevrilmez (isProductName)": [
+        ("mac", _CORE + "ScreenTranslation.swift", r"isProductName\(plain\)"),
+        ("windows", _WIN + "ScreenTranslation.cs", r"IsProductName\(plain\)"),
+        ("android", _DROID + "ScreenTranslation.kt", r"isProductName\(plain\)"),
+    ],
+    "Ortak deneme dosyası package-text.json": [
+        ("mac", _CORE_TESTS + "PackageTextTests.swift", r"package-text\.json"),
+        ("windows", _WIN_TESTS + "PackageTextTests.cs", r"package-text\.json"),
+        ("android", _DROID_TESTS + "PackageTextTest.kt", r"package-text\.json"),
+    ],
+    "Ortak deneme dosyası scene-motion.json": [
+        ("mac", _CORE_TESTS + "SceneMotionTests.swift", r"scene-motion\.json"),
+        ("windows", _WIN_TESTS + "SceneMotionTests.cs", r"scene-motion\.json"),
+        ("android", _DROID_TESTS + "SceneMotionTest.kt", r"scene-motion\.json"),
     ],
     "Ortak deneme dosyası settled-text.json": [
         ("mac", _CORE_TESTS + "SettledTextTests.swift", r"settled-text\.json"),

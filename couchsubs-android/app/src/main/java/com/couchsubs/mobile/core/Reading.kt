@@ -47,6 +47,11 @@ data class TextLine(
      * Liste değilse null. iPhone ile aynı.
      */
     internal val listRole: ScreenPhoneCard.Role? = null,
+    /**
+     * Telefonun sohbet dışı ekranında ([PhoneScreen]) satırın kartı: kaçıncı kart, kartın başlık satırı mı, kart kalın
+     * başlık mı. Kartsızsa null.
+     */
+    internal val phoneCard: PhoneScreen.Mark? = null,
 )
 
 /** Yazı tanımanın bulduğu bir sözcük ve yeri (okunan alanın kenarlarına oranla). */
@@ -66,8 +71,25 @@ class Reading(lines: List<TextLine>) {
     companion object {
         val Empty = Reading(emptyList())
 
+        /** Altyazının okunduğu yükseklikten uzak ortalanmamış blok atılınca günlüğe yazılan neden (GitHub #1293). */
+        internal const val OFF_BAND_REASON = "ortalanmamış, altyazının okunduğu yükseklikten uzak (menü açıklaması)"
+
+        /** Menü açıklaması sayılmak için en az sözcük ([isDescription]). */
+        internal const val DESCRIPTION_WORDS = 8
+
         /** [isMenu]: menü satırlarının sol ya da sağ kenarı bu kadar içinde hizalı (okunan alana oranla). */
         const val MENU_EDGE = 0.012
+
+        /** Ayrı konuşma blokları arasındaki en büyük boşluk (satır yüksekliğine oranla); bkz. spokenTogether. */
+        const val TOGETHER_GAP = 3.0
+        /** Menü listesi sayılıp atılan okumanın günlük nedeni ([isHistoryList]). */
+        const val LIST_REASON = "menü listesi (eşit aralıklı satırlar), altyazı değil"
+        /** Liste satırlarının aralığı satır yüksekliğinin en az bu katı (altyazının satırları bitişiktir). */
+        const val LIST_PITCH = 1.8
+        /** Aralık bundan büyükse ayrı yazılardır. */
+        const val LIST_MAX_PITCH = 4.0
+        /** Ardışık aralıklar en çok bu oranda farklı. */
+        const val LIST_SPREAD = 1.3
 
         /**
          * Ortalı blok bu kadar süredir hiç değişmediyse ve yanında ondan en az [StickyRows.YOUNGER_BY_MS] daha yeni (kırıntı
@@ -98,6 +120,13 @@ class Reading(lines: List<TextLine>) {
          * geldi. Alttaki satır üsttekinin devamıysa [CONTINUATION_GAP] geçerlidir (Mac/Windows: aynı eşikler).
          */
         const val LINE_GAP = 0.8
+
+        /**
+         * Konuşma satırı, altındaki görev/hedef satırının yazısından en az bu kat büyükse görev ayrı bloktur
+         * ([isSmallerObjective]). Büyük harfle başlayan kuyruksuz kısa satırın ("Go on.") kutusu en çok ~1,45 kat alçak
+         * çıkar; GTA 6 ve RDR2'nin görev yazısı konuşmanın yarısından da küçüktür (Mac/Windows: aynı eşik).
+         */
+        const val OBJECTIVE_SCALE = 1.6
         const val CONTINUATION_GAP = 1.3
 
         /**
@@ -280,6 +309,11 @@ class Reading(lines: List<TextLine>) {
         dropped: ((Reading, String) -> Unit)? = null,
     ): Reading {
         if (lines.isEmpty() || lines.any { it.box == null }) return if (isActionLabel) Empty else this
+        // Menünün konuşma/yardım geçmişi listesi ([isHistoryList]) altyazı değildir: hiçbir satırı altyazı seçilmez.
+        if (isHistoryList) {
+            dropped?.invoke(this, LIST_REASON)
+            return Empty
+        }
         val blocks = mutableListOf<MutableList<TextLine>>()
         for (line in lines.sortedBy { it.box!!.top }) {
             val placed = line.box!!.placedIn(area)
@@ -304,12 +338,22 @@ class Reading(lines: List<TextLine>) {
         // Görev satırı altyazıyla aynı anda belirince ayrı blok olur (aralık ya da yazı boyu farkı): konuşan adı taşıyan
         // blok altyazıdır ("Lucia: …" görevin üstünde de dursa).
         val centered = withoutStale(middle, age, stale)
-        centered.firstOrNull { SpeakerPrefix.split(it.lines[0].text) != null }?.let { return it }
+        // Aynı anda konuşan kişilerin alt alta duran ayrı blokları ([spokenTogether]) tek altyazıda, her biri kendi satırında.
+        val spoken = centered.indexOfFirst { isSpoken(it) }
+        if (spoken >= 0) return spokenTogether(spoken, centered, area)
         if (centered.isNotEmpty()) {
             val lowest = centered.indices.maxBy { centered[it].box!!.bottom }
             return objectiveBelow(lowest, centered, area) ?: centered[lowest]
         }
-        return candidates.filter { wordCount(it.text) >= 3 }.maxByOrNull { it.box!!.bottom } ?: Empty
+        // Ortalanmış blok yoksa en alttaki en az üç sözcüklü blok. Bu oturumda altyazının okunduğu yükseklik biliniyorsa
+        // ondan uzak, açıklama paragrafına benzeyen blok ([isDescription]) altyazı değildir (GitHub #1293: kayıt menüsünün
+        // sola yaslı görev açıklaması altyazı sanılıp çevriliyordu). Mac ve Windows aynı.
+        return candidates.filter { block ->
+            if (wordCount(block.text) < 3) return@filter false
+            if (band == null || band.isEmpty || band.contains(block.box!!.placedIn(area)) || !isDescription(block, area)) return@filter true
+            dropped?.invoke(block, OFF_BAND_REASON)
+            false
+        }.maxByOrNull { it.box!!.bottom } ?: Empty
     }
 
     /**
@@ -319,6 +363,60 @@ class Reading(lines: List<TextLine>) {
      * olarak altyazı seçiliyor, konuşma hiç çevrilmiyordu. Görev ekranda kalınca sonraki konuşmalarda [StickyRows] onu
      * ayırır (Windows ve Mac ile aynı).
      */
+    private fun isSpoken(block: Reading): Boolean = SpeakerPrefix.split(block.lines[0].text) != null
+
+    /**
+     * Menü açıklaması paragrafı: en az iki satır, satırların sol kenarı hizalı (yarım satır boyu), en az
+     * [DESCRIPTION_WORDS] sözcük, konuşan adı yok ve son satır cümleyi bitirmiyor (panelde kesik paragraf). Önceden
+     * yükseklikten uzak her ortalanmamış blok atılıyordu (beta.103, iki kullanıcı: "bazı altyazıları kaçırıyor"): sola
+     * yaslı tek satır, konuşan adlı ya da noktalamalı iki satırlık altyazı da gidiyordu. Mac ve Windows aynı.
+     */
+    internal fun isDescription(block: Reading, area: TextBox): Boolean {
+        if (block.lines.size < 2 || isSpoken(block) || wordCount(block.text) < DESCRIPTION_WORDS ||
+            SubtitleStabilizer.endsSentence(block.lines.last().text)) return false
+        val boxes = block.lines.map { it.box?.placedIn(area) ?: return false }
+        val lefts = boxes.map { it.left }
+        return lefts.max() - lefts.min() <= (boxes[0].bottom - boxes[0].top) / 2
+    }
+
+    /**
+     * Kalabalık sahnede birden çok kişi aynı anda konuşur (GTA 6 yan konuşmaları; X, beta.100): ekranda alt alta, her biri
+     * konuşan adıyla başlayan 2–3 ayrı blok durur. Önceden yalnız en üstteki seçiliyor, öbürleri atılıyordu. Adla başlayan
+     * ilk bloğun altındaki, yine adla başlayan, aynı yazı boyundaki (1,25 kat) ve arası en çok [TOGETHER_GAP] satır boyu olan
+     * bloklar yukarıdan aşağı tek altyazıda birleşir: her konuşan kendi satırında, adıyla. Arada adsız blok (görev satırı)
+     * varsa birleştirme orada durur. Mac/iPhone (Reading.spokenTogether) ve Windows (Reading.SpokenTogether) aynı.
+     */
+    private fun spokenTogether(index: Int, centered: List<Reading>, area: TextBox): Reading {
+        val ordered = centered.indices.sortedBy { centered[it].box!!.top }
+        val start = ordered.indexOf(index)
+        if (start < 0) return centered[index]
+        val lines = centered[index].lines.toMutableList()
+        for (other in ordered.drop(start + 1)) {
+            val block = centered[other]
+            if (!isSpoken(block)) break
+            val upper = lines.last().box?.placedIn(area) ?: break
+            val lower = block.lines[0].box?.placedIn(area) ?: break
+            val own = lower.bottom - lower.top
+            val previous = upper.bottom - upper.top
+            if (own <= 0 || previous <= 0 || maxOf(own, previous) > 1.25 * minOf(own, previous) ||
+                lower.top < upper.bottom - minOf(own, previous) * 0.25 ||
+                lower.top - upper.bottom > maxOf(own, previous) * TOGETHER_GAP) break
+            lines += block.lines
+        }
+        return if (lines.size == centered[index].lines.size) centered[index] else Reading(lines)
+    }
+
+    /**
+     * Satırlar ortaya hizalı ve boyları farklı mı (sol kenarları hizasız, ortaları hizalı): aynı anda konuşan kişilerin
+     * ayrı altyazı blokları böyle durur (X, beta.100, GTA 6 kalabalık sahne). Menünün geçmiş listesi sola yaslıdır; üç
+     * eşit aralıklı ortalı konuşma satırı liste sayılıp altyazının tamamı atılıyordu (Mac/iPhone ve Windows aynı).
+     */
+    private fun centeredSpeech(boxes: List<TextBox>): Boolean {
+        val lefts = boxes.map { it.left }
+        val centers = boxes.map { (it.left + it.right) / 2 }
+        return lefts.max() - lefts.min() > MENU_EDGE * 2 && centers.max() - centers.min() <= MENU_EDGE * 2
+    }
+
     private fun objectiveBelow(index: Int, centered: List<Reading>, area: TextBox): Reading? {
         val lowest = centered[index]
         if (lowest.lines.size != 1) return null
@@ -328,7 +426,26 @@ class Reading(lines: List<TextLine>) {
             val placed = centered[other].box!!.placedIn(area)
             other != index && placed.bottom <= box.top + height * 0.25 && box.top - placed.bottom <= height * 3
         }.map { centered[it] }.maxByOrNull { it.box!!.bottom } ?: return null
+        // Görev yazısı konuşmadan belirgin küçük yazıyla (isSmallerObjective): konuşma kısa olsa da ("Okay.") altyazı
+        // üstteki bloktur; görev uzun diye konuşmayı yutmaz.
+        val upper = above.lines.last().box?.placedIn(area)
+        if (upper != null && isSmallerObjective(lowest.text, height, upper.bottom - upper.top, above.lines.last().text)) return above
         return if (letters(lowest.text) <= StickyRows.JOINED_SHARE * letters(above.text)) above else null
+    }
+
+    /**
+     * [text] satırı, üstündeki konuşma satırının (yüksekliği [upper]) altında duran görev/hedef yazısı mı: konuşan adı
+     * taşımıyor, büyük harfle başlıyor, ikisi de küçük harf taşıyor (BÜYÜK HARFLİ tabela satırları bölünmez) ve yazısı konuşmanınkinden en az [OBJECTIVE_SCALE] kat küçük. Kullanıcı bildirimi
+     * (beta.100, GTA 6): kısa görev yazısı (en çok üç sözcük) konuşmanın devamı sayılıp yazı boyu karşılaştırılmıyor,
+     * "Come on Lose the cops" diye tek altyazı çevriliyordu. Küçük harfle başlayan devam satırı ("now.") bu kurala
+     * girmez (GitHub #715; Mac/Windows: aynı kural).
+     */
+    internal fun isSmallerObjective(text: String, height: Double, upper: Double, spoken: String): Boolean {
+        if (height <= 0 || SpeakerPrefix.split(text) != null || text.none { it.isLowerCase() } || spoken.none { it.isLowerCase() }) {
+            return false
+        }
+        val first = text.firstOrNull { it.isLetter() } ?: return false
+        return first.isUpperCase() && upper >= OBJECTIVE_SCALE * height
     }
 
     private fun letters(text: String) = text.count { it.isLetter() }
@@ -340,12 +457,22 @@ class Reading(lines: List<TextLine>) {
      * işleniyordu. Ayrılan: konuşan adlı satırın üstündeki kısa büyük harfli satırlar ([SceneText.isSignLine]; konuşan
      * adı yeni konuşmanın ilk satırıdır) ve küçük harfli konuşmanın altında, cümlenin devamı olmayan, rakam taşıyan kısa
      * büyük harfli satır ("AKB 51"). Tümü büyük harfli altyazının devamı ("LUCIA: GET / DOWN!", "I'm with the / FBI.")
-     * ayrılmaz (Mac: Reading.withoutSignLines, Windows: Reading.WithoutSignLines).
+     * ayrılmaz (Mac: Reading.withoutSignLines, Windows: Reading.WithoutSignLines). Harfsiz sayı satırı (HUD sayacı, "88",
+     * "19") konuşan adlı satırın üstündeyse ya da bloğun başındaysa da ayrılır (GitHub #1097: "88 / Lucia: …" tek altyazı
+     * çevriliyordu).
      */
     private fun withoutSignLines(block: List<TextLine>): List<List<TextLine>> {
         val speaker = (1 until block.size).firstOrNull { SpeakerPrefix.split(block[it].text) != null }
-        if (speaker != null && block.take(speaker).all { SceneText.isSignLine(it.text) }) {
+        if (speaker != null && block.take(speaker).all { isHudLine(it.text) }) {
             return listOf(block.take(speaker)) + withoutSignLines(block.drop(speaker))
+        }
+        // Baştaki HUD satırları (en az biri harfsiz sayı: "14", "MANATEES / 10") büyük harfle başlayan, küçük harfli konuşmanın
+        // üstünden ayrılır (GitHub #1097). Büyük harfli ürün satırı ("59 / PED T-SHIRT") bölünmez; SceneText onu bütün atar.
+        // Konuşmanın ortasındaki sayı cevabı bölünmez.
+        val hud = block.takeWhile { isHudLine(it.text) }.size
+        if (hud in 1 until block.size && block.take(hud).any { SceneText.isNumber(it.text) } &&
+            block[hud].text.firstOrNull { it.isLetter() }?.isUpperCase() == true && block[hud].text.any { it.isLowerCase() }) {
+            return listOf(block.take(hud)) + withoutSignLines(block.drop(hud))
         }
         if (block.size < 2 || SpeakerPrefix.split(block[0].text) == null || block[0].text.none { it.isLowerCase() }) return listOf(block)
         val cut = (1 until block.size).firstOrNull { i ->
@@ -353,6 +480,9 @@ class Reading(lines: List<TextLine>) {
         } ?: return listOf(block)
         return listOf(block.take(cut), block.drop(cut))
     }
+
+    /** Konuşan adlı satırın üstünde ayrılan satır: kısa büyük harfli tabela ya da harfsiz sayı (GitHub #1097). */
+    private fun isHudLine(text: String) = SceneText.isSignLine(text) || SceneText.isNumber(text)
 
     /** [centered] blokların sabit olanları ([STALE_MS]) çıkarılmış hali; satır yaşı bilinmiyorsa olduğu gibi kalır. */
     private fun withoutStale(centered: List<Reading>, age: ((String) -> Long?)?, skipped: ((Reading) -> Unit)?): List<Reading> {
@@ -384,6 +514,8 @@ class Reading(lines: List<TextLine>) {
         val own = box.bottom - box.top
         val previous = last.bottom - last.top
         val height = maxOf(own, previous)
+        // Konuşmanın altındaki küçük görev yazısı devam satırı sayılmaz (isSmallerObjective).
+        if (isSmallerObjective(text, own, previous, block.last().text)) return false
         val upper = block.last().text
         val continuing = continues(upper, text)
         val wide = continuing && wordCount(upper) >= CONTINUATION_MIN_WORDS
@@ -412,6 +544,45 @@ class Reading(lines: List<TextLine>) {
             return aligned(boxes.map { it.left }) || aligned(boxes.map { it.right })
         }
 
+    /**
+     * Okuma menünün geçmiş listesi mi (GTA 6 duraklatma menüsü "Map Özeti": diyalog/yardım/görev geçmişi). Sinan Bey
+     * beta.100 (3380-3383): listenin konuşan adlı satırlarından biri her karede altyazı sanılıp altta siyah kutuda
+     * gösteriliyor, konuşan adı yüzünden menü durumu da bitiyordu (#1240). Liste: yatayda üst üste duran (aynı sütun),
+     * aralarında boşluk olan ([LIST_PITCH]..[LIST_MAX_PITCH] satır boyu) ve eşit aralıklı ([LIST_SPREAD]) en az üç satır;
+     * ya da konuşan adıyla başlayan, sol kenarları hizalı ([MENU_EDGE]) iki satır (Mac/iPhone: Reading.isHistoryList,
+     * Windows: Reading.IsHistoryList).
+     */
+    val isHistoryList: Boolean
+        get() {
+            val rows = lines.filter { it.box != null && it.text.any(Char::isLetter) }.sortedBy { it.box!!.top }
+            if (rows.size < 2) return false
+            val heights = rows.map { it.box!!.bottom - it.box!!.top }.sorted()
+            val height = heights[heights.size / 2]
+            if (height <= 0) return false
+            fun column(a: TextBox, b: TextBox): Boolean {
+                val overlap = minOf(a.right, b.right) - maxOf(a.left, b.left)
+                return overlap > 0 && overlap >= 0.5 * minOf(a.right - a.left, b.right - b.left)
+            }
+            for (start in rows.indices) {
+                val run = mutableListOf(start)
+                var first: Double? = null
+                while (true) {
+                    val current = run.last()
+                    val next = (current + 1 until rows.size).firstOrNull { column(rows[current].box!!, rows[it].box!!) } ?: break
+                    val pitch = rows[next].box!!.top - rows[current].box!!.top
+                    if (pitch < LIST_PITCH * height || pitch > LIST_MAX_PITCH * height) break
+                    val f = first
+                    if (f != null && maxOf(pitch, f) > LIST_SPREAD * minOf(pitch, f)) break
+                    if (f == null) first = pitch
+                    run.add(next)
+                }
+                if (run.size >= 3 && !centeredSpeech(run.map { rows[it].box!! })) return true
+                if (run.size == 2 && run.all { SpeakerPrefix.split(rows[it].text) != null } &&
+                    kotlin.math.abs(rows[run[0]].box!!.left - rows[run[1]].box!!.left) <= MENU_EDGE) return true
+            }
+            return false
+        }
+
     /** Tek başına okunan etkileşim/HUD etiketi (GTA 6: "SIT", "• ADD TO TRUNK"). */
     internal val isActionLabel: Boolean
         get() = lines.size == 1 && ButtonPrompts.isActionLabel(lines[0].text)
@@ -432,6 +603,29 @@ object ButtonPrompts {
     private const val BRACKETS = "()[]{}<>「」"
 
     private fun isButton(token: String) = token.lowercase() in buttons
+
+    /**
+     * Tuş çubuğunun kendi başına tam bir istemi: tuş simgesiyle (kareden bulunmuş simge, tuş adı ya da işareti; "X"/"O"
+     * ardından büyük harfle başlayan eylem) başlayan ya da biten, büyük harfle başlayan, fiille başlamayan en çok üç
+     * sözcüklük parça ("◯ Back", "Select ✕", "O Back"). Aynı satırda yan yana iki böyle parça tek cümlenin parçaları
+     * değil, ayrı istemlerdir (beta.103: tuş çubuğu tek satıra birleşip tek kutuda çiziliyordu). Mac isBarPiece, Windows
+     * IsBarPiece aynı.
+     */
+    fun isBarPiece(text: String): Boolean {
+        val tokens = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (tokens.size < 2) return false
+        fun icon(token: String): Boolean {
+            if (token[0] == ButtonIcons.MARKER) return true
+            val bare = bracketIcons[token] ?: token.trim { c -> c in BRACKETS }
+            return bare.isNotEmpty() && isButton(bare)
+        }
+        val words = tokens.filter { !icon(it) && it.any { c -> c.isLetter() } }
+        // Eylem büyük harfle başlar, fiille başlamaz ("Press ✕" + "to jump" tek cümledir).
+        if (words.isEmpty() || words.size > 3 || !words[0][0].isUpperCase() || words[0].lowercase() in verbs ||
+            SubtitleStabilizer.endsSentence(text)) return false
+        if (icon(tokens[0]) || icon(tokens.last())) return true
+        return tokens[0] in lookalikes && tokens[1][0].isUpperCase()
+    }
 
     fun isPrompt(line: String): Boolean {
         val tokens = line.split(separators).map { bracketIcons[it] ?: it.trim { c -> c in BRACKETS } }.filter { it.isNotEmpty() }

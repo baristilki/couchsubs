@@ -6,7 +6,24 @@ CouchSubs'ın yeni deneme sürümü. Türkçe dil desteği olmayan PS5 oyunları
 
 **Bu sürümde yeni**
 
-- **Kısa satırlar TV'de basık değil:** Kısa konuşma satırları TV'de artık dar ya da basık çizilmiyor; Android TV'de ekran yazısının dar yazı tipi altyazıya geçmiyor (Windows, Mac, iPhone, Android; TV uygulaması 0.9.103).
+- **GTA 6 telefonu tanınıyor** (#1251): Telefon elde yukarıda tutulunca, el kenarını örtünce ya da sahne karanlıkken de açılıyor; mesajları altyazıya düşmüyor, telefonun yanında balon olarak çıkıyor. Henüz doğrulanmamış telefon adayındaki yazılar kısa süre bekletiliyor.
+- **Tuş ipuçları**: Karanlık sahnede "◯ Geri" gibi ipuçlarının Türkçesi dev siyah kutu olarak çizilmiyor; her ipucu kendi boyunda, yanına yazılıyor (TV uygulaması 0.9.115).
+- **Kaçan altyazılar** (beta.103'te gelen gerileme): Noktasız, büyük harfli ya da rakamlı konuşmalar, sola yaslı veya konuşmacı adlı satırlar artık atılmıyor; iki karakterin konuşması tek satırda birleşmiyor. Atılan her satırın nedeni günlüğe yazılıyor.
+- **Hız**: Menü ve kutu ölçümü her turda bütün kareyi yeniden işlemiyor; Android ve iPhone'da telefon ve ekran yazısı çevirisi daha akıcı.
+
+**beta.103'te gelenler:** Xbox kararlılığı, "Ekranı çevir" çevirisinin kaybolmaması, gösterge/silah çarkı/dükkân yazılarının altyazıya karışmaması, menü hizası, Philips HDMI, projektör, eski LG yarım ekran, LG kurulum hatası, DeepL uyarısı.
+
+**beta.102'de gelenler:** telefonun sosyal akış, haber ve hava ekranları telefonun yanında kartlarla; telefon yazısı altyazıya karışmıyor; kalabalıkta üst üste binme yok; ürün yazıları çevrilmiyor; LG kararma; Mac'te okuma takılması.
+
+**beta.101'de gelenler:** menülerin örtülmeden yanına yazılması, kutuların ikizi, telefon mesaj listesi kartları, görev yazısının ayrı kutuda gösterilmesi, menü geçmişi düzeltmesi, "Deneysel" bölümünün kalkması.
+
+**beta.100'de gelenler:** TV'de basık ya da küçük altyazı düzeltmesi, GTA 6 telefonunun hizalı balonları, Windows koyu tema ve motor işareti, Android Xbox ve bellek düzeltmeleri.
+
+**beta.99'da gelenler:** Samsung'da ara ara kopma (TV uygulaması 0.9.104), GTA 6 telefonu çevirisinin oynamaması (0.9.105), kamerayla kayan plaka ve tabelaların çevrilmemesi, TV uygulaması güncellemesinin takılmaması, ekranda kalan yazılar, harita tuş listesi ve görev kartı, menü simgelerinin örtülmemesi.
+
+**beta.98'de gelenler:** ekran yazısı çevirisi açıkken uygulamanın donması düzeltmesi.
+
+**beta.97'de gelenler:** kısa konuşma satırlarının TV'de dar ya da basık çizilmemesi (TV uygulaması 0.9.103).
 
 **beta.96'da gelenler:** menü ve kart yazılarının yerinde birebir Türkçe çizilmesi (TV uygulaması 0.9.102), adresi değişen TV'nin kimliğiyle yeniden bulunması (TV uygulaması 0.9.100), menü sanılınca kaybolan altyazı, GTA 6 Mesajlar listesinin TV'de sabit kalması (TV uygulaması 0.9.101), Samsung TV açma denemelerinin seyrelmesi, Xbox yeniden bağlanma döngüsü, "yazı okuma yanıt vermiyor" takılması, geçersiz ölçü değerinde çökme.
 

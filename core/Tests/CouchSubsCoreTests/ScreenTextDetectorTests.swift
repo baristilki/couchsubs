@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import CoreGraphics
+import ImageIO
 import XCTest
 @testable import CouchSubsCore
 
@@ -166,6 +167,27 @@ final class ScreenTextDetectorTests: XCTestCase {
         XCTAssertEqual(wheel.count, 2)
     }
 
+    /// Menüde aynı sütundaki alt alta bileşenler arada bir boş karo satırı olsa da tek alandır (#1339: GTA 6 duraklatma
+    /// menüsünün "Settings" satırı ayrı alana düşüp kendi başına altına yazılıyordu); iki boş satır ya da başka sütun ayrı
+    /// kalır (Windows ve Android aynı).
+    func testMenuColumnMergesAcrossOneEmptyRow() {
+        typealias Cells = ScreenTextDetector.Cells
+        let column = ScreenTextDetector.menuColumns([(Cells(left: 3, top: 5, right: 7, bottom: 11), [5 * 32 + 3]),
+                                                     (Cells(left: 3, top: 13, right: 6, bottom: 13), [13 * 32 + 3])])
+        XCTAssertEqual(column.count, 1)
+        XCTAssertEqual(column.first?.cells, Cells(left: 3, top: 5, right: 7, bottom: 13))
+        let far = ScreenTextDetector.menuColumns([(Cells(left: 3, top: 5, right: 7, bottom: 11), [5 * 32 + 3]),
+                                                  (Cells(left: 3, top: 14, right: 6, bottom: 14), [14 * 32 + 3])])
+        XCTAssertEqual(far.count, 2)
+        let other = ScreenTextDetector.menuColumns([(Cells(left: 3, top: 5, right: 7, bottom: 11), [5 * 32 + 3]),
+                                                    (Cells(left: 12, top: 13, right: 16, bottom: 13), [13 * 32 + 12])])
+        XCTAssertEqual(other.count, 2)
+        // Ortalı başlık ve alt başlığı (tek satırlık iki bileşen, sol kenarları bir karo farklı) ayrı kalır.
+        let titles = ScreenTextDetector.menuColumns([(Cells(left: 13, top: 8, right: 18, bottom: 8), [8 * 32 + 13]),
+                                                     (Cells(left: 14, top: 10, right: 17, bottom: 10), [10 * 32 + 14])])
+        XCTAssertEqual(titles.count, 2)
+    }
+
     func testResetForgetsAreas() {
         let detector = ScreenTextDetector()
         run(detector, 0, 700) { Self.scene($0, box: self.topLeft) }
@@ -210,5 +232,55 @@ final class ScreenTextDetectorTests: XCTestCase {
         for text in ["Go to the Saloon.", "Follow Paulie to the car.", "Lamar has sent you a message.", "Press ✕ to open the map."] {
             XCTAssertFalse(ScreenTextNoise.isNoise(text), text)
         }
+    }
+
+    /// #1268, gerçek kare (testdata/frames/gta6-harita-kart.jpg): desenli açık haritanın üstündeki tuş listesi (RECENTER,
+    /// 2D VIEW, ADD MARKER, SET DESTINATION, EXIT; beyaz harf, koyu kontur) menüde bir alan olur. Eskiden karolarında ne
+    /// koyu zemin ne açık zemin yetiyordu; liste hiç okunmuyordu. Kart ve üst şerit eskisi gibi bulunur.
+    func testOutlinedMapHintsOnARealMapFrameAreFound() throws {
+        let url = ScreenFitTests.directory.appendingPathComponent("gta6-harita-kart.jpg")
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let detector = ScreenTextDetector()
+        for now in stride(from: 0, through: 2000, by: 100) { detector.sample(frame, now: now, excluded: []) }
+        XCTAssertTrue(detector.inMenu)
+        func holds(_ left: Double, _ top: Double, _ right: Double, _ bottom: Double) -> Bool {
+            detector.areas.contains { a in
+                a.region.left <= left && a.region.right >= right && a.region.top <= top && a.region.bottom >= bottom
+            }
+        }
+        XCTAssertTrue(holds(0.84, 0.70, 0.98, 0.97), "tuş listesi: \(detector.areas.map(\.region))")
+        XCTAssertTrue(holds(0.54, 0.38, 0.81, 0.62), "harita kartı")
+        XCTAssertLessThanOrEqual(detector.areas.count, ScreenTextDetector.menuMaxAreas)
+    }
+
+    /// #1268, gerçek kare: tuş listesinin kutuları denizin renginde, yazı koyu lacivert (yanındaki Ⓛ3/Ⓡ3 simgesi ve taşan
+    /// harf konturu zemine karışmaz). Eskiden "RECENTER" ve "2D VIEW" açık gri çiziliyordu; Android "ADD MARKER"ı grimsi
+    /// (#608096) çiziyordu (Android RegionAliveTest ile aynı aralık).
+    func testOutlinedMapHintsAreDrawnInTheSeaColour() throws {
+        let url = ScreenFitTests.directory.appendingPathComponent("gta6-harita-kart.jpg")
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let crop = RegionCropper.crop(frame, to: CropRegion(top: 0.639, bottom: 1.0, left: 0.812, right: 1.0))
+        // Kayıtlı okumanın kutuları (alana oranla).
+        let lines: [(String, [Double])] = [("RECENTER", [0.378, 0.183, 0.772, 0.258]), ("2D VIEW", [0.450, 0.343, 0.761, 0.431]),
+                                           ("ADD MARKER", [0.278, 0.507, 0.750, 0.596]),
+                                           ("SET DESTINATION", [0.128, 0.672, 0.750, 0.759])]
+        for (text, b) in lines {
+            let box = TextBox(left: b[0], top: b[1], right: b[2], bottom: b[3])
+            let (style, look) = TextStyleSampler.sample(crop, box: box, lines: [TextLine(text, box: box)], source: text)
+            XCTAssertLessThanOrEqual(TextPainter.distance(TextPainter.rgb(style.background), (0x3A, 0x94, 0xBB)), 24,
+                                     "\(text): \(style.background)")
+            XCTAssertLessThanOrEqual(TextPainter.distance(TextPainter.rgb(style.foreground), (0x1E, 0x2E, 0x3E)), 24,
+                                     "\(text): \(style.foreground)")
+            XCTAssertFalse(look.flat, "\(text): deniz düz zemin değil")
+        }
+    }
+
+    func testOutlinedTileRule() {
+        XCTAssertTrue(ScreenTextDetector.outlined(bright: 48, dark: 74))
+        XCTAssertFalse(ScreenTextDetector.outlined(bright: 8, dark: 71), "harfsiz kontur")
+        XCTAssertFalse(ScreenTextDetector.outlined(bright: 0, dark: 576), "düz koyu zemin")
+        XCTAssertFalse(ScreenTextDetector.outlined(bright: 400, dark: 100), "açık sahne")
     }
 }

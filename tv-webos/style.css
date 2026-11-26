@@ -1,4 +1,19 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
+/* Ekran yazısının dar-kalın BÜYÜK HARF görünüşü için gömülü yazı tipi (TV uygulaması 0.9.109): Barlow Condensed (SIL Open
+   Font License 1.1, fonts/OFL.txt). Oyunun kendi yazı tipi telifli; menü/kutu çiziminde (app.js exactFamily) kullanılır,
+   konuşma altyazısında hiç kullanılmaz (#1297). Ayrı aile adı: sistemin Roboto'su dar genişliğe geçmez (Android TV). */
+@font-face {
+  font-family: "CouchSubs Condensed";
+  src: url("fonts/BarlowCondensed-Medium.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+}
+@font-face {
+  font-family: "CouchSubs Condensed";
+  src: url("fonts/BarlowCondensed-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+}
 html, body {
   margin: 0;
   width: 100%;
@@ -10,6 +25,10 @@ html, body {
   /* Her TV'nin kendi yazı tipi: LG, Samsung (Tizen), Android TV; sonra genel yedek. "Segoe UI" bilerek yok: harfleri
      ekran çevirisi kutularının satır yüksekliğini aşıyor, Windows'ta tv-screen.test.js'in 4K ölçümünü bozuyordu. */
   font-family: "LG Smart UI", "Museo Sans", "SamsungOne", "Tizen Sans", Roboto, Arial, sans-serif;
+  /* Tarayıcının kendi yazı büyütmesi (Android WebView'de yazı otomatik boyutlandırma) kapalı: yazı boyunu yalnız sayfa
+     belirler (#1255). Android TV'de cihazın yazı ölçeği ayrıca TvPage'de %100'e sabitlenir. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 #video-host, #video-host video {
@@ -175,6 +194,48 @@ html, body {
   fill: currentColor;
   opacity: 0.35;
 }
+/* Hizalı panel (TV uygulaması 0.9.106): zemin yok; her satır bilgisayarın gönderdiği kutuda, telefondaki İngilizce
+   balonuyla aynı yükseklikte, oyunun üstünde. Yer değişince kısa geçişle kayar. */
+/* Telefon görünür olunca yumuşakça gelir, kalkınca yumuşakça kaybolur (app.js PANEL_FADE_MS). Yazı hiçbir zaman yatayda
+   sıkıştırılmaz (dar aile, harf aralığı yok); boyu app.js'teki alt sınırın altına inmez. */
+@-webkit-keyframes phone-panel-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes phone-panel-in { from { opacity: 0; } to { opacity: 1; } }
+.phone-panel.aligned {
+  padding: 0; overflow: visible; background: transparent; border-radius: 0; display: block;
+  font-stretch: normal; letter-spacing: normal; -webkit-transform: none; transform: none;
+  -webkit-animation: phone-panel-in 250ms ease-out; animation: phone-panel-in 250ms ease-out;
+}
+#regions .leaving .phone-panel.aligned { opacity: 0; -webkit-transition: opacity 250ms ease-in; transition: opacity 250ms ease-in; }
+.phone-panel.aligned .panel-row {
+  position: absolute;
+  margin: 0;
+  -webkit-transition: top 200ms cubic-bezier(0.05, 0.7, 0.1, 1), left 200ms cubic-bezier(0.05, 0.7, 0.1, 1);
+  transition: top 200ms cubic-bezier(0.05, 0.7, 0.1, 1), left 200ms cubic-bezier(0.05, 0.7, 0.1, 1);
+}
+.phone-panel.aligned .panel-bubble { vertical-align: top; max-width: 100%; padding: 0.3em 0.6em; border-radius: 0.75em; background-color: rgba(20, 21, 24, 0.85); }
+.phone-panel.aligned .panel-row.note .panel-bubble { padding: 0.3em 0.6em; }
+.phone-panel.aligned .panel-row.title { font-size: 0.8em; font-weight: 700; text-align: left; }
+.phone-panel.aligned .panel-row.title .panel-bubble { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Telefon listesinin tek kartı (0.9.110): avatar 2,2 satır (satır ≈ 1,05em), dolgu 0,45 satır, avatarla yazı arası 0,5 satır. */
+.phone-panel.aligned .panel-card {
+  position: relative; box-sizing: border-box; width: 100%; border-radius: 0.85em; background-color: rgba(244, 241, 236, 0.85);
+  color: #17181B; padding: 0.47em 0.47em 0.47em 3.31em; text-align: left;
+}
+.phone-panel.aligned .panel-card.bare { padding-left: 0.6em; }
+/* Avatarsız kart (telefonun sohbet dışı ekranı, TV 0.9.113): avatar boyunda değil yazı boyunda; başlık satır kırar. */
+.phone-panel.aligned .panel-card.bare .panel-card-text { min-height: 0; }
+.phone-panel.aligned .panel-card.bare .panel-card-name { white-space: normal; overflow: visible; }
+.phone-panel.aligned .panel-card.badged { padding-right: 1.9em; }
+.phone-panel.aligned .panel-card .panel-avatar {
+  position: absolute; left: 0.47em; top: 50%; width: 2.31em; height: 2.31em; margin-top: -1.155em; border-radius: 0.7em;
+}
+.phone-panel.aligned .panel-card .panel-badge { position: absolute; right: 0.47em; top: 0.47em; width: 1.15em; height: 1.15em; }
+.phone-panel.aligned .panel-card-text { min-height: 2.31em; display: block; }
+.phone-panel.aligned .panel-card-name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.phone-panel.aligned .panel-card-preview { font-size: 0.92em; opacity: 0.8; }
+.phone-panel.aligned .panel-card.widget .panel-avatar { top: 0.47em; margin-top: 0; width: 1.3em; height: 1.3em; border-radius: 50%; }
+.phone-panel.aligned .panel-card.widget { padding-left: 2.2em; }
+.phone-panel.aligned .panel-card.widget .panel-card-text { min-height: 0; }
 
 /* Çevirinin içindeki kumanda simgesi (oyun karesinden kesilmiş): yazı boyunda, satırın ortasında. */
 #screen .icon, #regions .icon {

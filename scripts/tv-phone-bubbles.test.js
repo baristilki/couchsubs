@@ -39,8 +39,8 @@ function slice(app, from, to) {
   return app.slice(start, end);
 }
 
-function page(script) {
-  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+function page(script, source) {
+  const app = source || fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const fill = slice(app, '  function fillText(', '\n  }\n') + '\n  }\n';
   const screen = slice(app, '  var screenTimer = null;', '\n  // --- Ek alanlar');
   const regions = slice(app, '  var regionBoxes = {};', '\n  // Konum hem');
@@ -66,13 +66,14 @@ function page(script) {
     </script>`;
 }
 
-function run(html, extra) {
+function run(html, extra, screen) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'couchsubs-phone-test-'));
   try {
     const file = path.join(temp, 'test.html');
     fs.writeFileSync(file, html);
     const result = spawnSync(browser, ['--headless=new', '--disable-gpu', '--disable-background-networking', '--no-first-run',
-      '--no-default-browser-check', '--hide-scrollbars', '--force-device-scale-factor=1', '--window-size=1920,1080',
+      '--no-default-browser-check', '--hide-scrollbars', '--force-device-scale-factor=' + ((screen && screen.dpr) || 1),
+      '--window-size=' + ((screen && screen.size) || '1920,1080'),
       '--allow-file-access-from-files', ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
       '--user-data-dir=' + path.join(temp, 'profile'), ...extra, pathToFileURL(file).href],
     { encoding: 'utf8', timeout: 30000, windowsHide: true });
@@ -83,8 +84,8 @@ function run(html, extra) {
   }
 }
 
-function measure(script) {
-  const out = run(page(script), ['--dump-dom']);
+function measure(script, source, screen) {
+  const out = run(page(script, source), ['--dump-dom'], screen);
   const match = out.match(/<pre id="result">([^<]+)<\/pre>/);
   assert.ok(match, 'Tarayıcı ölçüm üretmedi');
   return JSON.parse(match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#39;/g, "'"));
@@ -246,6 +247,33 @@ test('telefonun gönderisi yerinde güncellenir: aynı gönderi yeniden çizilme
   assert.equal(r.kept, true, 'balonun kutusu yeniden yaratıldı ya da yeri güncellenmedi');
 });
 
+// X (22 Kas, Sinan Bey: "her saniye şekli de hareketi de değişiyor"; TV uygulaması 0.9.105): panelin mesajları akışla
+// çizilir; yalnız kutuları oynayan aynı içerik panele hiç dokunmaz (yeniden dizilmez, yazı boyu yeniden hesaplanmaz). Kartın
+// yeri ya da bir mesajın yazısı değişince panel güncellenir.
+const steadyPanel = `
+  var region = { id: 'game-phone', text: 'x', box: { left: 0.31, top: 0.26, right: 0.79, bottom: 0.81 }, blocks: ${JSON.stringify(panelBlocks(3))} };
+  showRegion(region);
+  var panel = document.querySelector('.phone-panel');
+  var size = panel.style.fontSize;
+  // İşaret: panel yeniden düzenlenirse yazı boyu yeniden yazılır, işaret silinir.
+  panel.style.fontSize = '7px';
+  var jitter = JSON.parse(JSON.stringify(region));
+  jitter.blocks.forEach(function (b) { if (b.panel !== 'card') { b.box.top += 0.004; b.box.bottom += 0.004; b.box.left -= 0.002; } });
+  showRegion(jitter);
+  var untouched = document.querySelector('.phone-panel') === panel && panel.style.fontSize === '7px';
+  var moved = JSON.parse(JSON.stringify(jitter));
+  moved.blocks[0].box.left += 0.01; moved.blocks[0].box.right += 0.01;
+  showRegion(moved);
+  var follows = document.querySelector('.phone-panel') === panel && panel.style.fontSize === size &&
+    Math.abs(parseFloat(panel.style.left) - 32) < 0.01;
+  $('result').textContent = JSON.stringify({ untouched: untouched, follows: follows });`;
+
+test('kutuları oynayan aynı panel içeriği yeniden dizilmez; kart kayınca panel izler', { skip: !browser && 'Chromium/Chrome bulunamadı' }, () => {
+  const r = measure(steadyPanel);
+  assert.equal(r.untouched, true, 'aynı içerik paneli yeniden düzenledi');
+  assert.equal(r.follows, true, 'kart kayınca panel güncellenmedi');
+});
+
 // LG, beta.93: GTA 6 telefonunun Mesajlar ekranı (sohbet listesi). Bilgisayar listeyi sola yaslı not satırları olarak
 // gönderir (style.align 'left'): kişi adı kalın ve çevrilmez, altında önizlemenin çevirisi, "Önerilen"/"Mesajlar" soluk
 // kalın bölüm başlığı. TV (0.9.101) bunları ortalı küçük not değil, telefondaki sırayla sola yaslı liste olarak çizer; aynı
@@ -302,4 +330,277 @@ test('Mesajlar listesi sola yaslı liste: ad kalın, önizleme altında, başlı
   assert.equal(r.kept, true, 'aynı liste satırları yeniden yarattı');
   assert.equal(r.only, true, 'değişen tek önizleme dışında satırlar yeniden yaratıldı');
   shoot(messageList, 'tv-phone-list.png');
+});
+
+// Hizalı panel (TV uygulaması 0.9.106; Sinan Bey'in beğendiği görünüm): bilgisayar zemine `aligned: true` koyar. Zemin
+// kartı ve kanepe simgesi çizilmez; her Türkçe balon gönderilen kutusunda (telefondaki İngilizce balonuyla aynı
+// yükseklikte), telefonun balon renginde %85 örtülü; gelen sola, giden sağa yaslı; kişi adı üstte küçük başlık. Gerçek
+// yazı tahminden uzunsa alttaki balon en az kaydırmayla itilir, panel uzar. Aynı gönderi satırları yeniden yaratmaz,
+// yeri değişen satır aynı düğümle kayar. Bayraksız gönderi (eski bilgisayar) eskisi gibi akışla çizilir (yukarıdaki testler).
+const cream = { background: '#F0E8E0', foreground: '#282828' };
+const blue = { background: '#D0D8F0', foreground: '#282828' };
+const alignedBlocks = () => [
+  Object.assign(part('card', ' ', [0.31, 0.26, 0.592, 0.81], cardStyle), { aligned: true }),
+  part('title', 'Lucia', [0.323, 0.262, 0.579, 0.293], cardStyle),
+  part('theirs', 'Neredesin?', [0.323, 0.30, 0.42, 0.335], cream),
+  part('mine', 'Yoldayım, beş dakikaya oradayım.', [0.42, 0.42, 0.579, 0.455], blue),
+  // Tahmin kısa: gerçek yazı üç satır tutar, alttaki balonun kutusuyla çakışır.
+  part('theirs', 'Malzemeleri getir, sakın unutma, bu sefer gerçekten önemli, herkes bekliyor seni orada', [0.323, 0.50, 0.50, 0.535], cream),
+  part('mine', 'Tamam', [0.50, 0.545, 0.579, 0.58], blue)];
+const alignedPanel = `
+  var region = { id: 'game-phone', text: 'x', box: { left: 0.31, top: 0.26, right: 0.79, bottom: 0.81 }, blocks: ${JSON.stringify(alignedBlocks())} };
+  showRegion(region);
+  var panel = document.querySelector('.phone-panel');
+  var nodes = Array.prototype.slice.call(panel.querySelectorAll('.panel-row'));
+  nodes.forEach(function (row, i) { row.couchsubsMark = i; });
+  var rows = nodes.map(function (row) {
+    var bubble = row.querySelector('.panel-bubble'), style = getComputedStyle(bubble);
+    return { text: bubble.textContent, cls: row.className, background: style.backgroundColor, color: style.color,
+      font: parseFloat(style.fontSize), box: rect(bubble) };
+  });
+  var style = getComputedStyle(panel);
+  var info = { cls: panel.className, background: style.backgroundColor, couch: !!panel.querySelector('.panel-couch'),
+    list: !!panel.querySelector('.panel-messages'), panel: rect(panel), loose: document.querySelectorAll('#regions .item').length };
+  // Aynı gönderi: hiçbir satır yeniden yaratılmaz.
+  showRegion(JSON.parse(JSON.stringify(region)));
+  var same = Array.prototype.every.call(panel.querySelectorAll('.panel-row'), function (row, i) { return row.couchsubsMark === i; });
+  // Sohbet kaydı: kutular yukarı kayar; aynı düğümler yeni yerlerinde.
+  var moved = JSON.parse(JSON.stringify(region));
+  moved.blocks.forEach(function (b, i) { if (i > 2) { b.box.top -= 0.05; b.box.bottom -= 0.05; } });
+  showRegion(moved);
+  var after = Array.prototype.slice.call(panel.querySelectorAll('.panel-row'));
+  var follows = document.querySelector('.phone-panel') === panel && after.length === nodes.length &&
+    after.every(function (row, i) { return row.couchsubsMark === i; }) &&
+    Math.abs(parseFloat(after[2].style.top) - Math.round((0.37 - 0.26) * window.innerHeight)) <= 1;
+  $('result').textContent = JSON.stringify({ rows: rows, info: info, same: same, follows: follows, h: window.innerHeight, w: window.innerWidth });`;
+
+test('hizalı panel: her balon İngilizce balonunun yüksekliğinde, zeminsiz; çakışan balon itilir, düğümler korunur', { skip: !browser && 'Chromium/Chrome bulunamadı' }, () => {
+  const r = measure(alignedPanel);
+  assert.equal(r.info.cls, 'phone-panel aligned');
+  assert.equal(r.info.loose, 0, 'panel parçaları ayrıca yerinde çizilmez');
+  assert.equal(r.info.couch, false, 'simge çizildi');
+  assert.equal(r.info.list, false, 'akış listesi kuruldu');
+  assert.equal(r.info.background, 'rgba(0, 0, 0, 0)', 'panelin zemini var: ' + r.info.background);
+  assert.deepEqual(r.rows.map(row => row.text), ['Lucia', 'Neredesin?', 'Yoldayım, beş dakikaya oradayım.',
+    alignedBlocks()[4].text, 'Tamam']);
+  const blocks = alignedBlocks(), card = blocks[0].box;
+  // Ekrandaki yer: panelin köşesinden, sayfanın görünen boyuyla (gönderilen kutu karenin oranıdır).
+  const y = v => r.info.panel.top + (v - card.top) * r.h, x = v => r.info.panel.left + (v - card.left) * r.w;
+  // Üst kenar gönderilen kutuda (±3 piksel): telefondaki İngilizce balonla aynı yükseklik.
+  for (const i of [0, 1, 2, 3]) assert.ok(Math.abs(r.rows[i].box.top - y(blocks[i + 1].box.top)) <= 3, 'balon hizasız: ' + JSON.stringify(r.rows[i]));
+  // Gelen sola (kutunun solu), giden sağa (kutunun sağı) yaslı.
+  assert.ok(Math.abs(r.rows[1].box.left - x(blocks[2].box.left)) <= 3, 'gelen balon sola yaslı değil');
+  assert.ok(Math.abs(r.rows[2].box.right - x(blocks[3].box.right)) <= 3, 'giden balon sağa yaslı değil');
+  // Telefonun balon rengi, %85 örtü.
+  assert.equal(r.rows[1].background, 'rgba(240, 232, 224, 0.85)');
+  assert.equal(r.rows[2].background, 'rgba(208, 216, 240, 0.85)');
+  assert.equal(r.rows[1].color, 'rgb(40, 40, 40)');
+  // Kişi adı küçük başlık (balondan küçük).
+  assert.ok(r.rows[0].cls.indexOf('title') >= 0 && r.rows[0].font < r.rows[1].font, 'başlık küçük değil');
+  assert.ok(r.rows.slice(1).every(row => row.font >= 18) && r.rows[0].font >= 15, 'yazı okunamayacak kadar küçük');
+  // Uzun balon tahminden uzun: "Tamam" en az kaydırmayla altına itilir (gönderilen 0,01 aralık korunur), panel uzar.
+  const gap = Math.round((blocks[5].box.top - card.top) * r.h) - Math.round((blocks[4].box.bottom - card.top) * r.h);
+  assert.ok(r.rows[3].box.bottom > y(blocks[4].box.bottom) + 10, 'deneme: uzun balon tahmini aşmadı');
+  assert.ok(Math.abs(r.rows[4].box.top - (r.rows[3].box.bottom + gap)) <= 2, 'çakışan balon en az kaydırmayla itilmedi: ' + JSON.stringify(r.rows));
+  for (let i = 0; i + 1 < r.rows.length; i++) assert.ok(r.rows[i].box.bottom <= r.rows[i + 1].box.top + 1, 'balonlar üst üste');
+  assert.ok(r.info.panel.bottom >= r.rows[4].box.bottom - 1, 'panel uzamadı');
+  assert.equal(r.same, true, 'aynı gönderi satırları yeniden yarattı');
+  assert.equal(r.follows, true, 'kayan sohbette satırlar yeniden yaratıldı ya da yeni yerine geçmedi');
+  shoot(alignedPanel, 'tv-phone-aligned.png');
+});
+
+// Eski TV ile yeni bilgisayar: 0.9.105 `aligned`'ı tanımaz; aynı hizalı gönderiyi eskisi gibi kartta akışla çizer, bütün
+// mesajlar görünür (git geçmişindeki 0.9.105 sayfası; geçmiş yoksa atlanır). Yeni TV bayraksız gönderiyi (eski bilgisayar)
+// yukarıdaki Yanda Panel testlerindeki gibi akışla çizer.
+const oldApp = (() => {
+  const r = spawnSync('git', ['show', '95200990:tv-webos/app.js'], { cwd: path.join(__dirname, '..'), encoding: 'utf8', maxBuffer: 1 << 26 });
+  return r.status === 0 ? r.stdout : null;
+})();
+const oldTvAligned = `
+  showRegion({ id: 'game-phone', text: 'x', box: { left: 0.31, top: 0.26, right: 0.79, bottom: 0.81 }, blocks: ${JSON.stringify(alignedBlocks())} });
+  var panel = document.querySelector('.phone-panel');
+  var list = panel.querySelector('.panel-messages');
+  $('result').textContent = JSON.stringify({ cls: panel.className, rows: panel.querySelectorAll('.panel-row').length,
+    title: (panel.querySelector('.panel-title') || {}).textContent, fits: list.scrollHeight <= list.clientHeight + 1 });`;
+
+test('eski TV (0.9.105) hizalı gönderiyi eskisi gibi akışla çizer', { skip: (!browser && 'Chromium/Chrome bulunamadı') || (!oldApp && 'git geçmişi yok') }, () => {
+  const r = measure(oldTvAligned, oldApp);
+  assert.equal(r.cls, 'phone-panel');
+  assert.equal(r.title, 'Lucia');
+  assert.equal(r.rows, 4, 'eski TV mesajları düşürdü');
+  assert.equal(r.fits, true);
+});
+
+// Hizalı panel her TV'de aynı oranda (720p, 1080p, 4K; cihaz piksel oranı 1, 2, 3): balonların yeri ve yazı boyu ekrana
+// oranla aynı, yazı yatayda sıkıştırılmaz (dar aile, harf aralığı yok). Panel gelirken solarak belirir; telefon kalkınca
+// hemen silinmez, solarak kaybolur (PANEL_FADE_MS sonra kalkar).
+const alignedScale = `
+  showRegion({ id: 'game-phone', text: 'x', box: { left: 0.31, top: 0.26, right: 0.79, bottom: 0.81 }, blocks: ${JSON.stringify(alignedBlocks())} });
+  var panel = document.querySelector('.phone-panel');
+  var w = window.innerWidth, h = window.innerHeight;
+  var rows = Array.prototype.map.call(panel.querySelectorAll('.panel-bubble'), function (bubble) {
+    var r = rect(bubble), style = getComputedStyle(bubble);
+    return { left: r.left / w, top: r.top / h, right: r.right / w, font: parseFloat(style.fontSize) / h,
+      stretch: style.fontStretch, spacing: style.letterSpacing, transform: getComputedStyle(bubble.parentNode).transform };
+  });
+  var fadeIn = getComputedStyle(panel).animationName;
+  var host = panel.parentNode;
+  hideRegion('game-phone');
+  var leaving = host.parentNode === $('regions') && /leaving/.test(host.className) && !regionBoxes['game-phone'];
+  $('result').textContent = JSON.stringify({ rows: rows, fadeIn: fadeIn, leaving: leaving, dpr: window.devicePixelRatio, h: h });`;
+
+test('hizalı panel 720p, 1080p, 4K ve dpr 1/2/3 aynı oranda; sıkıştırma yok; solarak gelir ve gider', { skip: !browser && 'Chromium/Chrome bulunamadı' }, () => {
+  const screens = [];
+  for (const size of ['1280,720', '1920,1080', '3840,2160']) for (const dpr of [1, 2, 3]) screens.push({ size, dpr });
+  // Başsız tarayıcının penceresi görünen alandan biraz yüksek: görünen alan TV gibi tam 16:9 olsun diye pencere uzatılır.
+  const sixteenNine = screen => {
+    const [w, h] = screen.size.split(',').map(Number);
+    const first = measure(alignedScale, null, screen);
+    if (first.h === h) return first;
+    return measure(alignedScale, null, { size: w + ',' + (2 * h - first.h), dpr: screen.dpr });
+  };
+  const base = sixteenNine(screens[3]);
+  assert.equal(base.fadeIn, 'phone-panel-in', 'panel solarak gelmiyor');
+  assert.equal(base.leaving, true, 'telefon kalkınca panel solmadan silindi');
+  for (const screen of screens) {
+    const r = screen === screens[3] ? base : sixteenNine(screen);
+    assert.equal(r.h, Number(screen.size.split(',')[1]), 'görünen alan 16:9 değil');
+    assert.equal(r.dpr, screen.dpr, 'dpr uygulanmadı');
+    assert.equal(r.rows.length, base.rows.length);
+    r.rows.forEach((row, i) => {
+      const ref = base.rows[i], tag = screen.size + '@' + screen.dpr + ' #' + i;
+      assert.ok(Math.abs(row.left - ref.left) <= 0.004 && Math.abs(row.top - ref.top) <= 0.006, 'yer oranı farklı: ' + tag);
+      assert.ok(Math.abs(row.font - ref.font) <= 0.0015, 'yazı boyu oranı farklı: ' + tag);
+      assert.ok(row.font * r.h >= (i ? 18 : 15) * r.h / 1080 - 0.5, 'yazı alt sınırın altında: ' + tag);
+      assert.equal(row.stretch, '100%', 'yazı yatayda sıkıştırıldı: ' + tag);
+      assert.equal(row.spacing, 'normal', 'harf aralığı daraltıldı: ' + tag);
+      assert.equal(row.transform, 'none', 'satır ölçeklendi: ' + tag);
+    });
+  }
+});
+
+// Telefon listesinin tek kartı (TV uygulaması 0.9.110; Sinan Bey, beta.100 3399): ad ve önizleme ayrı haplar değil,
+// telefondaki satırın Türkçe kopyası tek kartta: avatar (oyundan kesilmiş resim), kalın ad, altında önizleme, rozet,
+// seçili satırın çerçevesi. Kartın üstü gönderilen kutuda (İngilizce adın hizası), boyu en az telefondaki satır kadar;
+// bölüm başlığı küçük başlık olarak kalır. Aynı gönderi düğümleri yeniden yaratmaz, kaydırılan liste aynı düğümlerle kayar.
+// Ana ekran bileşeni aynı kart. Eski TV (0.9.105) kartı tanımaz; ad ve önizleme iki satır yerinde çizilir, kaybolmaz.
+const avatarPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGM4YaMBRwzEcQDxwxLBXOwG1wAAAABJRU5ErkJggg==';
+const badgePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGPQyHsGRwzEcQBd8hfBRQprogAAAABJRU5ErkJggg==';
+const rowCard = { background: '#F4F1EC', foreground: '#17181B' };
+const listRow = (name, preview, box, extra) => Object.assign(part('row', name + '\n' + preview, box, rowCard),
+  { paragraphs: true, row: Object.assign({ name, preview, avatar: avatarPng }, extra || {}) });
+const listCards = () => [
+  Object.assign(part('card', ' ', [0.31, 0.26, 0.592, 0.81], cardStyle), { aligned: true }),
+  Object.assign(part('note', 'Önerilen', [0.323, 0.262, 0.579, 0.302], { background: '#141518', foreground: '#A9A59C' }),
+    { style: { align: 'left', bold: true, condensed: false, upper: false } }),
+  listRow('Cal', '$ posta kutunda. Beni yine...', [0.323, 0.31, 0.579, 0.39], { badge: badgePng, selected: '#3A6FD8' }),
+  listRow('Brian', 'Tamam. Biraz para var...', [0.323, 0.41, 0.579, 0.49], { badge: badgePng }),
+  listRow('Donnie', '', [0.323, 0.51, 0.579, 0.59]),
+  Object.assign(listRow('Hatırlatıcılar', '6 Bildirim', [0.323, 0.62, 0.579, 0.68], { widget: true }),
+    { surface: { background: '#3A3F55', foreground: '#FFFFFF' } })];
+const listCardsScript = `
+  var region = { id: 'game-phone', text: 'x', box: { left: 0.31, top: 0.26, right: 0.79, bottom: 0.81 }, blocks: ${JSON.stringify(listCards())} };
+  showRegion(region);
+  var panel = document.querySelector('.phone-panel');
+  var nodes = Array.prototype.slice.call(panel.querySelectorAll('.panel-row'));
+  nodes.forEach(function (row, i) { row.couchsubsMark = i; });
+  var cards = Array.prototype.map.call(panel.querySelectorAll('.panel-card'), function (card) {
+    var style = getComputedStyle(card), name = card.querySelector('.panel-card-name'), preview = card.querySelector('.panel-card-preview');
+    var avatar = card.querySelector('.panel-avatar'), badge = card.querySelector('.panel-badge');
+    return { box: rect(card), cls: card.className, background: style.backgroundColor, shadow: style.boxShadow,
+      name: name ? name.textContent : null, nameWeight: name ? getComputedStyle(name).fontWeight : null,
+      preview: preview ? preview.textContent : null, avatar: avatar ? rect(avatar) : null, badge: badge ? rect(badge) : null,
+      pills: card.querySelectorAll('.panel-bubble').length };
+  });
+  var heading = panel.querySelector('.panel-row.note .panel-bubble');
+  var info = { loose: document.querySelectorAll('#regions .item').length, heading: heading ? heading.textContent : null,
+    headingFont: heading ? parseFloat(getComputedStyle(heading).fontSize) : 0, panel: rect(panel) };
+  showRegion(JSON.parse(JSON.stringify(region)));
+  var same = Array.prototype.every.call(panel.querySelectorAll('.panel-row'), function (row, i) { return row.couchsubsMark === i; });
+  var moved = JSON.parse(JSON.stringify(region));
+  moved.blocks.forEach(function (b, i) { if (i > 0) { b.box.top -= 0.04; b.box.bottom -= 0.04; } });
+  showRegion(moved);
+  var after = Array.prototype.slice.call(panel.querySelectorAll('.panel-row'));
+  var follows = after.length === nodes.length && after.every(function (row, i) { return row.couchsubsMark === i; }) &&
+    Math.abs(parseFloat(after[1].style.top) - Math.round((0.31 - 0.04 - 0.26) * window.innerHeight)) <= 1;
+  $('result').textContent = JSON.stringify({ cards: cards, info: info, same: same, follows: follows, h: window.innerHeight, w: window.innerWidth });`;
+
+test('Mesajlar listesi: her satır tek kart (avatar, kalın ad, önizleme, rozet, seçim), hizalı; bileşen kartı', { skip: !browser && 'Chromium/Chrome bulunamadı' }, () => {
+  const r = measure(listCardsScript);
+  const blocks = listCards(), card = blocks[0].box;
+  assert.equal(r.info.loose, 0, 'kart parçaları ayrıca yerinde çizildi');
+  assert.equal(r.cards.length, 4, 'her satır tek kart değil');
+  assert.ok(r.cards.every(c => c.pills === 0), 'kartın içinde ayrı hap var');
+  assert.deepEqual(r.cards.map(c => c.name), ['Cal', 'Brian', 'Donnie', 'Hatırlatıcılar']);
+  assert.deepEqual(r.cards.map(c => c.preview), ['$ posta kutunda. Beni yine...', 'Tamam. Biraz para var...', null, '6 Bildirim']);
+  assert.ok(r.cards.every(c => Number(c.nameWeight) >= 700), 'ad kalın değil');
+  const y = v => r.info.panel.top + (v - card.top) * r.h;
+  r.cards.forEach((c, i) => {
+    const sent = blocks[i + 2].box;
+    assert.ok(Math.abs(c.box.top - y(sent.top)) <= 3, 'kart hizasız: ' + i + ' ' + c.box.top + ' ' + y(sent.top));
+    assert.ok(c.box.bottom - c.box.top >= (sent.bottom - sent.top) * r.h - 2, 'kart telefondaki satırdan kısa: ' + i);
+    assert.ok(c.avatar && c.avatar.left >= c.box.left && c.avatar.right < c.box.left + (c.box.right - c.box.left) / 3, 'avatar solda değil: ' + i);
+  });
+  for (let i = 0; i + 1 < r.cards.length; i++) assert.ok(r.cards[i].box.bottom <= r.cards[i + 1].box.top + 1, 'kartlar üst üste');
+  assert.equal(r.cards[0].background, 'rgba(244, 241, 236, 0.85)', 'satır kartı rengi');
+  assert.ok(/58, 111, 216/.test(r.cards[0].shadow), 'seçili satırın çerçevesi yok: ' + r.cards[0].shadow);
+  assert.equal(r.cards[1].shadow, 'none', 'seçili olmayan satırda çerçeve');
+  assert.ok(r.cards[0].badge && r.cards[0].badge.right <= r.cards[0].box.right && r.cards[0].badge.left > r.cards[0].box.left + (r.cards[0].box.right - r.cards[0].box.left) / 2, 'rozet sağda değil');
+  assert.equal(r.cards[2].badge, null);
+  assert.ok(/widget/.test(r.cards[3].cls) && r.cards[3].background === 'rgba(58, 63, 85, 0.85)', 'bileşen kartı rengi');
+  assert.equal(r.info.heading, 'Önerilen', 'bölüm başlığı küçük başlık değil');
+  assert.equal(r.same, true, 'aynı liste kartları yeniden yarattı');
+  assert.equal(r.follows, true, 'kaydırılan listede kartlar birlikte kaymadı');
+  shoot(listCardsScript, 'tv-phone-list-cards.png');
+});
+
+const oldTvCards = `
+  showRegion({ id: 'game-phone', text: 'x', box: { left: 0.31, top: 0.26, right: 0.79, bottom: 0.81 }, blocks: ${JSON.stringify(listCards())} });
+  $('result').textContent = JSON.stringify({ text: document.getElementById('regions').textContent });`;
+
+test('eski TV (0.9.105) liste kartını tanımaz; ad ve önizleme yine görünür', { skip: (!browser && 'Chromium/Chrome bulunamadı') || (!oldApp && 'git geçmişi yok') }, () => {
+  const r = measure(oldTvCards, oldApp);
+  for (const text of ['Cal', '$ posta kutunda. Beni yine...', 'Brian', 'Hatırlatıcılar', '6 Bildirim']) {
+    assert.ok(r.text.indexOf(text) >= 0, 'eski TV yazıyı düşürdü: ' + text);
+  }
+});
+
+// Telefonun sohbet dışı ekranı (TV uygulaması 0.9.113; Sinan Bey, beta.100 3416–3425): makale başlığı, gövde ve uygulama
+// satırları avatarsız kartlarda, telefon yazısıyla orantılı boyda (bilgisayar satırı en çok 0,03 gönderir; 3416'daki dev
+// balon olmaz), kart yazı boyunda (avatar boyunda değil), başlık satır kırar, kartlar ekranın içinde ve üst üste binmez.
+const bareCard = (name, preview, box) => Object.assign(part('row', [name, preview].filter(Boolean).join('\n'), box, rowCard),
+  { paragraphs: true, line: 0.03, row: { name, preview } });
+const appCards = () => [
+  Object.assign(part('card', ' ', [0.31, 0.2, 0.592, 0.85], cardStyle), { aligned: true, line: 0.03 }),
+  bareCard('Meclis sahil planını uzun tartışmalardan sonra onayladı', '', [0.323, 0.21, 0.579, 0.3]),
+  bareCard('', 'Meclis salı geç saatte uzun süredir bekleyen planı onayladı.', [0.323, 0.33, 0.579, 0.42]),
+  bareCard('Güç Seansı', 'Aşama 2/4', [0.323, 0.45, 0.579, 0.52]),
+  bareCard('', 'Arka Plan', [0.323, 0.55, 0.579, 0.59])];
+const appCardsScript = `
+  showRegion({ id: 'game-phone', text: 'x', box: { left: 0.31, top: 0.2, right: 0.79, bottom: 0.85 }, blocks: ${JSON.stringify(appCards())} });
+  var panel = document.querySelector('.phone-panel');
+  var cards = Array.prototype.map.call(panel.querySelectorAll('.panel-card'), function (card) {
+    var name = card.querySelector('.panel-card-name'), preview = card.querySelector('.panel-card-preview');
+    return { box: rect(card), cls: card.className, avatar: !!card.querySelector('.panel-avatar'),
+      name: name ? rect(name) : null, preview: preview ? rect(preview) : null,
+      font: parseFloat(getComputedStyle(panel).fontSize) };
+  });
+  $('result').textContent = JSON.stringify({ cards: cards, w: window.innerWidth, h: window.innerHeight });`;
+
+test('sohbet dışı ekran: avatarsız kartlar orantılı boyda, başlık satır kırar, ekranın içinde', { skip: !browser && 'Chromium/Chrome bulunamadı' }, () => {
+  const r = measure(appCardsScript);
+  assert.equal(r.cards.length, 4);
+  assert.ok(r.cards.every(c => !c.avatar && /bare/.test(c.cls)), 'avatarsız kart');
+  const font = r.cards[0].font;
+  assert.ok(font <= 0.03 * r.h * 0.95 + 0.5 && font >= 20, 'yazı orantılı: ' + font);
+  // Başlık satır kırar (tek satıra sıkışıp kesilmez) ve kartın içinde kalır.
+  const title = r.cards[0];
+  assert.ok(title.name.bottom - title.name.top > font * 1.6, 'başlık satır kırmadı');
+  assert.ok(title.name.right <= title.box.right + 1 && title.name.bottom <= title.box.bottom + 1, 'başlık kartın dışında');
+  // Tek satırlık kart avatar boyunda değil, yazı boyunda.
+  const single = r.cards[3];
+  assert.ok(single.box.bottom - single.box.top < font * 2.31, 'tek satırlık kart avatar boyunda: ' + (single.box.bottom - single.box.top));
+  for (const c of r.cards) assert.ok(c.box.left >= 0 && c.box.right <= r.w && c.box.top >= 0 && c.box.bottom <= r.h, 'kart ekran dışında');
+  for (let i = 0; i + 1 < r.cards.length; i++) assert.ok(r.cards[i].box.bottom <= r.cards[i + 1].box.top + 1, 'kartlar üst üste');
+  shoot(appCardsScript, 'tv-phone-app-cards.png');
 });

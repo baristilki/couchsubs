@@ -12,6 +12,9 @@ namespace CouchSubs.TvInstall.Tests;
 
 public class AdbConnectionTests
 {
+    /// <summary>Kapanma isteğinden sonraki bekleme testlerde yok (sahte TV hemen yanıt verir).</summary>
+    public AdbConnectionTests() => AndroidTvInstaller.ExitWait = TimeSpan.Zero;
+
     /// <summary>Android TV'nin adbd'si gibi davranan sahte sunucu.</summary>
     private sealed class FakeAdbd : IAsyncDisposable
     {
@@ -26,6 +29,10 @@ public class AdbConnectionTests
         /// <summary>Açılan bütün hizmetler, sırasıyla (ör. kurulumdan sonra izin ve açma komutları).</summary>
         public List<string> OpenedServices { get; } = [];
         public string Reply { get; set; } = "Success\n";
+        /// <summary>Hizmete özel yanıt (shell: hizmetleri); null dönerse <see cref="Reply"/>.</summary>
+        public Func<string, string?>? ReplyFor { get; set; }
+        /// <summary>Bu önekle açılan hizmete hiç yanıt verilmez (TV takıldı).</summary>
+        public string? HangOn { get; set; }
         private Task? serving;
 
         public FakeAdbd() => listener.Start();
@@ -72,10 +79,12 @@ public class AdbConnectionTests
                     case AdbConnection.Open:
                         OpenedService = Encoding.UTF8.GetString(packet.Data).TrimEnd('\0');
                         OpenedServices.Add(OpenedService);
+                        if (HangOn is not null && OpenedService.StartsWith(HangOn, StringComparison.Ordinal)) break;
                         await Send(AdbConnection.Okay, 77, packet.Arg0, []);
                         if (!OpenedService.StartsWith("exec:"))
                         {
-                            await Send(AdbConnection.Wrte, 77, packet.Arg0, Encoding.UTF8.GetBytes(Reply));
+                            var reply = ReplyFor?.Invoke(OpenedService) ?? Reply;
+                            await Send(AdbConnection.Wrte, 77, packet.Arg0, Encoding.UTF8.GetBytes(reply));
                             await Send(AdbConnection.Clse, 77, packet.Arg0, []);
                         }
                         else if (ExpectedLength(OpenedService) == 0)
@@ -209,6 +218,68 @@ public class AdbConnectionTests
         Assert.False(installed);
         // Güncel uygulama da katman izni alır (eski CouchSubs kurmuşsa izin yoktur).
         Assert.Contains("shell:appops set com.couchsubs.tv SYSTEM_ALERT_WINDOW allow", tv.OpenedServices);
+    }
+
+    /// <summary>Güncellemede TV'de çalışan eski uygulama önce kapatılır, sonra kurulur ve temiz açılır.</summary>
+    [Fact]
+    public async Task UpdateStopsTheRunningAppBeforeInstalling()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        var apk = Path.Combine(dir, "couchsubs.apk");
+        await File.WriteAllBytesAsync(apk, RandomNumberGenerator.GetBytes(3000));
+        using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
+        await using var tv = new FakeAdbd
+        {
+            TrustedKey = key,
+            Reply = "Success\n  versionName=0.9.90\n  signatures=PackageSignatures{a1b2c3 version:2, signatures:[32d37cf9], past signatures:[]}\n",
+        };
+        tv.Serve();
+        var (version, installed) = await new AndroidTvInstaller("127.0.0.1", dir, tv.Port).EnsureInstalledAsync(apk, "0.9.104");
+        Assert.True(installed);
+        Assert.Equal("0.9.104", version);
+        var stop = tv.OpenedServices.IndexOf(AndroidTvInstaller.ForceStopCommand);
+        var install = tv.OpenedServices.FindIndex(s => s.StartsWith("exec:cmd package install"));
+        var open = tv.OpenedServices.IndexOf("shell:am start -n com.couchsubs.tv/.MainActivity");
+        Assert.True(stop >= 0 && install > stop && open > install, string.Join(" | ", tv.OpenedServices));
+    }
+
+    /// <summary>İlk kurulumda kapatılacak uygulama yok: force-stop gönderilmez.</summary>
+    [Fact]
+    public async Task FirstInstallDoesNotStopAnything()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        var apk = Path.Combine(dir, "couchsubs.apk");
+        await File.WriteAllBytesAsync(apk, RandomNumberGenerator.GetBytes(3000));
+        using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
+        await using var tv = new FakeAdbd { TrustedKey = key };
+        tv.Serve();
+        await new AndroidTvInstaller("127.0.0.1", dir, tv.Port).EnsureInstalledAsync(apk, "0.9.104");
+        Assert.DoesNotContain(AndroidTvInstaller.ForceStopCommand, tv.OpenedServices);
+    }
+
+    /// <summary>
+    /// TV kurulum akışına hiç yanıt vermiyor: önceden ADB akışı sonsuza dek bekliyordu ("kuruluyor"da kalan kart). Bekçi
+    /// adımın süresi dolunca bağlantıyı kapatır ve kurulumu "takıldı" diye bitirir.
+    /// </summary>
+    [Fact]
+    public async Task StalledInstallStreamEndsWithATimeout()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        var apk = Path.Combine(dir, "couchsubs.apk");
+        await File.WriteAllBytesAsync(apk, RandomNumberGenerator.GetBytes(3000));
+        using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
+        await using var tv = new FakeAdbd { TrustedKey = key, HangOn = "exec:cmd package install" };
+        tv.Serve();
+        var installer = new AndroidTvInstaller("127.0.0.1", dir, tv.Port);
+        using var stall = new TvStall(CancellationToken.None,
+            step => step == "installing" ? TimeSpan.FromMilliseconds(300) : TimeSpan.FromSeconds(10));
+        installer.Stall = stall;
+        var started = DateTime.UtcNow;
+        var error = await Assert.ThrowsAsync<TvStepTimeoutException>(() =>
+            stall.RunAsync(token => installer.EnsureInstalledAsync(apk, "0.9.104", token)));
+        Assert.Equal("installing", error.Step);
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(8));
+        Assert.False(installer.Installed);
     }
 
     /// <summary>Bizim kimliğimizle başka imzalı uygulama: sürümü yüksek olsa da "güncel" sayılmaz, onaysız silinmez.</summary>
@@ -359,6 +430,84 @@ public class AdbConnectionTests
             "shell:am broadcast -a com.couchsubs.tv.action.ADDRESS -n com.couchsubs.tv/.AddressReceiver --es params '{\"server\":\"http://192.168.1.4:8787\"}'"],
             tv.OpenedServices);
         Assert.DoesNotContain(tv.OpenedServices, service => service.StartsWith("shell:am start", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Bekçinin "kapat ve aç" denemesi (uygulama çalışıyordu ama 10 sn'de bağlanmadı): önce kapanma isteği (#1221), uygulama
+    /// hâlâ çalışıyorsa ya da bilinemiyorsa am force-stop, sonra am start (Samsung'daki was_kill + was_execute ile aynı sıra).
+    /// </summary>
+    [Fact]
+    public async Task RestartAsksTheAppToExitThenForceStopsThenStarts()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
+        await using var tv = new FakeAdbd { TrustedKey = key, Reply = "Starting: Intent { cmp=com.couchsubs.tv/.MainActivity }\n" };
+        tv.Serve();
+        await using (var adb = await AdbConnection.ConnectAsync("127.0.0.1", tv.Port, key, () => { }))
+            await AndroidTvInstaller.RestartOnAsync(adb, null, CancellationToken.None);
+        Assert.Equal([AndroidTvInstaller.ExitCommand, AndroidTvInstaller.RunningCommand, AndroidTvInstaller.ForceStopCommand,
+            "shell:am start -n com.couchsubs.tv/.MainActivity"], tv.OpenedServices);
+    }
+
+    /// <summary>
+    /// #1221: TV uygulaması kapanma isteğiyle kapandıysa (HDMI'yı kendisi bıraktı) am force-stop gönderilmez; MediaTek'li
+    /// Philips Google TV'de öldürülen işlem HDMI'yı bırakmıyor, giriş TV kapatılana kadar siyah kalıyordu.
+    /// </summary>
+    [Fact]
+    public async Task AppThatExitsOnRequestIsNotForceStopped()
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
+        await using var tv = new FakeAdbd
+        {
+            TrustedKey = key,
+            Reply = "Starting: Intent { cmp=com.couchsubs.tv/.MainActivity }\n",
+            ReplyFor = service => service == AndroidTvInstaller.RunningCommand
+                ? "    * Hist #0: ActivityRecord{2a1d9e1 u0 com.google.android.tvlauncher/.MainActivity t1}\n" : null,
+        };
+        tv.Serve();
+        List<string> lines = [];
+        await using (var adb = await AdbConnection.ConnectAsync("127.0.0.1", tv.Port, key, () => { }))
+            await AndroidTvInstaller.RestartOnAsync(adb, null, CancellationToken.None, lines.Add);
+        Assert.Equal([AndroidTvInstaller.ExitCommand, AndroidTvInstaller.RunningCommand,
+            "shell:am start -n com.couchsubs.tv/.MainActivity"], tv.OpenedServices);
+        Assert.Contains(lines, line => line.Contains("kapanma isteğiyle kapandı"));
+    }
+
+    [Fact]
+    public void ForceStopIsNeededOnlyWhileTheAppStillShowsOrTheListCannotBeRead()
+    {
+        const string launcher = "    * Hist #0: ActivityRecord{2a1d9e1 u0 com.google.android.tvlauncher/.MainActivity t1}";
+        const string ours = "    * Hist #1: ActivityRecord{6c1b2f0 u0 com.couchsubs.tv/.MainActivity t42}";
+        Assert.False(AndroidTvInstaller.NeedsForceStop(launcher));
+        Assert.True(AndroidTvInstaller.NeedsForceStop($"{ours}\n{launcher}"));
+        Assert.True(AndroidTvInstaller.NeedsForceStop($"{launcher}\n    ServiceRecord{{1f2e u0 com.couchsubs.tv/.OverlayService}}"));
+        Assert.True(AndroidTvInstaller.NeedsForceStop(""));
+        Assert.True(AndroidTvInstaller.NeedsForceStop("/system/bin/sh: grep: not found"));
+        Assert.Equal("shell:am start -n com.couchsubs.tv/.MainActivity --ez exit true", AndroidTvInstaller.ExitCommand);
+    }
+
+    /// <summary>
+    /// Kurulumdan sonra açışta TV "zaten çalışıyor, öne getirildi" derse eski ekran kapatılıp temiz açılır (Samsung'da
+    /// "resumed"daki gibi); yeni açıldıysa dokunulmaz.
+    /// </summary>
+    [Theory]
+    [InlineData("Starting: Intent { cmp=com.couchsubs.tv/.MainActivity }\nWarning: Activity not started, its current task has been brought to the front\n", true)]
+    [InlineData("Starting: Intent { cmp=com.couchsubs.tv/.MainActivity }\n", false)]
+    public async Task StartAfterInstallRestartsAnAppThatWasAlreadyRunning(string reply, bool restarted)
+    {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        using var key = AndroidTvInstaller.LoadOrCreateKey(dir);
+        await using var tv = new FakeAdbd { TrustedKey = key, Reply = reply };
+        tv.Serve();
+        List<string> lines = [];
+        await using (var adb = await AdbConnection.ConnectAsync("127.0.0.1", tv.Port, key, () => { }))
+            await AndroidTvInstaller.StartFreshAsync(adb, null, lines.Add, CancellationToken.None);
+        const string start = "shell:am start -n com.couchsubs.tv/.MainActivity";
+        Assert.Equal(restarted
+            ? [start, AndroidTvInstaller.ExitCommand, AndroidTvInstaller.RunningCommand, AndroidTvInstaller.ForceStopCommand, start]
+            : [start], tv.OpenedServices);
+        Assert.Equal(restarted, lines.Any(line => line.Contains("am force-stop")));
     }
 
     [Theory]

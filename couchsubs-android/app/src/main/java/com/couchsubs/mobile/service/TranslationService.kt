@@ -79,6 +79,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class TranslationService : Service() {
     companion object {
         private const val TAG = "CouchSubsService"
+        private val WHOLE_FRAME = CropRegion(0.0, 1.0, 0.0, 1.0)
         /** Değişmeyen bölgenin son okuması kaç kare yeniden kullanılır (Mac/iPhone/Windows ReadScheduler ile aynı). */
         private const val DEFAULT_MAX_REUSE = 20
         private const val FAST_MAX_REUSE = 2
@@ -375,18 +376,21 @@ class TranslationService : Service() {
             if (LiveState.status.value.tvOpenProblem != shown) LiveState.update { it.copy(tvOpenProblem = shown) }
         }
         // Samsung: önce geliştirici bağlantısı (sdb `was_execute`); sdb portu kapalıysa beklemeden uzaktan kumandaya geçilir.
-        val openWithSdb: () -> Boolean = {
+        // "resumed" (uygulama çalışıyor ama bağlı değil) 8002'ye düşmez; bağlanmazsa sdb ile kapatılıp açılır (#1248).
+        val openWithSdb: (Boolean) -> com.couchsubs.mobile.tv.samsung.SdbOpen = open@{ restart ->
             val tv = settings.installedTv
-            tv != null && tv.brand == com.couchsubs.mobile.tv.TvBrand.SAMSUNG &&
-                com.couchsubs.mobile.tv.android.AndroidTvInstaller.isReachable(tv.host, com.couchsubs.mobile.tv.samsung.SdbConnection.PORT) &&
-                com.couchsubs.mobile.tv.samsung.SamsungInstaller(
+            if (tv == null || tv.brand != com.couchsubs.mobile.tv.TvBrand.SAMSUNG ||
+                !com.couchsubs.mobile.tv.android.AndroidTvInstaller.isReachable(tv.host, com.couchsubs.mobile.tv.samsung.SdbConnection.PORT)) {
+                return@open com.couchsubs.mobile.tv.samsung.SdbOpen.FAILED
+            }
+            com.couchsubs.mobile.tv.samsung.SamsungInstaller(
                     host = tv.host,
                     profilesDirectory = java.io.File(noBackupFilesDir, "samsung"),
                     adbKey = { com.couchsubs.mobile.tv.samsung.AdbKey.loadOrCreate(java.io.File(noBackupFilesDir, "sdb/adbkey")) },
                     certificates = com.couchsubs.mobile.tv.samsung.SamsungCertificates(),
                     signIn = null,
                     log = com.couchsubs.mobile.tv.samsung.InstallLog(java.io.File(filesDir, "tvinstall.log")),
-                ).openApp()
+                ).openApp(restart)
         }
         // Gönderilmeyen açma isteği (kurulu olduğu doğrulanmadı) tvinstall.log'a da yazılır (Windows/Mac/iPhone ile aynı).
         val tvInstallLog = com.couchsubs.mobile.tv.samsung.InstallLog(java.io.File(filesDir, "tvinstall.log"))
@@ -466,11 +470,27 @@ class TranslationService : Service() {
     /** Altyazı okumasının gördüğü telefon (ekranındaki satırlar altyazı sayılmaz) ve en son ne zaman arandığı. */
     @Volatile private var subtitlePhone: com.couchsubs.mobile.core.ScreenPhoneCard.Handset? = null
     private var subtitlePhoneAt = Long.MIN_VALUE / 2
+    /**
+     * Açık telefonun art arda bulunamadığı arama sayısı: telefon [com.couchsubs.mobile.core.GamePhoneTracker.MISS_GRACE]
+     * aramada bulunamazsa kalkar ([com.couchsubs.mobile.core.SubtitlePipeline.heldPhone]; Mac/iPhone ve Windows ile aynı).
+     */
+    private var subtitlePhoneMisses = 0
+    /**
+     * Doğrulanmamış telefon adayı ve ilk görüldüğü an: ekranındaki satırlar kısa süre altyazı sayılmaz
+     * ([com.couchsubs.mobile.core.SubtitlePipeline.CANDIDATE_HOLD_MS]; #1251, Mac/iPhone ve Windows ile aynı).
+     */
+    private var subtitlePhoneCandidate: com.couchsubs.mobile.core.ScreenPhoneCard.Handset? = null
+    private var subtitlePhoneCandidateSince = 0L
     @Volatile private var playsGta6 = false
     /** "Telefon çevirisi kapalı, açmak ister misiniz?" ipucu (oturumda bir kez; [com.couchsubs.mobile.core.GamePhoneHint]). */
     private val gamePhoneHint = com.couchsubs.mobile.core.GamePhoneHint()
     @Volatile private var phoneTracking = false
     @Volatile private var phoneOpen = false
+    /**
+     * Telefon ekranda görünüyor (telefon çevirisi kapalıyken de izlenir): açık telefonun ekranına otomatik ekran yazısı
+     * kutusu ve kenar bildirimi çizilmez (Sinan Bey, beta.100 3420–3425). [phoneOpen] telefonun okunmasıdır (ayara bağlı).
+     */
+    @Volatile private var phoneSeen = false
 
     /**
      * Ekranda beliren yazı kutularını bulan ("Ekran yazılarını otomatik çevir"); bulduğu geçici alanlar ek alanlarla
@@ -487,6 +507,8 @@ class TranslationService : Service() {
     /** Ek alanları ana altyazıdan ayrı ve seyrek (saniyede bir) okuyan; kendi okuyucusu ve iş parçacığı var. */
     @Volatile private var regionWatcher: com.couchsubs.mobile.core.RegionWatcher? = null
     @Volatile private var regionReader: SubtitleReader? = null
+    /** Ek alan turunun bütün kare kopyası için yeniden kullanılan arabellek (tur sürerken boştur). */
+    private val screenBuffer = java.util.concurrent.atomic.AtomicReference<RegionPixels?>(null)
     private val regionWork = Executors.newSingleThreadExecutor { Thread(it, "CouchSubs extra areas").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } }
     /** Ek alan yazısı kararlı mı diye beklenirken çevirisinin önceden istendiği iş parçacığı (turu bekletmesin). */
     private val regionPrefetch = Executors.newSingleThreadExecutor { Thread(it, "CouchSubs extra area translations").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } }
@@ -509,22 +531,39 @@ class TranslationService : Service() {
             phoneOpen)
     }
 
-    /** Oyun telefonu: izleyici saniyede üç kez bakar; telefon açıkken o kare kopyalanıp telefon oturumuna verilir. */
+    /**
+     * Oyun telefonu: izleyici saniyede üç kez bakar; telefon açıkken o kare kopyalanıp telefon oturumuna verilir. Telefon
+     * GTA 6'da her zaman izlenir (telefon çevirisi kapalıyken de): görünen telefonun ([phoneSeen]) ekranına otomatik ekran
+     * yazısı kutusu ve kenar bildirimi çizilmez (Sinan Bey, beta.100 3420–3425). Telefonun okunması ayara bağlıdır
+     * (telefonun kendi ayarı ya da otomatik ekran yazısında Telefon türü; Mac/iPhone ve Windows ile aynı).
+     */
     private fun offerGamePhone(frame: com.couchsubs.mobile.remoteplay.VideoFrame) {
         val watcher = regionWatcher ?: return
-        // Telefonun kendi ayarı ya da otomatik ekran yazısında Telefon türü (Mac/Windows readsGamePhone).
-        if (!playsGta6 || !settings.readsGamePhone) {
+        if (!playsGta6) {
             if (phoneTracking) resetGamePhone()
             return
         }
         phoneTracking = true
+        val reads = settings.readsGamePhone
+        var seen = false
         val capture = try {
+            val started = System.nanoTime()
             val sample = phoneTracker.sample(com.couchsubs.mobile.ocr.LivePhoneImage(frame), com.couchsubs.mobile.core.monotonicClock())
-            if (!sample.sampled) return
-            sample.pose?.let { com.couchsubs.mobile.ocr.PhoneFrames.copy(frame, it) }
+            if (sample.sampled) watcher.timing.add(com.couchsubs.mobile.core.RegionWatcher.STAGE_TRACK, System.nanoTime() - started)
+            if (!sample.sampled) {
+                // Ayar kapatıldıysa açık telefon oturumu sonraki örneği beklemeden kapanır.
+                if (!reads && phoneOpen) {
+                    watcher.closePhone()
+                    setPhoneOpen(false)
+                }
+                return
+            }
+            seen = sample.pose != null
+            if (reads) sample.pose?.let { com.couchsubs.mobile.ocr.PhoneFrames.copy(frame, it) } else null
         } catch (error: Exception) {
             null
         }
+        phoneSeen = seen
         if (capture != null) watcher.observePhone(capture) else watcher.closePhone()
         setPhoneOpen(capture != null)
     }
@@ -533,6 +572,7 @@ class TranslationService : Service() {
         phoneTracking = false
         phoneTracker.reset()
         regionWatcher?.closePhone()
+        phoneSeen = false
         setPhoneOpen(false)
     }
 
@@ -548,8 +588,9 @@ class TranslationService : Service() {
      */
     private fun offerScreenText(frame: com.couchsubs.mobile.remoteplay.VideoFrame) {
         if (regionWatcher == null) return
-        // Oyun telefonu açıkken ekranı telefon oturumu okur; otomatik ekran yazısı aynı yazıyı ikinci kez çevirmesin.
-        if (fullScreenArea || !settings.autoScreenText || phoneOpen) {
+        // Oyun telefonu açıkken ekranı telefon oturumu okur; otomatik ekran yazısı aynı yazıyı ikinci kez çevirmesin. Telefon
+        // çevirisi kapalıyken de görünen telefonun ekranına kutu çizilmez ([phoneSeen]).
+        if (fullScreenArea || !settings.autoScreenText || phoneOpen || phoneSeen) {
             if (autoAreas.isNotEmpty()) resetScreenText()
             return
         }
@@ -659,11 +700,12 @@ class TranslationService : Service() {
         Backend.breadcrumb("çeviri: başlıyor (${settings.target.name}, ${settings.engine.name}, paketler ${settings.packsEnabled})")
         // Oturum başı ayar özeti: telefon okuyucusunun açık mı kapalı mı olduğu günlükte görünsün (#1202).
         Log.i(TAG, "oturum başladı: " + com.couchsubs.mobile.settings.SessionLogSummary.of(settings.autoScreenText, settings.readsGamePhone))
-        gamePhoneHint.reset()
+        synchronized(gamePhoneHint) { gamePhoneHint.reset() }
         // Çevrimiçi motor satırı ücretsiz çeviriye bıraktığında nedeni günlüğe gider (Mac/Windows ile aynı).
         com.couchsubs.mobile.translation.SentenceTranslator.fallbackLog = Backend::breadcrumb
         startedAt = System.currentTimeMillis()
         LiveState.update { LiveStatus(running = true, demo = demo, phase = getString(R.string.phase_preparing), startedAt = startedAt, engineLabel = engineLabel()) }
+        TvAwayAlert.reset(this)
         Telemetry.event(Telemetry.SESSION_START, "target" to settings.target.name.lowercase(), "engine" to settings.engine.name.lowercase(),
             "packs" to settings.packsEnabled)
         // Paketlerin açılması, çeviri modeli ve sunucu kurulumu ana iş parçacığında yapılırsa zayıf telefonda
@@ -688,6 +730,9 @@ class TranslationService : Service() {
     private fun setup(console: RegisteredConsole?, accountId: ByteArray?, replacement: FrameSourceFactory?) {
         val xboxConsole = if (settings.xbox && !demo) settings.xboxConsole else null
         // Paketler ücretsiz: uygulamayla gelenler ve sunucudan inmiş güncel sürümler. Ayardan kapatılırsa aranmaz.
+        // Önceki oturumun kitaplığı yenisi açılmadan bırakılır; ikisi birden bellekte kalırsa GTA 6 paketi açılamıyordu (#1282).
+        PlayedGame.packs = null
+        packs = null
         val library = Services.packLibrary(this)
         packs = library
         // Terim sözlüğü ve kalıcı önbellek (iPhone ile aynı biçim): önceki oturumlarda çevrilen cümleler hemen gelir.
@@ -733,13 +778,18 @@ class TranslationService : Service() {
             Log.i(TAG, "TV alındı göndermedi: bağlantı kopmuş sayıldı, yeniden bağlanılıyor")
             com.couchsubs.mobile.tv.TvOpenRetry.request()
             markTvReconnecting()
+            // #1303: uygulama arka plandaysa "CouchSubs'ı açık tutun" (iPhone ile aynı).
+            TvAwayAlert.lost(this, "alındı gelmedi")
         }
         subtitleServer.onClientsChanged = { count ->
             val before = LiveState.status.value.connectedTvs
             LiveState.update { it.copy(connectedTvs = count, tvOpenProblem = if (count > 0) null else it.tvOpenProblem,
                 tvReconnecting = if (count > 0) false else it.tvReconnecting) }
             if (count > 0) tvReconnectTimer?.cancel(false)
-            else if (before > 0 && LiveState.status.value.running && settings.target.showsOnTv) markTvReconnecting()
+            else if (before > 0 && LiveState.status.value.running && settings.target.showsOnTv) {
+                markTvReconnecting()
+                TvAwayAlert.lost(this, "bağlantı kapandı")
+            }
             if (count == 0) com.couchsubs.mobile.tv.TvAppUpdate.disconnected()
             if (before == 0 && count > 0) Telemetry.event(Telemetry.TV_CONNECTED, "count" to count)
             // TV uygulaması bağlandı: bu Samsung TV'de kurulu olduğu artık biliniyor (liste "yok" demiş olsa da).
@@ -810,6 +860,11 @@ class TranslationService : Service() {
         pipeline =SubtitlePipeline(translator, held).apply {
             // Altyazı alanında konuşan adıyla satır okundu: ekranda menü yok (#1240).
             onDialogue = { detector.noteDialogue() }
+            // Altyazı alanında menünün geçmiş listesi okundu: menü sürer, listeden bekletilen satır gönderilmez.
+            onList = {
+                detector.noteList()
+                held.forget()
+            }
             echoPaused = { detector.menu }
             // Yarım ya da bozuk okuma hemen çevrilmez; aynı satırın en iyi okuması çevrilir (Windows ve iPhone ile aynı).
             holdReadings = true
@@ -837,7 +892,7 @@ class TranslationService : Service() {
             onPackMissed = { text -> linePool.offer(text) }
             // Telefon ayarı kapalıyken GTA 6 telefonunun listesi altyazı yolunda sahne yazısı sayılırsa oturumda bir kez ipucu.
             onSceneTextDropped = { reason ->
-                if (gamePhoneHint.observe(reason, settings.readsGamePhone, playedGame)) {
+                if (synchronized(gamePhoneHint) { gamePhoneHint.observe(reason, settings.readsGamePhone, playedGame) }) {
                     Log.i(TAG, "telefon çevirisi kapalı: telefon listesi altyazı sayılmadı ($reason), ipucu gösterildi")
                     LiveState.update { it.copy(gamePhoneHint = true) }
                 }
@@ -874,6 +929,8 @@ class TranslationService : Service() {
             readPhone = { flat -> areaReader.read(RegionPixels(flat.nv21, flat.width, flat.height, 0L)) }).apply {
             prefetchesTranslations = earlyTranslator != null
             subtitleEcho = com.couchsubs.mobile.core.SubtitleEcho.shared
+            // Aşama süreleri (okuma, çizim, telefon izleme, bütün kare kopyası) 30 sn'de bir (beta.103 yavaşlık bildirimi).
+            onTiming = { Log.i(TAG, it) }
             // Ek alanda (telefon mesajı, görev, bildirim) okunup çevrilmeyen yazının nedeni altyazı günlüğüne.
             onLog = { Log.i(TAG, it) }
             // Ayarlar'daki ekran yazısı türleri (telefon, görev, yardım/eylemler, menüler, diğer).
@@ -951,34 +1008,78 @@ class TranslationService : Service() {
                 // Karenin geldiği an: gecikme buradan TV'ye gidene kadar ölçülür (hattın saatiyle).
                 val capturedAt = com.couchsubs.mobile.core.monotonicClock()
                 // Karede GTA 6 telefonu açıksa ekranındaki satırlar altyazı değildir; telefon seyrek aranır, bulunan yer
-                // sonraki okumalara da geçerlidir (Mac, Windows: SubtitlePipeline.findsPhone). Yalnız GTA 6'da ve telefon
-                // ayarı açıkken: başka oyunda (ya da karanlık sahnede) yanlış bulunan telefon alt şeritteki altyazıyı silmesin.
-                if (!playsGta6 || !settings.readsGamePhone) subtitlePhone = null
-                else if (now - subtitlePhoneAt >=com.couchsubs.mobile.core.GamePhoneTracker.INTERVAL_MS || now < subtitlePhoneAt) {
+                // sonraki okumalara da geçerlidir (Mac, Windows: SubtitlePipeline.findsPhone). Yalnız GTA 6'da: başka oyunda
+                // (ya da karanlık sahnede) yanlış bulunan telefon alt şeritteki altyazıyı silmesin. Telefon ayarı kapalıyken de
+                // aranır (#1282; yalnız bulmak için, okunmaz, çevrilmez): telefonun mesaj listesi altyazı olarak çevrilip gidip
+                // geliyordu; bulunan telefonun satırları altyazı sayılmaz, telefon art arda bulunursa oturumda bir kez ipucu.
+                // Açık telefon tek ıskada bırakılmaz ve son yerinde gevşek doğrulanır (SubtitlePipeline.heldPhone).
+                if (!playsGta6) {
+                    subtitlePhone = null
+                    subtitlePhoneMisses = 0
+                    subtitlePhoneCandidate = null
+                } else if (now - subtitlePhoneAt >= com.couchsubs.mobile.core.GamePhoneTracker.INTERVAL_MS || now < subtitlePhoneAt) {
                     subtitlePhoneAt = now
-                    subtitlePhone = try {
-                        com.couchsubs.mobile.core.ScreenPhoneCard.phone(com.couchsubs.mobile.ocr.LivePhoneImage(frame))
+                    // Doğrulanmamış adayın yerinde de gevşek doğrulama denenir (#1251).
+                    val near = subtitlePhone ?: subtitlePhoneCandidate
+                    val started = System.nanoTime()
+                    val looked = try {
+                        com.couchsubs.mobile.core.ScreenPhoneCard.search(com.couchsubs.mobile.ocr.LivePhoneImage(frame), near)
                     } catch (error: Exception) {
                         null
                     }
+                    regionWatcher?.timing?.add(com.couchsubs.mobile.core.RegionWatcher.STAGE_TRACK, System.nanoTime() - started)
+                    val (next, misses) = com.couchsubs.mobile.core.SubtitlePipeline.heldPhone(looked?.phone, subtitlePhone, subtitlePhoneMisses)
+                    subtitlePhone = next
+                    subtitlePhoneMisses = misses
+                    val (candidate, since) = com.couchsubs.mobile.core.SubtitlePipeline.candidate(
+                        if (next == null) looked?.candidate else null, subtitlePhoneCandidate, subtitlePhoneCandidateSince, now)
+                    subtitlePhoneCandidate = candidate
+                    subtitlePhoneCandidateSince = since
+                    val found = subtitlePhone != null
+                    if (synchronized(gamePhoneHint) { gamePhoneHint.observePhone(found, settings.readsGamePhone, playedGame) }) {
+                        Log.i(TAG, "telefon ipucu: telefon çevirisi kapalı, GTA 6 telefonu ekranda bulundu")
+                        LiveState.update { it.copy(gamePhoneHint = true) }
+                    }
                 }
-                val phone = subtitlePhone
+                // Telefon doğrulanmadıysa doğrulanmayı bekleyen adayın ekranındaki satırlar kısa süre bekletilir.
+                val unconfirmed = subtitlePhone == null && playsGta6 && com.couchsubs.mobile.core.SubtitlePipeline.holdsCandidate(
+                    subtitlePhoneCandidate, subtitlePhoneCandidateSince, now)
+                val phone = subtitlePhone ?: if (unconfirmed) subtitlePhoneCandidate else null
                 SubtitleReader.copyRegion(frame, area)?.let { pixels ->
                     lastRead = now
                     reading.set(true)
-                    ocr.execute { read(pixels, area, capturedAt, phone) }
+                    ocr.execute { read(pixels, area, capturedAt, phone, unconfirmed) }
                 }
             }
             offerGamePhone(frame)
             offerScreenText(frame)
             // Ek alanlar saniyede bir, kendi iş parçacığında okunur; altyazı okumasını beklemez, onu bekletmez.
-            // Oyun telefonu açıkken telefonun yazıları telefon okuyucusundadır; kenar bildirimi sayılmaz.
-            val notices = if (phoneOpen) emptyList() else noticeAreas
-            regionWatcher?.offer(extraAreas + presetAreas + missionAreas + notices + autoAreas, { r ->
+            // Oyun telefonu açıkken telefonun yazıları telefon okuyucusundadır; kenar bildirimi sayılmaz (telefon çevirisi
+            // kapalıyken de: görünen telefon, [phoneSeen]).
+            val notices = if (phoneOpen || phoneSeen) emptyList() else noticeAreas
+            // Bütün kare, ekran yazısının çizim kipi ve yanına yazmanın boş alanı onda ölçülsün diye (#1339) yalnız turda
+            // okunacak alan varsa ve turda bir kez kopyalanır; arabelleği turlar arasında yeniden kullanılır (beta.103'te her
+            // turda yeni ~4 MB kopya alınıyordu).
+            var screenTaken: RegionPixels? = null
+            regionWatcher?.offer(extraAreas + presetAreas + missionAreas + notices + autoAreas, crop = { r ->
                 SubtitleReader.copyRegion(frame, r)?.let {
                     com.couchsubs.mobile.core.RegionWatcher.Crop(it, com.couchsubs.mobile.core.RegionSignature.of(it.nv21, it.width, it.height), it.gray, it.color)
                 }
-            }) { task -> regionWork.execute(task) }
+            }, screen = {
+                SubtitleReader.copyRegion(frame, WHOLE_FRAME, screenBuffer.getAndSet(null))?.let {
+                    screenTaken = it
+                    com.couchsubs.mobile.core.RegionWatcher.Screen(it.gray, it.color)
+                }
+            }, run = { task ->
+                val used = screenTaken
+                regionWork.execute {
+                    try {
+                        task.run()
+                    } finally {
+                        if (used != null) screenBuffer.set(used)
+                    }
+                }
+            })
             FramePreview.offer(frame, now)
         }
         val onState: (SessionState) -> Unit = { state ->
@@ -1275,7 +1376,7 @@ class TranslationService : Service() {
             screenFollow = null
             return
         }
-        // Çeviriler balonların üstündeyken (kartsız) sohbet kayınca/değişince hemen kalkar (ScreenPhoneFollow.Step.HIDE).
+        // Çeviriler balonların üstündeyken (kartsız) sohbet durulmadan değişmeyi sürdürürse kalkar (ScreenPhoneFollow.Step.HIDE).
         val follow = screenFollow ?: ScreenPhoneFollow(hidesOnChange = !settings.phoneMessagesPanel)
         follow.settled(look.first, look.second)
         screenFollow = follow
@@ -1372,7 +1473,7 @@ class TranslationService : Service() {
     }
 
     private fun read(pixels: RegionPixels, area: CropRegion, capturedAt: Long,
-                     phone: com.couchsubs.mobile.core.ScreenPhoneCard.Handset? = null) {
+                     phone: com.couchsubs.mobile.core.ScreenPhoneCard.Handset? = null, unconfirmed: Boolean = false) {
         try {
             // Bölge değişmediyse (aynı altyazı duruyor) yeniden okunmaz; son okuma hattı yine besler (kararlılık ve
             // silme saate bağlıdır, Windows'taki ReadScheduler gibi). Aynı okuma en çok 20 kare (hızlı okumada 2) kullanılır.
@@ -1392,7 +1493,8 @@ class TranslationService : Service() {
             current.process(result, area.box,
                 com.couchsubs.mobile.core.RegionSignature.of(pixels.nv21, pixels.width, pixels.height),
                 capturedAt, ocrMs, phone, reused = reused,
-                darkInk = com.couchsubs.mobile.core.InkTone.sampler(pixels.gray))
+                darkInk = com.couchsubs.mobile.core.InkTone.sampler(pixels.gray),
+                packageLook = com.couchsubs.mobile.core.PackageText.sampler(pixels.gray, pixels.color), unconfirmed = unconfirmed)
         } catch (error: java.util.concurrent.TimeoutException) {
             pipeline?.noteReadFailure(error)
             // Okuma süresinde bitmedi: takılan tanıyıcı bırakılır, sonraki kare yenisiyle okunur (yoksa yeni okuma da
@@ -1417,7 +1519,16 @@ class TranslationService : Service() {
     private fun engineTranslator(free: TextTranslator): TextTranslator =
         (onlineTranslator(free) ?: free).let { if (demo) DemoTranslator(it) else it }
 
-    private fun onlineTranslator(free: TextTranslator): TextTranslator? {
+    private fun onlineTranslator(free: TextTranslator): TextTranslator? =
+        onlineEngine(free)?.also { online ->
+            // Motor çeviremeyince nedeni ana ekranda söylenir, düzelince kalkar (GitHub #1322; Mac/iPhone/Windows ile aynı).
+            online.onFailureChanged = { state ->
+                if (state != null) Log.i(TAG, "çevrimiçi motor çeviremedi: ${settings.engine} $state; yedek: ücretsiz çeviri")
+                LiveState.update { it.copy(onlineIssue = state) }
+            }
+        }
+
+    private fun onlineEngine(free: TextTranslator): com.couchsubs.mobile.translation.SentenceTranslator<*>? {
         // Çevrimiçi motorlar yalnız İngilizce oyunları çevirir; diğer oyun dilleri ücretsiz çeviriyle (Mac/iPhone ile aynı).
         if (settings.sourceLanguage != "en") return null
         val engine = settings.engine
@@ -1601,6 +1712,7 @@ class TranslationService : Service() {
 
     private fun releaseParts() = synchronized(lifecycle) {
         PlayedGame.stop()
+        packs = null
         styleListener?.let(settings::removeListener)
         styleListener = null
         targetListener?.let(settings::removeListener)
@@ -1662,7 +1774,8 @@ class TranslationService : Service() {
         wifiLocks.forEach { lock -> runCatching { if (lock.isHeld) lock.release() } }
         wifiLocks = emptyList()
         tvReconnectTimer?.cancel(false)
-        LiveState.update { it.copy(running = false, phase = "", streaming = false, framesSince = null, subtitleOffTip = false, tvOpenProblem = null, tvReconnecting = false, current = "", previous = "", regions = emptyList(), screen = emptyList(), screenState = LiveStatus.ScreenState.IDLE) }
+        LiveState.update { it.copy(running = false, phase = "", streaming = false, framesSince = null, subtitleOffTip = false, tvOpenProblem = null, tvReconnecting = false, tvLostWhileAway = false, current = "", previous = "", regions = emptyList(), screen = emptyList(), screenState = LiveStatus.ScreenState.IDLE) }
+        TvAwayAlert.reset(this)
         super.onDestroy()
     }
 }

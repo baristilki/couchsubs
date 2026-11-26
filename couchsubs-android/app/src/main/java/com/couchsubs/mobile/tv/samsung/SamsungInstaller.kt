@@ -3,6 +3,8 @@
 // sdb ve imza TizenSdb.Core yerine bu klasördeki Kotlin kodudur.
 package com.couchsubs.mobile.tv.samsung
 
+import com.couchsubs.mobile.tv.TvStall
+import com.couchsubs.mobile.tv.TvStepTimeoutException
 import java.io.File
 import java.io.IOException
 import java.security.SecureRandom
@@ -37,6 +39,12 @@ class InstallLog(val file: File?) {
 enum class InstallStep { CONNECTING, READING, SIGN_IN, CERTIFICATE, SIGNING, INSTALLING, UNINSTALLING, LAUNCHING, PAIRING, APPROVE_ON_TV, KEY, OPEN_PLAY }
 
 /**
+ * sdb `0 was_execute` yanıtının anlamı (Windows SamsungAppLaunch, Mac/iPhone SamsungSdbOpen ile aynı). FAILED: açılamadı;
+ * LAUNCHED: kapalıydı, yeni açıldı; RESUMED: zaten çalışıyordu, yalnız öne geldi (sayfa yeniden yüklenmez).
+ */
+enum class SdbOpen { FAILED, LAUNCHED, RESUMED }
+
+/**
  * CouchSubs'ın Samsung TV uygulamasını geliştirici modu açık TV'ye bu telefondan kurar: TV'nin DUID'ini okur, gerekirse
  * Samsung hesabıyla TV'ye özel sertifika alır, paketi imzalar, kurar ve açar. Çağrılar bloklar; IO iş parçacığında çalışır.
  *
@@ -48,9 +56,26 @@ class SamsungInstaller(
     private val adbKey: () -> AdbKey,
     private val certificates: SamsungCertificates,
     private val signIn: (() -> SamsungAccount)?,
-    private val progress: (InstallStep) -> Unit = {},
+    progress: (InstallStep) -> Unit = {},
     private val log: InstallLog = InstallLog(null),
 ) {
+    private val report = progress
+
+    /** Adımların süreleri (ms; testlerde kısaltılır); verilmezse [TvStall.limitFor]. */
+    var stallLimits: (String) -> Long? = { TvStall.limitFor(it) }
+
+    /** Sürmekte olan denemenin bekçisi. */
+    private var stall: TvStall? = null
+
+    /** Bu çağrıda paket kuruldu mu (ikinci deneme güncel bulsa da "kuruldu" sayılır). */
+    private var installCompleted = false
+
+    /** Yeni adım: bekçinin süresi baştan başlar, arayüz adımı yazar. */
+    private fun step(step: InstallStep) {
+        stall?.enter(step)
+        report(step)
+    }
+
     /** Sessiz sürüm denetiminin sonucu (iPhone'daki TVAppVersionCheck.Outcome). */
     sealed interface InstalledPresence {
         data class Version(val version: String) : InstalledPresence
@@ -76,8 +101,47 @@ class SamsungInstaller(
         /** Bu sürüme kadar (dahil) TV, kurulumdan önce dağıtıcının cihaz profilini (device-profile.xml) ister. */
         const val DEVICE_PROFILE_UP_TO = "4.0"
 
-        /** `0 was_execute` yanıtı uygulamanın açıldığını söylüyor mu ("app_id[…] launched"; Windows/Mac/iPhone ile aynı). */
-        fun sdbLaunched(reply: String): Boolean = reply.contains("] launched") && !reply.contains("fail", ignoreCase = true)
+        /** `0 was_execute` yanıtı uygulamanın yeni açıldığını söylüyor mu ("app_id[…] launched"; Windows/Mac/iPhone ile aynı). */
+        fun sdbLaunched(reply: String): Boolean = sdbOpen(reply) == SdbOpen.LAUNCHED
+
+        /**
+         * `0 was_execute` yanıtı: "app_id[…] launched" yeni açıldı; "app_id[…] resumed" zaten çalışıyordu, yalnız öne geldi
+         * (sayfa yeniden yüklenmez; #1248). Windows SamsungTvInstaller.LaunchResult, Mac/iPhone SamsungLauncher.sdbOpen ile aynı.
+         */
+        fun sdbOpen(reply: String): SdbOpen = when {
+            reply.contains("fail", ignoreCase = true) -> SdbOpen.FAILED
+            reply.contains("] launched") -> SdbOpen.LAUNCHED
+            reply.contains("] resumed") -> SdbOpen.RESUMED
+            else -> SdbOpen.FAILED
+        }
+
+        /** Kapatma ile yeniden açma arasındaki bekleme (TV süreci bırakabilsin). */
+        const val KILL_SETTLE_MS = 1_500L
+
+        /** Çalışan uygulamayı kapatma komutları: önce uygulama kimliği, sonra paket kimliği (TV yazılımına göre biri tutar). */
+        val KILL_COMMANDS = listOf("0 was_kill $APP_ID", "0 was_kill $PACKAGE_ID")
+
+        /**
+         * sdb ile açar (Windows OpenWithAsync, Mac/iPhone SamsungLauncher.openOverSdb ile aynı sıra). [restart]: önce
+         * `was_kill`, [pause] kadar beklenip `was_execute`; TV hâlâ "resumed" derse paket kimliğiyle bir kez daha.
+         */
+        internal fun openOverSdb(restart: Boolean, shell: (String) -> String, pause: () -> Unit, log: (String) -> Unit): SdbOpen {
+            fun execute(): SdbOpen {
+                val reply = shell("0 was_execute $APP_ID")
+                log("Uygulama açılıyor: ${reply.trim()}")
+                return sdbOpen(reply)
+            }
+            if (!restart) return execute()
+            var result = SdbOpen.FAILED
+            for (kill in KILL_COMMANDS) {
+                val reply = try { shell(kill) } catch (error: IOException) { error.message ?: "" }
+                log("Uygulama kapatılıyor ($kill): ${reply.trim()}")
+                pause()
+                result = execute()
+                if (result != SdbOpen.RESUMED) return result
+            }
+            return result
+        }
 
         fun isTooOld(platform: String) =platform.isNotEmpty() && SamsungDiagnostics.isNewer(MINIMUM_TIZEN, platform)
 
@@ -110,6 +174,27 @@ class SamsungInstaller(
          * liste okunamadıysa. 2016 TV'de Tizen Studio ile elle kurulmuş, çalışan kopya kurtarma adımında silinmesin
          * (docs/tv-samsung.md, #638). Sebepsiz `[118]`'de [alternative] yine bir kez denenir.
          */
+        /** Takılma ya da bağlantı kopması: yeni bağlantıyla bir kez daha denenir. */
+        fun isRetryable(error: Exception): Boolean = when (error) {
+            is TvStepTimeoutException -> true
+            is SamsungInstallException -> error.error == SamsungInstallError.CONNECTION_LOST
+            is IOException -> true
+            else -> false
+        }
+
+        /**
+         * Güncellemeden önce TV'de çalışan CouchSubs kapatılır (`was_kill`, uygulama ve paket kimliğiyle; bekçinin kapat-aç'ıyla
+         * aynı komutlar): kurulum açık sayfanın altından paketi değiştirmesin, sonra açılan uygulama yeni sürümü temiz yüklesin.
+         * Kapatılamazsa (uygulama zaten kapalı, eski TV komutu tanımıyor) kurulum yine sürer. Windows/Mac ve iPhone ile aynı.
+         */
+        fun closeOverSdb(shell: (String) -> String, pause: () -> Unit, log: (String) -> Unit) {
+            for (kill in KILL_COMMANDS) {
+                val reply = try { shell(kill) } catch (error: IOException) { error.message ?: "" }
+                log("Güncellemeden önce eski uygulama kapatılıyor ($kill): ${reply.trim()}")
+            }
+            pause()
+        }
+
         fun installWithRecovery(tv: SamsungTvShell, progress: (InstallStep) -> Unit, log: InstallLog, alternative: (() -> String?)? = null,
                                 keepExisting: Boolean = false) {
             val output = tv.install()
@@ -172,12 +257,30 @@ class SamsungInstaller(
      * @param wgt İmzasız paket (uygulamayla gelir).
      * @param replaceForeign Bizim kimliğimizle başka bir uygulama kuruluysa kaldırılıp kurulsun mu (yalnız kullanıcı onayıyla).
      */
-    fun ensureInstalled(wgt: () -> ByteArray, version: String?, replaceForeign: Boolean = false): Result {
+    fun ensureInstalled(wgt: () -> ByteArray, version: String?, replaceForeign: Boolean = false): Result =
+        // Aynı TV'de kurulum zaten sürüyorsa yenisi başlatılmaz, sürenin sonucu döner; bekçinin sdb açması kurulum bitene
+        // kadar bekler (#1223; TvLane, Windows, Mac ve iPhone ile aynı).
+        lane.install(host, log::write) { ensureInstalledNow(wgt, version, replaceForeign) }
+
+    /** Aynı TV'nin sdb işlemlerini sıraya koyan kanal (testlerde ayrı kanal verilir). */
+    internal var lane: com.couchsubs.mobile.tv.TvLane = com.couchsubs.mobile.tv.TvLane.shared
+
+    private fun ensureInstalledNow(wgt: () -> ByteArray, version: String?, replaceForeign: Boolean): Result {
         log.write("--- Samsung kurulumu (telefon) başlıyor: TV $host, paket $version")
+        installCompleted = false
         try {
-            val result = installCore(wgt, version, replaceForeign)
+            // Her adımın süre sınırı var (TvStall); takılırsa ya da bağlantı koparsa yeni bağlantıyla bir kez daha denenir.
+            val found = TvStall.retryOnce(log::write, { isRetryable(it) }) {
+                val watch = TvStall(stallLimits)
+                stall = watch
+                try { watch.run { installCore(wgt, version, replaceForeign) } } finally { stall = null }
+            }
+            val result = Result(found.version, found.installed || installCompleted)
             log.write(if (result.installed) "Kurulum tamam." else "TV'de ${result.version} sürümü var; kurulum gerekmedi.")
             return result
+        } catch (error: TvStepTimeoutException) {
+            log.write("HATA ${SamsungInstallError.CONNECTION_LOST}: ${error.gaveUp}")
+            throw SamsungInstallException(SamsungInstallError.CONNECTION_LOST, error.gaveUp)
         } catch (error: SamsungInstallException) {
             log.write("HATA ${error.error}: ${error.detail}")
             throw error
@@ -192,41 +295,51 @@ class SamsungInstaller(
     }
 
     /** Yalnız TV'deki CouchSubs sürümünü okur (kurmaz, açmaz); uygulama yoksa null. Güncelleme denetimi için. */
-    fun installedVersion(): String? = connect().use { device -> readInstalledVersion(device).takeUnless { lastForeign } }
+    fun installedVersion(): String? = lane.run(host, "sürüm denetimi", log::write) {
+        connect().use { device -> readInstalledVersion(device).takeUnless { lastForeign } }
+    }
 
     /**
      * TV'deki durum (kurmadan): sürüm, kesin "CouchSubs yok" ya da bilinmiyor (liste okunamadı, aynı kimlikle başka
      * uygulama). TV'ye bağlanılamazsa hata. Sessiz sürüm denetimi "yok"u ayırmıyordu; TV'den silinen uygulama telefonda
      * "kurulu" kalıyordu (#1158). iPhone ile aynı.
      */
-    fun installedPresence(): InstalledPresence = connect().use { device ->
-        val version = readInstalledVersion(device)
-        presence(version, lastListRead, lastForeign)
+    fun installedPresence(): InstalledPresence = lane.run(host, "sürüm denetimi", log::write) {
+        connect().use { device ->
+            val version = readInstalledVersion(device)
+            presence(version, lastListRead, lastForeign)
+        }
     }
 
     /**
      * Kurulu TV uygulamasını geliştirici bağlantısıyla (sdb, `was_execute`) açar; arka plandaysa öne getirir (Windows, Mac ve
      * iPhone'daki bekçiyle aynı). sdb izin sormaz, TV'de bildirim çıkarmaz. Geliştirici modu kapalıysa ya da Host PC IP başka
-     * cihazınsa false.
+     * cihazınsa [SdbOpen.FAILED]; uygulama zaten çalışıyorsa [SdbOpen.RESUMED]. [restart]: önce `was_kill` ile kapatılır,
+     * sonra açılır (sayfa temiz yüklenir; #1248).
      */
-    fun openApp(): Boolean {
-        log.write("--- Samsung: TV uygulaması bağlı değil, açılıyor (TV $host)")
+    fun openApp(restart: Boolean = false): SdbOpen =
+        // Aynı TV'de kurulum ya da başka bir sdb oturumu sürüyorsa sırası beklenir (#1223; TvLane).
+        lane.run(host, if (restart) "kapatıp açma" else "açma", log::write) { openAppNow(restart) }
+
+    private fun openAppNow(restart: Boolean): SdbOpen {
+        log.write(if (restart) "--- Samsung: TV uygulaması çalışıyor ama bağlanmadı, kapatılıp açılıyor (TV $host)"
+                  else "--- Samsung: TV uygulaması bağlı değil, açılıyor (TV $host)")
         return try {
             connect().use { device ->
-                val reply = device.shell("0 was_execute $APP_ID")
-                log.write("Uygulama açılıyor: ${reply.trim()}")
-                sdbLaunched(reply)
+                openOverSdb(restart, shell = { device.shell(it) }, pause = { Thread.sleep(KILL_SETTLE_MS) }, log = log::write)
             }
         } catch (error: Exception) {
             log.write("Uygulama açılamadı: ${error.message}")
-            false
+            SdbOpen.FAILED
         }
     }
 
     private fun installCore(wgt: () -> ByteArray, version: String?, replaceForeign: Boolean): Result {
-        progress(InstallStep.CONNECTING)
+        step(InstallStep.CONNECTING)
         connect().use { device ->
-            progress(InstallStep.READING)
+            // Takılınca bağlantı kapatılır: bekleyen okuma hatayla döner (soketin 120 sn'lik süresi beklenmez).
+            stall?.onStall { device.close() }
+            step(InstallStep.READING)
             val capabilities = device.capability()
             val platform = capabilities["platform_version"]?.trim() ?: ""
             val toolPath = capabilities["sdk_toolpath"]?.trim()?.takeIf { it.isNotEmpty() } ?: "/opt/usr/apps/tmp"
@@ -240,7 +353,7 @@ class SamsungInstaller(
             if (lastForeign) {
                 // Bizim kimliğimizle başka bir uygulama: yalnız kullanıcı onaylarsa kaldırılır.
                 if (!replaceForeign) throw SamsungInstallException(SamsungInstallError.FOREIGN_APP, "TV'deki uygulamanın adı CouchSubs değil")
-                progress(InstallStep.UNINSTALLING)
+                step(InstallStep.UNINSTALLING)
                 for (id in listOf(PACKAGE_ID, APP_ID)) {
                     val reply = try { device.shell("0 vd_appuninstall $id").trim() } catch (error: IOException) { error.message ?: "" }
                     log.write("Diğer uygulama kaldırılıyor (kullanıcı onayladı) $id: $reply")
@@ -259,18 +372,18 @@ class SamsungInstaller(
             log.write("Kayıtlı sertifika: ${profile.describe(Date(), duid)}")
             if (!profile.isValid() || !profile.isFor(duid)) {
                 val login = signIn ?: throw SamsungInstallException(SamsungInstallError.LOGIN_FAILED, "giriş gerekiyor")
-                progress(InstallStep.SIGN_IN)
+                step(InstallStep.SIGN_IN)
                 log.write("Samsung hesabıyla giriş bekleniyor.")
                 val account = login()
                 log.write("Samsung girişi tamam; sertifika isteniyor.")
-                progress(InstallStep.CERTIFICATE)
+                step(InstallStep.CERTIFICATE)
                 profile = certificates.create(duid, account, profile)
                 log.write("Yeni sertifika: ${profile.describe(Date(), duid)}")
             }
 
             if (needsDeviceProfile(platform)) pushDeviceProfile(device, profile, platform, toolPath)
 
-            progress(InstallStep.SIGNING)
+            step(InstallStep.SIGNING)
             val key = profile.privateKey()
             // Tizen 2.x (2016): #71'de çalışan paket: o config.xml ve SHA-512 imza (Apps2Samsung'un TizenSdb'si, #890);
             // TV yine yalın [118] derse SHA-256 imzalı yalın paket (#638).
@@ -293,7 +406,11 @@ class SamsungInstaller(
                 sign(if (wide) WideScreenPackage.adapt(original) else original)
             }
             log.write("Paket imzalandı (${signed.size} bayt).")
-            progress(InstallStep.INSTALLING)
+            if (onTv != null) {
+                stall?.enter("closing")
+                closeOverSdb(shell = { device.shell(it) }, pause = { Thread.sleep(KILL_SETTLE_MS) }, log = log::write)
+            }
+            step(InstallStep.INSTALLING)
             try {
                 val shell = SdbShell(device, signed, toolPath)
                 var lean = false
@@ -305,7 +422,8 @@ class SamsungInstaller(
                         "yalın paket"
                     }
                 }
-                installWithRecovery(shell, progress, log, alternative, keepExisting = legacy && (onTv != null || !listRead))
+                installWithRecovery(shell, ::step, log, alternative, keepExisting = legacy && (onTv != null || !listRead))
+                installCompleted = true
                 if (legacy) log.write("Tizen $platform: ${if (lean) "yalın paket SHA-256" else "tam paket SHA-512"} imzayla kuruldu.")
             } catch (error: SamsungInstallException) {
                 if (error.error == SamsungInstallError.CERTIFICATE_REJECTED) {
@@ -349,11 +467,18 @@ class SamsungInstaller(
         null
     }
 
-    /** Uygulamayı açar; açılmasa da kurulum başarılıdır. */
+    /**
+     * Uygulamayı açar; açılmasa da kurulum başarılıdır. TV "resumed" derse eski sayfa hâlâ çalışıyordur (yeni sürüm
+     * yüklenmedi, akışa bağlanmıyor; #1248): uygulama kapatılıp yeniden açılır (Windows, Mac ve iPhone ile aynı).
+     */
     private fun launch(device: SdbConnection) {
-        progress(InstallStep.LAUNCHING)
+        step(InstallStep.LAUNCHING)
         try {
-            log.write("Uygulama açılıyor: ${device.shell("0 was_execute $APP_ID").trim()}")
+            val shell: (String) -> String = { device.shell(it) }
+            val pause = { Thread.sleep(KILL_SETTLE_MS) }
+            if (openOverSdb(false, shell, pause, log::write) != SdbOpen.RESUMED) return
+            log.write("Uygulama zaten çalışıyordu (eski sayfa); kapatılıp yeniden açılıyor")
+            openOverSdb(true, shell, pause, log::write)
         } catch (error: IOException) {
             log.write("Uygulama açılamadı (kurulum yine tamam): ${error.message}")
         }

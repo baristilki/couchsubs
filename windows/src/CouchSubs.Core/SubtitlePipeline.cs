@@ -91,12 +91,16 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
     private Reading lastOcrReading = Reading.Empty;
     /// <summary>Konuşma değişirken sabit duran görev/HUD satırları (GTA 6).</summary>
     private readonly StickyRows stickyRows = new();
+    /// <summary>Kamerayla kayan yazı (plaka, tabela) altyazı alanına girse de altyazı sayılmaz (SceneMotion).</summary>
+    private readonly SceneMotion sceneMotion = new();
     /// <summary>Bu oturumda kesin altyazının okunduğu yükseklikler: oradaki kısa satır sahne yazısı sayılmaz (SceneText).</summary>
     private readonly SubtitleBand subtitleBand = new();
     /// <summary>Oyunun altyazısı koyu yazı mı (açık zemindeki koyu yazı kuralı o oturumda kapanır, InkTone; GitHub #1124).</summary>
     private readonly DarkInkStyle darkInkStyle = new();
     /// <summary>Günlüğe yazılmış son sahne yazıları (her karede yeniden yazılmasın).</summary>
     private readonly List<string> loggedSceneText = [];
+    /// <summary>Altyazı sayılmayan satırların neden başına sayacı (<see cref="RejectTally"/>; beta.103 kaçan altyazı).</summary>
+    private readonly RejectTally rejects = new();
     /// <summary>
     /// Karara bağlanmış (atılan ya da gösterilen) satırlar, ekranda durdukça (<see cref="SettledText"/>): zaten hedef dilde
     /// olan bloğun bozuk okunmuş parçası çevrilmez, aynı satır değişmeyen ekranda yeniden işlenmez.
@@ -256,10 +260,35 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
     /// Android ile aynı).
     /// </summary>
     public bool FindsPhone { get; set; } = true;
+    /// <summary>
+    /// Telefon arandı (bulundu mu); <see cref="FindsPhone"/> açıkken GamePhoneTracker.IntervalMs arayla. Telefon çevirisi
+    /// kapalıyken "Telefon çevirisi kapalı, açmak ister misiniz?" ipucu (<see cref="GamePhoneHint.ObservePhone"/>, #1282).
+    /// Kararları değiştirmez; okuma iş parçacığında çağrılır.
+    /// </summary>
+    public event Action<bool>? PhoneLooked;
     private ScreenPhoneCard.Handset? phone;
     private long? phoneLookedAt;
+    /// <summary>
+    /// Açık telefonun art arda bulunamadığı arama sayısı: telefon <see cref="GamePhoneTracker.MissGrace"/> aramada
+    /// bulunamazsa kalkar. Sinan Bey (beta.100, 3418, 3420, 3421): telefon tek aramada ıskalanınca süzgeç o an kapanıyor,
+    /// gönderinin açıklaması hem balonda hem altyazıda, haber kaynağı ("Weazel News") ve makale satırı altyazıda
+    /// çıkıyordu. Açık telefon artık izleyicinin toleransıyla tutulur ve son yerinde gevşek doğrulanır
+    /// (<see cref="GamePhoneGeometry.TryLocate(Frame, GamePhoneGeometry.Pose?, out GamePhoneGeometry.Pose)"/>; Mac/iPhone ve
+    /// Android ile aynı).
+    /// </summary>
+    private int phoneMisses;
     /// <summary>Günlüğe yazılmış son telefon yazısı (her karede yeniden yazılmasın).</summary>
     private string? loggedPhone;
+    /// <summary>
+    /// Doğrulanmamış telefon adayı (sıkı aramada yanları zayıf kalan; <see cref="GamePhoneGeometry.Probe.Weak"/>) ve ilk
+    /// görüldüğü an. Adayın ekranındaki satırlar <see cref="CandidateHoldMs"/> boyunca altyazı sayılmaz; sonraki aramada
+    /// adayın yerinde gevşek doğrulama telefonu bulursa süzgeç telefonu tutar, bulamazsa satırlar süre dolunca altyazıya
+    /// geçer (#1251: telefon mesajları telefon bulunana dek altyazı gibi çevriliyordu; Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    private ScreenPhoneCard.Handset? phoneCandidate;
+    private long phoneCandidateSince;
+    /// <summary>Doğrulanmamış adayın satırlarının en çok bekletildiği süre (ms).</summary>
+    internal const long CandidateHoldMs = 1500;
     /// <summary>Doğruysa bu karede okunan blok kaydedilmez (ekranda menü var, altyazı gönderilmiyor).</summary>
     public Func<bool>? EchoPaused { get; init; }
     /// <summary>
@@ -267,6 +296,13 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
     /// (<see cref="ScreenTextDetector.NoteDialogue"/>): konuşma sürerken menü sayılmaz (#1240). Mac/iPhone ve Android aynı.
     /// </summary>
     public Action? DialogueRead { get; init; }
+    /// <summary>
+    /// Altyazı alanında menünün geçmiş listesi okundu (<see cref="Reading.IsHistoryList"/>; her okumada). Uygulama ekran
+    /// yazısı dedektörüne (<see cref="ScreenTextDetector.NoteList"/>) ve menü göndericisine (MenuPausedSender.Forget)
+    /// bildirir: liste ekranda durdukça menü sürer, listeden bekletilen satır menü kapanınca altyazı olarak gönderilmez.
+    /// Mac/iPhone ve Android aynı.
+    /// </summary>
+    public Action? ListRead { get; init; }
     /// <summary>Son gösterilen çevirinin nereden geldiği: "paket" ya da "motor" (günlük ve sayım için).</summary>
     public string? LastOrigin { get; private set; }
     /// <summary>Bu hatta paketten gelen satır sayısı.</summary>
@@ -283,19 +319,33 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
 
     private void Write(string message) => Log?.Invoke(message);
 
-    /// <summary>Sahne yazısı sayılıp atılan blok günlüğe nedeniyle bir kez yazılır (GitHub #822).</summary>
+    /// <summary>
+    /// Sahne yazısı sayılıp atılan blok günlüğe nedeniyle bir kez yazılır (GitHub #822). Her eleme nedeniyle sayılır
+    /// (<see cref="RejectTally"/>): satır sonunda o nedenin sayısı, dakikada bir neden başına özet.
+    /// </summary>
     private void LogSceneText(string text, string reason)
     {
         var key = text + "|" + reason;
-        if (loggedSceneText.Contains(key)) return;
-        loggedSceneText.Add(key);
-        if (loggedSceneText.Count > 20) loggedSceneText.RemoveAt(0);
-        Write($"sahne yazısı: {SubtitleLog.Excerpt(text)} altyazı sayılmadı ({reason})");
+        var fresh = !loggedSceneText.Contains(key);
+        if (fresh)
+        {
+            loggedSceneText.Add(key);
+            if (loggedSceneText.Count > 20) loggedSceneText.RemoveAt(0);
+        }
+        var line = fresh ? $"sahne yazısı: {SubtitleLog.Excerpt(text)} altyazı sayılmadı ({reason})" : null;
+        foreach (var entry in rejects.Note(reason, line, now())) Write(entry);
+    }
+
+    /// <summary>Kendi satırı ayrıca yazılan eleme (telefon, sabit blok) yalnız sayılır (<see cref="RejectTally"/>).</summary>
+    private void CountReject(string reason)
+    {
+        foreach (var entry in rejects.Note(reason, null, now())) Write(entry);
     }
 
     /// <summary>Uzun süredir değişmeyen ortalı blok (haber bandı) yeni beliren bloğun yanında altyazı sayılmadı (GitHub #933).</summary>
     private void LogStale(List<string> texts)
     {
+        if (texts.Count > 0) CountReject($"sabit blok ({Reading.StaleMs / 1000} sn değişmeyen)");
         var key = string.Join("\n", texts);
         if (key == loggedStale) return;
         loggedStale = key;
@@ -336,9 +386,16 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
         {
             if (looksForPhone)
             {
-                ScreenPhoneCard.Handset? found = null;
-                try { found = ScreenPhoneCard.Phone(frame); } catch { }
-                lock (gate) phone = found;
+                ScreenPhoneCard.Handset? near, found = null, weak = null;
+                lock (gate) near = phone ?? phoneCandidate;
+                try { found = ScreenPhoneCard.Phone(frame, near, out weak); } catch { }
+                ScreenPhoneCard.Handset? next;
+                lock (gate)
+                {
+                    next = phone = HeldPhone(found, phone, ref phoneMisses);
+                    (phoneCandidate, phoneCandidateSince) = Candidate(next is null ? weak : null, phoneCandidate, phoneCandidateSince, captured);
+                }
+                PhoneLooked?.Invoke(next is not null);
             }
             byte[]? signature = null;
             Frame? cropped = null;
@@ -401,10 +458,22 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
         // Karede kendi altyazımız (OBS Program projektörü, CouchSubs'ın OBS katmanı) varsa okunmaz (bkz. OwnSubtitles).
         var (seen, ownLines) = Own.Split(raw, area);
         ScreenPhoneCard.Handset? handset;
-        lock (gate) handset = FindsPhone ? phone : null;
+        var unconfirmed = false;
+        lock (gate)
+        {
+            handset = FindsPhone ? phone : null;
+            // Telefon doğrulanmadıysa doğrulanmayı bekleyen adayın ekranındaki satırlar kısa süre bekletilir (CandidateHoldMs).
+            if (handset is null && FindsPhone && HoldsCandidate(phoneCandidate, phoneCandidateSince, captured))
+            {
+                handset = phoneCandidate;
+                unconfirmed = true;
+            }
+        }
         if (handset is not null)
         {
-            var kept = seen.Lines.Where(line => line.Box is not { } box || !ScreenPhoneCard.Holds(box.PlacedIn(area), handset)).ToList();
+            var kept = seen.Lines.Where(line => line.Box is not { } box || !(unconfirmed
+                ? ScreenPhoneCard.HoldsUnconfirmed(line.Text, box.PlacedIn(area), handset)
+                : ScreenPhoneCard.Holds(box.PlacedIn(area), handset))).ToList();
             if (kept.Count < seen.Lines.Count)
             {
                 var phoneText = string.Join(' ', seen.Lines.Where(line => !kept.Contains(line)).Select(line => line.Text));
@@ -414,8 +483,12 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
                     fresh = phoneText != loggedPhone;
                     loggedPhone = phoneText;
                 }
-                if (fresh) Write($"telefon yazısı: {SubtitleLog.Excerpt(phoneText)} telefonun ekranında, altyazı sayılmadı");
+                if (fresh)
+                    Write(unconfirmed
+                        ? $"telefon adayı: {SubtitleLog.Excerpt(phoneText)} telefon doğrulanana dek bekletildi, altyazı sayılmadı"
+                        : $"telefon yazısı: {SubtitleLog.Excerpt(phoneText)} telefonun ekranında, altyazı sayılmadı");
                 seen = new Reading(kept);
+                CountReject(unconfirmed ? "telefon adayı bekletti" : "telefon yazısı");
             }
         }
         if (ownLines.Count > 0)
@@ -436,6 +509,11 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
         if (DropsScreenText?.Invoke() == true) cleaned = cleaned.WithoutScreenText();
         // Fork: yazı tanıma ipucunu tuş simgesinden bölebiliyor ("Hold" + "to interact with Andrew"); birleşen satır da denetlenir.
         var rows = cleaned.JoiningRows().WithoutButtonPrompts();
+        // Menünün geçmiş listesi (Reading.IsHistoryList; sabit satır süzgecinden önce: liste bir satır kayınca yalnız yeni
+        // satır "sabit değil" kalıp altyazı seçiliyordu): hiçbir satırı altyazı olmaz, konuşan adlı satırı menü durumunu
+        // bitirmez, bekçi de listeden satır çevirmez.
+        var listed = rows.IsHistoryList;
+        if (listed) ListRead?.Invoke();
         bool missionMoved;
         CropRegion? missionRegion;
         lock (gate)
@@ -443,6 +521,13 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             rows = stickyRows.Filter(rows, now());
             foreach (var row in stickyRows.NewlySticky)
                 Write($"sabit satır: {SubtitleLog.Excerpt(row)} görev/HUD yazısı sayıldı, çevrilmiyor");
+            // Kamerayla kayan yazı (plaka, tabela, dükkân adı) altyazı değildir (SceneMotion, GitHub #1259).
+            rows = sceneMotion.Filter(rows, area, now());
+            foreach (var line in sceneMotion.Removed) LogSceneText(line.Text, SceneMotion.Reason);
+            // Hareketsiz ürün/ambalaj yazısı (bira kutusu, süt kartonu) altyazı değildir (PackageText, Sinan Bey beta.101).
+            var packaged = PackageText.Filter(rows, area, PackageText.Sampler(cropped));
+            rows = packaged.Kept;
+            foreach (var line in packaged.Removed) LogSceneText(line.Text, PackageText.Reason);
             missionMoved = mission.Observe(stickyRows.Removed, area, now());
             missionRegion = mission.Region;
             foreach (var dropped in mission.Dropped)
@@ -465,7 +550,8 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             // yazıysa (DarkInkStyle) renge bakılmaz.
             var darkBlocks = new List<Reading>();
             var darkInk = darkInkStyle.IsGameStyle || cropped is null ? null : InkTone.Sampler(cropped);
-            reading = rows.SubtitleBlock(area, subtitleBand, (block, reason) =>
+            if (listed) LogSceneText(rows.Text, Reading.ListReason);
+            reading = (listed ? Reading.Empty : rows).SubtitleBlock(area, subtitleBand, (block, reason) =>
                                          {
                                              if (reason == InkTone.Reason) darkBlocks.Add(block);
                                              LogSceneText(block.Text, reason);
@@ -661,7 +747,9 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             }
             // Restore önce işlenir: geri görünen satırın LeftAt bilgisi temizlenmeden iptal edilmemeli.
             abandoned = AbandonUndisplayableTranslation();
-            forced = WatchSilence(raw, [("kendi altyazısı", ownLines), ("telefon yazısı", seen.Lines),
+            // Menü listesi okunurken bekçi saymaz: listenin bir satırı 10 sn sonra süzgeçleri atlayıp altyazı olmasın.
+            if (listed) silence = new SilenceWatch();
+            else forced = WatchSilence(raw, [("kendi altyazısı", ownLines), ("telefon yazısı", seen.Lines),
                                         ("kumanda ipucu, okuma gürültüsü ya da ekran yazısı", cleaned.Lines),
                                         ("sabit satır (görev/HUD)", rows.Lines),
                                         ("altyazı bloğu seçilmedi (sahne yazısı, menü ya da başka blok)", reading.Lines)], area);
@@ -1360,9 +1448,11 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             currentRead = null;
             schedule.Reset();
             stickyRows.Reset();
+            sceneMotion.Reset();
             subtitleBand.Reset();
             darkInkStyle.Reset();
             loggedSceneText.Clear();
+            rejects.Reset();
             settled.Reset();
             loggedStale = "";
             mission.Reset();
@@ -1371,10 +1461,50 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             loggedOwn = null;
             phone = null;
             phoneLookedAt = null;
+            phoneMisses = 0;
             loggedPhone = null;
+            phoneCandidate = null;
+            phoneCandidateSince = 0;
             if (stabilizer.Reset() == StabilizerAction.Clear) ClearScreen();
             Own.Reset();
         }
+    }
+
+    /// <summary>
+    /// Aramanın sonucundan sonra süzgecin kullanacağı telefon: bulunduysa o; açık telefon bulunamadıysa
+    /// <see cref="GamePhoneTracker.MissGrace"/> arama boyunca son yeri kalır, sonra null (Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    /// <summary>
+    /// Aramadan sonra doğrulanmamış telefon adayı ve ilk görüldüğü an: aday yoksa null; önceki adayın yakınındaysa ilk
+    /// görüldüğü an korunur (bekletme süresi uzamaz), değilse şimdi başlar (Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    internal static (ScreenPhoneCard.Handset? Candidate, long Since) Candidate(ScreenPhoneCard.Handset? weak,
+        ScreenPhoneCard.Handset? previous, long previousSince, long now)
+    {
+        if (weak is null) return (null, 0);
+        var same = previous is not null && new CropRegion(weak.Bounds.Top, weak.Bounds.Bottom, weak.Bounds.Left, weak.Bounds.Right)
+            .IsClose(new CropRegion(previous.Bounds.Top, previous.Bounds.Bottom, previous.Bounds.Left, previous.Bounds.Right), 0.035);
+        return (weak, same && now >= previousSince ? previousSince : now);
+    }
+
+    /// <summary>Doğrulanmamış adayın satırları hâlâ bekletilir mi (<see cref="CandidateHoldMs"/>).</summary>
+    internal static bool HoldsCandidate(ScreenPhoneCard.Handset? candidate, long since, long now) =>
+        candidate is not null && now >= since && now - since < CandidateHoldMs;
+
+    internal static ScreenPhoneCard.Handset? HeldPhone(ScreenPhoneCard.Handset? found, ScreenPhoneCard.Handset? shown, ref int misses)
+    {
+        if (found is not null)
+        {
+            misses = 0;
+            return found;
+        }
+        if (shown is null || misses >= GamePhoneTracker.MissGrace)
+        {
+            misses = 0;
+            return null;
+        }
+        misses++;
+        return shown;
     }
 
     /// <summary>Çeviri ekrana gider; kendi altyazısı süzgeci onu hatırlar.</summary>

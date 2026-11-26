@@ -124,8 +124,7 @@ public partial class SettingsView : UserControl
         CpuThreadChoice.SelectedItem = CpuThreadChoice.Items.Cast<ComboBoxItem>()
             .First(item => (int)item.Tag == CpuThreadOptions.Normalize(settings.CpuTranslationThreads, Environment.ProcessorCount));
         FastSubtitleDetection.IsChecked = settings.FastSubtitleDetection;
-        TranslateButtonPrompts.IsChecked = settings.TranslateButtonPrompts;
-        AutoReadGamePhone.IsChecked = settings.AutoReadGamePhone;
+        AutoReadGamePhone.IsChecked = settings.TranslatesGamePhone;
         PhoneMessagesPanel.IsChecked = settings.PhoneMessagesPanel;
         PhoneMessagesBubbles.IsChecked = !settings.PhoneMessagesPanel;
         OcrEngineChoice.SelectedItem = OcrEngineChoice.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == settings.OcrEngine.ToString());
@@ -141,7 +140,6 @@ public partial class SettingsView : UserControl
         SpeakerNames.IsChecked = settings.ShowSpeakerNames;
         SpeakerColors.IsChecked = settings.SpeakerColors;
         AutoScreenText.IsChecked = settings.AutoScreenText;
-        ScreenTextPhone.IsChecked = settings.ScreenTextPhone;
         ScreenTextMission.IsChecked = settings.ScreenTextMission;
         ScreenTextHelp.IsChecked = settings.ScreenTextHelp;
         ScreenTextMenus.IsChecked = settings.ScreenTextMenus;
@@ -178,6 +176,7 @@ public partial class SettingsView : UserControl
         Loaded += (_, _) => DarkenAmberGlyph();
         Loaded += (_, _) => MoveSelection(false);
         NavHost.SizeChanged += (_, _) => MoveSelection(false);
+        SizeChanged += (_, e) => { if (e.WidthChanged) UseCompactNav(ActualWidth < CompactNavBelow); };
         Unloaded += (_, _) => StopRecording();
         loading = false;
     }
@@ -487,18 +486,18 @@ public partial class SettingsView : UserControl
         var active = controller.Settings.ActiveAreaProfile;
         foreach (var profile in controller.GameProfiles)
         {
-            var row = new DockPanel { Margin = Sp.T("0", "xxs", "0", "xxs"), LastChildFill = true };
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
-            DockPanel.SetDock(buttons, Dock.Right);
-            void AddButton(string title, Action run, string left = "xs")
+            // Ad üstte, düğmeler altında ve sığmazsa alt satıra sarılır: dar sütunda dört düğme adı ezip kartın dışına taşıyordu.
+            var row = new StackPanel { Margin = Sp.T("0", "xxs", "0", "xxs") };
+            var buttons = new WrapPanel { Margin = Sp.T("0", "xs", "0", "0") };
+            void AddButton(string title, Action run)
             {
-                var button = new Button { Content = text[title], Padding = Sp.T("s", "0", "s", "0"), Margin = Sp.T(left, "0", "0", "0") };
+                var button = new Button { Content = text[title], Padding = Sp.T("s", "0", "s", "0"), Margin = Sp.T("0", "0", "xs", "xs") };
                 button.Click += (_, _) => run();
                 buttons.Children.Add(button);
             }
             var key = profile.Key;
             var game = profile.Game;
-            if (key != active) AddButton("Use", () => controller.UseAreaProfile(key), "0");
+            if (key != active) AddButton("Use", () => controller.UseAreaProfile(key));
             AddButton("Rename", () => BeginProfileEdit((key, false), game));
             AddButton("Duplicate", () => BeginProfileEdit((key, true), ""));
             AddButton("Delete profile", () =>
@@ -507,12 +506,12 @@ public partial class SettingsView : UserControl
                                     MessageBoxImage.Question) == MessageBoxResult.Yes)
                     controller.DeleteAreaProfile(key);
             });
-            row.Children.Add(buttons);
             row.Children.Add(new TextBlock
             {
                 Text = key == active ? game + " · " + text["In use"] : game,
-                VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+                TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap,
             });
+            row.Children.Add(buttons);
             GameProfileList.Children.Add(row);
         }
         GameProfileList.Visibility = GameProfileList.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -982,7 +981,6 @@ public partial class SettingsView : UserControl
     /// <summary>Otomatik ekran yazısının türleri (bkz. <see cref="ScreenTextKind"/>).</summary>
     private void OnScreenTextKind(object sender, RoutedEventArgs e) => Update(s => s with
     {
-        ScreenTextPhone = ScreenTextPhone.IsChecked == true,
         ScreenTextMission = ScreenTextMission.IsChecked == true,
         ScreenTextHelp = ScreenTextHelp.IsChecked == true,
         ScreenTextMenus = ScreenTextMenus.IsChecked == true,
@@ -1233,11 +1231,8 @@ public partial class SettingsView : UserControl
     private void OnFastSubtitleDetection(object sender, RoutedEventArgs e) =>
         Update(s => s with { FastSubtitleDetection = FastSubtitleDetection.IsChecked == true });
 
-    private void OnTranslateButtonPrompts(object sender, RoutedEventArgs e) =>
-        Update(s => s with { TranslateButtonPrompts = TranslateButtonPrompts.IsChecked == true });
-
     private void OnAutoReadGamePhone(object sender, RoutedEventArgs e) =>
-        Update(s => s with { AutoReadGamePhone = AutoReadGamePhone.IsChecked == true });
+        Update(s => s with { TranslatesGamePhone = AutoReadGamePhone.IsChecked == true });
 
     private void OnPhoneMessages(object sender, RoutedEventArgs e) =>
         Update(s => s with { PhoneMessagesPanel = PhoneMessagesPanel.IsChecked == true });
@@ -1399,6 +1394,28 @@ public partial class SettingsView : UserControl
 
     private void OnEditAppearance(object sender, RoutedEventArgs e) => Sections.SelectedItem = AppearanceSection;
 
+    /// <summary>Bu genişliğin altında soldaki menü yalnız simgelere iner (ad ipucunda); sağdaki sayfaya yer kalır.</summary>
+    private const double CompactNavBelow = 1000;
+    private bool compactNav;
+
+    /// <summary>
+    /// Dar pencere (ör. 800 px): menü kartı 240'tan simge genişliğine (simge 30 + satır ve kart iç boşlukları + 1 px
+    /// kenarlar) iner, satırın adı ipucunda görünür. Genişleyince eski haline döner. Seçim hapı NavHost boyu değişince
+    /// yeniden yerleşir.
+    /// </summary>
+    private void UseCompactNav(bool compact)
+    {
+        if (compact == compactNav) return;
+        compactNav = compact;
+        if (compact) NavCard.Width = 30 + 4 * Sp.V("s") + 2;
+        else NavCard.SetResourceReference(WidthProperty, "size.settingsNav");
+        foreach (var item in Nav.Children.OfType<Controls.NavItem>())
+        {
+            item.Compact = compact;
+            item.ToolTip = compact ? item.Content : null;
+        }
+    }
+
     /// <summary>
     /// Seçim hapını seçili menü satırına taşır (Mac matchedGeometryEffect): konum ve yükseklik giriş eğrisiyle orta sürede
     /// kayar; hareket azaltılmışsa ya da Geçiş Animasyonları kapalıysa kısa sürede.
@@ -1474,11 +1491,17 @@ public partial class SettingsView : UserControl
         Theme.Motion.AnimationsEnabled = on;
     }
 
-    /// <summary>Deneysel ayarlar varsayılana döner: ekran yazısı kapalı, GTA 6 telefonu açık.</summary>
-    private void OnExperimentalDefaults(object sender, RoutedEventArgs e)
+    /// <summary>Ekran yazıları kartı varsayılana döner (Mac, iPhone, Android ile aynı alanlar).</summary>
+    private void OnScreenTextDefaults(object sender, RoutedEventArgs e)
     {
-        AutoScreenText.IsChecked = false;
-        AutoReadGamePhone.IsChecked = new UserSettings().AutoReadGamePhone;
+        var defaults = new UserSettings();
+        AutoScreenText.IsChecked = defaults.AutoScreenText;
+        AutoReadGamePhone.IsChecked = defaults.TranslatesGamePhone;
+        SetTextApart.IsChecked = defaults.SetTextApart;
+        ScreenTextMission.IsChecked = defaults.ScreenTextMission;
+        ScreenTextHelp.IsChecked = defaults.ScreenTextHelp;
+        ScreenTextMenus.IsChecked = defaults.ScreenTextMenus;
+        ScreenTextOther.IsChecked = defaults.ScreenTextOther;
     }
 
     /// <summary>TV durumu noktası: bağlı yeşil, yeniden bağlanıyor amber, bekliyor gri.</summary>
@@ -1548,7 +1571,7 @@ public partial class SettingsView : UserControl
     [
         ("\uE9E9", Controls.IconTone.Amber, "Basics", "Translation, Sound"),
         ("\uE8D2", Controls.IconTone.Peach, "Subtitle Appearance", "Size, Colors"),
-        ("\uE713", Controls.IconTone.Gray, "Advanced", "Engine, Experimental"),
+        ("\uE713", Controls.IconTone.Gray, "Advanced", "Engine, On-Screen Text"),
         ("\uE8B3", Controls.IconTone.Olive, "Subtitle Area", "Frame, Extra Areas"),
         ("\uE7B8", Controls.IconTone.Olive, "Game Packs", "Ready Translations"),
         ("\uE8D6", Controls.IconTone.Plum, "Turkish Dubbing", "Voices, Characters"),
@@ -1681,6 +1704,7 @@ public partial class SettingsView : UserControl
 
     private void OnWaitDefaults(object sender, RoutedEventArgs e)
     {
+        FastSubtitleDetection.IsChecked = new UserSettings().FastSubtitleDetection;
         MisreadWait.Value = SubtitlePipeline.PackWaitMs / 1000.0;
         PartialWait.Value = SubtitlePipeline.CleanWaitMs / 1000.0;
     }
@@ -2214,6 +2238,8 @@ public partial class SettingsView : UserControl
                 TextWrapping = TextWrapping.Wrap,
                 Margin = Sp.T("0", "0", "m", "xs"),
             };
+            // Satır adı gövde yazısı rengiyle (tema kaynağı; açık ve koyu temada okunur).
+            name.SetResourceReference(TextBlock.ForegroundProperty, "textPrimaryBrush");
             Grid.SetRow(name, row);
             ShortcutGrid.Children.Add(name);
             for (var slot = 0; slot < HotkeyTable.SlotCount; slot++)

@@ -131,9 +131,12 @@ class AreasTest {
         assertEquals(inQuest(TextBox(0.1, 0.1, 0.95, 0.7)), recorder.placements[0].first)
     }
 
-    /** Tek grup (alt alta sarılmış tek yazı) eskisi gibi tek kutudur, blok gönderilmez. */
+    /**
+     * Tek grup (alt alta sarılmış tek yazı) tek çeviridir; kullanıcının alanında da otomatik alan gibi tek blok olarak
+     * çizilir (#1324: tek siyah kutu tuş simgelerini örtüyordu; Mac ve Windows aynı).
+     */
     @Test
-    fun oneGroupIsSentWithoutBlocks() {
+    fun oneGroupIsSentAsOneBlock() {
         val recorder = Recorder()
         val calls = mutableListOf<String>()
         val lines = listOf(at("Find the blacksmith and ask him", 0.1, 0.2, 0.9, 0.3), at("to repair your sword.", 0.1, 0.3, 0.9, 0.4))
@@ -141,7 +144,7 @@ class AreasTest {
         repeat(2) { watcher.pass(setOf(quest.id), listOf(quest to RegionWatcher.Crop(Unit, signature(10)))) }
         assertEquals(listOf("Find the blacksmith and ask him to repair your sword."), calls)
         assertEquals(listOf("q" to "Demirciyi bul ve kılıcını onarmasını iste."), recorder.sent)
-        assertEquals(listOf<List<ScreenTranslation.Item>?>(null), recorder.blocks)
+        assertEquals(listOf(listOf("Demirciyi bul ve kılıcını onarmasını iste.")), recorder.blocks.map { b -> b?.map { it.translation } })
     }
 
     /** Çevirisi aslıyla aynı grup (ad) blok olarak gönderilmez; İngilizcesi görünür kalır. */
@@ -377,6 +380,37 @@ class AreasTest {
         assertEquals("n" to "", recorder.sent.last())
         watcher.reset()
         assertEquals(0, recorder.cleared)
+    }
+
+    /**
+     * Bütün kare (çizim kipi ve boş alan ölçümü, #1339) yalnız turda okunacak alan varsa ve turda bir kez istenir: izi
+     * değişmeyen alanın turunda kopyalanmaz (beta.103'te Android her turda ~4 MB kopyalıyordu). Okunan alana verilir.
+     */
+    @Test
+    fun wholeFrameIsCopiedOnlyWhenAnAreaIsRead() {
+        val recorder = Recorder()
+        var now = 0L
+        val seen = mutableListOf<GrayFrame?>()
+        val watcher = RegionWatcher({ crop -> seen.add(crop.screen); Reading.fromText("Quest updated.") }, { "TR: $it" }, recorder,
+            clock = { now })
+        val areas = listOf(ExtraArea(id = "n", name = "Bildirim", region = ExtraAreaPreset.NOTIFICATION.region),
+            ExtraArea(id = "m", name = "Görev", region = ExtraAreaPreset.QUEST.region))
+        var value = 5
+        val crop: (CropRegion) -> RegionWatcher.Crop? = { RegionWatcher.Crop(Unit, signature(value)) }
+        var copies = 0
+        val whole = GrayFrame(ByteArray(64 * 36), 64, 36)
+        val screen = { copies++; RegionWatcher.Screen(whole) }
+        assertTrue(watcher.offer(areas, crop, screen) { it.run() })
+        assertEquals(1, copies)
+        assertEquals(listOf<GrayFrame?>(whole, whole), seen)
+        now += 1000
+        assertTrue(watcher.offer(areas, crop, screen) { it.run() })
+        assertEquals(1, copies)
+        now += 1000
+        value = 90
+        assertTrue(watcher.offer(areas, crop, screen) { it.run() })
+        assertEquals(2, copies)
+        assertEquals(4, seen.size)
     }
 
     /** Görev alanı: [text] okunur, çevirmene gidenler [calls]'a yazılır (Windows RegionWatcherTests ile aynı durumlar). */

@@ -1,5 +1,5 @@
 {
-  "_": "Yerinde birebir çizimin ortak deneme dosyası (Mac/iPhone: TextPaintTests.swift, Windows: TextPaintTests.cs, Android: TextPaintTest.kt, TV: scripts/tv-exact-fit.test.js). 'paint': yapay kare (zemin: solid/h/v/checker; üstüne çizilen dikdörtgenler) ve TextPainter.paints'in beklenen sonucu (piksel; kutular ±1, renkler kanal başına ±4; verilmeyen alan denetlenmez, grow null: uzamaz). 'exact': ScreenFit.exact yerleşimi; ölçü: genişlik = harf sayısı × charWidth × yazı boyu (±0,05).",
+  "_": "Yerinde birebir çizimin ortak deneme dosyası (Mac/iPhone: TextPaintTests.swift, Windows: TextPaintTests.cs, Android: TextPaintTest.kt, TV: scripts/tv-exact-fit.test.js). 'paint': yapay kare (zemin: solid/h/v/checker; üstüne çizilen dikdörtgenler) ve TextPainter.paints'in beklenen sonucu (piksel; kutular ±1, renkler kanal başına ±4; verilmeyen alan denetlenmez, grow null: uzamaz; side: kutunun ucundaki simgenin yanı, TextPaint.iconSide; hedefte words: sözcük sayısı). 'exact': ScreenFit.exact yerleşimi; ölçü: genişlik = harf sayısı × charWidth × yazı boyu (±0,05). 'modes': çizim kipi (TextPaint.mode; hedefte kind: ScreenTextKind, prompt: tuş istemi; dikdörtgende radius: yuvarlak köşe, nokta merkezi köşe dairesinin içindeyse boyanır; tail: o alt köşe köşeli kalır, balon kuyruğu). Beklenen: mode; edge [üst, sağ, alt, sol] (ikizin kenar çizgisi, piksel ±0,5); spot [l,t,r,b], room [sol,sağ] (spotRoom), twin [l,t,r,b], radius (piksel ±1,5), scale, tail, portrait [l,t,r,b] ve portraitTwin (null: resim yok); kutular ±1.",
   "paint": [
     {
       "id": "duz-zemin-tasan-harf",
@@ -570,6 +570,234 @@
           "grow": null
         }
       ]
+    },
+    {
+      "id": "tus-simgesi-kutunun-icinde",
+      "width": 400,
+      "height": 120,
+      "background": {
+        "kind": "solid",
+        "from": "#303040"
+      },
+      "rects": [
+        {
+          "box": [
+            40,
+            50,
+            80,
+            66
+          ],
+          "color": "#F0F0F0"
+        },
+        {
+          "box": [
+            86,
+            50,
+            120,
+            66
+          ],
+          "color": "#F0F0F0"
+        },
+        {
+          "box": [
+            128,
+            47,
+            146,
+            69
+          ],
+          "color": "#F0F0F0"
+        },
+        {
+          "box": [
+            150,
+            50,
+            210,
+            66
+          ],
+          "color": "#F0F0F0"
+        },
+        {
+          "box": [
+            218,
+            47,
+            236,
+            69
+          ],
+          "color": "#F0F0F0"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            40,
+            47,
+            146,
+            69
+          ],
+          "line": 16,
+          "rows": 1,
+          "bg": "#303040",
+          "fg": "#F0F0F0",
+          "upper": true,
+          "align": "left",
+          "words": 2
+        },
+        {
+          "box": [
+            150,
+            47,
+            236,
+            69
+          ],
+          "line": 16,
+          "rows": 1,
+          "bg": "#303040",
+          "fg": "#F0F0F0",
+          "upper": true,
+          "align": "left",
+          "words": 1
+        }
+      ],
+      "expect": [
+        {
+          "cover": [
+            39,
+            46,
+            121,
+            70
+          ],
+          "grow": [
+            1,
+            121
+          ],
+          "side": "right",
+          "group": 0
+        },
+        {
+          "cover": [
+            149,
+            46,
+            211,
+            70
+          ],
+          "grow": null,
+          "side": "right",
+          "group": 0
+        }
+      ]
+    },
+    {
+      "id": "menu-simgesi-solda",
+      "width": 300,
+      "height": 100,
+      "background": {
+        "kind": "solid",
+        "from": "#20202A"
+      },
+      "rects": [
+        {
+          "box": [
+            40,
+            40,
+            58,
+            58
+          ],
+          "color": "#F0F0F0"
+        },
+        {
+          "box": [
+            66,
+            42,
+            100,
+            58
+          ],
+          "color": "#F0F0F0"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            40,
+            40,
+            100,
+            58
+          ],
+          "line": 18,
+          "rows": 1,
+          "bg": "#20202A",
+          "fg": "#F0F0F0",
+          "upper": false,
+          "align": "left",
+          "words": 1
+        }
+      ],
+      "expect": [
+        {
+          "cover": [
+            65,
+            39,
+            101,
+            59
+          ],
+          "grow": [
+            65,
+            300
+          ],
+          "side": "left",
+          "group": null
+        }
+      ]
+    },
+    {
+      "id": "acik-zeminde-koyu-yazi",
+      "width": 300,
+      "height": 100,
+      "background": {
+        "kind": "solid",
+        "from": "#E8E8F0"
+      },
+      "rects": [
+        {
+          "box": [
+            100,
+            50,
+            160,
+            66
+          ],
+          "color": "#202020"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            100,
+            50,
+            160,
+            66
+          ],
+          "line": 16,
+          "rows": 1,
+          "bg": "#E8E8F0",
+          "fg": "#202020",
+          "upper": false,
+          "align": "left",
+          "words": 1
+        }
+      ],
+      "expect": [
+        {
+          "cover": [
+            99,
+            49,
+            161,
+            67
+          ],
+          "bg": "#E8E8F0",
+          "bg2": null,
+          "patterned": false,
+          "side": null
+        }
+      ]
     }
   ],
   "exact": [
@@ -903,6 +1131,1773 @@
           "rowHeight": 20,
           "top": 10,
           "width": 50
+        }
+      ]
+    },
+    {
+      "id": "ortali-kisa-ceviri-ortu-genisliginde",
+      "charWidth": 0.5,
+      "items": [
+        {
+          "text": "Lucia'yla git",
+          "box": [
+            300,
+            500,
+            500,
+            530
+          ],
+          "grow": [
+            300,
+            500
+          ],
+          "line": 30,
+          "align": "center"
+        }
+      ],
+      "expect": [
+        {
+          "left": 300,
+          "top": 500,
+          "width": 200,
+          "height": 30,
+          "fontSize": 28.5,
+          "lines": [
+            "Lucia'yla git"
+          ],
+          "lineHeight": 30,
+          "rowHeight": 30
+        }
+      ]
+    },
+    {
+      "id": "ortali-uzun-ceviri-iki-yana-uzar",
+      "charWidth": 0.5,
+      "items": [
+        {
+          "text": "Lucia'yla motelin mutfağına git",
+          "box": [
+            300,
+            500,
+            500,
+            530
+          ],
+          "grow": [
+            100,
+            700
+          ],
+          "line": 30,
+          "align": "center"
+        }
+      ],
+      "expect": [
+        {
+          "left": 179.13,
+          "top": 500,
+          "width": 441.75,
+          "height": 30,
+          "fontSize": 28.5,
+          "lines": [
+            "Lucia'yla motelin mutfağına git"
+          ],
+          "lineHeight": 30,
+          "rowHeight": 30
+        }
+      ]
+    },
+    {
+      "id": "tus-simgesi-sola-uzar",
+      "charWidth": 0.5,
+      "items": [
+        {
+          "text": "FOTOĞRAF STÜDYOSU",
+          "box": [
+            200,
+            40,
+            280,
+            60
+          ],
+          "grow": [
+            50,
+            280
+          ],
+          "line": 20,
+          "align": "right",
+          "group": 0
+        },
+        {
+          "text": "SEÇ",
+          "box": [
+            300,
+            40,
+            340,
+            60
+          ],
+          "grow": [
+            292,
+            340
+          ],
+          "line": 20,
+          "align": "right",
+          "group": 0
+        }
+      ],
+      "expect": [
+        {
+          "left": 118.5,
+          "top": 40,
+          "width": 161.5,
+          "height": 20,
+          "fontSize": 19,
+          "lines": [
+            "FOTOĞRAF STÜDYOSU"
+          ],
+          "lineHeight": 20,
+          "rowHeight": 20
+        },
+        {
+          "left": 300,
+          "top": 40,
+          "width": 40,
+          "height": 20,
+          "fontSize": 19,
+          "lines": [
+            "SEÇ"
+          ],
+          "lineHeight": 20,
+          "rowHeight": 20
+        }
+      ]
+    }
+  ],
+  "modes": [
+    {
+      "id": "desenli-zemin-sola-yazilir",
+      "width": 400,
+      "height": 200,
+      "background": {
+        "kind": "checker",
+        "from": "#203040",
+        "to": "#506070",
+        "cell": 6
+      },
+      "rects": [
+        {
+          "box": [
+            200,
+            90,
+            260,
+            104
+          ],
+          "color": "#FFFFFF"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            200,
+            90,
+            260,
+            104
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#384858",
+          "fg": "#FFFFFF",
+          "upper": true,
+          "align": "left",
+          "kind": "other"
+        }
+      ],
+      "expect": [
+        {
+          "mode": "beside",
+          "room": [
+            79,
+            192
+          ],
+          "spot": [
+            130,
+            89,
+            192,
+            105
+          ]
+        }
+      ]
+    },
+    {
+      "id": "solda-yer-yok-saga-yazilir",
+      "width": 400,
+      "height": 200,
+      "background": {
+        "kind": "checker",
+        "from": "#203040",
+        "to": "#506070",
+        "cell": 6
+      },
+      "rects": [
+        {
+          "box": [
+            30,
+            90,
+            90,
+            104
+          ],
+          "color": "#FFFFFF"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            30,
+            90,
+            90,
+            104
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#384858",
+          "fg": "#FFFFFF",
+          "upper": false,
+          "align": "left",
+          "kind": "other"
+        }
+      ],
+      "expect": [
+        {
+          "mode": "beside",
+          "room": [
+            98,
+            211
+          ],
+          "spot": [
+            98,
+            89,
+            160,
+            105
+          ]
+        }
+      ]
+    },
+    {
+      "id": "istem-simge-ortulmez-sola-yazilir",
+      "width": 400,
+      "height": 200,
+      "background": {
+        "kind": "solid",
+        "from": "#304050"
+      },
+      "rects": [
+        {
+          "box": [
+            200,
+            90,
+            280,
+            104
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            286,
+            88,
+            302,
+            106
+          ],
+          "color": "#FFFFFF"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            200,
+            88,
+            302,
+            106
+          ],
+          "line": 18,
+          "rows": 1,
+          "bg": "#304050",
+          "fg": "#FFFFFF",
+          "upper": false,
+          "align": "center",
+          "words": 1,
+          "kind": "help",
+          "prompt": true
+        }
+      ],
+      "expect": [
+        {
+          "mode": "beside",
+          "room": [
+            41,
+            190
+          ],
+          "spot": [
+            108,
+            87,
+            190,
+            107
+          ]
+        }
+      ]
+    },
+    {
+      "id": "duz-koseli-kutu-ikiz",
+      "width": 400,
+      "height": 200,
+      "background": {
+        "kind": "solid",
+        "from": "#101010"
+      },
+      "rects": [
+        {
+          "box": [
+            140,
+            70,
+            260,
+            130
+          ],
+          "color": "#303848"
+        },
+        {
+          "box": [
+            150,
+            90,
+            230,
+            104
+          ],
+          "color": "#FFFFFF"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            150,
+            90,
+            230,
+            104
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#303848",
+          "fg": "#FFFFFF",
+          "upper": false,
+          "align": "left",
+          "kind": "help",
+          "prompt": true
+        }
+      ],
+      "expect": [
+        {
+          "mode": "twin",
+          "portrait": null,
+          "radius": 0,
+          "room": [
+            25,
+            127
+          ],
+          "scale": 1,
+          "spot": [
+            25,
+            89,
+            107,
+            105
+          ],
+          "tail": null,
+          "twin": [
+            16,
+            70,
+            136,
+            130
+          ]
+        }
+      ]
+    },
+    {
+      "id": "yuvarlak-balon-ikiz-yanda-resimli-kuyruklu",
+      "width": 600,
+      "height": 300,
+      "background": {
+        "kind": "solid",
+        "from": "#101010"
+      },
+      "rects": [
+        {
+          "box": [
+            100,
+            150,
+            300,
+            230
+          ],
+          "color": "#D0E0C0",
+          "radius": 12,
+          "tail": "left"
+        },
+        {
+          "box": [
+            112,
+            170,
+            132,
+            190
+          ],
+          "color": "#C04040"
+        },
+        {
+          "box": [
+            140,
+            172,
+            190,
+            186
+          ],
+          "color": "#202020"
+        },
+        {
+          "box": [
+            112,
+            200,
+            280,
+            214
+          ],
+          "color": "#202020"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            140,
+            172,
+            190,
+            186
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#D0E0C0",
+          "fg": "#202020",
+          "upper": false,
+          "align": "left",
+          "kind": "help"
+        },
+        {
+          "box": [
+            112,
+            200,
+            280,
+            214
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#D0E0C0",
+          "fg": "#202020",
+          "upper": false,
+          "align": "left",
+          "kind": "help"
+        }
+      ],
+      "expect": [
+        {
+          "mode": "twin",
+          "portrait": [
+            112,
+            170,
+            132,
+            190
+          ],
+          "portraitTwin": [
+            316,
+            170,
+            336,
+            190
+          ],
+          "radius": 13.66,
+          "room": [
+            343,
+            589
+          ],
+          "scale": 1,
+          "spot": [
+            343,
+            171,
+            395,
+            187
+          ],
+          "tail": "left",
+          "twin": [
+            304,
+            150,
+            504,
+            230
+          ]
+        },
+        {
+          "mode": "twin",
+          "portrait": [
+            112,
+            170,
+            132,
+            190
+          ],
+          "portraitTwin": [
+            316,
+            170,
+            336,
+            190
+          ],
+          "radius": 13.66,
+          "room": [
+            315,
+            589
+          ],
+          "scale": 1,
+          "spot": [
+            315,
+            199,
+            485,
+            215
+          ],
+          "tail": "left",
+          "twin": [
+            304,
+            150,
+            504,
+            230
+          ]
+        }
+      ]
+    },
+    {
+      "id": "yuvarlak-panel-ikiz-yanda",
+      "width": 600,
+      "height": 300,
+      "background": {
+        "kind": "solid",
+        "from": "#101010"
+      },
+      "rects": [
+        {
+          "box": [
+            100,
+            20,
+            300,
+            100
+          ],
+          "color": "#D0D0D0",
+          "radius": 12
+        },
+        {
+          "box": [
+            130,
+            50,
+            250,
+            64
+          ],
+          "color": "#202020"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            130,
+            50,
+            250,
+            64
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#D0D0D0",
+          "fg": "#202020",
+          "upper": false,
+          "align": "left",
+          "kind": "other"
+        }
+      ],
+      "expect": [
+        {
+          "mode": "twin",
+          "portrait": null,
+          "radius": 13.66,
+          "room": [
+            333,
+            571
+          ],
+          "scale": 1,
+          "spot": [
+            333,
+            49,
+            455,
+            65
+          ],
+          "tail": null,
+          "twin": [
+            304,
+            20,
+            504,
+            100
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ekran-genisligindeki-panel-kutu-sayilmaz",
+      "width": 220,
+      "height": 110,
+      "background": {
+        "kind": "solid",
+        "from": "#101010"
+      },
+      "rects": [
+        {
+          "box": [
+            10,
+            15,
+            210,
+            95
+          ],
+          "color": "#D0D0D0",
+          "radius": 12
+        },
+        {
+          "box": [
+            40,
+            48,
+            160,
+            62
+          ],
+          "color": "#202020"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            40,
+            48,
+            160,
+            62
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#D0D0D0",
+          "fg": "#202020",
+          "upper": false,
+          "align": "left",
+          "kind": "other"
+        }
+      ],
+      "expect": [
+        {
+          "mode": "beside",
+          "room": [
+            14,
+            206
+          ],
+          "spot": [
+            39,
+            70,
+            161,
+            86
+          ]
+        }
+      ]
+    },
+    {
+      "id": "desenli-zemin-yanda-yer-yok-altina",
+      "width": 300,
+      "height": 60,
+      "background": {
+        "kind": "checker",
+        "from": "#203040",
+        "to": "#506070",
+        "cell": 6
+      },
+      "rects": [
+        {
+          "box": [
+            10,
+            20,
+            150,
+            34
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            160,
+            20,
+            290,
+            34
+          ],
+          "color": "#FFFFFF"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            10,
+            20,
+            150,
+            34
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#384858",
+          "fg": "#FFFFFF",
+          "upper": false,
+          "align": "left",
+          "kind": "other"
+        },
+        {
+          "box": [
+            160,
+            20,
+            290,
+            34
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#384858",
+          "fg": "#FFFFFF",
+          "upper": false,
+          "align": "left",
+          "kind": "other"
+        }
+      ],
+      "expect": [
+        {
+          "mode": "beside",
+          "room": [
+            4,
+            155
+          ],
+          "spot": [
+            9,
+            42,
+            151,
+            58
+          ]
+        },
+        {
+          "mode": "beside",
+          "room": [
+            155,
+            296
+          ],
+          "spot": [
+            159,
+            42,
+            291,
+            58
+          ]
+        }
+      ]
+    },
+    {
+      "id": "menu-yanina-yazilir",
+      "width": 400,
+      "height": 200,
+      "background": {
+        "kind": "checker",
+        "from": "#203040",
+        "to": "#506070",
+        "cell": 6
+      },
+      "rects": [
+        {
+          "box": [
+            200,
+            90,
+            260,
+            104
+          ],
+          "color": "#FFFFFF"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            200,
+            90,
+            260,
+            104
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#384858",
+          "fg": "#FFFFFF",
+          "upper": false,
+          "align": "left",
+          "kind": "menu"
+        }
+      ],
+      "expect": [
+        {
+          "mode": "beside",
+          "room": [
+            79,
+            192
+          ],
+          "spot": [
+            130,
+            89,
+            192,
+            105
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tur-yoksa-ortulur",
+      "width": 400,
+      "height": 200,
+      "background": {
+        "kind": "checker",
+        "from": "#203040",
+        "to": "#506070",
+        "cell": 6
+      },
+      "rects": [
+        {
+          "box": [
+            200,
+            90,
+            260,
+            104
+          ],
+          "color": "#FFFFFF"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            200,
+            90,
+            260,
+            104
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#384858",
+          "fg": "#FFFFFF",
+          "upper": false,
+          "align": "left"
+        }
+      ],
+      "expect": [
+        {
+          "mode": "cover"
+        }
+      ]
+    },
+    {
+      "id": "liste-saga-yasli-solda-tek-sutun",
+      "width": 400,
+      "height": 200,
+      "background": {
+        "kind": "solid",
+        "from": "#203040"
+      },
+      "rects": [
+        {
+          "box": [
+            300,
+            40,
+            360,
+            54
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            320,
+            70,
+            360,
+            84
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            280,
+            100,
+            360,
+            114
+          ],
+          "color": "#FFFFFF"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            300,
+            40,
+            360,
+            54
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#203040",
+          "fg": "#FFFFFF",
+          "upper": true,
+          "align": "right",
+          "kind": "menu"
+        },
+        {
+          "box": [
+            320,
+            70,
+            360,
+            84
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#203040",
+          "fg": "#FFFFFF",
+          "upper": true,
+          "align": "right",
+          "kind": "menu"
+        },
+        {
+          "box": [
+            280,
+            100,
+            360,
+            114
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#203040",
+          "fg": "#FFFFFF",
+          "upper": true,
+          "align": "right",
+          "kind": "menu"
+        }
+      ],
+      "expect": [
+        {
+          "mode": "beside",
+          "room": [
+            159,
+            272
+          ],
+          "spot": [
+            210,
+            39,
+            272,
+            55
+          ]
+        },
+        {
+          "mode": "beside",
+          "room": [
+            191,
+            272
+          ],
+          "spot": [
+            230,
+            69,
+            272,
+            85
+          ]
+        },
+        {
+          "mode": "beside",
+          "room": [
+            127,
+            272
+          ],
+          "spot": [
+            190,
+            99,
+            272,
+            115
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sekme-satiri-altina-ayni-cizgi",
+      "width": 400,
+      "height": 200,
+      "background": {
+        "kind": "solid",
+        "from": "#203040"
+      },
+      "rects": [
+        {
+          "box": [
+            60,
+            30,
+            120,
+            44
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            140,
+            30,
+            180,
+            44
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            200,
+            30,
+            280,
+            44
+          ],
+          "color": "#FFFFFF"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            60,
+            30,
+            120,
+            44
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#203040",
+          "fg": "#FFFFFF",
+          "upper": true,
+          "align": "left",
+          "kind": "menu"
+        },
+        {
+          "box": [
+            140,
+            30,
+            180,
+            44
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#203040",
+          "fg": "#FFFFFF",
+          "upper": true,
+          "align": "left",
+          "kind": "menu"
+        },
+        {
+          "box": [
+            200,
+            30,
+            280,
+            44
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#203040",
+          "fg": "#FFFFFF",
+          "upper": true,
+          "align": "left",
+          "kind": "menu"
+        }
+      ],
+      "expect": [
+        {
+          "mode": "beside",
+          "room": [
+            28,
+            130
+          ],
+          "spot": [
+            59,
+            52,
+            121,
+            68
+          ]
+        },
+        {
+          "mode": "beside",
+          "room": [
+            130,
+            190
+          ],
+          "spot": [
+            139,
+            52,
+            181,
+            68
+          ]
+        },
+        {
+          "mode": "beside",
+          "room": [
+            190,
+            322
+          ],
+          "spot": [
+            199,
+            52,
+            281,
+            68
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kenar-cizgili-kart-ikiz",
+      "width": 600,
+      "height": 300,
+      "background": {
+        "kind": "solid",
+        "from": "#101010"
+      },
+      "rects": [
+        {
+          "box": [
+            100,
+            96,
+            250,
+            100
+          ],
+          "color": "#E040A0"
+        },
+        {
+          "box": [
+            100,
+            100,
+            250,
+            180
+          ],
+          "color": "#303848"
+        },
+        {
+          "box": [
+            115,
+            112,
+            200,
+            126
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            115,
+            140,
+            235,
+            168
+          ],
+          "color": "#FFFFFF"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            115,
+            112,
+            200,
+            126
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#303848",
+          "fg": "#FFFFFF",
+          "upper": true,
+          "align": "left",
+          "kind": "mission"
+        },
+        {
+          "box": [
+            115,
+            140,
+            235,
+            168
+          ],
+          "line": 14,
+          "rows": 2,
+          "bg": "#303848",
+          "fg": "#FFFFFF",
+          "upper": false,
+          "align": "left",
+          "kind": "mission"
+        }
+      ],
+      "expect": [
+        {
+          "edge": [
+            4,
+            0,
+            0,
+            0
+          ],
+          "mode": "twin",
+          "portrait": null,
+          "radius": 0,
+          "room": [
+            268,
+            465
+          ],
+          "scale": 1,
+          "spot": [
+            268,
+            111,
+            355,
+            127
+          ],
+          "tail": null,
+          "twin": [
+            254,
+            100,
+            404,
+            180
+          ]
+        },
+        {
+          "edge": [
+            4,
+            0,
+            0,
+            0
+          ],
+          "mode": "twin",
+          "portrait": null,
+          "radius": 0,
+          "room": [
+            268,
+            465
+          ],
+          "scale": 1,
+          "spot": [
+            268,
+            139,
+            390,
+            170
+          ],
+          "tail": null,
+          "twin": [
+            254,
+            100,
+            404,
+            180
+          ]
+        }
+      ]
+    },
+    {
+      "id": "menu-sutunu-tek-yan-carpisma-ortmez",
+      "width": 640,
+      "height": 360,
+      "background": {
+        "kind": "solid",
+        "from": "#1E2A9C"
+      },
+      "rects": [
+        {
+          "box": [
+            300,
+            190,
+            390,
+            204
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            40,
+            100,
+            52,
+            114
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            60,
+            100,
+            104,
+            114
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            40,
+            130,
+            52,
+            144
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            60,
+            130,
+            106,
+            144
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            40,
+            160,
+            52,
+            174
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            60,
+            160,
+            92,
+            174
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            40,
+            190,
+            52,
+            204
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            60,
+            190,
+            150,
+            204
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            40,
+            220,
+            52,
+            234
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            60,
+            220,
+            122,
+            234
+          ],
+          "color": "#FFFFFF"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            300,
+            190,
+            390,
+            204
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#1E2A9C",
+          "fg": "#FFFFFF",
+          "upper": true,
+          "align": "left",
+          "kind": "menu"
+        },
+        {
+          "box": [
+            60,
+            100,
+            104,
+            114
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#1E2A9C",
+          "fg": "#FFFFFF",
+          "upper": false,
+          "align": "left",
+          "kind": "menu"
+        },
+        {
+          "box": [
+            60,
+            130,
+            106,
+            144
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#1E2A9C",
+          "fg": "#FFFFFF",
+          "upper": false,
+          "align": "left",
+          "kind": "menu"
+        },
+        {
+          "box": [
+            60,
+            160,
+            92,
+            174
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#1E2A9C",
+          "fg": "#FFFFFF",
+          "upper": false,
+          "align": "left",
+          "kind": "menu"
+        },
+        {
+          "box": [
+            60,
+            190,
+            150,
+            204
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#1E2A9C",
+          "fg": "#FFFFFF",
+          "upper": false,
+          "align": "left",
+          "kind": "menu"
+        },
+        {
+          "box": [
+            60,
+            220,
+            122,
+            234
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#1E2A9C",
+          "fg": "#FFFFFF",
+          "upper": false,
+          "align": "left",
+          "kind": "menu"
+        }
+      ],
+      "expect": [
+        {
+          "mode": "beside",
+          "room": [
+            398,
+            559
+          ],
+          "spot": [
+            398,
+            189,
+            490,
+            205
+          ]
+        },
+        {
+          "mode": "beside",
+          "room": [
+            158,
+            246
+          ],
+          "spot": [
+            158,
+            99,
+            204,
+            115
+          ]
+        },
+        {
+          "mode": "beside",
+          "room": [
+            158,
+            249
+          ],
+          "spot": [
+            158,
+            129,
+            206,
+            145
+          ]
+        },
+        {
+          "mode": "beside",
+          "room": [
+            158,
+            226
+          ],
+          "spot": [
+            158,
+            159,
+            192,
+            175
+          ]
+        },
+        {
+          "mode": "beside",
+          "room": [
+            158,
+            296
+          ],
+          "spot": [
+            158,
+            189,
+            250,
+            205
+          ]
+        },
+        {
+          "mode": "beside",
+          "room": [
+            158,
+            274
+          ],
+          "spot": [
+            158,
+            219,
+            222,
+            235
+          ]
+        }
+      ]
+    },
+    {
+      "id": "istem-cubugu-koyu-zeminde-ayri-etiketler",
+      "width": 640,
+      "height": 360,
+      "background": {
+        "kind": "solid",
+        "from": "#6A7480"
+      },
+      "hug": 2.5,
+      "rects": [
+        {
+          "box": [
+            40,
+            228,
+            320,
+            350
+          ],
+          "color": "#121416"
+        },
+        {
+          "box": [
+            60,
+            322,
+            74,
+            336
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            80,
+            324,
+            118,
+            334
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            150,
+            322,
+            164,
+            336
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            170,
+            324,
+            206,
+            334
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            236,
+            322,
+            250,
+            336
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            256,
+            324,
+            300,
+            334
+          ],
+          "color": "#FFFFFF"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            60,
+            322,
+            118,
+            336
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#121416",
+          "fg": "#FFFFFF",
+          "upper": true,
+          "align": "left",
+          "words": 1,
+          "kind": "help",
+          "prompt": true
+        },
+        {
+          "box": [
+            150,
+            322,
+            206,
+            336
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#121416",
+          "fg": "#FFFFFF",
+          "upper": true,
+          "align": "left",
+          "words": 1,
+          "kind": "help",
+          "prompt": true
+        },
+        {
+          "box": [
+            236,
+            322,
+            300,
+            336
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#121416",
+          "fg": "#FFFFFF",
+          "upper": true,
+          "align": "left",
+          "words": 1,
+          "kind": "help",
+          "prompt": true
+        }
+      ],
+      "expect": [
+        {
+          "mode": "beside",
+          "room": [
+            79,
+            139
+          ],
+          "spot": [
+            79,
+            344,
+            119,
+            360
+          ]
+        },
+        {
+          "mode": "beside",
+          "room": [
+            169,
+            226
+          ],
+          "spot": [
+            169,
+            344,
+            207,
+            360
+          ]
+        },
+        {
+          "mode": "beside",
+          "room": [
+            255,
+            324
+          ],
+          "spot": [
+            255,
+            344,
+            301,
+            360
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tek-istem-koyu-zeminde-dev-kutu-yok",
+      "width": 640,
+      "height": 360,
+      "background": {
+        "kind": "solid",
+        "from": "#6A7480"
+      },
+      "hug": 2.5,
+      "rects": [
+        {
+          "box": [
+            40,
+            228,
+            320,
+            350
+          ],
+          "color": "#121416"
+        },
+        {
+          "box": [
+            60,
+            322,
+            74,
+            336
+          ],
+          "color": "#FFFFFF"
+        },
+        {
+          "box": [
+            80,
+            324,
+            118,
+            334
+          ],
+          "color": "#FFFFFF"
+        }
+      ],
+      "targets": [
+        {
+          "box": [
+            60,
+            322,
+            118,
+            336
+          ],
+          "line": 14,
+          "rows": 1,
+          "bg": "#121416",
+          "fg": "#FFFFFF",
+          "upper": true,
+          "align": "left",
+          "words": 1,
+          "kind": "help",
+          "prompt": true
+        }
+      ],
+      "expect": [
+        {
+          "mode": "beside",
+          "room": [
+            126,
+            204
+          ],
+          "spot": [
+            126,
+            321,
+            166,
+            337
+          ]
         }
       ]
     }

@@ -275,6 +275,12 @@ interface RegionSender {
     ) = sendRegion(id, text, box, lineHeight, icons)
 
     fun clearRegions()
+
+    /**
+     * Okuma turu sürüyor (her tur başında ve her alandan sonra): gösterilen alanlar yalnız tur dönerken TV'de yenilenir
+     * ([SubtitleServer.REGION_ALIVE_MS]). Turu bilmeyen gönderici yok sayar.
+     */
+    fun regionsAlive() {}
 }
 
 /**
@@ -309,6 +315,14 @@ class RegionWatcher(
 
         /** Otomatik ekran yazısı alanı varken iki tur arasındaki en uzun süre. */
         const val AUTO_INTERVAL_MS = 500L
+
+        /** [timing] aşamaları (Mac/iPhone ve Windows aynı adlar). */
+        const val STAGE_READ = "okuma"
+        const val STAGE_PAINT = "çizim"
+        const val STAGE_PASS = "tur"
+        const val STAGE_PHONE = "telefon okuması"
+        const val STAGE_SCREEN = "bütün kare"
+        const val STAGE_TRACK = "telefon izleme"
 
         /** Dünya yazısı sayılan yazı bu kadar süre bir daha çevrilmez (10 dk). */
         const val WORLD_TEXT_MS = 10 * 60 * 1000L
@@ -522,8 +536,18 @@ class RegionWatcher(
                 paragraphs = groups.flatMap { it.paragraphs }
                 icons = groups.flatMap { group -> group.icons ?: group.paragraphs.map { emptyList<IconSlot>() } }
                 var start = 0
+                // Haritanın görev kartının parçası olan grup: çizim kipi seçiminde görev/hedef ([paintKind]).
+                fun onCard(group: ScreenTranslation.Group) = cards.any { card ->
+                    card.all.any { i ->
+                        val b = lines[i].box!!
+                        val x = (b.left + b.right) / 2
+                        val y = (b.top + b.bottom) / 2
+                        x >= group.box.left - 1e-6 && x <= group.box.right + 1e-6 && y >= group.box.top - 1e-6 && y <= group.box.bottom + 1e-6
+                    }
+                }
                 val list = groups.map { group ->
-                    Block(start, group.paragraphs.size, group.box.placedIn(region.box), group.lineHeight * height, group.rows)
+                    Block(start, group.paragraphs.size, group.box.placedIn(region.box), group.lineHeight * height, group.rows,
+                        card = onCard(group))
                         .also { start += group.paragraphs.size }
                 }
                 blocks = list
@@ -588,6 +612,8 @@ class RegionWatcher(
          */
         internal fun styled(
             candidate: Candidate, reading: Reading, region: CropRegion, frame: GrayFrame?, color: ((Int, Int) -> Int)? = null,
+            modes: Boolean = false, kind: ScreenTextKind? = null,
+            screen: GrayFrame? = null, screenColor: ((Int, Int) -> Int)? = null,
         ): Candidate {
             if (frame == null) return candidate
             val groups = candidate.blocks ?: run {
@@ -607,7 +633,7 @@ class RegionWatcher(
                 val own = lines.filter { inside(it, group.box) }
                 // Hizalama grubun satırlarından (sağa yaslı kontrol etiketleri, ortalı başlık).
                 val align = if (own.size >= 2) TextStyleSampler.align(own.map { it.left to it.right })
-                    else own.singleOrNull()?.let { columnAlign(it, lines) }
+                    else own.singleOrNull()?.let { columnAlign(it, lines) ?: ScreenFit.loneAlign(it, 1) }
                 val parts = if (group.count > 1) paragraphLines(candidate.paragraphs.subList(group.start, group.start + group.count),
                     lines.filter { inside(it, group.box) }.let { boxes -> reading.lines.filter { it.box != null }
                         .map { it.text to it.box!!.placedIn(region.box) }.filter { (_, box) -> box in boxes }.sortedBy { it.second.top } }) else null
@@ -617,7 +643,7 @@ class RegionWatcher(
                     parts.forEachIndexed { i, boxes ->
                         val box = boxes.reduce { a, b -> a.union(b) }
                         val heights = boxes.map { it.bottom - it.top }.sorted()
-                        blocks.add(Block(group.start + i, 1, box, heights[heights.size / 2], boxes.size))
+                        blocks.add(Block(group.start + i, 1, box, heights[heights.size / 2], boxes.size, card = group.card))
                         aligns.add(align)
                     }
                 } else {
@@ -637,26 +663,64 @@ class RegionWatcher(
                     block.lineHeight / height * frame.height, source, edges, color,
                 )?.let { style -> aligns[index]?.let { style.copy(look = style.look.copy(align = it)) } ?: style }
             }
-            // Yerinde birebir çizim: örtü kutusu, zemin/degrade, satır aralığı, boş alan ve grup okunan alanın karesinden
-            // (alan koordinatında) ölçülür, sonra karedeki yere taşınır. Okuma turunda bir kez (her karede değil; Mac
-            // RegionWatcher ve Windows ile aynı).
+            // Yerinde birebir çizim: örtü kutusu, zemin/degrade, satır aralığı, boş alan ve grup bütün karede ölçülür
+            // ([screen]; yoksa okunan alanın karesinde, alan koordinatında, sonra karedeki yere taşınır). Okuma turunda bir
+            // kez (her karede değil). Okunan alan yazının karolarından yalnız bir karo geniştir: yanına yazmanın boş alanı
+            // alanın kenarında bitiyordu; GTA 6 duraklatma menüsünde en uzun satır ("Photo Studio") sağa sığmayıp örtülüyor,
+            // ayrı alana düşen "Settings" altına yazılıyordu (#1339). Ortak deneme kareleri de bütün karede ölçer. Mac
+            // RegionWatcher ve Windows ile aynı.
+            val whole = screen?.takeIf { it.isValid }
             val painted = blocks.indices.filter { styles[it] != null }
             val targets = painted.map { i ->
                 val block = blocks[i]
                 val style = styles[i]!!
                 val box = block.box
                 TextPainter.Target(
-                    TextBox((box.left - region.left) / width, (box.top - region.top) / height,
+                    if (whole != null) box else TextBox((box.left - region.left) / width, (box.top - region.top) / height,
                         (box.right - region.left) / width, (box.bottom - region.top) / height),
-                    block.lineHeight / height, if (block.count > 1) maxOf(2, block.rows) else block.rows,
-                    style.surface.background, style.surface.foreground, style.look.upper, style.look.align)
+                    if (whole != null) block.lineHeight else block.lineHeight / height,
+                    if (block.count > 1) maxOf(2, block.rows) else block.rows,
+                    style.surface.background, style.surface.foreground, style.look.upper, style.look.align,
+                    TextPainter.words((block.start until block.start + block.count).joinToString(" ") { candidate.paragraphs[it] }),
+                    if (modes) paintKind(candidate.paragraphs.subList(block.start, block.start + block.count), block.card, kind) else null,
+                    (block.start until block.start + block.count).joinToString(" ") { candidate.paragraphs[it] }.let {
+                        it.contains(ButtonIcons.MARKER) || ButtonPrompts.isPrompt(IconText.plain(it))
+                    })
             }
-            val paints = if (targets.isEmpty()) emptyList() else TextPainter.paints(targets, frame, color)
+            val measured = whole ?: frame
+            val measuredColor = if (whole != null) screenColor else color
+            val paints = (if (targets.isEmpty()) emptyList() else TextPainter.paints(targets, measured, measuredColor)).map { paint ->
+                // Kişi resmi (ikiz panelde gösterilir) ölçülen kareden, karedeki yere taşınmadan önce kesilir.
+                val face = paint.portrait ?: return@map paint
+                paint.copy(portraitImage = TextPainter.portraitImage(face, measured.width, measured.height,
+                    measuredColor ?: { x, y -> measured.at(x, y).let { (it shl 16) or (it shl 8) or it } }))
+            }
+            val aligned = styles.toMutableList()
             for ((k, i) in painted.withIndex()) {
-                if (k < paints.size) blocks[i] = blocks[i].copy(paint = paints[k].placedIn(region.box))
+                if (k >= paints.size) continue
+                blocks[i] = blocks[i].copy(paint = if (whole != null) paints[k] else paints[k].placedIn(region.box))
+                // Kutunun ucunda simge varsa yazı simgeye yaslanır (#1266: "SEÇ" tuş simgesinin yanında).
+                val side = paints[k].iconSide
+                val style = aligned[i]
+                if (side != null && style != null) aligned[i] = style.copy(look = style.look.copy(align = side))
             }
-            return candidate.copy(blocks = blocks, styles = styles)
+            // Görev/hedef satırı altyazıdan ve öbür ekran yazılarından ayrı görünür: koyu kehribar kutu, başında hedef imi
+            // ([MissionLine.STYLE], [MissionLine.MARKER]). Yerinde birebir çizim (örtü/yanına yazma) uygulanmaz; kutu görevin
+            // kendi yerindedir (#1273). TV ve dört platformun önizlemesi bunu öğenin zemininden çizer (Mac/Windows aynı).
+            if (kind == ScreenTextKind.MISSION) {
+                for (i in blocks.indices) blocks[i] = blocks[i].copy(paint = null, mission = true)
+                for (i in aligned.indices) aligned[i] = aligned[i]?.let { it.copy(surface = MissionLine.STYLE) }
+            }
+            return candidate.copy(blocks = blocks, styles = aligned)
         }
+
+        /**
+         * Otomatik alandaki grubun çizim kipini seçen türü ([TextPainter.Target.kind]): alanın yerinden belli türü (menü,
+         * telefon, yardım köşesi, görev satırı), haritanın görev kartının parçası görev/hedef, kalanı okunan yazıdan
+         * ([ScreenTextKind.ofParagraphs]). Mac/iPhone (RegionWatcher.paintKind) ve Windows aynı.
+         */
+        internal fun paintKind(paragraphs: List<String>, card: Boolean, area: ScreenTextKind?): ScreenTextKind =
+            area ?: if (card) ScreenTextKind.MISSION else ScreenTextKind.ofParagraphs(paragraphs)
 
         /**
          * Parçaların satırları: satırlar yukarıdan aşağı sözcük sayısıyla parçalara dağıtılır (ScreenText.paragraphs
@@ -700,18 +764,198 @@ class RegionWatcher(
             }
         }
 
+        /**
+         * Seçim kaydı (#1267): gösterilen bir kutunun (yeri, zemini) yerindeki (satırının en az yarısı örtüşen) yeni bloğun
+         * zemini öbür tonda (biri açık, öbürü koyu: seçili menü satırının ters rengi). Mac ve Windows aynı kuralı uygular.
+         */
+        internal fun selectionMoved(rendered: List<Pair<TextBox, String>>, current: List<Pair<TextBox, String>>): Boolean {
+            fun light(hex: String): Boolean {
+                val c = TextPainter.rgb(hex)
+                return 0.299 * c.r + 0.587 * c.g + 0.114 * c.b > 127.5
+            }
+            return rendered.any { (a, before) ->
+                current.any { (b, now) ->
+                    if (light(now) == light(before)) return@any false
+                    val rows = maxOf(0.0, minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)) /
+                        maxOf(1e-9, minOf(a.bottom - a.top, b.bottom - b.top))
+                    rows >= 0.5 && minOf(a.right, b.right) > maxOf(a.left, b.left)
+                }
+            }
+        }
+
+        /**
+         * Liste kaydı (Sinan Bey beta.100 3381, 3383): gösterilen bir kutunun yazısı yeni okumada satır yüksekliğinin en az
+         * yarısı kadar başka yerde, ya da kutunun yerinde (satırının en az yarısı örtüşen) başka bir yazı var. Okuma
+         * oynamaları (benzer okuma, eksik okuma) aynı yazı sayılır. Mac/iPhone ve Windows aynı kuralı uygular.
+         */
+        internal fun listMoved(rendered: List<ScreenTranslation.Item>, current: List<Pair<TextBox, String>>): Boolean {
+            fun same(a: String, b: String): Boolean {
+                val x = IconText.plain(a).replace('\n', ' ')
+                val y = IconText.plain(b).replace('\n', ' ')
+                return matches(textKey(listOf(x)), textKey(listOf(y))) || isPartOf(x, y) || isPartOf(y, x)
+            }
+            fun rows(a: TextBox, b: TextBox) =
+                maxOf(0.0, minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)) / maxOf(1e-9, minOf(a.bottom - a.top, b.bottom - b.top))
+            return rendered.any { item ->
+                val source = item.source
+                if (source.none { it.isLetter() }) return@any false
+                val height = item.box.bottom - item.box.top
+                val found = current.filter {
+                    same(it.second, source) && minOf(it.first.right, item.box.right) > maxOf(it.first.left, item.box.left)
+                }
+                val nearest = found.minByOrNull { kotlin.math.abs(it.first.top - item.box.top) }
+                if (nearest != null) {
+                    val line = minOf(height, nearest.first.bottom - nearest.first.top) / maxOf(1, item.rows)
+                    return@any kotlin.math.abs(nearest.first.top - item.box.top) >= 0.5 * line
+                }
+                current.any { (box, text) ->
+                    rows(box, item.box) >= 0.5 && minOf(box.right, item.box.right) > maxOf(box.left, item.box.left) &&
+                        !same(text, source)
+                }
+            }
+        }
+
+        /** Adayın blokları: karedeki yeri ve yazısı (bloğun parçaları birleşik). */
+        internal fun blockTexts(candidate: Candidate): List<Pair<TextBox, String>> =
+            candidate.blocks.orEmpty().map { block ->
+                val end = minOf(candidate.paragraphs.size, block.start + block.count)
+                block.box to (if (block.start < end) candidate.paragraphs.subList(block.start, end).joinToString(" ") else "")
+            }
+
+        /** [cutAtAreaEdge] payı (karo genişliği cinsinden). */
+        const val AREA_EDGE_TILES = 0.25
+
+        /**
+         * Menüdeki otomatik alanın sol ya da sağ kenarına (karenin kenarı değilse) [AREA_EDGE_TILES] karodan yakın değen
+         * satır alanın dışına taşıyor: uzun satırın bir parçasıdır. Sinan Bey beta.100 (3381-3383): yarım okunan satırın
+         * kalan parçası ayrı blok sanılıp yanına küçük kutuyla çevriliyordu ("Delik", "bunun bedelini ödemek!"). Kesik
+         * satır çevrilmez; bütün okunduğu alanda çevrilir (Mac/iPhone, Windows ile aynı).
+         */
+        internal fun cutAtAreaEdge(line: TextLine, region: CropRegion): Boolean {
+            val box = line.box ?: return false
+            val width = region.right - region.left
+            if (width <= 0) return false
+            val margin = AREA_EDGE_TILES / ScreenTextDetector.COLUMNS / width
+            return (region.left > 0.001 && box.left <= margin) || (region.right < 0.999 && box.right >= 1 - margin)
+        }
+
+        /** [joinedPieces]: parçalar arası boşluk (satır yüksekliğine oranla); satır içi simge ve iki yanındaki boşluklar sığar. */
+        const val PIECE_GAP = 2.5
+
+        /**
+         * Aynı satırda yan yana okunan parçalar (dikeyde küçüğün %60'ı örtüşür, yazı boyları 1,3 kattan az farklı, aradaki
+         * boşluk satır yüksekliğinin en çok [PIECE_GAP] katı) soldan sağa tek satır olur; en az birinde küçük harf olmalı
+         * (BÜYÜK HARFLİ sekmeler ve tuş etiketleri ayrı kalır). Yazı tanıma uzun satırı satır içi simgeden ya da renkli konuşan
+         * adından bölüyor, parçalar ayrı blok olup ayrı ayrı çevriliyordu (Sinan Bey beta.100 3380). [aspect]: alanın
+         * genişlik/yükseklik oranı (Mac/iPhone, Windows ile aynı).
+         */
+        internal fun joinedPieces(lines: List<TextLine>, aspect: Double): List<TextLine> {
+            if (lines.size < 2 || lines.any { it.box == null }) return lines
+            val rows = mutableListOf<TextLine>()
+            for (line in lines.sortedBy { it.box!!.left }) {
+                val box = line.box!!
+                val index = rows.indexOfFirst { pieceOf(box, line.text, it, aspect) }
+                if (index < 0) {
+                    rows.add(line)
+                    continue
+                }
+                val row = rows[index]
+                val words = if (row.words != null && line.words != null) row.words + line.words else null
+                val icons = (row.icons.orEmpty() + line.icons.orEmpty()).ifEmpty { null }
+                val confidence = listOfNotNull(row.confidence, line.confidence).minOrNull()
+                rows[index] = row.copy(text = row.text + " " + line.text, box = row.box!!.union(box), words = words, icons = icons,
+                    confidence = confidence)
+            }
+            return if (rows.size == lines.size) lines else rows.sortedWith(compareBy({ it.box!!.top }, { it.box!!.left }))
+        }
+
+        /**
+         * Günlük için blokların çizim kipi ve boyu (kareye oranla yüzde, genişlik×yükseklik): "ikiz 43.8×33.9 (yazı
+         * 9.1×3.9)", "yan 6.3×3.9", "örtü 6.3×3.9". Tuş istemi ekranın altında dev bir ikiz kutuda çiziliyordu (beta.103,
+         * TCL Android TV); sonraki günlük kutunun boyunu gösterir. Mac paintSummary, Windows PaintSummary aynı.
+         */
+        internal fun paintSummary(blocks: List<Block>): String? {
+            fun size(b: TextBox) = String.format(java.util.Locale.ROOT, "%.1f×%.1f", (b.right - b.left) * 100, (b.bottom - b.top) * 100)
+            val parts = blocks.mapNotNull { block ->
+                val paint = block.paint ?: return@mapNotNull null
+                when (paint.mode) {
+                    TextPaint.MODE_TWIN -> "ikiz ${paint.twin?.let { size(it) } ?: "?"} (yazı ${size(paint.cover)})"
+                    TextPaint.MODE_BESIDE -> "yan ${paint.spot?.let { size(it) } ?: "?"}"
+                    else -> "örtü ${size(paint.cover)}"
+                }
+            }
+            return parts.takeIf { it.isNotEmpty() }?.joinToString(", ")
+        }
+
+        private fun pieceOf(next: TextBox, text: String, row: TextLine, aspect: Double): Boolean {
+            val box = row.box!!
+            val a = next.bottom - next.top
+            val b = box.bottom - box.top
+            if (minOf(a, b) <= 0 || maxOf(a, b) > 1.3 * minOf(a, b)) return false
+            if (minOf(next.bottom, box.bottom) - maxOf(next.top, box.top) < 0.6 * minOf(a, b)) return false
+            if (text.none { it.isLowerCase() } && row.text.none { it.isLowerCase() }) return false
+            // Tuş çubuğu ("◯ Back  ✕ Select"): her parça kendi başına bir istemse ayrı kalır, ayrı küçük etiket olarak çizilir.
+            if (ButtonPrompts.isBarPiece(text) && ButtonPrompts.isBarPiece(row.text)) return false
+            val gap = (next.left - box.right) * aspect
+            return gap >= -0.5 * maxOf(a, b) && gap <= PIECE_GAP * maxOf(a, b)
+        }
+
+        /**
+         * Etiketin başında çevrilmeyecek kısım (ardındaki boşluk dahil): konuşan adı ("Staff Member: ", ardı cümleyse) ya
+         * da BÜYÜK HARFLİ yazıda yalnız özel adlardan oluşan baş ("JASON & LUCIA " + "MAP"; [ScreenTranslation.keepsNames]).
+         * Ardında harfli yazı kalmalı. Ayar satırı ("Subtitles: On") bütün çevrilir (Mac/iPhone, Windows ile aynı).
+         */
+        internal fun keptHead(text: String): String? {
+            SpeakerPrefix.split(text)?.let { speaker ->
+                val sentence = SubtitleStabilizer.endsSentence(speaker.body) ||
+                    speaker.body.split(' ', '\t').filter { it.isNotEmpty() }.size >= 3
+                val at = text.lastIndexOf(speaker.body)
+                if (sentence && at > 0 && text.substring(at + speaker.body.length).isBlank()) return text.substring(0, at)
+            }
+            if (!text.contains(" & ") || !TextStyleSampler.isUpper(text)) return null
+            val words = text.split(" ")
+            if (words.size < 4) return null
+            for (end in words.size - 1 downTo 3) {
+                val head = words.subList(0, end).joinToString(" ")
+                val tail = words.subList(end, words.size).joinToString(" ")
+                if (tail.any { it.isLetter() } && ScreenTranslation.keepsNames(head)) return "$head "
+            }
+            return null
+        }
+
+        /** Gösterilen ya da okunan blokların yeri ve zemini ([selectionMoved] için). */
+        private fun grounds(blocks: List<Block>?, styles: List<TextStyleSampler.Style?>?): List<Pair<TextBox, String>> =
+            blocks.orEmpty().mapIndexedNotNull { i, block -> styles?.getOrNull(i)?.let { block.box to it.surface.background } }
+
         internal fun renderBlocks(
             candidate: Candidate, layout: List<Block>, text: List<String>, similar: List<Boolean>, slots: List<IconSlot>,
         ): List<Pair<Int, ScreenTranslation.Item>> = layout.mapIndexedNotNull { index, block ->
             val range = block.start until block.start + block.count
-            if (range.all { similar[it] }) return@mapIndexedNotNull null
-            val rendered = IconText.render(range.joinToString("\n") { text[it] }, slots)
+            // İkiz panelde çevrilmeyen yazı (kişi adı) da özgün hâliyle yazılır: ikiz özgünün eksiksiz kopyası olsun.
+            if (range.all { similar[it] } && block.paint?.mode != TextPaint.MODE_TWIN) return@mapIndexedNotNull null
+            val joined = range.joinToString("\n") { text[it] }
+            val rendered = IconText.render(if (block.mission) MissionLine.MARKER + joined else joined, slots)
             val source = range.joinToString("\n") { IconText.plain(candidate.paragraphs[it]) }
             val style = candidate.styles?.getOrNull(index)
             // Özgün yazı BÜYÜK HARFse çeviri de (Türkçe kurallarıyla); simge yerleri değişmez.
             val translation = if (style?.look?.upper == true) TextStyleSampler.upper(rendered.text) else rendered.text
             index to ScreenTranslation.Item(source, translation, block.box, block.lineHeight, rendered.icons.takeIf { it.isNotEmpty() },
                 style?.surface, style?.look, rows = maxOf(1, block.rows), paint = block.paint)
+        }
+
+        /**
+         * Menüdeki otomatik alanla kesişen hazır alan o turda okunmaz: haritanın tuş listesi iki alana bölünüp bölünme
+         * yerindeki satır ("ADD MARKER") çevrilmiyordu (beta.100; Mac/Windows ile aynı).
+         */
+        internal fun yieldingPresets(areas: List<ExtraArea>): List<ExtraArea> {
+            val menus = areas.filter { it.auto && it.menu }.map { it.region }
+            if (menus.isEmpty()) return areas
+            return areas.filter { area ->
+                !GameAreaPresets.isPreset(area.id) || menus.none { m ->
+                    minOf(area.region.right, m.right) > maxOf(area.region.left, m.left) &&
+                        minOf(area.region.bottom, m.bottom) > maxOf(area.region.top, m.top)
+                }
+            }
         }
     }
 
@@ -720,7 +964,16 @@ class RegionWatcher(
         val pixels: Any, val signature: ByteArray, val frame: GrayFrame? = null,
         /** Okunan alanın (x, y) noktasının rengi (0xRRGGBB); kare renk taşımıyorsa null (stil gri tonda). */
         val color: ((Int, Int) -> Int)? = null,
-    )
+        /** Bütün kare ve rengi: çizim kipi ve yanına yazmanın boş alanı onda ölçülür (#1339); null: okunan alanda. */
+        val screen: GrayFrame? = null,
+        val screenColor: ((Int, Int) -> Int)? = null,
+    ) {
+        /** Aynı alan, bütün kareyle ([offer]'ın screen'i). */
+        fun withScreen(whole: Screen): Crop = Crop(pixels, signature, frame, color, whole.frame, whole.color)
+    }
+
+    /** Bütün kare ve rengi (0xRRGGBB; kare renk taşımıyorsa null). */
+    class Screen(val frame: GrayFrame, val color: ((Int, Int) -> Int)? = null)
 
     /**
      * Alanda ayrı duran bir yazı grubu: [Candidate.paragraphs] içinde [start]'tan başlayan [count] parça, karedeki yeri ve
@@ -732,6 +985,13 @@ class RegionWatcher(
         val rows: Int = 1,
         /** Yerinde birebir çizim ölçüleri ([TextPainter]), karedeki yeriyle; otomatik ekran yazısında. */
         val paint: TextPaint? = null,
+        /** Haritanın görev kartının parçası ([MissionCard]): çizim kipi hep örtme. */
+        val card: Boolean = false,
+        /**
+         * Görev/hedef satırının bloğu ([MissionLine.AREA_ID]): çevirisi altyazıdan ayrı görünüşte ([MissionLine.STYLE],
+         * başında [MissionLine.MARKER]).
+         */
+        val mission: Boolean = false,
     )
 
     /**
@@ -856,6 +1116,8 @@ class RegionWatcher(
 
     /** Açık oyun telefonunun oturumu ("GTA 6'daki telefonu otomatik çevir"); telefon kapalıyken null. */
     private var phoneSession: PhoneRegionSession? = null
+    /** Telefonun açılışları arasında kalan çeviriler ve panelin yazı boyu ([PhoneMemory]); [reset] unutturur. */
+    private val phoneMemory = PhoneMemory()
     /** Telefon mesajları İngilizce: kısaltmalar çevirmene açık yazılır ([GamePhoneText.englishModelInput]). */
     @Volatile var englishPhoneMessages = true
     /** "GTA 6 Telefon Mesajları: Yanda Panel / Balonların Üstünde" ve panelin yazı boyu; her gönderide okunur (Mac ile aynı). */
@@ -865,8 +1127,27 @@ class RegionWatcher(
     fun observePhone(capture: PhoneCapture) {
         val read = readPhone ?: return
         synchronized(lock) {
-            (phoneSession ?: PhoneRegionSession(read, translator, sender, { phonePanel() })
-                .also { it.onLog = { line -> onLog?.invoke(line) }; it.trace = phoneTrace; phoneSession = it }).observe(capture)
+            (phoneSession ?: PhoneRegionSession(read, translator, sender, { phonePanel() }, phoneMemory)
+                .also {
+                    it.onLog = { line -> onLog?.invoke(line) }
+                    it.trace = phoneTrace
+                    phoneSession = it
+                    clearScreenText()
+                }).observe(capture)
+        }
+    }
+
+    /**
+     * Telefon açıldı: otomatik ekran yazısının ve kenar bildirimlerinin gösterilen kutuları (görev satırı dışında) aynı
+     * karede kalkar. Önceden sonraki turu bekliyordu; telefonun ekranına çizilmiş eski kutu (Sinan Bey, beta.100 3422:
+     * önceki haberin "Vali karşılaştırıyor" kutusu hava uygulamasında) bir süre duruyordu. Telefon açıkken bu alanlar
+     * zaten önerilmez (Mac/iPhone ve Windows ile aynı).
+     */
+    fun clearScreenText(): Unit = synchronized(lock) {
+        for (id in states.keys.toList()) {
+            if (!id.startsWith("auto-") || id == MissionLine.AREA_ID) continue
+            if (states[id]!!.shown.isNotEmpty()) sender.sendRegion(id, "", null, null)
+            states.remove(id)
         }
     }
 
@@ -884,6 +1165,7 @@ class RegionWatcher(
 
     /** Ayarlar'da kapalı türün alanı (menü, hazır yardım/mesaj alanı, görev satırı) okunmaz; kutusu kalkar. */
     private fun wanted(area: ExtraArea): Boolean = ScreenTextKind.reads(area, allows)
+
 
     /** Otomatik alan okundu ama yazı yok ya da gürültü ([ScreenTextNoise]): bulucu o karoları reddeder. */
     @Volatile var onAutoRejected: ((String) -> Unit)? = null
@@ -906,7 +1188,14 @@ class RegionWatcher(
      * Her karede çağrılır: tur zamanı geldiyse ve önceki tur bittiyse alanların kareleri [crop] ile alınır ve tur
      * [run] ile (çağıranın iş parçacığında) başlatılır; true döner. Yoksa hemen false.
      */
-    fun offer(offered: List<ExtraArea>, crop: (CropRegion) -> Crop?, run: (Runnable) -> Unit): Boolean {
+    /**
+     * [screen]: bütün kare ve rengi ([Crop.screen]); yalnız turda okunacak (izi değişen) bir alan varsa, turda bir kez
+     * istenir. Önceden her turda kopyalanıyordu (1080p'de ~4 MB; #1339 sonrası beta.103, Android).
+     */
+    fun offer(offered: List<ExtraArea>, crop: (CropRegion) -> Crop?, run: (Runnable) -> Unit): Boolean =
+        offer(offered, crop, null, run)
+
+    fun offer(offered: List<ExtraArea>, crop: (CropRegion) -> Crop?, screen: (() -> Screen?)?, run: (Runnable) -> Unit): Boolean {
         val areas = offered.filter(::wanted)
         var manualDue = false
         var phone: PhoneRegionSession? = null
@@ -927,16 +1216,21 @@ class RegionWatcher(
         }
         fun finish(): Unit = synchronized(lock) { if (started == session) busy = false }
         try {
-            val crops = if (manualDue) areas.mapNotNull { area -> crop(area.region)?.let { area to it } } else emptyList()
+            val cut = if (manualDue) areas.mapNotNull { area -> crop(area.region)?.let { area to it } } else emptyList()
+            // Bütün kare yalnız izi değişen (okunacak) alan varsa kopyalanır: çizim kipi ve boş alan okunan yazıda ölçülür.
+            val whole = if (screen != null && synchronized(lock) { cut.any { (area, c) -> willRead(area.id, c.signature) } })
+                timing.measure(STAGE_SCREEN) { screen() } else null
+            val crops = if (whole == null) cut else cut.map { (area, c) -> area to c.withScreen(whole) }
             val due = phone
             run(Runnable {
                 try {
-                    if (manualDue) pass(areas.map { it.id }.toSet(), crops, started)
+                    if (manualDue) timing.measure(STAGE_PASS) { pass(areas.map { it.id }.toSet(), crops, started) }
                     if (due != null && started == session && synchronized(lock) { phoneSession === due }) {
-                        due.visit(packLookup, skipsTurkish, englishPhoneMessages)
+                        timing.measure(STAGE_PHONE) { due.visit(packLookup, skipsTurkish, englishPhoneMessages) }
                     }
                 } finally {
                     finish()
+                    timing.report(clock())?.let { line -> onTiming?.invoke(line) }
                 }
             })
         } catch (error: RejectedExecutionException) {
@@ -949,10 +1243,24 @@ class RegionWatcher(
         return true
     }
 
+    /** Alanın izi son okunandan değişti mi (tur onu okuyacak; [visit]); bilinmeyen alan okunur. Kilit altında çağrılır. */
+    private fun willRead(id: String, signature: ByteArray): Boolean =
+        states[id]?.signature?.let { RegionSignature.changed(it, signature) } ?: true
+
+    /**
+     * Aşama süreleri ([StageTiming]; okuma, çizim ölçümü, tur, telefon okuması, bütün kare kopyası); kare iş parçacığının
+     * işleri (telefon izleme) de buraya eklenir. 30 sn'de bir [onTiming]'e tek satır.
+     */
+    val timing = StageTiming()
+
+    /** [timing] satırı (uygulama altyazı günlüğüne yazar; [onLog]'dan ayrı, okuma nedenlerini sayan denemeler karışmasın). */
+    @Volatile var onTiming: ((String) -> Unit)? = null
+
     /** Bir tur: kaldırılan alanların kutusu kalkar, her açık alan gerekirse okunur ve kararlı yazısı çevrilir. */
     fun pass(offeredIds: Set<String>, offered: List<Pair<ExtraArea, Crop>>, started: Int = session) {
-        val crops = offered.filter { wanted(it.first) }
-        val ids = offeredIds - offered.filterNot { wanted(it.first) }.map { it.first.id }.toSet()
+        val kept = yieldingPresets(offered.map { it.first }.filter { wanted(it) }).map { it.id }.toSet()
+        val crops = offered.filter { it.first.id in kept }
+        val ids = offeredIds - offered.filterNot { it.first.id in kept }.map { it.first.id }.toSet()
         synchronized(lock) {
             if (started != session) return
             passes++
@@ -961,9 +1269,16 @@ class RegionWatcher(
                 states.remove(id)
             }
         }
-        for ((area, crop) in crops) {
-            if (started != session) return
-            visit(area, crop, started)
+        // Tur dönüyor: TV'deki alanlar yenilenebilir (#1271). Tur takılırsa (donma) yenileme durur, TV alanları kendisi kaldırır.
+        sender.regionsAlive()
+        try {
+            for ((area, crop) in crops) {
+                if (started != session) return
+                visit(area, crop, started)
+                sender.regionsAlive()
+            }
+        } finally {
+            sender.regionsAlive()
         }
     }
 
@@ -1024,7 +1339,7 @@ class RegionWatcher(
         }
         state.panelMisses = 0
         val reading = try {
-            read(crop)
+            timing.measure(STAGE_READ) { read(crop) }
         } catch (error: Exception) {
             // OCR hatası boş alan değildir. Eski kutuyu koru; aynı kareyi sonraki normal turda yeniden oku.
             // Başarısız kare, önceki adayın kararlılığını da doğrulayamaz.
@@ -1040,9 +1355,21 @@ class RegionWatcher(
         val geometry = (area.auto || GameAreaPresets.isPreset(area.id)) && !area.menu && area.id != MissionLine.AREA_ID &&
             !ScreenNotices.isNotice(area.id)
         val own = subtitleEcho?.filter(reading, area.region.box, geometry) ?: reading
-        val text = if (area.auto) AutoText.clean(own, area.menu) else own
-        val preset = GameAreaPresets.isPreset(area.id)
-        var candidate = candidate(text, area.region, crop.frame, keepPrompts = area.menu, auto = area.auto, styled = preset,
+        // Otomatik alanda aynı satırın yan yana okunan parçaları tek satırdır; menüde alanın kenarında kesik satır çevrilmez
+        // ([joinedPieces], [cutAtAreaEdge]; Sinan Bey beta.100 3380-3383).
+        val pieced = if (!area.auto) own else {
+            val aspect = (area.region.right - area.region.left) * 16 / maxOf(1e-6, (area.region.bottom - area.region.top) * 9)
+            Reading(joinedPieces(own.lines, aspect).filter { !area.menu || !cutAtAreaEdge(it, area.region) })
+        }
+        // Otomatik alanda ürün/ambalaj yazısı (bira kutusu, süt kartonu; sahnede, desenli zeminde) ekran yazısı değildir
+        // ([PackageText], Sinan Bey beta.101: buzdolabındaki ambalajların yazıları ürünlerin üstüne çiziliyordu).
+        val unpacked = if (area.auto && area.id != GameAreaPresets.PHONE_ID)
+            PackageText.filter(pieced, area.region.box, PackageText.sampler(crop.frame, crop.color)).first else pieced
+        val text = if (area.auto) AutoText.clean(unpacked, area.menu) else own
+        // Kullanıcının kendi ek alanı da (#1324: "Telefon (sağ alt)" alanındaki tuş ipuçları) hazır ve otomatik alan gibi
+        // özgün stilinde, grup grup ve çizim kipiyle (yanına yazma, ikiz kutu) çizilir: önceden tek kutu tuş simgelerinin
+        // üstünü örtüyor, yazı boyu her okumada alanın kutusuna göre değişiyordu. Mac ve Windows aynı.
+        var candidate = candidate(text, area.region, crop.frame, keepPrompts = area.menu, auto = area.auto, styled = true,
             color = crop.color)
         if (area.auto) {
             if (area.menu && !candidate.missionCard && ScreenTextKind.isHud(candidate.paragraphs)) onAutoHud?.invoke(area.id)
@@ -1075,10 +1402,15 @@ class RegionWatcher(
                 onAutoRejected?.invoke(area.id)
                 return
             }
-            candidate = styled(candidate, text, area.region, crop.frame, crop.color).copy(auto = true)
-        } else if (preset) {
-            // Oyunun hazır alanı otomatik alan gibi özgün stilinde, her grup kendi bloğunda çizilir (siyah kutu değil, #856).
-            candidate = styled(candidate, text, area.region, crop.frame, crop.color)
+            val plain = candidate
+            candidate = timing.measure(STAGE_PAINT) { styled(plain, text, area.region, crop.frame, crop.color, modes = true,
+                kind = ScreenTextKind.of(area), screen = crop.screen, screenColor = crop.screenColor) }.copy(auto = true)
+        } else {
+            // Oyunun hazır alanı ve kullanıcının alanı otomatik alan gibi özgün stilinde, her grup kendi bloğunda, çizim
+            // kipiyle çizilir (siyah kutu değil, #856; tuş simgesini örtmez, yazı boyu sabit, #1324).
+            val plain = candidate
+            candidate = timing.measure(STAGE_PAINT) { styled(plain, text, area.region, crop.frame, crop.color, modes = true,
+                kind = ScreenTextKind.of(area), screen = crop.screen, screenColor = crop.screenColor) }
         }
         state.rejectPending = false
         // Çevirisi gösterilen alanda art arda boş okuma (görüntü değişirken) yazının gittiğini tek başına kanıtlamaz: kaldırma
@@ -1090,6 +1422,30 @@ class RegionWatcher(
             state.candidate = null
             commit(candidate, area, state, started)
         } else {
+            // Seçim kaydı (#1267): gösterilen bir satırın zemini açıktan koyuya (ya da tersine) döndüyse eski kutular o
+            // satırın eski renginde kalıyor, yeni okuma doğrulanana dek bozuk çeviri görünüyordu. Eski kutular hemen kalkar;
+            // yeni okuma her zamanki gibi çizilir (Mac ve Windows ile aynı).
+            // Liste kaydı (Sinan Bey beta.100 3381, 3383): menüde liste kayınca eski kutular eski yerinde başka satırın
+            // üstünde kalıyordu; yazının bir kısmı hâlâ göründüğü için kararsız okuma da kaldırmıyordu. Gösterilen bir satır
+            // başka yerde okunuyor ya da yerinde başka yazı var: eski kutular hemen kalkar.
+            if (!state.renderedText.isNullOrEmpty() &&
+                (selectionMoved(grounds(state.renderedLayout, state.renderedStyles), grounds(candidate.blocks, candidate.styles)) ||
+                    (area.menu && listMoved(state.renderedBlocks.orEmpty().map { it.second }, blockTexts(candidate))))
+            ) {
+                state.shown = ""
+                state.shownText = ""
+                state.shownIcons = 0
+                state.renderedKey = null
+                state.renderedText = null
+                state.renderedIcons = null
+                state.renderedBox = null
+                state.renderedLineHeight = null
+                state.renderedLayout = null
+                state.renderedBlocks = null
+                state.renderedStyles = null
+                synchronized(lock) { if (started == session) sender.sendRegion(area.id, "", null, null) }
+                onLog?.invoke("ek alan ${area.name}: seçim kaydı, eski kutular kaldırıldı")
+            }
             state.lastRead = candidate.key
             state.held = null
             state.holds = 0
@@ -1314,6 +1670,7 @@ class RegionWatcher(
             val rendered = IconText.render(text.joinToString("\n"), slots)
             val icons = rendered.icons.takeIf { it.isNotEmpty() }
             val blocks = candidate.blocks?.let { renderBlocks(candidate, it, text, similar, slots) }
+            candidate.blocks?.let { paintSummary(it) }?.let { onLog?.invoke("ek alan ${area.name}: çizim $it") }
             send { sender.sendRegion(area.id, rendered.text, candidate.box, candidate.lineHeight, icons, blocks?.map { it.second }) }
             state.renderedText = rendered.text
             state.renderedIcons = icons
@@ -1423,9 +1780,16 @@ class RegionWatcher(
     private fun translateAuto(paragraphs: List<String>, engine: TextTranslator, started: Int): List<String> {
         val prepared = paragraphs.map { IconText.protect(it) }
         class Piece(val text: String, val names: List<String>, var result: String? = null)
+        // Baştaki konuşan adı ("Staff Member: 'Sup?") ve özel ad ("JASON & LUCIA MAP", sekmeler tek parça okununca)
+        // çevrilmez, olduğu gibi kalır; yalnız ardındaki yazı çevrilir ([keptHead]; Sinan Bey beta.100 3380).
+        val heads = mutableMapOf<Piece, String>()
         val pieces = prepared.map { protected ->
             protected.text.split(" / ").map { part ->
-                Piece(part, protected.names.filter { part.contains(it) }.sortedBy { part.indexOf(it) })
+                val head = keptHead(part)
+                val rest = if (head != null) part.substring(head.length) else part
+                Piece(rest, protected.names.filter { rest.contains(it) }.sortedBy { rest.indexOf(it) }).also { piece ->
+                    if (head != null) heads[piece] = head
+                }
             }
         }
         val missing = mutableListOf<Piece>()
@@ -1459,13 +1823,14 @@ class RegionWatcher(
             }
             missing.forEach { it.result = found[it.text] ?: it.text }
         }
-        return pieces.map { parts -> parts.joinToString(" / ") { it.result!! } }
+        return pieces.map { parts -> parts.joinToString(" / ") { (heads[it] ?: "") + it.result!! } }
     }
 
     /** Çeviri durdu: süren tur bırakılır, TV'deki ek alan kutuları kalkar. */
     fun reset(): Unit = synchronized(lock) {
         phoneSession?.close()
         phoneSession = null
+        phoneMemory.clear()
         session++
         busy = false
         lastPass = null

@@ -265,8 +265,16 @@ final class AndroidTvInstaller {
     private let playListed: () -> Bool
     private let playWait: TimeInterval
     private let playPoll: TimeInterval
-    private let progress: (InstallStep) -> Void
+    private let report: (InstallStep) -> Void
     private let log: InstallLog
+    /// Adımların süreleri (testlerde kısaltılır); verilmezse `TVStall.limit(for:)`.
+    var stallLimits: (String) -> TimeInterval? = TVStall.limit(for:)
+    /// Sürmekte olan denemenin bekçisi.
+    private var stall: TVStall?
+    /// Bu çağrıda eşleme yapıldı (eşleme kodu tek kullanımlık: ikinci denemede yeniden eşlenmez).
+    private var paired = false
+    /// Bu çağrıda APK kuruldu (ikinci deneme güncel bulsa da "kuruldu" sayılır).
+    private var installCompleted = false
 
     init(host: String, port: UInt16, adbKey: @escaping () throws -> AdbKey = { try AdbKey.loadOrCreate(TVPaths.directory("adb").appendingPathComponent("adbkey")) },
          pairing: Pairing? = nil, progress: @escaping (InstallStep) -> Void = { _ in }, log: InstallLog = .shared,
@@ -278,9 +286,24 @@ final class AndroidTvInstaller {
         self.port = port
         self.adbKey = adbKey
         self.pairing = pairing
-        self.progress = progress
+        self.report = progress
         self.log = log
     }
+
+    /// Yeni adım: bekçinin süresi baştan başlar, arayüz adımı yazar.
+    private func progress(_ step: InstallStep) {
+        stall?.enter(step)
+        report(step)
+    }
+
+    /// Takılma ya da bağlantı kopması: yeni bağlantıyla bir kez daha denenir.
+    static func isRetryable(_ error: Error) -> Bool {
+        if error is TVStepTimeout || error is StreamClosed || error is ConnectFailed { return true }
+        return (error as? AndroidInstallFailure)?.error == .connectionLost
+    }
+
+    /// Çalışan uygulamayı kapatan komut (Windows/Mac ForceStopCommand, Android telefondaki FORCE_STOP ile aynı).
+    static let forceStopCommand = "shell:am force-stop \(packageName)"
 
     static func versionFromDumpsys(_ output: String) -> String? { match(#"versionName=(\S+)"#, output) }
     /// dumpsys'teki kullanıcı satırları ("User 0: ceDataInode=… installed=true …"): kullanıcı numarası → kurulu mu.
@@ -367,6 +390,10 @@ final class AndroidTvInstaller {
 
     /// TV'deki sürüm (kurmadan). TV onay sorarsa (bu telefon tanınmıyor) vazgeçilir: sessiz denetim TV'de pencere açmaz.
     func installedVersion() throws -> String? {
+        try TVLane.shared.run(host: host, "sürüm denetimi", log: { log.write($0) }) { try installedVersionNow() }
+    }
+
+    private func installedVersionNow() throws -> String? {
         let adb = try AdbConnection.connect(host: host, port: port, key: try adbKey(),
                                             onApprovalNeeded: { throw AndroidInstallFailure(error: .notApproved, detail: "onay gerekiyor") })
         defer { adb.close() }
@@ -376,13 +403,34 @@ final class AndroidTvInstaller {
     /// Uygulama eksikse ya da eskiyse kurar ve açar. `allowReplace`: TV'deki bizim imzalı ama kurulamayan (daha yeni) kopya
     /// kaldırılsın mı. `replaceForeign`: TV'de com.couchsubs.tv adıyla başka bir uygulama varsa kullanıcı onayladı; o
     /// kaldırılıp CouchSubs kurulur.
+    ///
+    /// Aynı TV'de kurulum zaten sürüyorsa yenisi başlatılmaz, sürenin sonucu döner; bekçinin açma denemesi kurulum bitene
+    /// kadar bekler (#1223; `TVLane`, Windows, Mac ve Android ile aynı).
     func ensureInstalled(apk: () throws -> [UInt8], version: String?, allowReplace: Bool = false, replaceForeign: Bool = false) throws -> Result {
+        try TVLane.shared.install(host: host, log: { log.write($0) }) {
+            try ensureInstalledNow(apk: apk, version: version, allowReplace: allowReplace, replaceForeign: replaceForeign)
+        }
+    }
+
+    private func ensureInstalledNow(apk: () throws -> [UInt8], version: String?, allowReplace: Bool, replaceForeign: Bool) throws -> Result {
         log.write("--- Android TV kurulumu (iPhone) başlıyor: TV \(host):\(port), paket \(version ?? "?")"
             + (pairing.map { ", eşleme portu \($0.port)" } ?? ""))
+        paired = false
+        installCompleted = false
         do {
-            let result = try installCore(apk: apk, version: version, allowReplace: allowReplace, replaceForeign: replaceForeign)
+            // Her adımın süre sınırı var (TVStall); takılırsa ya da bağlantı koparsa yeni bağlantıyla bir kez daha denenir.
+            let found = try TVStall.retryOnce(log: log, retryable: Self.isRetryable) { _ in
+                let watch = TVStall(limits: stallLimits)
+                stall = watch
+                defer { stall = nil }
+                return try watch.run { try installCore(apk: apk, version: version, allowReplace: allowReplace, replaceForeign: replaceForeign) }
+            }
+            let result = Result(version: found.version, installed: found.installed || installCompleted)
             log.write(result.installed ? "Kurulum tamam." : "TV'de \(result.version) sürümü var; kurulum gerekmedi.")
             return result
+        } catch let timeout as TVStepTimeout {
+            log.write("HATA connectionLost: \(timeout.gaveUp)")
+            throw AndroidInstallFailure(error: .connectionLost, detail: timeout.gaveUp)
         } catch let failure as AndroidInstallFailure {
             log.write("HATA \(failure.error): \(failure.detail ?? "")")
             throw failure
@@ -394,17 +442,20 @@ final class AndroidTvInstaller {
 
     private func installCore(apk: () throws -> [UInt8], version: String?, allowReplace: Bool, replaceForeign: Bool) throws -> Result {
         let key = try adbKey()
-        if let pairing {
+        if let pairing, !paired {
             progress(.pairing)
             try AdbPairing.pair(host: host, port: pairing.port, code: pairing.code, key: key)
+            paired = true
             log.write("Eşleme tamam (port \(pairing.port)).")
         }
         progress(.connecting)
-        let adb = try AdbConnection.connect(host: host, port: port, key: key, onApprovalNeeded: { [log, progress] in
+        let adb = try AdbConnection.connect(host: host, port: port, key: key, onApprovalNeeded: { [self] in
             log.write("TV bu telefonu ilk kez görüyor; onay bekleniyor.")
             progress(.approveOnTV)
         })
         defer { adb.close() }
+        // Takılınca bağlantı kapatılır: bekleyen okuma hatayla döner.
+        stall?.onStall { adb.close() }
         log.write("ADB bağlantısı kuruldu (\(adb.secure ? "TLS" : "düz"), en çok \(adb.maxData) bayt).")
         progress(.reading)
         var dumpsys = try adb.run("shell:dumpsys package \(Self.packageName)")
@@ -436,6 +487,11 @@ final class AndroidTvInstaller {
         // CouchSubs TV Play'de ve TV'de Play Store varsa Play'den kurulur/güncellenir (Play kopyası kendiliğinden güncel
         // kalır). Kullanıcı Play sayfasında Yükle'ye basmazsa APK ile kurulur.
         if let result = try installFromPlay(adb, before: installed, fromPlay: fromPlay) { return result }
+        // Güncellemede TV'de çalışan eski uygulama önce kapatılır; kurulumdan sonra temiz açılır.
+        if installed != nil {
+            stall?.enter("closing")
+            log.write("Güncellemeden önce eski uygulama kapatılıyor: \(Self.stopApp(run: { try adb.run($0) }))")
+        }
         progress(.installing)
         let bytes = try apk()
         var output = try install(adb, bytes)
@@ -462,6 +518,7 @@ final class AndroidTvInstaller {
             let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
             throw AndroidInstallFailure(error: Self.isStorageProblem(output) ? .notEnoughSpace : .installFailed, detail: trimmed.isEmpty ? "TV yanıt vermedi" : trimmed)
         }
+        installCompleted = true
         grantOverlay(adb)
         let after = Self.installedVersionFromDumpsys((try? adb.run("shell:dumpsys package \(Self.packageName)")) ?? "")
         launch(adb)
@@ -522,7 +579,36 @@ final class AndroidTvInstaller {
 
     private func launch(_ adb: AdbConnection) {
         progress(.launching)
-        log.write("Uygulama açılıyor: \(((try? adb.run(Self.startCommand(launchParams))) ?? "açılamadı").trimmingCharacters(in: .whitespacesAndNewlines))")
+        let started = ((try? adb.run(Self.startCommand(launchParams))) ?? "açılamadı").trimmingCharacters(in: .whitespacesAndNewlines)
+        log.write("Uygulama açılıyor: \(started)")
+        // TV "zaten çalışıyor, öne getirildi" derse eski ekran kapatılıp temiz açılır (Samsung'daki "resumed" gibi, #1248).
+        guard started.contains("Activity not started") else { return }
+        log.write("Uygulama zaten çalışıyordu (eski ekran); kapatılıp (kapanma isteği, gerekirse am force-stop) yeniden açılıyor")
+        log.write("Uygulama açılıyor: \(((try? Self.restart(adb, launchParams: launchParams, log: { [log] in log.write($0) })) ?? "açılamadı"))")
+    }
+
+    /// Uygulamayı kapatır (`stopApp`: kapanma isteği, gerekirse `am force-stop`) ve temiz açar (`am start`); `am start` çıktısı döner.
+    static func restart(_ adb: AdbConnection, launchParams: String?, log: ((String) -> Void)? = nil) throws -> String {
+        let stopped = stopApp(run: { try adb.run($0) })
+        log?("Android TV uygulaması kapatılıyor: \(stopped)")
+        return try adb.run(startCommand(launchParams)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Kapanma isteğinden sonra `am force-stop`'a kadar beklenen süre.
+    static let exitWait: TimeInterval = 1.5
+
+    /// Çalışan uygulamayı kapatır (#1221): önce kendisinden kapanmasını ister (`AndroidTVApp.exitCommand`; HDMI girişini
+    /// bırakır), `wait` bekler, hâlâ çalışıyorsa (ya da bilinemiyorsa) `am force-stop`. Eskiden doğrudan `am force-stop`
+    /// gönderiliyordu; MediaTek'li Philips Google TV'lerde bırakılmayan HDMI TV kapatılıp açılana kadar siyah kalıyordu.
+    /// Günlüğe yazılacak sonucu döner. Android telefondaki stopApp ve Windows/Mac ForceStopAsync ile aynı.
+    static func stopApp(run: (String) throws -> String, wait: TimeInterval = exitWait,
+                        sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) -> String {
+        let exit = ((try? run(AndroidTVApp.exitCommand)) ?? "?").trimmingCharacters(in: .whitespacesAndNewlines)
+        if wait > 0 { sleep(wait) }
+        let after = (try? run(AndroidTVApp.runningCommand)) ?? ""
+        guard AndroidTVApp.needsForceStop(after) else { return "kapanma isteğiyle kapandı (\(exit))" }
+        let forced = ((try? run(forceStopCommand)) ?? "?").trimmingCharacters(in: .whitespacesAndNewlines)
+        return "kapanma isteğinden \(Int(wait * 1000)) ms sonra hâlâ çalışıyordu; am force-stop (\(forced))"
     }
 
     /// Uygulama açılırken verilecek başlatma parametreleri (`{"server":"http://…"}`); TV telefonu ağda aramadan bağlanır.
@@ -555,11 +641,22 @@ final class AndroidTvInstaller {
     /// zaten çalışıyorsa (ekranı önde ya da arkada, ya da katmanı) `am start` gönderilmez, `AndroidTVApp.alreadyRunning`
     /// döner: `am start` çalışan uygulamayı öne çekiyor, TV uygulaması da parametreli açılışta katmana dönüp ekranı
     /// kapatıyordu (X, Android TV 8, beta.74; Windows ve Android telefonla aynı).
-    func open(launchParams: String?, connectTimeout: TimeInterval = 3) throws -> String {
+    ///
+    /// `restart`: uygulama çalışıyor olsa da kapatılıp (`am force-stop`) temiz açılır: bekçi uygulamayı çalışırken buldu ama
+    /// uygulama 10 sn'de bağlanmadı (`AndroidTVLauncher`, Samsung'daki #1248 ile aynı). Aynı TV'de kurulum ya da başka bir
+    /// ADB oturumu sürüyorsa sırası beklenir (#1223; `TVLane`).
+    func open(launchParams: String?, restart: Bool = false, connectTimeout: TimeInterval = 3) throws -> String {
+        try TVLane.shared.run(host: host, restart ? "kapatıp açma" : "açma", log: { log.write($0) }) {
+            try openNow(launchParams: launchParams, restart: restart, connectTimeout: connectTimeout)
+        }
+    }
+
+    private func openNow(launchParams: String?, restart: Bool, connectTimeout: TimeInterval) throws -> String {
         let adb = try AdbConnection.connect(host: host, port: port, key: try adbKey(),
                                             onApprovalNeeded: { throw AndroidInstallFailure(error: .notApproved, detail: "onay gerekiyor") },
                                             connectTimeout: connectTimeout)
         defer { adb.close() }
+        if restart { return try Self.restart(adb, launchParams: launchParams, log: { [log] in log.write($0) }) }
         if AndroidTVApp.isRunning((try? adb.run(AndroidTVApp.runningCommand)) ?? "") {
             // Çalışan uygulama telefona bağlı değil (bekçi yalnız o zaman açar): kayıtlı eski bir adrese bağlı kalmış olabilir.
             // Adres ekranı öne çekmeden bildirilir (TV 0.9.63+; eski TV uygulaması yok sayar). Windows/Mac ve Android'le aynı.
@@ -589,7 +686,10 @@ final class AndroidTVKeeper: KeeperControlling, @unchecked Sendable {
     private enum FollowUp { case relocate, learn }
     private let launchParams: String?
     private let appConnected: @Sendable () -> Bool
-    private let open: @Sendable (String, UInt16, String?) throws -> String
+    /// (adres, ADB portu, başlatma parametreleri, kapatıp aç) → açma çıktısı.
+    private let open: @Sendable (String, UInt16, String?, Bool) throws -> String
+    /// Çalışan uygulamanın kendiliğinden bağlanması için beklenen süre (testlerde kısaltılır).
+    private let resumeWait: TimeInterval
     private let log: @Sendable (String) -> Void
     /// Her açma denemesinin sonucu (ana ekrandaki satır): açıldıysa nil.
     private let onOpenResult: @Sendable (TVOpenProblem?) -> Void
@@ -601,10 +701,12 @@ final class AndroidTVKeeper: KeeperControlling, @unchecked Sendable {
     init(host: String, port: UInt16, server: String, appConnected: @escaping @Sendable () -> Bool,
          relaunchInterval: TimeInterval = AndroidTVOpenRule.defaultInterval, maxOpens: Int = AndroidTVOpenRule.defaultMaxOpens,
          locator: AndroidTVLocator? = nil,
-         open: @escaping @Sendable (String, UInt16, String?) throws -> String = { host, port, params in
-             try AndroidTvInstaller(host: host, port: port).open(launchParams: params)
+         open: @escaping @Sendable (String, UInt16, String?, Bool) throws -> String = { host, port, params, restart in
+             try AndroidTvInstaller(host: host, port: port).open(launchParams: params, restart: restart)
          }, log: @escaping @Sendable (String) -> Void = { InstallLog.shared.write($0) },
-         onOpenResult: @escaping @Sendable (TVOpenProblem?) -> Void = { _ in }) {
+         onOpenResult: @escaping @Sendable (TVOpenProblem?) -> Void = { _ in },
+         resumeWait: TimeInterval = TimeInterval(SamsungLauncher.resumeWait.components.seconds)) {
+        self.resumeWait = resumeWait
         self.host = host
         self.locator = locator
         self.onOpenResult = onOpenResult
@@ -629,7 +731,11 @@ final class AndroidTVKeeper: KeeperControlling, @unchecked Sendable {
         guard due else { return }
         let result: String
         do {
-            let output = try open(host, port, launchParams)
+            // Uygulama çalışıyor ama 10 sn'de bağlanmazsa bir kez kapatılıp (am force-stop) temiz açılır (Samsung'daki #1248 ile
+            // aynı; `AndroidTVLauncher`, Windows, Mac ve Android ile aynı).
+            let port = self.port, params = launchParams
+            let output = try AndroidTVLauncher.openBlocking({ restart in try open(host, port, params, restart) },
+                                                            appConnected: appConnected, resumeWait: resumeWait, log: log)
             // Uygulama TV'de çalışırken bulunduysa `am start` gönderilmedi: açılış sayılmaz.
             if output != AndroidTVApp.alreadyRunning {
                 lock.lock()
@@ -688,11 +794,23 @@ final class AndroidTVKeeper: KeeperControlling, @unchecked Sendable {
         stop()
         loop = Task.detached(priority: .utility) { [weak self] in
             while !Task.isCancelled {
-                self?.tick()
-                await self?.afterTick()
+                // Güçlü başvuru yalnız tur boyunca tutulur (beklerken bekçi bırakılabilsin).
+                if let keeper = self { await keeper.round() } else { return }
                 try? await Task.sleep(for: interval)
             }
         }
+    }
+
+    /// Bir tur: kontrol ve ardından gelen ağ işi. `tick` bloklar (ADB, 10 sn bağlanma beklemesi, aynı TV'de süren kurulumun
+    /// sırası): iş parçacığı havuzunu tıkamasın diye ayrı kuyrukta çalışır.
+    private func round() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .utility).async {
+                self.tick()
+                done.resume()
+            }
+        }
+        await afterTick()
     }
 
     func stop() {

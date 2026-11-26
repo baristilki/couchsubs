@@ -102,6 +102,9 @@ object PhoneChat {
             rows.forEachIndexed { index, row -> result.add(group(listOf(row), list[index], handset)) }
             return result
         }
+        // Sohbet dışı ekran (gönderi, haber, makale, hava, fitness, ayarlar, eklenti): kartlar ([PhoneScreen]; otomatik
+        // telefon okumasıyla aynı kural).
+        screenGroups(if (raw.isEmpty()) lines else raw, handset)?.let { return it }
         header?.let { result.add(group(listOf(it), ScreenPhoneCard.Role.HEADER, handset)) }
         val bubble = mutableListOf<Row>()
         fun finish() {
@@ -120,7 +123,9 @@ object PhoneChat {
     /** Satırın başındaki ve sonundaki harfsiz, rakamsız kırıntılar (emoji ya da simge yanlış okunmuş: "©", "•", "♡") atılır. */
     fun clean(text: String): String {
         val words = text.split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
-        fun junk(word: String) = word.none { it.isLetter() || it.isDigit() } && !word.all { ".,!?…'\"-:;()".indexOf(it) >= 0 }
+        // Para simgesi ("$ in your mailbox") mesajın parçasıdır.
+        fun junk(word: String) = word.none { it.isLetter() || it.isDigit() || Character.getType(it) == Character.CURRENCY_SYMBOL.toInt() } &&
+            !word.all { ".,!?…'\"-:;()".indexOf(it) >= 0 }
         while (words.isNotEmpty() && junk(words.first())) words.removeAt(0)
         while (words.isNotEmpty() && junk(words.last())) words.removeAt(words.size - 1)
         return words.joinToString(" ")
@@ -163,6 +168,17 @@ object PhoneChat {
         return labels.any { label -> labels.count { sameBand(it, label) } >= GRID_LABELS }
     }
 
+    /**
+     * Uygulama başlatıcı (gerçek ana ekran): bildirim sayacı ya da simge ızgarası var. Yalnız hava satırı ("71°") olan
+     * ekran hava uygulamasıdır: oradaki tek sözcüklük satırlar ("Now", "Sunset") uygulama adı değildir, çevrilir
+     * (Sinan Bey, beta.100 3422). Mac/iPhone ve Windows ile aynı.
+     */
+    internal fun isLauncher(rows: List<Row>): Boolean {
+        if (rows.any { COUNTER.matches(it.text) }) return true
+        val labels = rows.filter { isAppLabel(it.text) && (it.spot.top + it.spot.bottom) / 2 >= HEADER_BAND }
+        return labels.any { label -> labels.count { sameBand(it, label) } >= GRID_LABELS }
+    }
+
     /** Uygulama adı gibi: bir-iki sözcük, hepsi harf ve büyük harfle başlıyor, rakam ve noktalama yok ("WhatUp", "Camera"). */
     fun isAppLabel(text: String): Boolean {
         val words = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
@@ -179,8 +195,12 @@ object PhoneChat {
         val blocks = mutableListOf<MutableList<Row>>()
         for (row in rows) {
             val block = blocks.lastOrNull()
+            // Bileşenin sayacı ("6 Notifications") başlığın altındadır ama başlığın solunda simge olduğundan sol hizası
+            // başlıktan önde başlar: yine aynı bloktur ([WIDGET_INDENT] kadar).
             if (block != null && row.spot.top - block.last().spot.bottom < median * HOME_GAP && row.spot.top >= block.last().spot.top &&
-                abs(row.spot.left - block[0].spot.left) <= LEFT_ALIGN && !sameBand(row, block.last())) {
+                !sameBand(row, block.last()) && (abs(row.spot.left - block[0].spot.left) <= LEFT_ALIGN ||
+                    (block.size == 1 && isCounter(row.text) && block[0].spot.left - row.spot.left <= WIDGET_INDENT &&
+                        row.spot.left <= block[0].spot.left))) {
                 block.add(row)
             } else {
                 blocks.add(mutableListOf(row))
@@ -188,6 +208,19 @@ object PhoneChat {
         }
         return blocks
     }
+
+    /** Bileşen başlığının solundaki simgenin payı (düz ekran genişliğine oranla). */
+    const val WIDGET_INDENT = 0.2
+
+    /** Bildirim sayacı ("6 Notifications", "3 new messages"). */
+    fun isCounter(text: String): Boolean = COUNTER.matches(text.trim())
+
+    /**
+     * Ana ekran bileşeni: kısa başlık ve hemen altında sayaç ("Reminders / 6 Notifications"). Sinan Bey (beta.100, 3397):
+     * bileşen çevrilmiyordu; panelde tek kart olur ([ScreenPhoneCard.Role.WIDGET]).
+     */
+    internal fun isWidget(block: List<Row>): Boolean =
+        block.size == 2 && isCounter(block[1].text) && !isCounter(block[0].text) && block[0].words in 1..3
 
     /** Blok tek başına duran kısa bir ad: uygulamanın adı (simge etiketi, "WhatUp"); çevrilmez. */
     internal fun isAppName(block: List<Row>): Boolean = block.size == 1 && isAppLabel(block[0].text)
@@ -201,8 +234,12 @@ object PhoneChat {
         if (!isHomeScreen(lines)) return lines
         val rows = homeRows(lines)
         val median = rows.map { it.height }.sorted()[rows.size / 2]
-        val names = homeBlocks(rows, median).filter(::isAppName).flatMap { it[0].lines }
-        return lines.filter { line -> names.none { it.text == line.text && it.phoneBox == line.phoneBox } }
+        val names = if (isLauncher(rows)) homeBlocks(rows, median).filter(::isAppName).flatMap { it[0].lines } else emptyList()
+        // Saat ("7PM", "10 PM") çevrilmez (Sinan Bey, beta.100 3422: "10PM" "22:00" yazılıyordu).
+        return lines.filter { line ->
+            line.text.count { it.isLetter() } >= 2 && !PhoneScreen.isTime(line.text) &&
+                names.none { it.text == line.text && it.phoneBox == line.phoneBox }
+        }
     }
 
     /**
@@ -229,8 +266,17 @@ object PhoneChat {
      */
     internal fun homeGroups(rows: List<Row>, median: Double, handset: ScreenPhoneCard.Handset): List<ScreenTranslation.Group> {
         val result = mutableListOf<ScreenTranslation.Group>()
-        for (block in homeBlocks(rows, median)) {
-            if (isAppName(block)) continue
+        val launcher = isLauncher(rows)
+        for (block in homeBlocks(rows.filter { !PhoneScreen.isTime(it.text) }, median)) {
+            if (launcher && isAppName(block)) continue
+            if (isWidget(block)) {
+                val boxes = block.flatMap { it.lines }.mapNotNull { it.box }
+                result.add(group(listOf(block[0]), ScreenPhoneCard.Role.WIDGET, handset).copy(
+                    paragraphs = listOf(block[0].text, block[1].text),
+                    box = boxes.drop(1).fold(boxes[0]) { total, box -> total.union(box) },
+                    phone = ScreenPhoneCard.Placement(ScreenPhoneCard.Role.WIDGET, block[0].spot.union(block[1].spot))))
+                continue
+            }
             val piece = mutableListOf<Row>()
             for (row in block) {
                 val continues = row.text.firstOrNull { it.isLetter() }?.isLowerCase() == true &&
@@ -242,6 +288,32 @@ object PhoneChat {
                 piece.add(row)
             }
             if (piece.isNotEmpty()) result.add(group(piece.toList(), ScreenPhoneCard.Role.HOME, handset))
+        }
+        return result
+    }
+
+    /**
+     * Sohbet dışı ekranın kartları ([PhoneScreen.kind]/[PhoneScreen.cards], satırların düz ekrandaki yeriyle); ekran
+     * sohbetse null. Ekranın üst/alt kenarından taşan kesik satırlar kartlara girmez. Mac/iPhone ve Windows ile aynı.
+     */
+    internal fun screenGroups(lines: List<TextLine>, handset: ScreenPhoneCard.Handset): List<ScreenTranslation.Group>? {
+        val boxed = lines.filter { it.box != null }
+        val all = boxed.map { PhoneScreen.Line(clean(it.text), handset.flat(it.box!!)) }
+        val kind = PhoneScreen.kind(all)
+        if (kind == PhoneScreen.Kind.CHAT) return null
+        val result = mutableListOf<ScreenTranslation.Group>()
+        for (card in PhoneScreen.cards(all, kind)) {
+            val rows = card.lines.filter { all[it].spot.top >= -EDGE_CUT && all[it].spot.bottom <= 1 + EDGE_CUT }
+            if (rows.isEmpty()) continue
+            val titled = card.titled && rows.size >= 2 && rows[0] == card.lines[0]
+            val paragraphs = PhoneScreen.paragraphs(PhoneScreen.Card(rows, titled, card.bold), all)
+            val boxes = rows.map { boxed[it].box!! }
+            val spots = rows.map { all[it].spot }
+            val heights = spots.map { it.bottom - it.top }.sorted()
+            result.add(ScreenTranslation.Group(paragraphs, boxes.drop(1).fold(boxes[0]) { total, box -> total.union(box) },
+                heights[(heights.size - 1) / 2] * handset.screenHeight,
+                phone = ScreenPhoneCard.Placement(ScreenPhoneCard.Role.CARD, spots.drop(1).fold(spots[0]) { total, spot -> total.union(spot) },
+                    titled = titled, bold = card.bold)))
         }
         return result
     }

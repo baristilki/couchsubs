@@ -44,6 +44,11 @@ public enum ScreenTranslation {
         /// Telefonun yanındaki sohbet panelinin parçası (zemin, kişi adı, karşı tarafın ya da oyuncunun mesajı, not);
         /// yeni çiziciler paneli bunlarla akışta çizer (`ScreenPhoneCard.PanelPart`), eski TV kutuları yerinde çizer.
         public var panel: ScreenPhoneCard.PanelPart?
+        /// Panelin zemininde (`card`): parçalar akışla değil, kutularının yerinde çizilir; her Türkçe balon telefondaki
+        /// İngilizce balonuyla aynı yükseklikte durur (`ScreenPhoneCard.layout`, JSON `aligned`). Eski TV yok sayar.
+        public var aligned = false
+        /// Sohbet listesinin satırı ya da ana ekran bileşeni tek kartta (`panel == .row`; JSON `row`). Eski TV yok sayar.
+        public var listRow: ScreenPhoneCard.ListRow?
         /// Kutunun genişleyebileceği yatay alan (simgelere ve komşu yazıya kadar; `ScreenFit`); nil ise bilinmiyor.
         public var room: TextBox?
         /// Özgün yazının satır sayısı (`Group.rows`).
@@ -81,12 +86,17 @@ public enum ScreenTranslation {
                                  frame: CGImage? = nil, memory: PhoneChatMemory? = nil, handset: ScreenPhoneCard.Handset? = nil,
                                  phoneCard: Bool = true, panelScale: Double = 1,
                                  progress: ([Item]) -> Void = { _ in }) async throws -> [Item] {
-        let phone = handset ?? frame.flatMap(ScreenPhoneCard.phone(in:))
+        let phone = handset ?? frame.flatMap { ScreenPhoneCard.phone(in: $0) }
         let all = withImages(groups(reading, frame: frame, wholeScreen: true, handset: phone), from: frame)
         let chat = chatTitle(all)
         var made: [Int: Item] = [:]
+        // Telefon listesi kartlarının avatarı, rozeti ve seçim çerçevesi bu kareden (`PhoneListLook`).
+        let looks = PhoneListLook()
         func shown() -> [Item] {
-            ScreenFit.fitted(present(made.keys.sorted().map { made[$0]! }, phone: phone, card: phoneCard, textScale: panelScale), frame: frame)
+            var items = present(made.keys.sorted().map { made[$0]! }, phone: phone, card: phoneCard, textScale: panelScale)
+            if let frame { items = looks.apply(items, frame: frame) }
+            // Liste kartı kendi kutusunda çizilir; yerinde birebir çizim ölçüleri (`ScreenFit`) ona uygulanmaz.
+            return ScreenFit.fitted(items.filter { $0.panel != .row }, frame: frame) + items.filter { $0.panel == .row }
         }
         // Önce çevirmene gitmeyecek gruplar (sözlük, bu ekranda daha önce çevrilmiş yazı): çeviri beklemeden hemen çizilir.
         let prepared = all.map { $0.paragraphs.map(IconText.protect) }
@@ -133,7 +143,7 @@ public enum ScreenTranslation {
             return try await translate(reading, using: { try await translator.translate($0) }, frame: frame, memory: memory,
                                        handset: handset, phoneCard: phoneCard, panelScale: panelScale, progress: progress)
         }
-        let phone = handset ?? frame.flatMap(ScreenPhoneCard.phone(in:))
+        let phone = handset ?? frame.flatMap { ScreenPhoneCard.phone(in: $0) }
         let groups = withImages(groups(reading, frame: frame, wholeScreen: true, handset: phone), from: frame)
         let prepared = groups.map { group in group.paragraphs.map(IconText.protect) }
         let chat = chatTitle(groups)
@@ -631,7 +641,7 @@ public enum ScreenTranslation {
     /// (BÜYÜK HARFLİ yazıda tek sözcüklük), büyük harfle başlayan adlar. Çevirmene gitmez; çevirisi aslıdır (kutusu çizilmez, özgün yazı görünür kalır).
     public static func keepsNames(_ text: String) -> Bool {
         let plain = IconText.plain(text).trimmingCharacters(in: .whitespacesAndNewlines)
-        if isTitleMark(plain) { return true }
+        if isTitleMark(plain) || isPlaceName(plain) || isProductName(plain) { return true }
         let parts = plain.components(separatedBy: " & ")
         guard parts.count >= 2 else { return false }
         // BÜYÜK HARFLİ yazıda her ad tek sözcük: "JASON & LUCIA MAP" (sekmeler tek satır okununca) ad değildir.
@@ -644,6 +654,41 @@ public enum ScreenTranslation {
             }
         }
     }
+
+    /// Haritadaki yer adı ("Peregrine Bay", "Shoeless Keys", "Key Lento") ve soluk okunan parçası ("ne Bay"): bir-üç sözcük,
+    /// yalnız harf, son ya da ilk sözcük yer türü (Bay, Key, Island…), BÜYÜK HARFLİ değil. Çevrilmez (beta.100 3408: "Peregrine
+    /// Bay" parçası "ne Körfezi" olup R1 simgesinin üstüne yazılıyordu). Windows ve Android aynı.
+    static func isPlaceName(_ text: String) -> Bool {
+        let words = text.split(separator: " ").map(String.init)
+        guard (1...3).contains(words.count), !TextStyleSampler.isUpper(text),
+              words.allSatisfy({ $0.allSatisfy { $0.isLetter || "'’-.".contains($0) } && $0.contains(where: \.isLetter) }),
+              words.dropFirst().allSatisfy({ $0.first?.isUppercase == true }) else { return false }
+        return words.count >= 2 && (placeWords.contains(words.last!) || placeWords.contains(words.first!))
+    }
+
+    /// Ürün/marka adı ("HARBOR LAGER", "Glacier Water", "VANILLA SHAKE"): iki-üç sözcük, yalnız harf, her sözcük büyük
+    /// harfle başlar, son sözcük ürün türü (içecek, atıştırmalık), hiçbiri eylem ya da bağlaç/edat değil ("DRINK WATER",
+    /// "GLASS OF WATER" ad değildir). Çevrilmez; etkileşim listesinde de olduğu gibi kalır (Sinan Bey beta.101: listede
+    /// marka yarım çevriliyor, kimi satır çevrilmiyordu; liste tutarsızdı). Windows ve Android aynı.
+    static func isProductName(_ text: String) -> Bool {
+        var body = text
+        if let last = body.last, "!?".contains(last) { body.removeLast() }
+        let words = body.split(separator: " ").map(String.init)
+        guard (2...3).contains(words.count),
+              words.allSatisfy({ word in
+                  word.contains(where: \.isLetter) && word.allSatisfy { $0.isLetter || "'’-&".contains($0) }
+                      && word.first(where: \.isLetter)?.isUppercase == true
+              }) else { return false }
+        let upper = words.map { $0.uppercased(with: Locale(identifier: "en_US_POSIX")) }
+        return productWords.contains(upper.last!) && !upper.contains(where: { productStops.contains($0) })
+    }
+
+    private static let productWords: Set<String> = ["BEER", "LAGER", "ALE", "STOUT", "CIDER", "WINE", "VODKA", "WHISKEY", "WHISKY", "RUM", "GIN", "TEQUILA", "BOURBON", "WATER", "SODA", "COLA", "POP", "JUICE", "LEMONADE", "SHAKE", "SMOOTHIE", "MILK", "COFFEE", "TEA", "CHIPS", "CRISPS", "CEREAL"]
+
+    /// Ürün adında geçmeyen sözcükler: eylemler ve bağlaç/edat/belirteçler.
+    private static let productStops: Set<String> = ["DRINK", "TAKE", "EAT", "OPEN", "CLOSE", "BUY", "SELL", "GRAB", "USE", "PICK", "GET", "PUT", "DROP", "GIVE", "POUR", "SIP", "CHUG", "ORDER", "MAKE", "COOK", "CHECK", "LOOK", "INSPECT", "EXAMINE", "STEAL", "THROW", "SHARE", "OFFER", "FILL", "A", "AN", "THE", "OF", "SOME", "MORE", "NO", "AND", "OR", "WITH", "TO", "FOR", "YOUR", "MY", "ANY"]
+
+    private static let placeWords: Set<String> = ["Bay", "Key", "Keys", "Island", "Islands", "Beach", "Harbor", "Harbour", "Lake", "River", "Creek", "Cove", "Reef", "Springs", "Heights", "Hills", "Park", "Marina", "Inlet", "Lagoon", "Everglades", "Glades", "Shores", "Shore"]
 
     private static let iconBrackets = CharacterSet(charactersIn: " ()[]")
 

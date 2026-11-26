@@ -1444,6 +1444,676 @@
     }
    ],
    "subtitle": "Jason: I'm with the\nFBI."
+  },
+  {
+   "name": "konuşmanın altındaki küçük görev yazısı devam satırı sayılmaz",
+   "lines": [
+    {
+     "text": "Lucia: Come on",
+     "box": [
+      0.3,
+      0.62,
+      0.7,
+      0.72
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "Lose the cops",
+     "box": [
+      0.42,
+      0.75,
+      0.58,
+      0.8
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "Lucia: Come on"
+  },
+  {
+   "name": "kısa konuşma altındaki uzun görev yazısına yenilmez",
+   "lines": [
+    {
+     "text": "Okay.",
+     "box": [
+      0.45,
+      0.62,
+      0.55,
+      0.72
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "Drive to the marina before the storm",
+     "box": [
+      0.35,
+      0.84,
+      0.65,
+      0.89
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "Okay."
+  },
+  {
+   "name": "küçük harfli kısa devam satırı konuşmada kalır",
+   "lines": [
+    {
+     "text": "I told you to wait right",
+     "box": [
+      0.3,
+      0.62,
+      0.7,
+      0.72
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "now.",
+     "box": [
+      0.46,
+      0.75,
+      0.54,
+      0.8
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "I told you to wait right\nnow."
+  },
+  {
+   "name": "GTA 6 konuşmanın üstündeki HUD sayısı ayrılır (GitHub #1097)",
+   "lines": [
+    {
+     "text": "88",
+     "box": [
+      0.47,
+      0.6,
+      0.53,
+      0.68
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "Lucia: Let's go, Jason.",
+     "box": [
+      0.3,
+      0.7,
+      0.7,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "Lucia: Let's go, Jason."
+  },
+  {
+   "name": "GTA 6 adsız konuşmanın üstündeki HUD sayısı ayrılır (GitHub #1097)",
+   "lines": [
+    {
+     "text": "19",
+     "box": [
+      0.47,
+      0.6,
+      0.53,
+      0.68
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "We need to move now.",
+     "box": [
+      0.32,
+      0.7,
+      0.68,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "We need to move now."
+  },
+  {
+   "name": "konuşmanın ortasındaki sayı cevabı bölünmez (GitHub #1097)",
+   "lines": [
+    {
+     "text": "Lucia: How many did you count?",
+     "box": [
+      0.28,
+      0.6,
+      0.72,
+      0.68
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "19.",
+     "box": [
+      0.47,
+      0.7,
+      0.53,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "Lucia: How many did you count?\n19."
+  },
+  {
+   "name": "GTA 6 HUD satırları adsız konuşmanın üstünden ayrılır (GitHub #1097)",
+   "lines": [
+    {
+     "text": "MANATEES",
+     "box": [
+      0.42,
+      0.5,
+      0.58,
+      0.58
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "10",
+     "box": [
+      0.47,
+      0.6,
+      0.53,
+      0.68
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "Yeah, look, they can think these bars goofy all they like.",
+     "box": [
+      0.15,
+      0.7,
+      0.85,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "Yeah, look, they can think these bars goofy all they like."
+  },
+  {
+   "name": "GTA 6 silah çarkının tuş ipucu çevrilmez (GitHub #1293)",
+   "lines": [
+    {
+     "text": "srow LONGARMS O TAKE AMMO",
+     "box": [
+      0.3,
+      0.7,
+      0.7,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": ""
+  },
+  {
+   "name": "GTA 6 mağaza satırı tuş eylemiyle çevrilmez (GitHub #1285)",
+   "lines": [
+    {
+     "text": "SHOW SHIRT (1/3) A BUY O BU",
+     "box": [
+      0.3,
+      0.7,
+      0.7,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": ""
+  },
+  {
+   "name": "GTA 6 bagaj menüsünün tuş satırı çevrilmez (GitHub #1285)",
+   "lines": [
+    {
+     "text": "RENAME DELETE A • ADD TO TRU",
+     "box": [
+      0.3,
+      0.7,
+      0.7,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": ""
+  },
+  {
+   "name": "GTA 6 rakamlı silah adı çevrilmez (GitHub #1285)",
+   "lines": [
+    {
+     "text": "IN LJ TYPE 9 SMG",
+     "box": [
+      0.3,
+      0.7,
+      0.7,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": ""
+  },
+  {
+   "name": "GTA 6 fiyatlı ürün adı bölünmeden atılır (GitHub #1285)",
+   "lines": [
+    {
+     "text": "59",
+     "box": [
+      0.47,
+      0.6,
+      0.53,
+      0.68
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "PED T-SHIRT",
+     "box": [
+      0.4,
+      0.7,
+      0.6,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": ""
+  },
+  {
+   "name": "konuşan adlı büyük harfli bağırma rakamla da altyazıdır (GitHub #1285)",
+   "lines": [
+    {
+     "text": "LUCIA: 2 CARS BEHIND US",
+     "box": [
+      0.3,
+      0.7,
+      0.7,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "LUCIA: 2 CARS BEHIND US"
+  },
+  {
+   "name": "noktalamalı büyük harfli bağırma rakamla da altyazıdır (GitHub #1285)",
+   "lines": [
+    {
+     "text": "THREE OF THEM, 2 CARS!",
+     "box": [
+      0.3,
+      0.7,
+      0.7,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "THREE OF THEM, 2 CARS!"
+  },
+  {
+   "name": "büyük harfli bağırma altyazıdır (GitHub #1285)",
+   "before": [
+    {
+     "text": "Lucia, we need to get out of here before they come back.",
+     "box": [
+      0.15,
+      0.85,
+      0.85,
+      0.93
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "lines": [
+    {
+     "text": "WE HAVE TO GET OUT OF HERE NOW",
+     "box": [
+      0.3,
+      0.7,
+      0.7,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "WE HAVE TO GET OUT OF HERE NOW"
+  },
+  {
+   "name": "konuşmadaki büyük harfli A ve eylem tuş ipucu sayılmaz (GitHub #1285)",
+   "lines": [
+    {
+     "text": "I'll take a TAKE on it later.",
+     "box": [
+      0.3,
+      0.7,
+      0.7,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "I'll take a TAKE on it later."
+  },
+  {
+   "name": "altyazı yüksekliği biliniyorken sola yaslı menü açıklaması çevrilmez (GitHub #1293)",
+   "before": [
+    {
+     "text": "Lucia, we need to get out of here before they come back.",
+     "box": [
+      0.15,
+      0.85,
+      0.85,
+      0.93
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "lines": [
+    {
+     "text": "Vicki has figured out Jason and Lucia are behind a",
+     "box": [
+      0.02,
+      0.05,
+      0.45,
+      0.12
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "string of local stick ups, and suggests they meet",
+     "box": [
+      0.02,
+      0.13,
+      0.45,
+      0.2
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": ""
+  },
+  {
+   "name": "altyazı yüksekliğinde rakamlı büyük harfli bağırma altyazıdır (beta.103 kaçan altyazı)",
+   "before": [
+    {
+     "text": "Lucia, we need to get out of here before they come back.",
+     "box": [
+      0.15,
+      0.85,
+      0.85,
+      0.93
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "lines": [
+    {
+     "text": "GIVE ME 5 MORE MINUTES",
+     "box": [
+      0.3,
+      0.85,
+      0.7,
+      0.93
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "GIVE ME 5 MORE MINUTES"
+  },
+  {
+   "name": "zamirli rakamlı büyük harfli bağırma yükseklik bilinmeden de altyazıdır (beta.103 kaçan altyazı)",
+   "lines": [
+    {
+     "text": "I NEED 50 GRAND BY FRIDAY",
+     "box": [
+      0.3,
+      0.7,
+      0.7,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "I NEED 50 GRAND BY FRIDAY"
+  },
+  {
+   "name": "altyazı yüksekliğinde noktalamasız kısa satır altyazıdır (beta.103 kaçan altyazı)",
+   "before": [
+    {
+     "text": "Lucia, we need to get out of here before they come back.",
+     "box": [
+      0.15,
+      0.85,
+      0.85,
+      0.93
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "lines": [
+    {
+     "text": "Get in",
+     "box": [
+      0.42,
+      0.85,
+      0.58,
+      0.93
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "Get in"
+  },
+  {
+   "name": "altyazı yüksekliğinde de tuş simgeli mağaza eylemi çevrilmez (GitHub #1285)",
+   "before": [
+    {
+     "text": "Lucia, we need to get out of here before they come back.",
+     "box": [
+      0.15,
+      0.85,
+      0.85,
+      0.93
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "lines": [
+    {
+     "text": "SHOW SHIRT (1/3) A BUY O BU",
+     "box": [
+      0.3,
+      0.85,
+      0.7,
+      0.93
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": ""
+  },
+  {
+   "name": "altyazı yüksekliğinden uzak rakamlı silah adı çevrilmez (GitHub #1285)",
+   "before": [
+    {
+     "text": "Lucia, we need to get out of here before they come back.",
+     "box": [
+      0.15,
+      0.85,
+      0.85,
+      0.93
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "lines": [
+    {
+     "text": "IN LJ TYPE 9 SMG",
+     "box": [
+      0.3,
+      0.3,
+      0.7,
+      0.38
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": ""
+  },
+  {
+   "name": "altyazı yüksekliğinden uzak sola yaslı tek satır altyazıdır (beta.103 kaçan altyazı)",
+   "before": [
+    {
+     "text": "Lucia, we need to get out of here before they come back.",
+     "box": [
+      0.15,
+      0.85,
+      0.85,
+      0.93
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "lines": [
+    {
+     "text": "We have to go before the cops show up",
+     "box": [
+      0.0,
+      0.3,
+      0.55,
+      0.38
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "We have to go before the cops show up"
+  },
+  {
+   "name": "altyazı yüksekliğinden uzak sola yaslı iki satırlık noktalamalı altyazı kaçmaz (beta.103 kaçan altyazı)",
+   "before": [
+    {
+     "text": "Lucia, we need to get out of here before they come back.",
+     "box": [
+      0.15,
+      0.85,
+      0.85,
+      0.93
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "lines": [
+    {
+     "text": "I told you we should have taken the other road,",
+     "box": [
+      0.0,
+      0.2,
+      0.6,
+      0.28
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "but you never listen to me.",
+     "box": [
+      0.0,
+      0.29,
+      0.4,
+      0.37
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "I told you we should have taken the other road,\nbut you never listen to me."
+  },
+  {
+   "name": "altyazı yüksekliğinden uzak konuşan adlı sola yaslı altyazı kaçmaz (beta.103 kaçan altyazı)",
+   "before": [
+    {
+     "text": "Lucia, we need to get out of here before they come back.",
+     "box": [
+      0.15,
+      0.85,
+      0.85,
+      0.93
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "lines": [
+    {
+     "text": "Jason: Keep your head down and follow me",
+     "box": [
+      0.0,
+      0.3,
+      0.55,
+      0.38
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "Jason: Keep your head down and follow me"
+  },
+  {
+   "name": "alt alta iki konuşan ayrı satırda kalır (beta.103 kaçan altyazı)",
+   "lines": [
+    {
+     "text": "Lucia: Get in the car.",
+     "box": [
+      0.3,
+      0.6,
+      0.7,
+      0.68
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "Jason: I'm coming.",
+     "box": [
+      0.35,
+      0.7,
+      0.65,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "Lucia: Get in the car.\nJason: I'm coming."
+  },
+  {
+   "name": "rakamsız büyük harfli ilk satır konuşmadan ayrılmaz (beta.103 kaçan altyazı)",
+   "lines": [
+    {
+     "text": "HEY",
+     "box": [
+      0.45,
+      0.6,
+      0.55,
+      0.68
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "Over here, now.",
+     "box": [
+      0.38,
+      0.7,
+      0.62,
+      0.78
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "HEY\nOver here, now."
   }
  ]
 }

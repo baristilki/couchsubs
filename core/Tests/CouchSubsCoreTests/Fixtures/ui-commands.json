@@ -3,6 +3,10 @@
   "translate": [
     { "text": "SET DESTINATION ￼ EXIT ￼", "expected": "Hedef belirle ￼ Çık ￼" },
     { "text": "OPEN ￼", "expected": "Aç ￼" },
+    { "text": "SCROLL ￼ SEND ￼ EXIT ￼", "expected": "Kaydır ￼ Gönder ￼ Çık ￼" },
+    { "text": "DRINK ￼", "expected": "İç ￼" },
+    { "text": "PUT DOWN ￼", "expected": "Bırak ￼" },
+    { "text": "BARTENDER ￼", "expected": "Barmen ￼" },
     { "text": "REFUEL", "expected": "Yakıt al" },
     { "text": "INSPECT", "expected": "İncele" },
     { "text": "2D VIEW", "expected": "2B görünüm" },
@@ -12,6 +16,11 @@
     { "text": "LAUNCH ROCKETS ￼ EXIT", "expected": null }
   ],
   "translateLabel": [
+    { "text": "Stick Ups", "expected": "Silahlı Soygunlar" },
+    { "text": "ROBBERIES", "expected": "SOYGUNLAR" },
+    { "text": "TARGETS", "expected": "HEDEFLER" },
+    { "text": "Kingfishers", "expected": "Kingfishers" },
+    { "text": "EXPLORATION", "expected": "KEŞİF" },
     { "text": "OFF", "expected": "KAPALI" },
     { "text": "Off", "expected": "Kapalı" },
     { "text": "off", "expected": "kapalı" },
@@ -35,14 +44,39 @@
     { "text": "EXIT", "expected": "ÇIK" },
     { "text": "SET DESTINATI0N", "expected": "HEDEF BELİRLE" },
     { "text": "SETTINQS", "expected": "AYARLAR" },
+    { "text": "RUN", "expected": "KOŞ" },
+    { "text": "Run", "expected": "Koş" },
+    { "text": "MOVE", "expected": "HAREKET" },
+    { "text": "GALLERY", "expected": "GALERİ" },
+    { "text": "BRIEF", "expected": "ÖZET" },
+    { "text": "Statistics", "expected": "İstatistikler" },
+    { "text": "Detonate Explosives", "expected": "Patlayıcıları Patlat" },
+    { "text": "DETONATE EXPLOSIVES", "expected": "PATLAYICILARI PATLAT" },
+    { "text": "RADIO CONTROLS", "expected": "RADYO KONTROLLERİ" },
+    { "text": "HOLSTER", "expected": "SİLAHI KILIFA KOY" },
     { "text": "Open the door", "expected": null }
   ],
   "translateLabelLoosely": [
     { "text": "pi Settings", "expected": "Ayarlar" },
     { "text": "1 Map", "expected": "Harita" },
+    { "text": "JASON LUCIA MAP BRIEF", "expected": "JASON LUCIA HARİTA ÖZET" },
+    { "text": "JASON & LUCIA MAP GALLERY", "expected": "JASON & LUCIA HARİTA GALERİ" },
     { "text": "R3 SELECT", "expected": "R3 SEÇ" },
     { "text": "EXIT OR", "expected": "ÇIK OR" },
     { "text": "SELECT ￼", "expected": "SEÇ ￼" },
     { "text": "Open the door", "expected": null }
+  ],
+  "withoutKeyGlyph": [
+    { "text": "RADIO CONTROLS f", "expected": "RADIO CONTROLS" },
+    { "text": "RADIO CONTROLS F", "expected": "RADIO CONTROLS" },
+    { "text": "RADIO MENU (I", "expected": "RADIO MENU" },
+    { "text": "OBJECTIVE / MINIMAP o", "expected": "OBJECTIVE / MINIMAP" },
+    { "text": "DETONATE EXPLOSIVES X", "expected": "DETONATE EXPLOSIVES" },
+    { "text": "HOLD TO PRESS A", "expected": "HOLD TO PRESS A" },
+    { "text": "PLAN B", "expected": "PLAN B" },
+    { "text": "GO TO PLAN B", "expected": "GO TO PLAN B" },
+    { "text": "GRAND THEFT AUTO V", "expected": "GRAND THEFT AUTO V" },
+    { "text": "Radio Controls F", "expected": "Radio Controls F" },
+    { "text": "RUN", "expected": "RUN" }
   ]
 }

@@ -22,7 +22,7 @@ class GamePhoneFirstSightingTest {
     private val vectors = JSONObject(Fixtures.text("phone-first-sighting.json"))
 
     /** Gerçek kare (RGB). */
-    private class Picture(override val width: Int, override val height: Int, val pixels: IntArray) : PhoneImage {
+    internal class Picture(override val width: Int, override val height: Int, val pixels: IntArray) : PhoneImage {
         override fun rgb(x: Int, y: Int): Int = pixels[y * width + x]
         override fun tone(x: Int, y: Int): Int {
             val c = pixels[y * width + x]
@@ -38,11 +38,11 @@ class GamePhoneFirstSightingTest {
         override fun tone(x: Int, y: Int) = 0
     }
 
-    private val frames: File? = generateSequence(File(System.getProperty("user.dir")!!).absoluteFile) { it.parentFile }
+    internal val frames: File? = generateSequence(File(System.getProperty("user.dir")!!).absoluteFile) { it.parentFile }
         .map { File(it, "testdata/frames") }
         .firstOrNull { File(it, "frames.json").isFile }
 
-    private fun original(name: String): Picture {
+    internal fun original(name: String): Picture {
         val directory = frames
         assumeTrue("gerçek kare yok", directory != null)
         val file = File(directory, "$name.jpg")
@@ -59,11 +59,115 @@ class GamePhoneFirstSightingTest {
         }
     }
 
-    /** Gerçek kare, ortak dosyadaki dönüşümüyle (none, shiftUp, lowContrast, dark); [cover] el rengiyle örtülen dikdörtgen. */
-    private fun load(name: String, transform: String, cover: List<Double>? = null): Picture =
-        transformed(original(name), transform, cover)
+    /**
+     * Gerçek kare, ortak dosyadaki dönüşümleriyle ("+" ile birleşir: none, shiftUp, lowContrast, dark, night, gamma,
+     * scale1440); [shift] [dx, dy] (0..1) verilirse görüntü sağa ve aşağı kayar (el titredi), [cover] el rengiyle örtülen
+     * dikdörtgen.
+     */
+    internal fun load(name: String, transform: String, cover: List<Double>? = null, shift: List<Double>? = null): Picture {
+        var picture = original(name)
+        for (part in transform.split("+")) picture = transformed(picture, part)
+        if (shift != null) picture = shifted(picture, shift[0], shift[1])
+        return if (cover != null) transformed(picture, "none", cover) else picture
+    }
 
-    private fun transformed(source: Picture, transform: String, cover: List<Double>? = null): Picture {
+    /** Görüntü karenin [dx]'i kadar sağa, [dy]'si kadar aşağı kayar; boşalan yer kenar pikseliyle dolar. */
+    private fun shifted(source: Picture, dx: Double, dy: Double): Picture {
+        val width = source.width
+        val height = source.height
+        val sx = (dx * width).toInt()
+        val sy = (dy * height).toInt()
+        return Picture(width, height, IntArray(width * height) { i ->
+            source.pixels[(i / width - sy).coerceIn(0, height - 1) * width + (i % width - sx).coerceIn(0, width - 1)]
+        })
+    }
+
+    /**
+     * Pencereden okunan kare: görüntü 16:10 pencerede siyah şeritli (letterbox), geniş pencerede yanları siyah şeritli
+     * (pillarbox) ya da üstünde açık başlık çubuğuyla (titlebar).
+     */
+    private fun framed(source: Picture, kind: String): Picture {
+        val w = source.width
+        val h = source.height
+        var width = w
+        var height = h
+        var x = 0
+        var top = 0
+        when (kind) {
+            "letterbox" -> {
+                height = w * 10 / 16
+                top = (height - h) / 2
+            }
+            "pillarbox" -> {
+                width = w + 2 * (w / 12)
+                x = w / 12
+            }
+            else -> {
+                height = h + h / 34
+                top = height - h
+            }
+        }
+        val out = IntArray(width * height)
+        if (kind == "titlebar") java.util.Arrays.fill(out, 0, top * width, (240 shl 16) or (240 shl 8) or 240)
+        for (y in 0 until h) System.arraycopy(source.pixels, y * w, out, (top + y) * width + x, w)
+        return Picture(width, height, out)
+    }
+
+    /** Çift doğrusal büyütme (piksel ortalarından; 1440p akış). */
+    private fun resized(source: Picture, width: Int, height: Int): Picture {
+        val scaleX = source.width.toDouble() / width
+        val scaleY = source.height.toDouble() / height
+        val out = IntArray(width * height)
+        for (y in 0 until height) {
+            val fy = ((y + 0.5) * scaleY - 0.5).coerceIn(0.0, source.height - 1.0)
+            val y0 = fy.toInt()
+            val y1 = minOf(source.height - 1, y0 + 1)
+            val wy = fy - y0
+            for (x in 0 until width) {
+                val fx = ((x + 0.5) * scaleX - 0.5).coerceIn(0.0, source.width - 1.0)
+                val x0 = fx.toInt()
+                val x1 = minOf(source.width - 1, x0 + 1)
+                val wx = fx - x0
+                var color = 0
+                for (shift in intArrayOf(16, 8, 0)) {
+                    fun c(px: Int, py: Int) = (source.pixels[py * source.width + px] shr shift) and 0xff
+                    val top = c(x0, y0) + (c(x1, y0) - c(x0, y0)) * wx
+                    val bottom = c(x0, y1) + (c(x1, y1) - c(x0, y1)) * wx
+                    color = color or (Math.round(top + (bottom - top) * wy).toInt().coerceIn(0, 255) shl shift)
+                }
+                out[y * width + x] = color
+            }
+        }
+        return Picture(width, height, out)
+    }
+
+    /**
+     * Karanlık sahne dönüşümleri ("tür:değer", Mac/iPhone ve Windows ile aynı formüller): `scale:k` parlaklık × k, `gamma:g`
+     * gama, `nightgrade:k` gece renk ayarı (renk soluklaşır, maviye kayar, gama 1,3, × k), `vignette:k` kenarlara doğru
+     * kararan görüntü × k, `darkbg:k` telefonun arkası koyu ([DARK_BOX] dışı k/4, içi k).
+     */
+    private fun darkened(source: Picture, spec: String): Picture {
+        val (kind, value) = spec.split(":")
+        val k = value.toDouble()
+        val width = source.width
+        val height = source.height
+        return Picture(width, height, IntArray(width * height) { i ->
+            val c = source.pixels[i]
+            val (r, g, b) = darkPixel(kind, k, (c shr 16) and 0xff, (c shr 8) and 0xff, c and 0xff,
+                (i % width + 0.5) / width, (i / width + 0.5) / height)
+            (r shl 16) or (g shl 8) or b
+        })
+    }
+
+    internal fun transformed(source: Picture, transform: String, cover: List<Double>? = null): Picture {
+        if (':' in transform) return darkened(source, transform)
+        if (transform == "scale1440") return resized(source, 2560, 1440)
+        if (transform == "scale720") return resized(source, 1280, 720)
+        if (transform in setOf("letterbox", "pillarbox", "titlebar")) return framed(source, transform)
+        // Telefon sol elde (#1385): görüntü yatayda aynalanır.
+        if (transform == "mirror") return Picture(source.width, source.height, IntArray(source.pixels.size) { i ->
+            source.pixels[(i / source.width) * source.width + source.width - 1 - i % source.width]
+        })
         val width = source.width
         val height = source.height
         val out = when (transform) {
@@ -72,9 +176,14 @@ class GamePhoneFirstSightingTest {
                 val shift = height / 12
                 IntArray(width * height) { i -> source.pixels[minOf(height - 1, i / width + shift) * width + i % width] }
             }
-            "lowContrast", "dark" -> IntArray(width * height) { i ->
+            "lowContrast", "dark", "night", "gamma" -> IntArray(width * height) { i ->
                 val c = source.pixels[i]
-                fun tone(v: Int) = (if (transform == "dark") v * 6 / 10 else 128 + (v - 128) * 6 / 10).coerceIn(0, 255)
+                fun tone(v: Int) = when (transform) {
+                    "dark" -> v * 6 / 10
+                    "night" -> v * 35 / 100
+                    "gamma" -> (255 * Math.pow(v / 255.0, 2.2)).toInt()
+                    else -> 128 + (v - 128) * 6 / 10
+                }.coerceIn(0, 255)
                 (tone((c shr 16) and 0xff) shl 16) or (tone((c shr 8) and 0xff) shl 8) or tone(c and 0xff)
             }
             else -> error(transform)
@@ -128,13 +237,18 @@ class GamePhoneFirstSightingTest {
             val name = sequence.getString("name")
             val tracker = GamePhoneTracker()
             var opened: Int? = null
+            var closedAfterOpening = false
             val samples = sequence.getJSONArray("samples")
             for (i in 0 until samples.length()) {
                 val sample = samples.getJSONObject(i)
-                val frame = load(sample.getString("frame"), sample.getString("transform"), sample.optJSONArray("cover")?.let(::doubles))
-                if (tracker.sample(frame, sample.getLong("t")).pose != null && opened == null) opened = i
+                val frame = load(sample.getString("frame"), sample.getString("transform"), sample.optJSONArray("cover")?.let(::doubles),
+                    sample.optJSONArray("shift")?.let(::doubles))
+                val open = tracker.sample(frame, sample.getLong("t")).pose != null
+                if (open && opened == null) opened = i
+                if (!open && opened != null) closedAfterOpening = true
             }
             assertEquals(name, expected(sequence), opened)
+            if (sequence.optBoolean("staysOpen")) assertFalse("$name: telefon kapandı", closedAfterOpening)
         }
     }
 
@@ -236,7 +350,37 @@ class GamePhoneFirstSightingTest {
         assertFalse(SubtitlePipeline.holdsCandidate(null, 0L, 10L))
     }
 
-    private companion object {
+    internal companion object {
         val cache = mutableMapOf<String, Picture>()
     }
+}
+
+/** [GamePhoneFirstSightingTest.darkened]'ın telefonun arkası koyu dikdörtgeni (darkbg). */
+internal val DARK_BOX = doubleArrayOf(0.52, 0.1, 0.88, 0.98)
+
+/** Tek noktanın karanlık dönüşümü (0–255); [fx]/[fy] noktanın karedeki yeri (0..1). */
+internal fun darkPixel(kind: String, k: Double, r: Int, g: Int, b: Int, fx: Double, fy: Double): Triple<Int, Int, Int> {
+    var c = doubleArrayOf(r / 255.0, g / 255.0, b / 255.0)
+    c = when (kind) {
+        "scale" -> DoubleArray(3) { c[it] * k }
+        "gamma" -> DoubleArray(3) { Math.pow(c[it], k) }
+        "nightgrade" -> {
+            val l = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+            val tint = doubleArrayOf(0.8, 0.95, 1.25)
+            DoubleArray(3) { minOf(1.0, Math.pow(minOf(1.0, (0.4 * c[it] + 0.6 * l) * tint[it]), 1.3) * k) }
+        }
+        "vignette" -> {
+            val dx = (fx - 0.5) * 2
+            val dy = (fy - 0.5) * 2
+            val f = maxOf(0.08, 1 - 0.75 * (dx * dx + dy * dy)) * k
+            DoubleArray(3) { c[it] * f }
+        }
+        "darkbg" -> {
+            val inside = fx >= DARK_BOX[0] && fx <= DARK_BOX[2] && fy >= DARK_BOX[1] && fy <= DARK_BOX[3]
+            DoubleArray(3) { c[it] * if (inside) k else k / 4 }
+        }
+        else -> error(kind)
+    }
+    val o = IntArray(3) { Math.rint(c[it] * 255).toInt().coerceIn(0, 255) }
+    return Triple(o[0], o[1], o[2])
 }

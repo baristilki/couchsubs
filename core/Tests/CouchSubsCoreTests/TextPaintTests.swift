@@ -42,7 +42,7 @@ final class TextPaintTests: XCTestCase {
         struct ModeExpect: Decodable {
             let mode: String; let spot: [Double]?; let room: [Double]?; let twin: [Double]?; let radius: Double?
             let scale: Double?; let tail: String?; let portrait: [Double]?; let portraitTwin: [Double]?
-            let edge: [Double]?
+            let edge: [Double]?; let group: Int?; let cover: [Double]?
         }
         struct ModePaint: Decodable {
             let id: String; let width: Int; let height: Int; let background: Background; let rects: [Rect]
@@ -195,6 +195,8 @@ final class TextPaintTests: XCTestCase {
                     for (a, b) in zip(got, want) { XCTAssertEqual(a, b, accuracy: tolerance, "\(name) \(what) \(got)") }
                 }
                 near(px(paint.spot), e.spot, "spot")
+                near(px(paint.cover), e.cover, "cover")
+                if let group = e.group { XCTAssertEqual(paint.group, group, "\(name) grup") }
                 near(px(paint.spotRoom).map { [$0[0], $0[2]] }, e.room, "room")
                 near(px(paint.twin), e.twin, "twin")
                 if let radius = e.radius { XCTAssertEqual(paint.radius * h, radius, accuracy: 1.5, "\(name) radius") }
@@ -372,10 +374,14 @@ final class TextPaintTests: XCTestCase {
     func testPresetYieldsToMenuArea() {
         let phone = ExtraArea(id: GameAreaPresets.phoneId, name: "Messages", region: CropRegion(top: 0.45, bottom: 0.80, left: 0.72, right: 0.99))
         var menu = ExtraArea(id: "auto-1", name: ScreenTextDetector.areaName, region: CropRegion(top: 0.70, bottom: 0.96, left: 0.80, right: 0.98), auto: true)
-        XCTAssertEqual(RegionWatcher.yieldingPresets([phone, menu]).map(\.id), [phone.id, "auto-1"], "menü dışında hazır alan kalır")
+        // #1391: menü dışındaki alan da hazır alana taşıyorsa hazır alan okunmaz (konum kartı iki alana bölünmesin).
+        XCTAssertEqual(RegionWatcher.yieldingPresets([phone, menu]).map(\.id), ["auto-1"], "taşan alan")
         menu.menu = true
         XCTAssertEqual(RegionWatcher.yieldingPresets([phone, menu]).map(\.id), ["auto-1"])
         menu.region = CropRegion(top: 0.05, bottom: 0.12, left: 0.4, right: 0.9)
+        // #1365 beta.105: menü sürerken hazır alan kesişmese de okunmaz (aynı ekranı yeniden okuyup ikiz kutu çiziyordu).
+        XCTAssertEqual(RegionWatcher.yieldingPresets([phone, menu]).map(\.id), ["auto-1"], "menüde hazır alan okunmaz")
+        menu.menu = false
         XCTAssertEqual(RegionWatcher.yieldingPresets([phone, menu]).map(\.id), [phone.id, "auto-1"], "kesişmeyen hazır alan kalır")
     }
 

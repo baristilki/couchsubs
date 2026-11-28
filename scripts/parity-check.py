@@ -49,6 +49,17 @@ _DROID_TESTS = "couchsubs-android/app/src/test/java/com/couchsubs/mobile/core/"
 # ve ortak deneme dosyasını okuyan testi olmalı. (platform, dosya, düzenli ifade) üçlüleri; biri eksikse denetim kırmızı.
 # Android'de "RECENTER 13" gibi yanlış okunmuş tuş simgesi kutuda kalıyordu: markFree yalnız Mac ve Windows'taydı (#860).
 CAPABILITIES = {
+    "Ekran kilidi: kararlı ekran yazısı kilitlenir, küçük değişiklikte kutu taşınmaz/eklenmez/kalkmaz, ekran önbelleği (ScreenLock)": [
+        ("mac", _CORE + "ScreenLock.swift", r"func observe\(_ blocks: \[Block\], at now: Int\)"),
+        ("windows", _WIN + "ScreenLock.cs", r"internal List<Send> Observe\(IReadOnlyList<Block> blocks, long now\)"),
+        ("android", _DROID + "ScreenLock.kt", r"fun observe\(blocks: List<Block>, now: Long\)"),
+        ("mac", _CORE + "RegionWatcher.swift", r"screenLock\.observe\("),
+        ("windows", _WIN + "RegionWatcher.cs", r"screenLock\.Observe\("),
+        ("android", _DROID + "Areas.kt", r"screenLock\.observe\("),
+        ("mac", _CORE_TESTS + "ScreenLockTests.swift", r"func testReplayOfMenusAndCardsKeepsLockedBoxesStill"),
+        ("windows", _WIN_TESTS + "ScreenLockTests.cs", r"Task ReplayOfMenusAndCardsKeepsLockedBoxesStill"),
+        ("android", _DROID_TESTS + "ScreenLockTest.kt", r"fun replayOfMenusAndCardsKeepsLockedBoxesStill"),
+    ],
     "GTA 6 telefon paneli saydam altyazı penceresinde kartsız balonlar (stacked)": [
         ("mac", _CORE + "ScreenPhoneCard.swift", r"public static func stacked\("),
         ("mac", "mac/CouchSubs/UI/StreamWindow.swift", r"ScreenPhoneCard\.stacked\("),
@@ -58,6 +69,28 @@ CAPABILITIES = {
         ("mac", _CORE_TESTS + "ScreenPhoneCardTests.swift", r"func testStackedPanelInTheOverlayWindowKeepsTheAlignedLook"),
         ("windows", _WIN_TESTS + "ScreenPhoneCardTests.cs", r"void StackedPanelInTheOverlayWindowKeepsTheAlignedLook"),
         ("android", _DROID_TESTS + "ScreenPhoneCardTest.kt", r"fun stackedPanelInTheOverlayWindowKeepsTheAlignedLook"),
+    ],
+    "Menüde seçim/liste kaydında satır farkı, değişmeyen satır kalkmaz (carriedRows, #1359, #1362)": [
+        ("mac", _CORE + "RegionWatcher.swift", r"static func carriedRows\("),
+        ("windows", _WIN + "RegionWatcher.cs", r"CarriedRows\("),
+        ("android", _DROID + "Areas.kt", r"fun carriedRows\("),
+        ("mac", _CORE_TESTS + "MenuRowsTests.swift", r"func testSharedCarriedRows"),
+        ("windows", _WIN_TESTS + "MenuRowsTests.cs", r"void SharedCarriedRows"),
+        ("android", _DROID_TESTS + "MenuRowsTest.kt", r"fun sharedCarriedRows"),
+    ],
+    "Menü sekme şeridi: uçta simge olsa da sekmelere bölünür, gruplar satır satır soldan sağa dizilir (#1372)": [
+        ("mac", _CORE + "ScreenTranslation.swift", r"static func textHeight\("),
+        ("windows", _WIN + "ScreenTranslation.cs", r"static double TextHeight\("),
+        ("android", _DROID + "ScreenTranslation.kt", r"fun textHeight\("),
+        ("mac", _CORE + "RegionWatcher.swift", r"static func readingOrder\("),
+        ("windows", _WIN + "RegionWatcher.cs", r"ReadingOrder\("),
+        ("android", _DROID + "Areas.kt", r"fun readingOrder\("),
+        ("mac", _CORE + "ScreenTranslation.swift", r"static func isNamePair\("),
+        ("windows", _WIN + "ScreenTranslation.cs", r"static bool IsNamePair\("),
+        ("android", _DROID + "ScreenTranslation.kt", r"fun isNamePair\("),
+        ("mac", _CORE_TESTS + "TabStripTests.swift", r"func testTabsKeepTheirOrderEveryFrame"),
+        ("windows", _WIN_TESTS + "TabStripTests.cs", r"void TabsKeepTheirOrderEveryFrame"),
+        ("android", _DROID_TESTS + "TabStripTest.kt", r"fun tabsKeepTheirOrderEveryFrame"),
     ],
     "Görüntüden tuş simgesi bulma (markFree)": [
         ("mac", _CORE + "ButtonIcons.swift", r"static func markFree\("),
@@ -244,6 +277,25 @@ CAPABILITIES = {
         ("mac", _CORE_TESTS + "SettledTextTests.swift", r"settled-text\.json"),
         ("windows", _WIN_TESTS + "SettledTextTests.cs", r"settled-text\.json"),
         ("android", _DROID_TESTS + "SettledTextTest.kt", r"settled-text\.json"),
+    ],
+    # beta-104 (Mafia: The Old Country): aşama aşama beliren uzun satır tek altyazı (gevşek uzama), yazı tanıma farkıyla
+    # okunan uzun satır motora bir kez gider, altyazının gecikme dökümü 30 sn'de bir günlükte.
+    "Ortak deneme dosyası growing-lines.json": [
+        ("mac", _CORE_TESTS + "GrowingLinesTests.swift", r"growing-lines\.json"),
+        ("windows", _WIN_TESTS + "GrowingLinesTests.cs", r"growing-lines\.json"),
+        ("android", _DROID_TESTS + "GrowingLinesTest.kt", r"growing-lines\.json"),
+    ],
+    "Uzun satırda gevşek uzama, yazı tanıma farkı ve altyazı gecikme dökümü": [
+        ("mac", _CORE + "TextMatch.swift", r"static func isLooseGrowth\("),
+        ("windows", _WIN + "TextMatch.cs", r"public static bool IsLooseGrowth\("),
+        ("android", _DROID + "TextMatch.kt", r"fun isLooseGrowth\("),
+        ("mac", _CORE + "TextMatch.swift", r"static func isJitter\("),
+        ("windows", _WIN + "TextMatch.cs", r"public static bool IsJitterOf\("),
+        ("android", _DROID + "TextMatch.kt", r"fun isJitterOf\("),
+        ("mac", "mac/CouchSubs/AppModel.swift", r"pipeline\.onTiming = "),
+        ("ios", "couchsubs-ios/CouchSubs/PhoneModel.swift", r"pipeline\.onTiming = "),
+        ("windows", "windows/src/CouchSubs.Shell/AppController.cs", r"built\.TimingLog = "),
+        ("android", "couchsubs-android/app/src/main/java/com/couchsubs/mobile/service/TranslationService.kt", r"onTiming = \{ Log\.i\(TAG, it\) \}"),
     ],
     # GitHub #884/#891: TV uygulaması sürümünü altyazı akışıyla bildirir (/events?v=); eskiyse dört platformda da ana
     # ekranda "TV uygulamasını güncelle" çıkar (LG geliştirici modu kapalı / anahtar başka cihazdayken de).

@@ -9,6 +9,7 @@
     "Fit to the game": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Fit to the game"}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyuna uydurma"}}}},
     "Fit to the game (our own look)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Fit to the game (our own look)"}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyuna uydur (kendi görünümümüz)"}}}},
     "The TV and OBS use the same font.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The TV and OBS use the same font."}}, "tr": {"stringUnit": {"state": "translated", "value": "TV ve OBS de aynı yazı tipini kullanır."}}}},
+    "Write the translation beside menu text": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Write the translation beside menu text"}}, "tr": {"stringUnit": {"state": "translated", "value": "Menülerde Türkçeyi yanına yaz"}}}},
     "The TV's date and time are wrong, so it rejected the TV app package (ipk verified failed). On the TV, open Settings › General › System › Time & Timer › Time, turn off Set Automatically, enter today's date and time, then restart the TV and try again.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The TV's date and time are wrong, so it rejected the TV app package (ipk verified failed). On the TV, open Settings › General › System › Time & Timer › Time, turn off Set Automatically, enter today's date and time, then restart the TV and try again."}}, "tr": {"stringUnit": {"state": "translated", "value": "TV'nin tarihi ve saati yanlış olduğu için TV uygulama paketini reddetti (ipk verified failed). TV'de Ayarlar › Genel › Sistem › Saat ve Zamanlayıcı › Saat'i açın, Otomatik Olarak Ayarla'yı kapatın, bugünün tarihini ve saatini girin, sonra TV'yi yeniden başlatıp tekrar deneyin."}}}},
     "The TV could not verify the TV app package (ipk verified failed). Check that the TV's date and time are right (Settings › General › System › Time & Timer), unplug the TV for 30 seconds, plug it back in and try again. If it fails again, send us the reason below.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The TV could not verify the TV app package (ipk verified failed). Check that the TV's date and time are right (Settings › General › System › Time & Timer), unplug the TV for 30 seconds, plug it back in and try again. If it fails again, send us the reason below."}}, "tr": {"stringUnit": {"state": "translated", "value": "TV, TV uygulama paketini doğrulayamadı (ipk verified failed). TV'nin tarih ve saatinin doğru olduğunu kontrol edin (Ayarlar › Genel › Sistem › Saat ve Zamanlayıcı), TV'nin fişini 30 saniye çekip yeniden takın ve tekrar deneyin. Yine olmazsa aşağıdaki sebebi bize gönderin."}}}},
     "TV connection lost": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "TV connection lost"}}, "tr": {"stringUnit": {"state": "translated", "value": "TV bağlantısı koptu"}}}},
@@ -412,6 +413,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "İkinci PSN hesabı ve PS5 eşleşmesi bu telefondan silinir. Yeniden çeviri yapmak için Sony ile giriş yapıp PS5'i yeniden eşleyin."
+          }
+        }
+      }
+    },
+    "The second PSN account and the PS5 pairing are removed from this computer. To translate again, sign in with Sony and pair the PS5 again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The second PSN account and the PS5 pairing are removed from this computer. To translate again, sign in with Sony and pair the PS5 again."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İkinci PSN hesabı ve PS5 eşleşmesi bu bilgisayardan silinir. Yeniden çeviri yapmak için Sony ile giriş yapıp PS5'i yeniden eşleyin."
           }
         }
       }
@@ -1359,6 +1376,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Xbox'tan görüntü gelmedi, çeviri durdu. Xbox'ta Ayarlar › Cihazlar ve bağlantılar › Uzak özellikler'de uzaktan oynatmanın açık olduğunu denetleyin, olabiliyorsa Xbox'u ağa kabloyla bağlayın (ya da yeniden başlatın), sonra çeviriyi yeniden başlatın."
+          }
+        }
+      }
+    },
+    "The Xbox sent sound but no picture: its picture stream is stuck. Turn the Xbox fully off by holding the power button for 10 seconds (waking it from sleep isn't enough), turn it back on, then start translation again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Xbox sent sound but no picture: its picture stream is stuck. Turn the Xbox fully off by holding the power button for 10 seconds (waking it from sleep isn't enough), turn it back on, then start translation again."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xbox ses gönderdi ama görüntü göndermedi: Xbox'un görüntü yayını takılı kalmış. Xbox'u güç düğmesine 10 sn basılı tutarak tamamen kapatıp açın (uykudan uyandırmak yetmez), sonra çeviriyi yeniden başlatın."
           }
         }
       }
@@ -5646,6 +5679,11 @@
     "The update couldn't be applied. Security software may have blocked it; download the setup file from our website and install it.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The update couldn't be applied. Security software may have blocked it; download the setup file from our website and install it."}}, "tr": {"stringUnit": {"state": "translated", "value": "Güncelleme uygulanamadı. Güvenlik yazılımı engellemiş olabilir; kurulum dosyasını sitemizden indirip kurun."}}}},
     "The update was postponed because CouchSubs couldn't confirm that all helper processes have exited. Restart CouchSubs and try again.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The update was postponed because CouchSubs couldn't confirm that all helper processes have exited. Restart CouchSubs and try again."}}, "tr": {"stringUnit": {"state": "translated", "value": "Yardımcı işlemlerin kapandığı doğrulanamadığı için güncelleme ertelendi. CouchSubs'ı yeniden başlatıp tekrar deneyin."}}}},
     "This copy can't update itself. Reinstall it with the setup file.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "This copy can't update itself. Reinstall it with the setup file."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu kopya kendini güncelleyemiyor. Kurulum dosyasıyla yeniden kurun."}}}},
+    "The update went to another copy of CouchSubs (%@). Open that copy and delete this one, or the update prompt will keep coming back.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The update went to another copy of CouchSubs (%@). Open that copy and delete this one, or the update prompt will keep coming back."}}, "tr": {"stringUnit": {"state": "translated", "value": "Güncelleme CouchSubs'ın başka bir kopyasına (%@) kuruldu. O kopyayı açın, bunu silin; yoksa güncelleme penceresi yeniden çıkar."}}}},
+    "The update couldn't be applied. Download CouchSubs from our website, drag it into the Applications folder and replace the old one.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The update couldn't be applied. Download CouchSubs from our website, drag it into the Applications folder and replace the old one."}}, "tr": {"stringUnit": {"state": "translated", "value": "Güncelleme uygulanamadı. CouchSubs'ı sitemizden indirin, Uygulamalar klasörüne sürükleyip eskisinin yerine koyun."}}}},
+    "This copy of CouchSubs can't update itself because it is running from the disk image or the Downloads folder. Drag CouchSubs into the Applications folder and open it from there.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "This copy of CouchSubs can't update itself because it is running from the disk image or the Downloads folder. Drag CouchSubs into the Applications folder and open it from there."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu CouchSubs kopyası disk görüntüsünden ya da İndirilenler klasöründen çalıştığı için kendini güncelleyemiyor. CouchSubs'ı Uygulamalar klasörüne sürükleyin ve oradan açın."}}}},
+    "There is a newer copy of CouchSubs (%@) at %@. Open that copy and delete this one, or the update prompt will keep coming back.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "There is a newer copy of CouchSubs (%@) at %@. Open that copy and delete this one, or the update prompt will keep coming back."}}, "tr": {"stringUnit": {"state": "translated", "value": "CouchSubs'ın daha yeni bir kopyası (%@) şurada: %@. O kopyayı açın, bunu silin; yoksa güncelleme penceresi yeniden çıkar."}}}},
+    "Download CouchSubs": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Download CouchSubs"}}, "tr": {"stringUnit": {"state": "translated", "value": "CouchSubs'ı İndir"}}}},
     "Download Setup File": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Download Setup File"}}, "tr": {"stringUnit": {"state": "translated", "value": "Kurulum Dosyasını İndir"}}}},
     "Use this area": {
       "localizations": {
@@ -16031,6 +16069,118 @@
           "stringUnit": {
             "state": "translated",
             "value": "Yinelenen çeviri çifti"
+          }
+        }
+      }
+    },
+    "Sentence segments": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sentence segments"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cümle parçaları"
+          }
+        }
+      }
+    },
+    "Skipped records": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped records"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atlanan kayıtlar"
+          }
+        }
+      }
+    },
+    "Skipped: no usable English line or key": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped: no usable English line or key"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atlandı: İngilizcesi ya da anahtarı geçersiz"
+          }
+        }
+      }
+    },
+    "Skipped: empty Turkish translation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped: empty Turkish translation"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atlandı: Türkçesi boş"
+          }
+        }
+      }
+    },
+    "Skipped: malformed record": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped: malformed record"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atlandı: biçimi bozuk kayıt"
+          }
+        }
+      }
+    },
+    "Includes OCR-tolerant matching data.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Includes OCR-tolerant matching data."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OCR hatalarına dayanıklı arama verisi de kuruluyor."
+          }
+        }
+      }
+    },
+    "The OCR-tolerant matching data cannot be used because some lines were skipped; exact lines still work.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The OCR-tolerant matching data cannot be used because some lines were skipped; exact lines still work."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bazı satırlar atlandığı için OCR hatalarına dayanıklı arama verisi kurulamıyor; birebir aynı satırlar yine bulunur."
           }
         }
       }

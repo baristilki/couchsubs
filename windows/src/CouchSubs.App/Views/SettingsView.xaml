@@ -271,6 +271,7 @@
                                         <CheckBox x:Name="ScreenTextMission" Content="{t:T 'Mission and objective text'}" Checked="OnScreenTextKind" Unchecked="OnScreenTextKind" />
                                         <CheckBox x:Name="ScreenTextHelp" Content="{t:T 'Help boxes and actions (button prompts)'}" Checked="OnScreenTextKind" Unchecked="OnScreenTextKind" />
                                         <CheckBox x:Name="ScreenTextMenus" Content="{t:T 'Menus (pause, map, settings)'}" Checked="OnScreenTextKind" Unchecked="OnScreenTextKind" />
+                                        <CheckBox x:Name="ScreenTextBeside" Content="{t:T 'Write the translation beside menu text'}" Checked="OnScreenTextKind" Unchecked="OnScreenTextKind" />
                                         <CheckBox x:Name="ScreenTextOther" Content="{t:T 'Other on-screen text'}" Checked="OnScreenTextKind" Unchecked="OnScreenTextKind" />
                                     </c:SpacedStack>
                                 </c:Unit>
@@ -361,7 +362,7 @@
                         <c:Card Title="{t:T 'Areas for this game'}">
                             <c:SpacedStack>
                                 <StackPanel>
-                                    <TextBlock x:Name="AreaProfileText" />
+                                    <TextBlock x:Name="AreaProfileText" Foreground="{DynamicResource textPrimaryBrush}" />
                                     <TextBlock x:Name="AreaProfileHint" Style="{StaticResource HintText}" Margin="{t:Sp '0,titleBody,0,0'}" />
                                 </StackPanel>
                                 <c:SpacedStack x:Name="AreaProfileButtons" Orientation="Horizontal" Gap="xs">
@@ -714,9 +715,10 @@
                                 </c:Unit>
                             </c:SpacedStack>
                         </c:Card>
-                        <c:Card Visibility="{Binding ShowsOnTv, Converter={StaticResource VisibleIf}}">
-                            <s:TvAppCard />
-                        </c:Card>
+                        <!-- TV uygulamasının kurulum/durum kartları; yapılacak bir şey yoksa kendisi gizlenir. Kartın içine
+                             konmaz: beta.104'te kendi kartları gizliyken dış kart "Hızlı konuşmada…" ile "Yayın penceresi"
+                             arasında boş kalıyordu (Android TV, uygulama güncel). -->
+                        <s:TvAppCard Shown="{Binding ShowsOnTv}" />
                         <!-- Şeffaflık tanımayan yayın programları için düz zeminli altyazı penceresi (StreamWindow.cs). -->
                         <c:Card Title="{t:T 'Stream window'}">
                             <c:SpacedStack>
@@ -839,6 +841,10 @@
                                     </Grid>
                                     <TextBlock x:Name="Ps5AddressError" Style="{StaticResource ErrorText}" TextWrapping="Wrap" Visibility="Collapsed" />
                                 </c:SpacedStack>
+                                <!-- PSN'den çıkış (iPhone/Android Profil ile aynı ad ve onay): ikinci hesap ve PS5 eşleşmesi silinir, başka hesapla girilir. -->
+                                <WrapPanel x:Name="PsnSignOutRow" Visibility="Collapsed">
+                                    <Button Content="{t:T 'Sign out of PSN and reset the account'}" Style="{StaticResource CompactButton}" Click="OnSignOutPsn" />
+                                </WrapPanel>
                                 <c:SpacedStack x:Name="ConsoleXboxPanel">
                                     <StackPanel>
                                         <TextBlock Style="{StaticResource UnitTitleText}"><Run Text="{t:T 'Xbox and connection'}" /><Run x:Name="ConsoleXboxName" /></TextBlock>

@@ -6,10 +6,23 @@ CouchSubs'ın yeni deneme sürümü. Türkçe dil desteği olmayan PS5 oyunları
 
 **Bu sürümde yeni**
 
-- **GTA 6 telefonu tanınıyor** (#1251): Telefon elde yukarıda tutulunca, el kenarını örtünce ya da sahne karanlıkken de açılıyor; mesajları altyazıya düşmüyor, telefonun yanında balon olarak çıkıyor. Henüz doğrulanmamış telefon adayındaki yazılar kısa süre bekletiliyor.
-- **Tuş ipuçları**: Karanlık sahnede "◯ Geri" gibi ipuçlarının Türkçesi dev siyah kutu olarak çizilmiyor; her ipucu kendi boyunda, yanına yazılıyor (TV uygulaması 0.9.115).
-- **Kaçan altyazılar** (beta.103'te gelen gerileme): Noktasız, büyük harfli ya da rakamlı konuşmalar, sola yaslı veya konuşmacı adlı satırlar artık atılmıyor; iki karakterin konuşması tek satırda birleşmiyor. Atılan her satırın nedeni günlüğe yazılıyor.
-- **Hız**: Menü ve kutu ölçümü her turda bütün kareyi yeniden işlemiyor; Android ve iPhone'da telefon ve ekran yazısı çevirisi daha akıcı.
+- **Ekran yazısı kilidi** (#1423): Menü, harita kartı, görev kutusu ve ekran yazısı çevirisi ekran değişmedikçe sabit kalıyor; kutular titremiyor, yer değiştirmiyor, kaybolup gelmiyor. Aynı menüye dönünce çeviri bekletmeden geliyor. 
+- **GTA 6 telefonu karanlıkta** (#1439): Gece ve iç mekânda telefon artık çok daha sık tanınıyor; bir kez bulunan telefon karanlıkta kaybolmuyor, mesajlar okunmaya devam ediyor.
+- **Xbox'ta görüntü gelmemesi** (#1435): Xbox ses gönderip görüntü göndermediğinde uygulama boşuna yeniden bağlanmıyor, ekranda Xbox'u tamamen kapatıp açmanızı söylüyor; Windows'ta boş karenin "bağlandı" sayılması düzeltildi.
+- **Bağlantı kopması günlüğü** (#1436): TV ya da PS5 bağlantısı koptuğunda günlükte nedeni yazıyor. TV uygulaması 0.9.127.
+- **Tabela ve kitap kapağı** (#1428): Tabela, kitap kapağı ya da telefon sohbetinden arta kalan tek satır ayrıca çevrilmiyor.
+- **TV kurulumunda klavye** (#1422): iPhone ve Mac'te IP ve port kutusunun her yerine dokununca klavye açılıyor.
+- **Mac'te tekrarlayan güncelleme** (#1424): Güncelleme penceresi yeniden çıkıyorsa ana ekranda nedeni (başka kopya, disk görüntüsünden çalışma) ve çözümü gösteriliyor.
+- **LG** (#1427): Ekranını 1920 ya da daha geniş bildiren LG'lerde sayfa gereksiz yere yeniden ölçeklenmiyor; TV günlüğüne webOS sürümü, model ve HDMI görüntü durumu yazılıyor.
+- **PS Remote Play** (#1426): Remote Play penceresi kapanınca günlükte nedeni (uygulama kendisi mi kapandı, çöktü mü) görünüyor.
+
+**beta.107'de gelenler:** GTA 6 menü ve görev kutularında Türkçe yazının üstünde, telefon/görev/ekran yazılarının birbirinin yerine geçmemesi, tabela/plaka sızması, bilgisayarda PSN çıkışı, büyük telefon paneli.
+
+**beta.106'da gelenler:** Mac donması, GTA 6 haritası, Wi-Fi kopması, LG eşleşme kodu, eski Full HD LG, "Zeminsiz"de gri kutu, iki TV'li evlerde "kur" uyarısı, GTA 6 telefonu sol elde.
+
+**beta.105'te gelenler:** GTA 6 telefonu, görev satırı, menüler ve harita, uzun konuşmalar, "Üstünü ört" kutusu, Mac/iPhone çökmesi, LG, Xbox, içe aktarılan paketler.
+
+**beta.104'te gelenler:** telefonun tanınması, beta.103'te kaçan altyazılar, dev tuş ipucu kutusu, akıcılık.
 
 **beta.103'te gelenler:** Xbox kararlılığı, "Ekranı çevir" çevirisinin kaybolmaması, gösterge/silah çarkı/dükkân yazılarının altyazıya karışmaması, menü hizası, Philips HDMI, projektör, eski LG yarım ekran, LG kurulum hatası, DeepL uyarısı.
 

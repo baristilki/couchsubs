@@ -83,6 +83,9 @@ interface SubtitleSender {
      */
     fun sendSubtitle(text: String, durationMs: Int = 15000, box: TextBox? = null, replaces: Boolean = false)
     fun clear()
+
+    /** Ekrandaki görev satırının karedeki yeri (yoksa null): altyazı kutusu onu örtmez, üstüne kayar ([MissionLine.clearance]). */
+    fun sendObjective(box: TextBox?) {}
 }
 
 /** Sunucudan geçen ve telefon ekranındaki altyazı görünümünün de gösterdiği olay. */
@@ -138,6 +141,7 @@ class SubtitleServer(
     var onLegacyClient: (() -> Unit)? = null
     /** 403 alan Origin değerleri günlüğe bir kez yazılır (GitHub #1132; uygulamanın günlüğü, [DropLog.sink]). */
     private val rejectedOrigins = SubtitleAccess.RejectedOrigins()
+    private val tvEvents = SubtitleAccess.TvEventLog()
     fun rotateKey(key: String) {
         val closing = synchronized(lock) {
             accessKey = key
@@ -177,6 +181,38 @@ class SubtitleServer(
         /** `v` parametresi: yalnız rakam ve nokta, en çok 20 karakter; yoksa ya da bozuksa boş (eski TV sayılır). */
         fun tvAppVersion(value: String?): String =
             value?.takeIf { it.isNotEmpty() && it.length <= 20 && it.all { c -> c in '0'..'9' || c == '.' } } ?: ""
+
+        /**
+         * Sürümü bildiren TV kayıtlı (bu telefonun kurduğu ya da seçtiği) TV mi? Adreslerden biri bilinmiyorsa evet sayılır
+         * (Android TV adressiz eşlenebilir). Aynı ağda iki TV varken (LG ve Android TV) öbür TV'nin uygulaması bağlanıp
+         * sürümünü bildirince bu sürüm kayıtlı TV'ninki sanılıyor, kayıtlı TV için güncelleme öneriliyor ve kayıttaki sürüm
+         * öbür TV'ninkiyle değişiyordu. Mac/iPhone ve Windows ile aynı.
+         */
+        fun isFromSavedTv(reporter: String, saved: String?): Boolean {
+            val from = reporter.trim()
+            val to = saved?.trim().orEmpty()
+            if (from.isEmpty() || to.isEmpty()) return true
+            if (from.equals(to, ignoreCase = true)) return true
+            val mapped = to.removePrefix("[").removeSuffix("]").let { if (it.lowercase().startsWith("::ffff:") && it.contains('.')) it.substring(7) else it }
+            return mapped.equals(from, ignoreCase = true)
+        }
+
+        /** Kayıtlı olmayan TV'nin uygulaması bağlandı: günlük satırı (Mac/iPhone ve Windows ile aynı metin). */
+        /**
+         * TV akışı bizim dışımızda (TV kapattı, okuma/yazma hatası) kapandı: günlük satırı. Beta-106/107'de "bağlantı birkaç
+         * dakikada bir kopuyor" bildirimlerinde kopmanın hangi taraftan ve ne kadar açık kaldıktan sonra olduğu günlükte
+         * yoktu. Mac/iPhone ve Windows ile aynı metin.
+         */
+        fun tvClosedLine(why: String, host: String, openSeconds: Long, ackSecondsAgo: Long?): String =
+            "TV bağlantısı koptu ($why): ${host.ifEmpty { "?" }}, ${maxOf(openSeconds, 0)} sn açıktı, son alındı " +
+                (ackSecondsAgo?.let { "${maxOf(it, 0)} sn önce" } ?: "yok") + "; TV yeniden bağlanacak"
+
+        /** Kopma satırının süreleri için tekdüze saat (ms; birim testlerinde Android saati olmadan da çalışır). */
+        private fun monotonicMs(): Long = System.nanoTime() / 1_000_000
+
+        fun otherTvReportLine(reporter: String, saved: String, version: String): String =
+            "TV uygulaması kayıtlı TV'den ($saved) değil, başka bir TV'den ($reporter) bağlandı, sürüm " +
+                "${version.ifEmpty { "< 0.9.69" }}; kayıtlı TV için güncelleme ya da kurulum önerilmiyor."
 
         /** TV'nin bildirdiği sürüm (boş: sürüm bildirmeyen eski TV uygulaması) bu cihazdaki TV paketinden eski mi? */
         fun isTvAppOutdated(reported: String, bundled: String): Boolean {
@@ -232,9 +268,11 @@ class SubtitleServer(
          */
         fun subtitleFrame(
             text: String, durationMs: Int, box: TextBox?, at: Long, paragraphs: Boolean = false, replaces: Boolean = false,
-            speakerColors: Boolean = false,
+            speakerColors: Boolean = false, keep: TextBox? = null,
         ): String {
             val json = mutableMapOf<String, Any?>("at" to at, "duration" to durationMs, "text" to text)
+            // Ekrandaki görev satırının yeri: TV/OBS altyazı kutusunu onun üstüne taşır (eski TV yok sayar).
+            if (keep != null && !paragraphs) json["keep"] = boxJson(keep)
             if (paragraphs) json["paragraphs"] = true
             if (replaces) json["replace"] = true
             // Konuşan adı yoksa ya da ayar kapalıysa alan hiç yazılmaz; eski TV uygulamaları alanı yok sayar.
@@ -444,6 +482,12 @@ class SubtitleServer(
     private class Client(val socket: Socket, val viewer: Boolean, val legacy: Boolean = false, val link: String = "") {
         val output: OutputStream = socket.getOutputStream()
         @Volatile var ackMisses: Int = -1
+        /** TV'nin adresi ([SubtitleAccess.tvHost]), akışın açıldığı ve son alındının geldiği an: kopma satırı ([tvClosedLine]). */
+        val host: String = if (viewer) "" else SubtitleAccess.tvHost(socket.inetAddress)
+        val openedAt: Long = monotonicMs()
+        @Volatile var ackAt: Long = -1
+        /** Son yazma hatası (kopma satırı için). */
+        @Volatile var writeError: String? = null
     }
 
     private val lock = Any()
@@ -520,7 +564,7 @@ class SubtitleServer(
         private set
 
     /** TV uygulaması altyazı akışına her bağlandığında bildirdiği sürümle (boş: eski TV uygulaması) çağrılır (sunucunun iş parçacığında). */
-    @Volatile var onTvAppVersion: ((String) -> Unit)? = null
+    @Volatile var onTvAppVersion: ((version: String, host: String) -> Unit)? = null
 
     /**
      * Bu telefonun paketindeki TV uygulamasının sürümü: `link` olayının `latest` alanıyla TV'ye bildirilir. TV'deki
@@ -574,8 +618,24 @@ class SubtitleServer(
             legacyHoldGeneration++
             legacyHoldUntil = System.currentTimeMillis() + legacyClearHoldMs(text.length)
         }
-        broadcast(subtitleFrame(text, durationMs, box, clock(), replaces = replaces, speakerColors = speakerColors), subtitle = true)
+        val keep = synchronized(lock) { objective }
+        broadcast(subtitleFrame(text, durationMs, box, clock(), replaces = replaces, speakerColors = speakerColors, keep = keep), subtitle = true)
         onEvent?.invoke(SubtitleEvent.Subtitle(text, durationMs, replaces, box))
+    }
+
+    private var objective: TextBox? = null
+
+    /**
+     * Ekrandaki görev satırının karedeki yeri (yoksa null; [MissionLine.clearance]). Değişince `objective` olayı gider ve
+     * sonraki her altyazı `keep` alanında taşır (sonradan bağlanan TV de alır). TV ve OBS sayfası altyazıyı (örtüsüyle)
+     * görev satırının üstüne taşır; eski TV uygulamaları yok sayar. Mac/iPhone ve Windows aynı.
+     */
+    override fun sendObjective(box: TextBox?) {
+        synchronized(lock) {
+            if (objective == box) return
+            objective = box
+        }
+        broadcast(frame("objective", if (box != null) mapOf("box" to boxJson(box)) else emptyMap()), subtitle = true)
     }
 
     override fun clear() {
@@ -878,7 +938,7 @@ class SubtitleServer(
                         val version = tvAppVersion(request.parameter("v"))
                         tvAppVersion = version
                         unreported = version.isEmpty()
-                        onTvAppVersion?.invoke(version)
+                        onTvAppVersion?.invoke(version, SubtitleAccess.tvHost(socket.inetAddress))
                     }
                     openStream(socket, obs, cors, checkedKey, unreported)
                 }
@@ -894,9 +954,18 @@ class SubtitleServer(
                     val id = request.parameter("c") ?: ""
                     val client = synchronized(lock) { clients.firstOrNull { !it.viewer && it.link.isNotEmpty() && it.link == id } }
                     if (client != null) {
-                        synchronized(lock) { client.ackMisses = 0 }
+                        synchronized(lock) {
+                            client.ackMisses = 0
+                            client.ackAt = monotonicMs()
+                        }
                         respondAndClose(socket, "204 No Content", cors = cors)
                     } else respondAndClose(socket, "404 Not Found", cors = cors)
+                }
+                // TV uygulamasının olay satırı (TV 0.9.116; bkz. SubtitleAccess.TvEventLog): HDMI'nin yeniden kurulması,
+                // sayfanın yenilenmesi, uygulamanın yeniden açılması nedeniyle günlüğe.
+                method == "GET" && path == "/tvlog" -> {
+                    tvEvents.line(request.parameter("m"), request.parameter("a"), System.currentTimeMillis())?.let { line -> DropLog.sink?.invoke(line) }
+                    respondAndClose(socket, "204 No Content", cors = cors)
                 }
                 method == "GET" && path == "/hello" -> respondAndClose(socket, "200 OK", helloBody(instanceId, connectedClients, sendsToTv && pairing.inSession), cors)
                 else -> respondAndClose(socket, "404 Not Found", cors = cors)
@@ -959,14 +1028,16 @@ class SubtitleServer(
         }
         onClientsChanged?.invoke(count)
         // İstemci bağlantıyı kapatınca okuma biter ve listeden çıkarılır.
+        var why = "TV kapattı"
         try {
             val input = socket.getInputStream()
             val buffer = ByteArray(1024)
             while (input.read(buffer) > 0) {
             }
         } catch (error: IOException) {
+            why = "okuma hatası: ${error.message ?: error.javaClass.simpleName}"
         }
-        remove(client)
+        remove(client, why)
     }
 
     /**
@@ -988,6 +1059,9 @@ class SubtitleServer(
         }
         if (silent.isEmpty()) return false
         silent.forEach { remove(it) }
+        // Mac/iPhone ve Windows'taki satır (Android'de günlüğe hiç yazılmıyordu).
+        DropLog.sink?.invoke("TV $ACK_MISS_LIMIT ping turu alındı göndermedi: bağlantı kopmuş sayıldı, kapatıldı" +
+            if (remaining > 0) " (TV'nin başka bağlantısı açık, bekçiye dokunulmadı)" else "")
         if (remaining == 0) onTvStale?.invoke()
         return true
     }
@@ -1017,10 +1091,19 @@ class SubtitleServer(
         }
     }
 
-    private fun remove(client: Client) {
+    /**
+     * Bağlantıyı listeden çıkarıp kapatır. [why]: TV ya da ağ kapattıysa nedeni; TV akışıysa günlüğe yazılır ([tvClosedLine]).
+     * Kendi kapattığımız (alındısız, çıkış) bağlantılar kendi satırını yazar.
+     */
+    private fun remove(client: Client, why: String? = null) {
         val count = synchronized(lock) {
             if (!clients.remove(client)) return
             clients.count { !it.viewer }
+        }
+        if (why != null && !client.viewer) {
+            val now = monotonicMs()
+            DropLog.sink?.invoke(tvClosedLine(why, client.host, (now - client.openedAt) / 1000,
+                client.ackAt.takeIf { it >= 0 }?.let { (now - it) / 1000 }))
         }
         closeQuietly(client.socket)
         onClientsChanged?.invoke(count)
@@ -1036,7 +1119,9 @@ class SubtitleServer(
         val targets = synchronized(lock) { clients.filter { (toTvs || it.viewer) && (legacy == null || it.legacy == legacy) } }
         if (targets.isEmpty()) return
         try {
-            sender.execute { for (client in targets) if (!write(client, frame)) remove(client) }
+            sender.execute {
+                for (client in targets) if (!write(client, frame)) remove(client, "yazma hatası: ${client.writeError ?: "?"}")
+            }
         } catch (error: java.util.concurrent.RejectedExecutionException) {
         }
     }
@@ -1050,6 +1135,7 @@ class SubtitleServer(
         }
         true
     } catch (error: IOException) {
+        client.writeError = error.message ?: error.javaClass.simpleName
         false
     }
 

@@ -202,6 +202,7 @@ public sealed class LiveServices : IAppServices
     public IStreamSession MakeCaptureWindowStream(WindowCaptureTarget target) => new RemotePlayWindowStream(target);
     public IReadOnlyList<WindowCaptureTarget> CaptureWindows() => RemotePlayWindowStream.ListCaptureWindows();
     public bool RemotePlayInstalled(RemotePlayApp app) => RemotePlayWindowStream.IsInstalled(app);
+    public string? RunningRemotePlayApp() => RemotePlayWindowStream.RunningApp();
 
     public IKeeper MakeKeeper(LgTv tv, string? key, IReadOnlyDictionary<string, string> parameters, Func<bool> appConnected, Action<LgTv> onMoved,
                               Action<string> onKey, Func<int?>? consolePort = null,
@@ -316,7 +317,8 @@ public sealed class LiveServices : IAppServices
                 // Kullanıcı "Kaldırıp Kur" dedi: CouchSubs'ın kimliğini kullanan başka uygulama önce kaldırılır.
                 if (replaceForeign)
                     WriteTvInstallLog($"LG: kullanıcı onayıyla TV'deki com.couchsubs.tv kaldırıldı: {await Installer(host, file).RemoveAppAsync()}");
-                await Installer(host, file).InstallAsync(package, version);
+                // TV'nin modeli ve paketin çözünürlüğü (#1098: Full HD webOS 3.x TV'ye 1280x720).
+                WriteTvInstallLog(await Installer(host, file).InstallAsync(package, version));
                 return null;
             }));
         }

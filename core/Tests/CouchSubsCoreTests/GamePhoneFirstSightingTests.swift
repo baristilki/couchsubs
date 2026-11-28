@@ -20,17 +20,163 @@ final class GamePhoneFirstSightingTests: XCTestCase {
 
     private static var loaded: [String: CGImage] = [:]
 
-    /// Gerçek kare, ortak dosyadaki dönüşümüyle (none, shiftUp, lowContrast, dark); `cover` [sol, üst, sağ, alt] (0..1)
-    /// verilirse o dikdörtgen el rengiyle örtülür.
-    static func load(_ name: String, _ transform: String, cover: [Double]? = nil) throws -> CGImage {
-        let key = "\(name)|\(transform)|\(cover?.map { "\($0)" }.joined(separator: ",") ?? "")"
+    /// Gerçek kare, ortak dosyadaki dönüşümleriyle ("+" ile birleşir: none, shiftUp, lowContrast, dark, night, gamma,
+    /// scale1440); `shift` [dx, dy] (0..1) verilirse görüntü sağa ve aşağı kayar (el titredi), `cover` [sol, üst, sağ, alt]
+    /// (0..1) verilirse o dikdörtgen el rengiyle örtülür.
+    static func load(_ name: String, _ transform: String, cover: [Double]? = nil, shift: [Double]? = nil) throws -> CGImage {
+        let key = "\(name)|\(transform)|\(cover?.map { "\($0)" }.joined(separator: ",") ?? "")|\(shift?.map { "\($0)" }.joined(separator: ",") ?? "")"
         if let cached = loaded[key] { return cached }
-        let url = frames.appendingPathComponent(name + ".jpg")
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw XCTSkip("gerçek kare yok: \(name)") }
-        let result = transformed(image, transform, cover: cover)
+        let result = try fresh(name, transform, cover: cover, shift: shift)
         loaded[key] = result
         return result
+    }
+
+    /// `load`, önbelleğe almadan (telefonsuz karelerin çok dönüşümü belleği doldurmasın).
+    static func fresh(_ name: String, _ transform: String, cover: [Double]? = nil, shift: [Double]? = nil) throws -> CGImage {
+        let url = frames.appendingPathComponent(name + ".jpg")
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              var image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw XCTSkip("gerçek kare yok: \(name)") }
+        for part in transform.split(separator: "+").map(String.init) {
+            switch part {
+            case "scale1440": image = scaled(image, width: 2560, height: 1440)
+            case "scale720": image = scaled(image, width: 1280, height: 720)
+            case "letterbox", "pillarbox", "titlebar": image = framed(image, part)
+            case "mirror": image = mirrored(image)
+            case let part where part.contains(":"): image = darkened(image, part)
+            default: image = transformed(image, part)
+            }
+        }
+        if let shift { image = shifted(image, dx: shift[0], dy: shift[1]) }
+        return cover == nil ? image : transformed(image, "none", cover: cover)
+    }
+
+    /// Karanlık sahne dönüşümleri ("tür:değer", Windows ve Android ile aynı formüller): `scale:k` parlaklık × k, `gamma:g`
+    /// gama, `nightgrade:k` gece renk ayarı (renk soluklaşır, maviye kayar, gama 1,3, × k), `vignette:k` kenarlara doğru
+    /// kararan görüntü × k, `darkbg:k` telefonun arkası koyu (`darkBox` dışı k/4, içi k).
+    static let darkBox = [0.52, 0.1, 0.88, 0.98]
+
+    static func darkened(_ image: CGImage, _ spec: String) -> CGImage {
+        let parts = spec.split(separator: ":"), kind = String(parts[0]), k = Double(parts[1])!
+        let width = image.width, height = image.height
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        // Hata ayıklama derlemesinde de hızlı: kanal başına tablo (scale, gamma) ya da noktada yalnız sayı işlemi.
+        func byte(_ v: Double) -> UInt8 { UInt8(max(0, min(255, (v * 255).rounded(.toNearestOrEven)))) }
+        let table = (0..<256).map { v -> UInt8 in
+            let c = Double(v) / 255
+            switch kind {
+            case "scale": return byte(c * k)
+            case "gamma": return byte(pow(c, k))
+            default: return 0
+            }
+        }
+        pixels.withUnsafeMutableBufferPointer { px in
+            for y in 0..<height {
+                let fy = (Double(y) + 0.5) / Double(height)
+                for x in 0..<width {
+                    let p = (y * width + x) * 4
+                    switch kind {
+                    case "scale", "gamma":
+                        px[p] = table[Int(px[p])]; px[p + 1] = table[Int(px[p + 1])]; px[p + 2] = table[Int(px[p + 2])]
+                    case "nightgrade":
+                        let r = Double(px[p]) / 255, g = Double(px[p + 1]) / 255, b = Double(px[p + 2]) / 255
+                        let l = 0.3 * r + 0.59 * g + 0.11 * b
+                        px[p] = byte(min(1, pow(min(1, (0.4 * r + 0.6 * l) * 0.8), 1.3) * k))
+                        px[p + 1] = byte(min(1, pow(min(1, (0.4 * g + 0.6 * l) * 0.95), 1.3) * k))
+                        px[p + 2] = byte(min(1, pow(min(1, (0.4 * b + 0.6 * l) * 1.25), 1.3) * k))
+                    case "vignette", "darkbg":
+                        let fx = (Double(x) + 0.5) / Double(width)
+                        let f: Double
+                        if kind == "vignette" {
+                            let dx = (fx - 0.5) * 2, dy = (fy - 0.5) * 2
+                            f = max(0.08, 1 - 0.75 * (dx * dx + dy * dy)) * k
+                        } else {
+                            let inside = fx >= darkBox[0] && fx <= darkBox[2] && fy >= darkBox[1] && fy <= darkBox[3]
+                            f = inside ? k : k / 4
+                        }
+                        px[p] = byte(Double(px[p]) / 255 * f)
+                        px[p + 1] = byte(Double(px[p + 1]) / 255 * f)
+                        px[p + 2] = byte(Double(px[p + 2]) / 255 * f)
+                    default: fatalError(kind)
+                    }
+                }
+            }
+        }
+        let result = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        return result.makeImage()!
+    }
+
+    /// Telefon sol elde (#1385): görüntü yatayda aynalanır.
+    static func mirrored(_ image: CGImage) -> CGImage {
+        let width = image.width, height = image.height
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.translateBy(x: CGFloat(width), y: 0)
+        context.scaleBy(x: -1, y: 1)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()!
+    }
+
+    /// Kare çift doğrusal büyütülür (1440p akış).
+    static func scaled(_ image: CGImage, width: Int, height: Int) -> CGImage {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()!
+    }
+
+    /// Pencereden okunan kare: görüntü 16:10 pencerede siyah şeritli (letterbox), geniş pencerede yanları siyah şeritli
+    /// (pillarbox) ya da üstünde açık başlık çubuğuyla (titlebar).
+    static func framed(_ image: CGImage, _ kind: String) -> CGImage {
+        let w = image.width, h = image.height
+        var width = w, height = h, x = 0, top = 0
+        switch kind {
+        case "letterbox":
+            height = w * 10 / 16
+            top = (height - h) / 2
+        case "pillarbox":
+            width = w + 2 * (w / 12)
+            x = w / 12
+        default:
+            height = h + h / 34
+            top = height - h
+        }
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        if kind == "titlebar" {
+            context.setFillColor(red: 240 / 255, green: 240 / 255, blue: 240 / 255, alpha: 1)
+            context.fill(CGRect(x: 0, y: h, width: width, height: height - h))
+        }
+        // CoreGraphics'te y aşağıdan yukarı: görüntünün üstü pencerenin üstünden `top` aşağıda.
+        context.draw(image, in: CGRect(x: x, y: height - top - h, width: w, height: h))
+        return context.makeImage()!
+    }
+
+    /// Görüntü karenin `dx`'i kadar sağa, `dy`'si kadar aşağı kayar; boşalan yer kenar pikseliyle dolar.
+    static func shifted(_ image: CGImage, dx: Double, dy: Double) -> CGImage {
+        let width = image.width, height = image.height
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let sx = Int(dx * Double(width)), sy = Int(dy * Double(height))
+        var out = pixels
+        for y in 0..<height {
+            let from = min(height - 1, max(0, y - sy))
+            for x in 0..<width {
+                let p = (y * width + x) * 4, q = (from * width + min(width - 1, max(0, x - sx))) * 4
+                (out[p], out[p + 1], out[p + 2]) = (pixels[q], pixels[q + 1], pixels[q + 2])
+            }
+        }
+        let result = CGContext(data: &out, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        return result.makeImage()!
     }
 
     static func transformed(_ image: CGImage, _ transform: String, cover: [Double]? = nil) -> CGImage {
@@ -47,10 +193,17 @@ final class GamePhoneFirstSightingTests: XCTestCase {
                 let from = min(height - 1, y + shift) * width * 4
                 out.replaceSubrange(y * width * 4..<(y + 1) * width * 4, with: pixels[from..<from + width * 4])
             }
-        case "lowContrast", "dark":
+        case "lowContrast", "dark", "night", "gamma":
             for i in 0..<out.count where i % 4 != 3 {
                 let value = Int(pixels[i])
-                out[i] = UInt8(max(0, min(255, transform == "dark" ? value * 6 / 10 : 128 + (value - 128) * 6 / 10)))
+                let mapped: Int
+                switch transform {
+                case "dark": mapped = value * 6 / 10
+                case "night": mapped = value * 35 / 100
+                case "gamma": mapped = Int(255 * pow(Double(value) / 255, 2.2))
+                default: mapped = 128 + (value - 128) * 6 / 10
+                }
+                out[i] = UInt8(max(0, min(255, mapped)))
             }
         default:
             break
@@ -106,12 +259,17 @@ final class GamePhoneFirstSightingTests: XCTestCase {
             let name = sequence["name"] as! String
             let tracker = GamePhoneTracker()
             var opened: Int?
+            var closedAfterOpening = false
             for (index, sample) in (sequence["samples"] as! [[String: Any]]).enumerated() {
                 let cover = (sample["cover"] as? [NSNumber])?.map(\.doubleValue)
-                let frame = try Self.load(sample["frame"] as! String, sample["transform"] as! String, cover: cover)
-                if tracker.sample(frame, now: (sample["t"] as! NSNumber).intValue).pose != nil, opened == nil { opened = index }
+                let shift = (sample["shift"] as? [NSNumber])?.map(\.doubleValue)
+                let frame = try Self.load(sample["frame"] as! String, sample["transform"] as! String, cover: cover, shift: shift)
+                let open = tracker.sample(frame, now: (sample["t"] as! NSNumber).intValue).pose != nil
+                if open, opened == nil { opened = index }
+                if !open, opened != nil { closedAfterOpening = true }
             }
             XCTAssertEqual(opened, expected(sequence), name)
+            if sequence["staysOpen"] as? Bool == true { XCTAssertFalse(closedAfterOpening, "\(name): telefon kapandı") }
         }
     }
 

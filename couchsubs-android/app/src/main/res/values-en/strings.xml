@@ -167,7 +167,13 @@
     <string name="packs_import_heading">Import game pack</string>
     <string name="packs_import_game_title">Game title</string>
     <string name="packs_import_usable">Usable entries</string>
-    <string name="packs_import_invalid">Invalid records</string>
+    <string name="packs_import_segments">Sentence segments</string>
+    <string name="packs_import_skipped">Skipped records</string>
+    <string name="packs_import_skipped_key">Skipped: no usable English line or key</string>
+    <string name="packs_import_skipped_empty">Skipped: empty Turkish translation</string>
+    <string name="packs_import_skipped_malformed">Skipped: malformed record</string>
+    <string name="packs_import_fuzzy">Includes OCR-tolerant matching data.</string>
+    <string name="packs_import_fuzzy_dropped">The OCR-tolerant matching data cannot be used because some lines were skipped; exact lines still work.</string>
     <string name="packs_import_duplicate">Duplicate pairs</string>
     <string name="packs_import_conflict">Conflicting entries</string>
     <string name="packs_import_install">Install pack</string>
@@ -335,6 +341,7 @@
     <string name="settings_screen_text_mission">Mission and objective text</string>
     <string name="settings_screen_text_help">Help boxes and actions (button prompts)</string>
     <string name="settings_screen_text_menus">Menus (pause, map, settings)</string>
+    <string name="settings_screen_text_beside">Write the translation beside menu text</string>
     <string name="settings_screen_text_other">Other on-screen text</string>
     <string name="settings_screen_text_manual">Translate the screen always translates everything.</string>
     <string name="settings_set_text_apart_short">On-screen text keeps its own colours and place, and never looks like the subtitle box.</string>
@@ -616,6 +623,7 @@
     <string name="xbox_error_no_first_frame">No picture came from the Xbox. Trying once more…</string>
     <string name="xbox_error_server_closed">The Xbox closed the stream. Reconnecting…</string>
     <string name="xbox_stopped_no_picture">No picture came from the Xbox, so translation stopped. On the Xbox, check that remote play is on in Settings › Devices &amp; connections › Remote features, connect the Xbox with a network cable if you can (or restart it), then start translation again.</string>
+    <string name="xbox_stopped_stuck_picture">The Xbox sent sound but no picture: its picture stream is stuck. Turn the Xbox fully off by holding the power button for 10 seconds (waking it from sleep isn\'t enough), turn it back on, then start translation again.</string>
     <string name="xbox_stopped_dropped">The Xbox connection dropped. Press Reconnect; if it keeps dropping, connect the Xbox with a network cable or restart it.</string>
     <string name="xbox_connection_lost">The Xbox stream stopped (%1$s). Start translation again; if it keeps stopping, restart the Xbox.</string>
     <string name="xbox_stopped_service">Your Xbox couldn\'t start its remote play service. Turn the Xbox fully off by holding the power button for 10 seconds, turn it back on, check that Remote features are on, then try again.</string>

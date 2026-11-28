@@ -34,11 +34,15 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
     private DispatcherTimer? watchTimer;
     private long connectedAt;
     private bool keyframeReady;
+    /// <summary>Son tanıda ses geliyordu, görüntü 0 bayttı (<see cref="XboxStreamStats.AudioOnly"/>, #1432); ilk kare sınırının nedenine girer.</summary>
+    private bool lastAudioOnly;
     /// <summary>Xbox'ın SDP yanıtında seçtiği görüntü kodeği (tanı satırı için, #1252); her yeni SDP'de yenilenir.</summary>
     private string? negotiatedCodec;
     /// <summary>Bu WebRTC bağlantısında okumaya giden kare sayısı ve ilk karenin anı (bağlantı bitince özet satırı).</summary>
     private long connectionFrames;
     private long firstFrameAt;
+    /// <summary>Akışın (video öğesinin) boyutu, ilk kare iletisinden; kare biçimi satırı için (#1385).</summary>
+    private volatile string streamSize = "?";
     private CancellationTokenSource? keepaliveCancel;
     /// <summary>
     /// İlk kareden sonra görüntü kesilirse uyarı ve yeniden kurma (bkz. <see cref="XboxPictureWatch"/>). Oynatıcı saniyede
@@ -76,8 +80,17 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
 
     private async Task RunAfterAsync(Task previous)
     {
-        // Eski döngü köprüden yanıt beklerken takılırsa yeni oturum sonsuza dek beklemez.
-        try { await previous.WaitAsync(TimeSpan.FromSeconds(10)); } catch { /* Eski oturumun hatası ya da gecikmesi yenisini durdurmaz. */ }
+        // Eski döngü köprüden yanıt beklerken takılırsa yeni oturum sonsuza dek beklemez. Beklenen kapanış günlüğe girer
+        // (Android ve iPhone/Mac'teki "önceki oturumun kapanması" satırı).
+        if (!previous.IsCompleted)
+        {
+            var waiting = System.Diagnostics.Stopwatch.StartNew();
+            var timedOut = false;
+            try { await previous.WaitAsync(XboxCloseWait.WaitLimit); }
+            catch (TimeoutException) { timedOut = true; }
+            catch { /* Eski oturumun hatası yenisini durdurmaz. */ }
+            Log(XboxCloseWait.Line(1, waiting.Elapsed, timedOut));
+        }
         if (cancel.IsCancellationRequested) return;
         await RunAsync();
     }
@@ -182,6 +195,13 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
                     Log(XboxStop.Summary(cancel.IsCancellationRequested ? null : reason ?? endReason, Interlocked.Exchange(ref connectionFrames, 0),
                         first == 0 ? null : TimeSpan.FromMilliseconds(Environment.TickCount64 - first), cancel.IsCancellationRequested ? null : cause));
                 }
+                if (browser is not null)
+                {
+                    // Oynatıcı WebRTC bağlantısını ve veri kanallarını kendisi kapatsın (Xbox kapanışı hemen görür);
+                    // eskiden sayfa kapatılmadan WebView2 atılıyordu, bağlantı Xbox'ta zaman aşımına kadar açık kalıyordu.
+                    PostPlayerStop();
+                    await Task.Delay(PlayerCloseGraceMs);
+                }
                 ClosePlayer();
                 await StopRemoteAsync();
             }
@@ -191,7 +211,9 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
             endReason = null;
             endCause = null;
             var delay = retries.Failed(permanent, noFirstFrame, since == 0 ? null : Environment.TickCount64 - since, reason);
-            if (noFirstFrame)
+            if (noFirstFrame && XboxStop.IsAudioOnly(reason))
+                Log(XboxStop.AudioOnlyLine);
+            else if (noFirstFrame)
                 Log($"Xbox görüntü göndermedi: bağlantı kuruldu ama tek kare gelmedi ({retries.Failures}. bağlantı; neden: {XboxStop.Shorten(reason)}). " +
                     "Xbox'ta Ayarlar › Cihazlar ve bağlantılar › Uzak özellikler açık mı, Xbox kablolu mu? Tanı satırlarında video bayt 0 ise Xbox hiç görüntü kodlamıyor");
             if (delay is null)
@@ -294,6 +316,7 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
             Title = "CouchSubs Xbox reader",
         };
         browserEnded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        playerStopping = false;
         window.Closed += (_, _) => browserEnded?.TrySetResult(true);
         window.Show();
         var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CouchSubs", "xbox-webview");
@@ -394,7 +417,7 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
                     var peer = message.GetProperty("state").GetString();
                     Log($"bağlantı: {peer}");
                     if (peer == "failed") End("Xbox WebRTC bağlantısı kesildi (ICE failed)", XboxEndCause.Network);
-                    else if (peer == "closed") End("Xbox WebRTC bağlantısını kapattı", XboxEndCause.Server);
+                    else if (peer == "closed" && !playerStopping) End("Xbox WebRTC bağlantısını kapattı", XboxEndCause.Server);
                     break;
                 case "negotiated":
                     StartConnectWatch();
@@ -422,6 +445,11 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
                         // Geçici olabilir (Wi-Fi takılması): oturum bitmez; oynatıcı o anki ağ tanısını da gönderir.
                         Log("WebRTC disconnected: bağlantı takıldı, toparlanması bekleniyor");
                     }
+                    else if (state == "closed" && playerStopping)
+                    {
+                        // Bağlantıyı uygulama kapattı (PostPlayerStop): Xbox'ın kapatması sayılmaz.
+                        Log("WebRTC kapatıldı (oturum kapatılıyor)");
+                    }
                     else if (state == "closed")
                     {
                         // Görüntü kanalı kapandı: bağlantı yerelde kapatılmadıysa Xbox kapatmıştır.
@@ -439,11 +467,30 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
                 case "keyframeReady":
                     keyframeReady = true;
                     break;
+                case "input":
+                    // input kanalının ikili iletisi (Mac/iPhone ve Android'deki "kanal input: ikili ileti …" satırı, #1416).
+                    var head = message.TryGetProperty("bytes", out var bytesValue) && bytesValue.ValueKind == JsonValueKind.Array
+                        ? bytesValue.EnumerateArray().Where(b => b.ValueKind == JsonValueKind.Number).Select(b => (byte)b.GetInt32()).ToArray()
+                        : Array.Empty<byte>();
+                    var inputLength = message.TryGetProperty("length", out var lengthValue) && lengthValue.ValueKind == JsonValueKind.Number
+                        ? lengthValue.GetInt32() : head.Length;
+                    if (XboxInputMessage.Describe(head, inputLength) is { } inputLine) Log("kanal input: " + inputLine);
+                    break;
                 case "log":
                     // Oynatıcı sayfasındaki yakalanmamış hata ya da video.play reddi: yayını bitirmez, yalnız yazılır.
                     Log("oynatıcı: " + XboxStop.Shorten(message.TryGetProperty("text", out var logText) ? logText.GetString() : null, 300));
                     break;
                 case "firstFrame":
+                    // Bağlantı bittikten sonra oynatıcı kapanırken video öğesi 2x2'lik boş kare verir (#1432): eskiden bu
+                    // "ilk kare" sayılıyor, ekranda bir an "bağlandı" görünüyor, sonraki bağlantı görüntü gelmiş sayılıyordu
+                    // ("ilk kareden sonra 41 sn") ve görüntüsüz bağlantı sınırı işlemiyordu.
+                    if (browserEnded is null || browserEnded.Task.IsCompleted || cancel.IsCancellationRequested
+                        || !XboxFirstFrameWatch.IsRealFrame(message.GetProperty("width").GetInt32(), message.GetProperty("height").GetInt32()))
+                    {
+                        Log($"oynatıcı: kapanırken gelen {message.GetProperty("width").GetInt32()}x{message.GetProperty("height").GetInt32()} kare ilk kare sayılmadı");
+                        break;
+                    }
+                    streamSize = $"{message.GetProperty("width").GetInt32()}×{message.GetProperty("height").GetInt32()}";
                     if (Interlocked.CompareExchange(ref firstFrameAt, Environment.TickCount64, 0) == 0)
                     {
                         Interlocked.CompareExchange(ref streamingSince, Environment.TickCount64, 0);
@@ -468,6 +515,7 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
                 case "stats":
                     // İlk kare beklenirken saat sorar; görüntü geldikten sonra bağlantı takılınca oynatıcı kendisi gönderir.
                     if (connectedAt == 0) break;
+                    if (watch is { FrameSeen: false }) lastAudioOnly = XboxStreamStats.AudioOnly(message.GetProperty("stats"));
                     var video = message.GetProperty("video");
                     var picture = XboxStreamStats.Picture(video.GetProperty("readyState").GetInt32(), video.GetProperty("width").GetInt32(),
                         video.GetProperty("height").GetInt32(), video.TryGetProperty("visibility", out var visibility) ? visibility.GetString() : null,
@@ -524,6 +572,7 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
     {
         StopWatch();
         watch = new XboxFirstFrameWatch();
+        lastAudioOnly = false;
         connectedAt = Environment.TickCount64;
         var view = browser;
         watchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -545,7 +594,7 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
             {
                 // Xbox ~60 sn sonra kendisi kapatır; beklemeden kapatılır, neden günlükte ve ekranda net olur.
                 // Gerekçe yalnız günlüğe girer; ekranda XboxStop.NoPictureRetrying / NoPictureStopped görünür.
-                var limit = $"Xbox'tan {(long)XboxFirstFrameWatch.FirstFrameLimit.TotalSeconds} sn içinde görüntü gelmedi";
+                var limit = XboxFirstFrameWatch.NoPictureReason(lastAudioOnly);
                 Log($"ilk kare sınırı: {limit}; bağlantı kapatılıyor");
                 StopWatch();
                 End(limit, XboxEndCause.Timeout);
@@ -626,7 +675,7 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
                 }
                 if (bytes != null)
                 {
-                    var frame = DecodeJpeg(bytes);
+                    var frame = DecodeJpeg(bytes, streamSize);
                     Interlocked.Increment(ref connectionFrames);
                     FrameReceived?.Invoke(frame);
                 }
@@ -649,7 +698,11 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
         });
     }
 
-    private static Frame DecodeJpeg(byte[] bytes)
+    /// <summary>
+    /// Oynatıcının JPEG karesi BGRA'ya çözülür. Kare biçimi (JPEG boyutu, akışın boyutu, BGRA adımı) telefon aramasının
+    /// durum satırına gider (#1385; Android ve Mac/iPhone'da libwebrtc karesinin düzlem adımları).
+    /// </summary>
+    private static Frame DecodeJpeg(byte[] bytes, string stream)
     {
         using var input = new MemoryStream(bytes);
         var source = new JpegBitmapDecoder(input, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames[0];
@@ -657,7 +710,10 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
         var stride = converted.PixelWidth * 4;
         var pixels = new byte[stride * converted.PixelHeight];
         converted.CopyPixels(pixels, stride, 0);
-        return new Frame(pixels, converted.PixelWidth, converted.PixelHeight, stride);
+        return new Frame(pixels, converted.PixelWidth, converted.PixelHeight, stride)
+        {
+            Source = XboxPlayerPipe.FrameFormat(converted.PixelWidth, converted.PixelHeight, stream, stride),
+        };
     }
 
     /// <summary>
@@ -739,11 +795,39 @@ internal sealed class XboxStreamSession(XboxBridge bridge, XboxConsole console, 
         frameBuffer = null;
     }
 
+    /// <summary>Oynatıcıya "stop" gönderildi: ardından gelen "closed" bildirimleri Xbox'ın kapatması sayılmaz.</summary>
+    private volatile bool playerStopping;
+
+    /// <summary>Oynatıcı sayfasının WebRTC bağlantısını kapatması için tanınan süre (sonra WebView2 atılır).</summary>
+    private const int PlayerCloseGraceMs = 300;
+
+    /// <summary>Oynatıcı sayfasına "stop": xCloudPlayer bağlantıyı ve veri kanallarını kapatır, Worker ve zamanlayıcılar durur.</summary>
+    private void PostPlayerStop()
+    {
+        var view = browser;
+        if (view is null) return;
+        playerStopping = true;
+        void post()
+        {
+            try { view.CoreWebView2?.PostWebMessageAsJson("{\"kind\":\"stop\"}"); }
+            catch { /* Oynatıcı bu arada kapandı. */ }
+        }
+        if (view.Dispatcher.CheckAccess()) post();
+        else _ = view.Dispatcher.InvokeAsync(post);
+    }
+
+    /// <summary>
+    /// Oturum durur. Oynatıcıya önce "stop" gider (WebRTC bağlantısı düzgün kapanır); oynatıcının atılması ve Xbox
+    /// hizmetinde oturumun kapatılması (köprüye "stop", DELETE) döngünün kapanışında yapılır. Hemen ardından açılan yeni
+    /// oturum bunun bitmesini bekler (<see cref="RunAfterAsync"/>); uygulama kapanırken köprü açık oturumu kapatır
+    /// (XboxBridge.Dispose).
+    /// </summary>
     public void Stop()
     {
         if (cancel.IsCancellationRequested) return;
+        Log("oturum durduruluyor: bağlantı ve Xbox oturumu kapatılıyor");
+        PostPlayerStop();
         cancel.Cancel();
-        ClosePlayer();
         StateChanged?.Invoke(SessionState.Disconnected(DisconnectKind.Stopped));
     }
 

@@ -55,9 +55,10 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
     /// Bağlantıyı bitiren olayın türü (`endReason` ile birlikte yazılır): kapanma nedenini ve ekrandaki metni seçer.
     private var endKind: XboxErrorKind?
     private var sessionId: String?
-    /// Kapatılamayan (DELETE başarısız) oturum: bir sonraki `play`dan önce yeniden kapatılır. Kapatılmadan yenisi
+    /// Kapatılamayan (DELETE başarısız) oturumlar ve süren kapanışlar süreç genelinde `XboxCloseGate`'te: yeni oturum
+    /// (bu nesneninki ya da "Yeniden bağlan"la açılan yeni nesneninki) önce onları bekler ve kapatır. Kapatılmadan yenisi
     /// açılınca Xbox eski oturumu açık sayıp yeni oturumu reddediyordu.
-    private var staleSessionId: String?
+    private let closeGate = XboxCloseGate.shared
     private var lastConverted: TimeInterval = 0
     public private(set) var framesReceived = 0
     /// Kare onayı (Windows'taki xbox-xcloud-player her gösterilen karede yapar): Xbox onay gelmeyen yayını kısa sürede
@@ -83,7 +84,9 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
     /// bırakıp döner; kareyi resme çevirme ve okuma hattına verme ayrı bir sırada, yalnız en son kareyle yapılır.
     /// Eskiden çevirme ve `onFrame` alıcıda çalışıyordu; alıcı yavaşlayınca WebRTC'nin kare kuyruğu büyüyordu.
     private let frameBox = FrameMailbox<RTCVideoFrameBuffer>()
-    private let frameQueue = DispatchQueue(label: "CouchSubs Xbox kare", qos: .userInitiated)
+    /// Yazılım çözücüsünün I420 karesinin parlaklık aralığı (aralık bildirilmez, karelerden ölçülür; #1385).
+    private let lumaRange = XboxLumaRange()
+    private let frameQueue = DispatchQueue(label: "CouchSubs Xbox kare", qos: .userInitiated, autoreleaseFrequency: .workItem)
     private var pipeStats = XboxFramePipeStats()
     private var pipeTask: Task<Void, Never>?
     /// Son karenin ve son kare onayı paketinin anı (ms; kapanma satırı için).
@@ -165,12 +168,19 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
         task = Task.detached(priority: .userInitiated) { [weak self] in await self?.run() }
     }
 
+    /// Oturum durur: bağlantı kapatılır ve oturum Xbox hizmetinde kapatılır (DELETE). Kapanış `XboxCloseGate`'e kaydedilir;
+    /// hemen ardından açılan yeni oturum (Yeniden bağlan, öne dönüş) `play`dan önce bunun bitmesini bekler. Kapanış oturuma
+    /// güçlü başvuru tutar: uygulama oturumu bıraksa da DELETE gider (eskiden zayıf başvuruydu, nesne gidince kapanış
+    /// atlanabiliyordu). Süren döngü de beklenir: iptal edilen döngü o sırada açtığı oturumu kendisi kapatır.
     public func stop() {
         locked { machine.stop() }
-        task?.cancel()
+        let running = task
+        running?.cancel()
         task = nil
-        Task.detached { [weak self] in
-            await self?.teardown()
+        log("oturum durduruluyor: bağlantı ve Xbox oturumu kapatılıyor")
+        closeGate.track { [self] in
+            await teardown()
+            await running?.value
         }
         onState?(.disconnected(.stopped))
     }
@@ -199,10 +209,13 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
             var decided: XboxSessionMachine.Action?
             onState?(.connecting)
             do {
-                if let stale = locked({ () -> String? in defer { staleSessionId = nil }; return staleSessionId }) {
-                    log("önceki oturum Xbox'ta açık kalmış olabilir: yeni oturumdan önce kapatılıyor")
+                // Önceki oturum (eski nesne, "Yeniden bağlan") kapanırken yenisi açılmaz: Xbox eskisini açık sayıyordu.
+                if let waited = await closeGate.waitForPending() { log(waited.line) }
+                for stale in closeGate.takeStale() {
+                    log("önceki oturum Xbox'ta açık kalmış olabilir: yeni oturumdan önce kapatılıyor (\(stale.prefix(8))…)")
                     await closeRemote(stale)
                 }
+                try Task.checkCancellation()
                 log("oturum açılıyor: \(console.name)")
                 let id = try await home.play(consoleId: console.id)
                 log("play yanıtı: oturum \(id.prefix(8))…")
@@ -273,6 +286,8 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
 
     private var lastError: String?
     private var lastKind: XboxErrorKind?
+    /// Son tanıda ses geliyordu, görüntü 0 bayttı (`XboxStreamStats.audioOnly`, #1432); ilk kare sınırının nedenine girer.
+    private var lastAudioOnly = false
 
     private func report(_ kind: XboxErrorKind, _ detail: String, retryDelayMs: Int?) {
         locked {
@@ -284,7 +299,9 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
         if retryDelayMs == nil { locked { gaveUp = true } }
         log("kopma (\(kind.rawValue)): \(detail)")
         log(XboxEndCause.line(kind, detail))
-        if kind == .noFirstFrame {
+        if kind == .noFirstFrame && XboxStop.isAudioOnly(detail) {
+            log(XboxStop.audioOnlyLine)
+        } else if kind == .noFirstFrame {
             log("Xbox görüntü göndermedi: bağlantı kuruldu ama tek kare gelmedi. Xbox'ta Ayarlar › Cihazlar ve bağlantılar › "
                 + "Uzak özellikler açık mı, Xbox kablolu mu? Tanı satırlarında video bayt 0 ise Xbox hiç görüntü kodlamıyor")
         }
@@ -312,6 +329,8 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
         pipeTask?.cancel()
         pipeTask = nil
         frameBox.clear()
+        lumaRange.reset()
+        XboxFrameFormat.update(nil)
         locked {
             acking = false
             pendingAcks = []
@@ -330,7 +349,11 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
         channels.forEach { $0.delegate = nil; $0.close() }
         peer?.close()
         Self.setAudio(false)
-        if let id { await closeRemote(id) }
+        if let id {
+            // İptal edilmiş döngüden (stop, Yeniden bağlan) çağrılsa da DELETE gitsin: URLSession iptal edilmiş görevde
+            // isteği hiç göndermeden hata veriyordu, oturum Xbox'ta açık kalıyordu.
+            await Task.detached { [self] in await closeRemote(id) }.value
+        }
     }
 
     /// Oturumu Xbox hizmetinde kapatır (birkaç deneme). Kapanmazsa bir sonraki `play`dan önce yeniden denenir; sonuç
@@ -341,7 +364,7 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
             log("oturum kapatıldı: \(id.prefix(8))…")
             return
         }
-        locked { staleSessionId = id }
+        closeGate.addStale(id)
         log("oturum kapatılamadı (\(XboxSessionClose.delaysMs.count) deneme): \(XboxStop.shorten(result.error)); yeni oturumdan önce yeniden denenecek")
     }
 
@@ -370,6 +393,7 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
             lastAckAtMs = 0
             pipeStats = XboxFramePipeStats()
         }
+        lumaRange.reset()
         Self.decoders.reset()
         startPipeLog()
         let config = RTCConfiguration()
@@ -453,7 +477,7 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
                 throw XboxError(.timeout, "Xbox ile görüntü bağlantısı \(Int(Self.connectSeconds)) sn içinde kurulamadı (ICE)")
             }
             if frames == 0 && connected > 0 && now - connected > Self.firstFrameSeconds {
-                throw XboxError(.noFirstFrame, "Xbox'tan \(Int(Self.firstFrameSeconds)) sn içinde görüntü gelmedi")
+                throw XboxError(.noFirstFrame, XboxFirstFrameWatch.noPictureReason(audioOnly: locked { lastAudioOnly }))
             }
             try checkPicture()
             try await Task.sleep(nanoseconds: 1_000_000_000)
@@ -542,9 +566,8 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
 
     fileprivate func channelMessage(_ name: String, _ buffer: RTCDataBuffer) {
         if buffer.isBinary {
-            // input kanalından gelenler: 16 = ServerMetadata, 128 = titreşim (her an gelir, yazılmaz).
-            let type = buffer.data.first.map { Int($0) } ?? -1
-            if type != 128 { log("kanal \(name): ikili ileti, tür \(type), \(buffer.data.count) bayt") }
+            // input kanalından gelenler: 16 = ServerMetadata (baytlarıyla, #1416), 128 = titreşim (her an gelir, yazılmaz).
+            if let line = XboxChannels.describeInput(buffer.data) { log("kanal \(name): \(line)") }
             return
         }
         let text = String(decoding: buffer.data, as: UTF8.self)
@@ -573,9 +596,15 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
             acking = true
         }
         ackTask = Task.detached { [weak self] in
+            var previous = DispatchTime.now().uptimeNanoseconds
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: Self.ackIntervalNs)
                 guard let self, !Task.isCancelled else { return }
+                // Döngünün turları arası (kare hattı satırında "onay aralığı"): takılırsa Xbox onay alamaz.
+                let now = DispatchTime.now().uptimeNanoseconds
+                let gap = now &- previous
+                previous = now
+                self.locked { self.pipeStats.ackTick(gapNanos: gap) }
                 let batch = self.locked { () -> (frames: [XboxFrameAck], sequence: UInt32)? in
                     guard self.acking, !self.pendingAcks.isEmpty else { return nil }
                     let frames = Array(self.pendingAcks.prefix(XboxChannels.maxFrameAcks))
@@ -642,6 +671,7 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
         let started = ProcessInfo.processInfo.systemUptime
         locked {
             watch = XboxFirstFrameWatch()
+            lastAudioOnly = false
             connectedAt = started
         }
         watchTask = Task.detached { [weak self] in
@@ -674,7 +704,12 @@ public final class XboxStreamSession: NSObject, @unchecked Sendable {
             guard let self else { return }
             let stats = report.statistics.values.filter { XboxStreamStats.types.contains($0.type) }
                 .map { XboxStat(type: $0.type, id: $0.id, members: $0.values) }
-            let (seen, codec) = self.locked { (self.watch?.frameSeen ?? true, self.negotiatedCodec) }
+            let audioOnly = XboxStreamStats.audioOnly(stats)
+            let (seen, codec) = self.locked { () -> (Bool, String?) in
+                let seen = self.watch?.frameSeen ?? true
+                if !seen { self.lastAudioOnly = audioOnly }
+                return (seen, self.negotiatedCodec)
+            }
             self.log(XboxStreamStats.describe(sinceConnectedMs: sinceMs, frameSeen: seen, keyframes: keyframes, stats: stats, picture: picture,
                                               negotiatedCodec: codec, decoder: Self.decoders.note))
         }
@@ -728,27 +763,44 @@ extension XboxStreamSession: RTCVideoRenderer {
         frameQueue.async { [weak self] in self?.drainFrames() }
     }
 
-    /// `frameQueue`'da: kutudaki en son kare resme çevrilip okuma hattına verilir; kutu boşalınca biter.
+    /// `frameQueue`'da: kutudaki en son kare resme çevrilip okuma hattına verilir; kutu boşalınca biter. Kareler
+    /// akarken kutu hiç boşalmayabilir, döngü tek iş içinde sürer: her kare kendi autorelease havuzunda (#1390).
     private func drainFrames() {
         while let buffer = frameBox.take() {
             guard !stopped else { continue }
-            let started = DispatchTime.now().uptimeNanoseconds
-            if let image = Self.image(from: buffer) { onFrame?(image) }
-            let spent = DispatchTime.now().uptimeNanoseconds &- started
-            locked { pipeStats.processed(nanos: spent) }
+            autoreleasepool {
+                let started = DispatchTime.now().uptimeNanoseconds
+                if let image = Self.image(from: buffer, range: lumaRange) { onFrame?(image) }
+                let spent = DispatchTime.now().uptimeNanoseconds &- started
+                locked { pipeStats.processed(nanos: spent) }
+            }
         }
     }
 
-    /// VideoToolbox karesi doğrudan CGImage olur; yazılım çözücüsünün I420 karesinden gri (Y düzlemi) resim.
-    public static func image(from buffer: RTCVideoFrameBuffer) -> CGImage? {
+    /// VideoToolbox karesi doğrudan CGImage olur (aralığı piksel biçiminden: 420v sınırlı, 420f tam); yazılım çözücüsünün
+    /// I420 karesinden gri (Y düzlemi) resim. I420 aralık bildirmez: sınırlı aralıklıysa (16–235) gri resim tam aralığa
+    /// açılır (`VideoRange.expandLuma`), tam aralıklı ölçülen akış (`XboxLumaRange`, #1385) olduğu gibi okunur; telefon
+    /// araması VideoToolbox karesiyle ve dosyadaki kareyle aynı parlaklığı görür. Kare biçimi telefon aramasının durum
+    /// satırına (`XboxFrameFormat`).
+    public static func image(from buffer: RTCVideoFrameBuffer, range: XboxLumaRange? = nil) -> CGImage? {
         if let pixel = buffer as? RTCCVPixelBuffer {
+            let pb = pixel.pixelBuffer
+            let planes = CVPixelBufferGetPlaneCount(pb)
+            let strides = planes == 0 ? [CVPixelBufferGetBytesPerRow(pb)] : (0..<planes).map { CVPixelBufferGetBytesPerRowOfPlane(pb, $0) }
+            XboxFrameFormat.update(XboxFrameFormat.pixelBuffer(fourCC: CVPixelBufferGetPixelFormatType(pb), width: CVPixelBufferGetWidth(pb),
+                                                               height: CVPixelBufferGetHeight(pb), strides: strides))
             var image: CGImage?
-            VTCreateCGImageFromCVPixelBuffer(pixel.pixelBuffer, options: nil, imageOut: &image)
+            VTCreateCGImageFromCVPixelBuffer(pb, options: nil, imageOut: &image)
             return image
         }
         let i420 = buffer.toI420()
         let width = Int(i420.width), height = Int(i420.height), stride = Int(i420.strideY)
-        let data = Data(bytes: i420.dataY, count: stride * height)
+        var data = Data(bytes: i420.dataY, count: stride * height)
+        data.withUnsafeBytes { range?.observe($0, width: width, height: height, stride: stride) }
+        let full = range?.full ?? false
+        XboxFrameFormat.update(XboxFrameFormat.i420(width: width, height: height, strideY: stride, strideU: Int(i420.strideU),
+                                                    strideV: Int(i420.strideV), full: full))
+        if !full { VideoRange.expandLuma(&data) }
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: stride,
                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),

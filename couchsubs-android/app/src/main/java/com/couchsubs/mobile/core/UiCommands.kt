@@ -56,6 +56,91 @@ object UiCommands {
         "INVENTORY" to "Envanter", "OUTFITS" to "Kıyafetler", "OUTFIT" to "Kıyafet", "WEAPONS" to "Silahlar",
         "STATS" to "İstatistikler", "GAME" to "Oyun", "BRIEF" to "Özet", "PROGRESS" to "İlerleme", "VEHICLES" to "Araçlar",
         "ANIMALS" to "Hayvanlar",
+        // Menü şeridinin sekmeleri (#1372): her sekme ayrı etiket olarak çevrilir.
+        "GALLERY" to "Galeri", "STATISTICS" to "İstatistikler", "JOURNAL" to "Günlük",
+        // Ayarlar › Kumanda şeması önizlemesi (#1362): kısa arayüz komutları diyalog gibi çevriliyordu ("RUN" → "KAÇ!",
+        // "MOVE" → "ÇEKİL!", "DETONATE EXPLOSIVES" → "DETONATE EXPLOSIVES YAP"). Etiket olarak sabit karşılıklar.
+        "RUN" to "Koş", "MOVE" to "Hareket", "SPRINT" to "Depar", "WALK" to "Yürü", "JUMP" to "Zıpla", "CLIMB" to "Tırman",
+        "CROUCH" to "Eğil", "COVER" to "Siper", "SHOOT" to "Ateş et", "AIM" to "Nişan al", "MELEE" to "Yakın dövüş",
+        "RELOAD" to "Şarjör değiştir", "HOLSTER" to "Silahı kılıfa koy", "CELLPHONE" to "Cep telefonu", "PHONE" to "Telefon",
+        "RADIO CONTROLS" to "Radyo kontrolleri", "RADIO MENU" to "Radyo menüsü", "RADIO" to "Radyo", "OBJECTIVE" to "Hedef",
+        "MINIMAP" to "Mini harita", "DETONATE EXPLOSIVES" to "Patlayıcıları patlat", "DETONATE" to "Patlat",
+        "LOADOUT" to "Teçhizat", "QUICK NAVIGATION" to "Hızlı gezinme", "PARTNER MENU" to "Partner menüsü",
+        "PAUSE" to "Duraklat", "LOOK BEHIND" to "Arkana bak", "WEAPON WHEEL" to "Silah çarkı",
+        "INTERACTION MENU" to "Etkileşim menüsü", "ACCELERATE" to "Hızlan", "BRAKE" to "Fren", "REVERSE" to "Geri vites",
+        "HANDBRAKE" to "El freni", "HORN" to "Korna", "HEADLIGHTS" to "Farlar", "SWIM" to "Yüz", "TAKE COVER" to "Siper al",
+        "THROW" to "Fırlat", "SPECIAL ABILITY" to "Özel yetenek", "SWITCH CHARACTER" to "Karakter değiştir",
+        "SWITCH WEAPON" to "Silah değiştir", "CONTROLS" to "Kontroller",
+        // Haritanın görev listesi ve görev kartı (#1365): "GOAL" motordan "GOL." dönüyordu; arayüz etiketi olarak sabit.
+        "GOAL" to "Hedef", "GOALS" to "Hedefler", "OBJECTIVES" to "Hedefler", "MISSION" to "Görev", "MISSIONS" to "Görevler",
+        "STORY" to "Hikâye", "OPTIONAL" to "İsteğe bağlı", "REWARD" to "Ödül", "REWARDS" to "Ödüller",
+        // Haritanın sekme ve bölüm başlıkları (#1365 beta.105): motordan "Stick Ups" → "Soygunları mı?", çete adı
+        // "Kingfishers" → "Yalıçapkınları!" dönüyordu. Çete adı olduğu gibi kalır.
+        "ROBBERIES" to "Soygunlar", "STICK UPS" to "Silahlı soygunlar", "TARGETS" to "Hedefler", "ACTIVITIES" to "Etkinlikler", "EXPLORATION" to "Keşif", "KINGFISHERS" to "Kingfishers",
+    )
+
+    /**
+     * Görev başlığı: emir fiili ve ardında özel ad ("Hit Kingpin Bowling", "Meet Bret"). Motor özel adı görüp başlığı
+     * olduğu gibi döndürünce başlık hiç çevrilmiyordu (#1365); yalnız fiil çevrilir, ad olduğu gibi kalır ve Türkçe eki
+     * alır ("Kingpin Bowling'i Soy", "Bret ile Buluş"). Adın her sözcüğü büyük harfle başlar, yalnız harf; bağlaç/edat
+     * ("for", "the") ya da iyelik ("Vicki's") varsa başlık bu kalıba girmez. Yalnız motor çevirmediğinde kullanılır
+     * (Mac/iPhone ve Windows aynı).
+     */
+    private val titleVerbs: List<Triple<String, String, String>> = listOf(
+        Triple("hit", "i", "Soy"), Triple("rob", "i", "Soy"), Triple("meet", "", "ile Buluş"), Triple("visit", "i", "Ziyaret Et"),
+        Triple("find", "i", "Bul"), Triple("check out", "a", "Göz At"), Triple("go to", "a", "Git"), Triple("head to", "a", "Git"),
+        Triple("return to", "a", "Dön"), Triple("call", "i", "Ara"), Triple("follow", "i", "Takip Et"), Triple("steal", "i", "Çal"),
+        Triple("protect", "i", "Koru"), Triple("chase", "i", "Kovala"), Triple("rescue", "i", "Kurtar"), Triple("defend", "i", "Savun"),
+        Triple("explore", "i", "Keşfet"), Triple("investigate", "i", "Araştır"), Triple("pick up", "i", "Al"), Triple("help", "a", "Yardım Et"),
+    )
+
+    fun missionTitle(title: String): String? {
+        val words = title.trim(' ').split(' ').filter { it.isNotEmpty() }
+        if (words.size !in 2..6 || TextStyleSampler.isUpper(title)) return null
+        for ((verbText, suffix, turkishVerb) in titleVerbs) {
+            val verb = verbText.split(' ')
+            if (words.size <= verb.size || !words.zip(verb).all { (word, v) -> word.lowercase(Locale.ROOT) == v } ||
+                !words[0].first().isUpperCase()) continue
+            val name = words.drop(verb.size)
+            if (!name.all { word -> word.first().isUpperCase() && word.length >= 2 && word.all { it.isLetter() || it == '-' } }) return null
+            val joined = name.joinToString(" ")
+            val target = if (suffix.isEmpty()) joined else com.couchsubs.mobile.translation.TurkishSuffix.attach(joined, suffix)
+            return "$target $turkishVerb"
+        }
+        return null
+    }
+
+    /**
+     * Etiketin sonunda önündeki sözcüklerden ayrı duran tek harf (yazı tanımanın tuş simgesinden okuduğu harf, #1362:
+     * "RADIO CONTROLS f" → "RADYO KONTROLLERİ F", "RADIO MENU (I") atılır. Yalnız en az iki sözcüklü (iki harften uzun)
+     * etiketin sonunda ve şu durumlarda: harf parantezle okunmuş; BÜYÜK HARFLİ etiketin sonunda küçük harf; ya da BÜYÜK
+     * HARFLİ etiketin sonunda tuş yüzü harfi (A, B, X, Y, F, E, Q, R, L, I, O). Harfin sözcüğe ait olduğu etiket ("PRESS A",
+     * "PLAN B"; önündeki sözcük [glyphOwners]'da) dokunulmaz (Mac/Windows aynı).
+     */
+    fun withoutKeyGlyph(label: String): String {
+        val tokens = label.split(' ').filter { it.isNotEmpty() }
+        if (tokens.size < 3) return label
+        val last = tokens.last()
+        val core = last.trim('(', '[', '{', ')', ']', '}')
+        if (core.length != 1) return label
+        val letter = core[0]
+        if (!letter.isLetter() || letter.code >= 128) return label
+        val head = tokens.dropLast(1)
+        if (head.count { word -> word.count { it.isLetter() } >= 2 } < 2 ||
+            head.last().uppercase(Locale.ROOT) in glyphOwners
+        ) return label
+        val letters = head.joinToString("").filter { it.isLetter() }
+        val upperHead = letters.isNotEmpty() && letters.all { it.isUpperCase() }
+        val bracketed = last != core
+        val glyph = bracketed || (upperHead && (letter.isLowerCase() || letter in "ABXYFEQRLIO"))
+        return if (glyph) head.joinToString(" ") else label
+    }
+
+    /** Ardındaki tek harf kendisine ait olan sözcükler ("PRESS A", "PLAN B", "BUTTON X"). */
+    private val glyphOwners: Set<String> = setOf(
+        "PRESS", "HOLD", "TAP", "USE", "KEY", "BUTTON", "PLAN", "TYPE", "CLASS", "GRADE", "PART", "SIDE", "VITAMIN",
+        "ROUTE", "LEVEL", "ZONE", "AREA", "SECTOR", "GATE", "BLOCK", "TEAM", "GROUP", "OPTION", "CHAPTER", "ACT",
+        "STAGE", "SEASON", "EPISODE", "FLOOR", "ROOM", "SLOT", "PLAYER", "MODE", "SECTION",
     )
 
     private fun joined(parts: List<String>) =
@@ -187,6 +272,12 @@ object UiCommands {
             if (i + 2 < words.size && words[i + 1] == "&") {
                 out += words.subList(i, i + 3)
                 i += 3
+                continue
+            }
+            // "&" okunmamış ad çifti ("JASON LUCIA MAP", #1372) de olduğu gibi kalır.
+            if (i + 1 < words.size && ScreenTranslation.isNamePair(words[i] + " " + words[i + 1])) {
+                out += words.subList(i, i + 2)
+                i += 2
                 continue
             }
             out += translateLabel(words[i]) ?: return null

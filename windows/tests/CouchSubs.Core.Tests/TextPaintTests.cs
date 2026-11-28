@@ -103,6 +103,9 @@ public class TextPaintTests
                     for (var i = 0; i < values.Length; i++) Close(values[i], got![i], tolerance, $"{name} {key} [{string.Join(", ", got)}]");
                 }
                 Near(Px(paint.Spot), "spot");
+                Near(Px(paint.Cover), "cover");
+                if (e.TryGetProperty("group", out var group) && group.ValueKind == JsonValueKind.Number)
+                    Assert.True(paint.Group == group.GetInt32(), $"{name} grup {paint.Group}");
                 Near(Px(paint.SpotRoom) is { } room ? [room[0], room[2]] : null, "room");
                 Near(Px(paint.Twin), "twin");
                 Near(Px(paint.PortraitTwin), "portraitTwin");
@@ -497,10 +500,14 @@ public class TextPaintTests
     {
         var phone = new WatchedArea(GameAreaPresets.PhoneId, "Messages", new CropRegion(0.45, 0.80, 0.72, 0.99));
         var menu = new WatchedArea("auto-1", ScreenTextDetector.AreaName, new CropRegion(0.70, 0.96, 0.80, 0.98)) { Auto = true };
-        Assert.Equal([phone.Id, "auto-1"], RegionWatcher.YieldingPresets([phone, menu]).Select(a => a.Id));
+        // #1391: menü dışındaki alan da hazır alana taşıyorsa hazır alan okunmaz (konum kartı iki alana bölünmesin).
+        Assert.Equal(["auto-1"], RegionWatcher.YieldingPresets([phone, menu]).Select(a => a.Id));
         menu = menu with { Menu = true };
         Assert.Equal(["auto-1"], RegionWatcher.YieldingPresets([phone, menu]).Select(a => a.Id));
         menu = menu with { Region = new CropRegion(0.05, 0.12, 0.4, 0.9) };
+        // #1365 beta.105: menü sürerken hazır alan kesişmese de okunmaz (aynı ekranı yeniden okuyup ikiz kutu çiziyordu).
+        Assert.Equal(["auto-1"], RegionWatcher.YieldingPresets([phone, menu]).Select(a => a.Id));
+        menu = menu with { Menu = false };
         Assert.Equal([phone.Id, "auto-1"], RegionWatcher.YieldingPresets([phone, menu]).Select(a => a.Id));
     }
 }

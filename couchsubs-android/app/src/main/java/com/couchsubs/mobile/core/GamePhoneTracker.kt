@@ -52,7 +52,17 @@ class GamePhoneTracker internal constructor(
     constructor() : this({ image, near ->
         val search = GamePhoneGeometry.search(image, near)
         Sighting(search.pose, search.pose != null && search.probe.step == GamePhoneGeometry.Step.FOUND, search.probe)
-    }, Unit)
+    }, Unit) {
+        holds = true
+    }
+
+    /** Açık telefon ıskalanınca son yerinde izi karşılaştırılır mı ([PhonePrint]; gerçek aramada; denemelerin sahte gözlemlerinde kapalı). */
+    private var holds = false
+    /** Açık telefonun izi (son gerçek gözlemden), alındığı an ve iz tutuyor mu. */
+    private var print: IntArray? = null
+    private var printAt = 0L
+    private var holding = false
+    private var lastSimilarity = 0.0
     constructor(locateNear: (PhoneImage, GamePhoneGeometry.Pose?) -> GamePhoneGeometry.Pose?) :
         this({ image, near -> Sighting(locateNear(image, near), true, null) }, Unit)
     constructor(locate: (PhoneImage) -> GamePhoneGeometry.Pose?) : this({ image, _ -> Sighting(locate(image), true, null) }, Unit)
@@ -78,9 +88,14 @@ class GamePhoneTracker internal constructor(
     private var pendingMisses = 0
     private var pendingStrict = false
     private val missLog = PhoneMissLog()
+    private val status = PhoneSearchStatus()
 
+    /**
+     * [frame]: platformun kare biçimi, durum satırı için ([PhoneSearchStatus]; Android: çözücü biçimi ve ham Y aralığı).
+     * Yalnız satır yazılırken (30 sn'de bir) çağrılır.
+     */
     @Synchronized
-    fun sample(image: PhoneImage, now: Long): Sample {
+    fun sample(image: PhoneImage, now: Long, frame: (() -> String)? = null): Sample {
         lastTime?.let { if (now >= it && now - it < INTERVAL_MS) return Sample(false, shown) }
         lastTime = now
         clock = now
@@ -106,17 +121,36 @@ class GamePhoneTracker internal constructor(
                 strict = false
             }
         }
+        // Açık telefon bu örnekte bulunamadı: son yerinde izi tutuyorsa telefon yerinde sayılır ([PhonePrint]). Karanlıkta
+        // sıkı arama telefonu ara sıra buluyor, açılan telefon iki ıskada kapanıp yeniden açılmıyordu (X, beta-107: "bir kez
+        // çevrildi, sonra kayboldu").
+        var held = false
+        lastSimilarity = 0.0
+        val open = shown
+        val kept = print
+        if (holds && found == null && open != null && kept != null) {
+            val hold = GamePhoneGeometry.hold(image, open, kept)
+            lastSimilarity = hold.similarity
+            if (hold.pose != null) {
+                found = hold.pose
+                strict = false
+                held = true
+            }
+        }
         val points = if (found == null) 0 else if (strict) STRONG_POINTS else WEAK_POINTS
         val current = shown
         var unseenMs = 0L
         var unseenMisses = 0
         var movedFrom: GamePhoneGeometry.Pose? = null
         val sighted = found
-        if (current != null && sighted != null && sighted.bounds.isClose(current.bounds, 0.035)) {
-            // Açık telefonun yakınında tek gözlem: aynı telefon, yeri güncellenir.
+        if (current != null && sighted != null &&
+            sighted.bounds.isClose(current.bounds, if (strict) STRICT_MOVE_TOLERANCE else SAME_TOLERANCE)) {
+            // Açık telefonun yakınında tek gözlem: aynı telefon, yeri güncellenir. Sıkı aramanın bulduğu telefon daha çok
+            // oynamış da olabilir (el hızlı oynadı): yine aynı telefon sayılır, önceden ıska sayılıp telefonu kapatıyordu.
             shown = sighted
             misses = 0
             lastSeen = now
+            if (!held) keepPrint(image, sighted, now)
         } else if (current != null && !closes(misses + 1, elapsed(lastSeen, now))) {
             // Açık telefon tek bir karede bulunamadı ya da el titredi: hemen kapanmaz. Önceden tek ıska paneli kapatıyor,
             // yeniden açılış iki gözlem bekleyip bütün sayfayı yeniden çeviriyordu; çeviriler gidip geliyordu (X'teki
@@ -131,7 +165,7 @@ class GamePhoneTracker internal constructor(
         } else if (sighted != null) {
             // Yeni telefon: doğrulanmayı bekleyen gözlemin yakınındaysa puanı eklenir, değilse yeni bekleyen gözlem olur.
             val waiting = pending
-            if (waiting != null && sighted.bounds.isClose(waiting.bounds, 0.035) && (pendingMisses == 0 || pendingFresh(now))) {
+            if (waiting != null && sighted.bounds.isClose(waiting.bounds, SAME_TOLERANCE) && (pendingMisses == 0 || pendingFresh(now))) {
                 pendingPoints += points
             } else {
                 if (waiting != null && pendingMisses == 0) movedFrom = waiting
@@ -148,6 +182,8 @@ class GamePhoneTracker internal constructor(
                 misses = 0
                 lastSeen = now
                 clearPending()
+                print = null
+                keepPrint(image, sighted, now)
             }
         } else if (pending != null) {
             pendingMisses++
@@ -157,7 +193,13 @@ class GamePhoneTracker internal constructor(
             }
         }
         if (!wasShown && shown != null) note(PhoneTrace.OPENED)
-        else if (wasShown && shown == null) note(PhoneTrace.closed(unseenMs, unseenMisses))
+        else if (wasShown && shown == null) {
+            note(PhoneTrace.closed(unseenMs, unseenMisses))
+            if (holds && print != null) note(PhoneTrace.printLost(lastSimilarity))
+            print = null
+        }
+        if (held && !holding) note(PhoneTrace.held(lastSimilarity))
+        holding = held && shown != null
         // Telefon art arda iki örnekte bulundu ama yeri çok oynadı: hiç açılmıyor, okuma da başlamıyor (önceden sessizdi).
         val moved = movedFrom
         if (shown == null && sighted != null && moved != null) note(PhoneTrace.moving(PhoneTrace.shift(sighted.bounds, moved.bounds)))
@@ -165,10 +207,22 @@ class GamePhoneTracker internal constructor(
         val missed = probe
         if (shown != null) missLog.reset()
         else if (missed != null) missLog.note(missed, now) { note(it) }
+        // Arama durumu 30 sn'de bir (telefon hiç bulunamasa da): ıska ölçütü, parlaklık, kare biçimi.
+        if (status.note(probe, sighted != null, now)) {
+            note(status.line(shown != null, image.width, image.height, PhoneSearchStatus.median(image), frame?.invoke()))
+        }
         return Sample(true, shown)
     }
 
-    private fun pendingFresh(now: Long): Boolean = pending != null && now >= pendingAt && now - pendingAt <= PENDING_MS
+    /** Açık telefonun izini gerçek gözlemden alır (en çok [PRINT_REFRESH_MS]'de bir). */
+    private fun keepPrint(image: PhoneImage, pose: GamePhoneGeometry.Pose, now: Long) {
+        if (!holds) return
+        if (print != null && now >= printAt && now - printAt < PRINT_REFRESH_MS) return
+        print = GamePhoneGeometry.print(image, pose) ?: return
+        printAt = now
+    }
+
+        private fun pendingFresh(now: Long): Boolean = pending != null && now >= pendingAt && now - pendingAt <= PENDING_MS
 
     private fun clearPending() {
         pending = null
@@ -188,10 +242,19 @@ class GamePhoneTracker internal constructor(
         misses = 0
         lastSeen = 0L
         clearPending()
+        print = null
+        holding = false
         missLog.reset()
+        status.reset()
     }
 
     companion object {
+        /**
+         * Açık telefonun yeni gözlemi en çok bu kadar oynadıysa (kutunun her kenarı, kareye oranla) aynı telefondur; sıkı
+         * aramanın gözleminde [STRICT_MOVE_TOLERANCE] (Mac/iPhone ve Windows ile aynı).
+         */
+        const val SAME_TOLERANCE = 0.035
+        const val STRICT_MOVE_TOLERANCE = 0.1
         const val INTERVAL_MS = 330L
 
         /** Sıkı aramayla bulunan telefonun gözlem puanı. */
@@ -213,6 +276,9 @@ class GamePhoneTracker internal constructor(
          * örnekler süreye bakılmadan birleşir (seyrek örneklemede de telefon açılır).
          */
         const val PENDING_MS = 1000L
+
+        /** İz gerçek gözlemde en çok bu aralıkla (ms) yenilenir. */
+        const val PRINT_REFRESH_MS = 1000L
 
         /** Denemeler: gözlem ve gücü (strict: sıkı arama; değilse gevşek doğrulama ya da yanları zayıf aday). */
         internal fun sighting(sight: (PhoneImage) -> Pair<GamePhoneGeometry.Pose, Boolean>?): GamePhoneTracker =
@@ -248,7 +314,8 @@ class GamePhoneTracker internal constructor(
         /**
          * Telefon kutusu akla yatkın mı: alanı karenin %4–%35'i, piksel olarak dikey (yükseklik/genişlik 0,9–2,6; eğik
          * telefonun sınır kutusu dikey telefondan geniştir), yüksekliği karenin en çok %85'i, genişliği en çok yarısı,
-         * merkezi karenin sol kenarında ya da üst üçte birinde değil.
+         * merkezi karenin sol kenarında ([GamePhoneGeometry.MIN_CENTER_X]'in solu; sol eldeki telefon geçer) ya da üst üçte
+         * birinde değil.
          */
         fun plausible(region: CropRegion, width: Int, height: Int): Boolean {
             val w = region.right - region.left
@@ -260,7 +327,7 @@ class GamePhoneTracker internal constructor(
                 val aspect = h * maxOf(1, height) / (w * maxOf(1, width))
                 if (aspect < 0.9 || aspect > 2.6) return false
             }
-            return (region.left + region.right) / 2 >= 0.35 && (region.top + region.bottom) / 2 >= 1.0 / 3
+            return (region.left + region.right) / 2 >= GamePhoneGeometry.MIN_CENTER_X && (region.top + region.bottom) / 2 >= 1.0 / 3
         }
     }
 }
@@ -283,15 +350,60 @@ object GamePhoneGeometry {
      * Yayın çözünürlüğünden bağımsız tek 400×225 algılama ızgarası, eksen başına iki örnek: kare 800×450'ye en yakın
      * komşuyla küçültülmüş gibi okunur (örnekler istenince, doğrudan kareden alınır).
      */
-    private class Grid(private val image: PhoneImage) {
-        private val xs = IntArray(800) { ((it + 0.5) * image.width / 800).toInt().coerceIn(0, image.width - 1) }
-        private val ys = IntArray(450) { ((it + 0.5) * image.height / 450).toInt().coerceIn(0, image.height - 1) }
-
-        fun at(x: Int, y: Int): Int {
+    private class Grid(
+        private val image: PhoneImage,
+        private val xs: IntArray = IntArray(800) { ((it + 0.5) * image.width / 800).toInt().coerceIn(0, image.width - 1) },
+        private val ys: IntArray = IntArray(450) { ((it + 0.5) * image.height / 450).toInt().coerceIn(0, image.height - 1) },
+        /** Parlaklık kazancı (256 = 1×; [darkGains]). */
+        private val gain: Int = 256,
+        /** Ton eşitleme ([equalization]): ham tonun (dört noktanın toplamı / 256) eşlendiği ton; null: kazanç. */
+        private val map: IntArray? = null,
+    ) {
+        /** Kazançsız ham toplam: dört noktanın tonu × 256 (0–261120; bir ton 1024; [PhonePrint]). */
+        fun raw(x: Int, y: Int): Int {
             val cx = (2 * x).coerceIn(0, 798)
             val cy = (2 * y).coerceIn(0, 448)
-            return (image.tone(xs[cx], ys[cy]) + image.tone(xs[cx + 1], ys[cy]) +
-                image.tone(xs[cx], ys[cy + 1]) + image.tone(xs[cx + 1], ys[cy + 1])) shr 10
+            return image.tone(xs[cx], ys[cy]) + image.tone(xs[cx + 1], ys[cy]) +
+                image.tone(xs[cx], ys[cy + 1]) + image.tone(xs[cx + 1], ys[cy + 1])
+        }
+
+        fun at(x: Int, y: Int): Int {
+            val sum = raw(x, y)
+            if (map != null) return map[minOf(map.size - 1, sum shr 8)]
+            return if (gain == 256) sum shr 10 else minOf(255L, (sum.toLong() * gain) shr 18).toInt()
+        }
+
+        fun withGain(gain: Int): Grid = Grid(image, xs, ys, gain)
+
+        /** Ton eşitlemeli kopya ([equalization]). */
+        fun equalized(): Grid {
+            val counts = IntArray(1021)
+            var total = 0
+            for (y in 0 until 225 step 2) {
+                for (x in 0 until 400 step 2) {
+                    counts[minOf(1020, raw(x, y) shr 8)]++
+                    total++
+                }
+            }
+            return Grid(image, xs, ys, 256, equalization(counts, total))
+        }
+
+        /** Üst şeridin (satır 0–89, sütun 95–305) ortanca tonu, kazançsız; her üç noktada bir örnek. */
+        fun level(): Int {
+            val counts = IntArray(256)
+            var total = 0
+            for (y in 0 until 90 step 3) {
+                for (x in 95..305 step 3) {
+                    counts[raw(x, y) shr 10]++
+                    total++
+                }
+            }
+            var sum = 0
+            for (tone in 0 until 256) {
+                sum += counts[tone]
+                if (2 * sum >= total) return tone
+            }
+            return 255
         }
     }
 
@@ -301,8 +413,8 @@ object GamePhoneGeometry {
     /** Karenin içindeki dikdörtgen (piksel). */
     data class Area(val x: Int, val y: Int, val width: Int, val height: Int)
 
-    /** Simsiyah şerit: örneklerin hepsi bu tondan koyu (0–255). */
-    const val DARK_TONE = 24
+    /** Simsiyah şerit: örneklerin hepsi bu tondan koyu (0–255). Önceden 24'tü: karanlık sahnede (gece, karartılmış oyun) görüntünün kenar sütunları ve alt satırları da şerit sayılıp kırpılıyor, 16:9 olmayan pencerede (Remote Play, şeritli ya da başlık çubuklu) oyun görüntüsü küçük ve kaymış bulunuyor, telefon aranamıyordu. Oyun penceresinin şeritleri simsiyahtır (0–3). */
+    const val DARK_TONE = 8
 
     private fun widescreen(width: Int, height: Int) = abs(width.toDouble() / height - 400.0 / 225) <= 0.04
 
@@ -403,9 +515,59 @@ object GamePhoneGeometry {
      * yanı (yoksa -1); [candidate] o aday (yarık, kamera, çentik, oran ve kasa tutuyor, yanları zayıf). Aday tek başına
      * telefon açmaz.
      */
-    data class Probe(val step: Step, val side: Int = -1, val candidate: Pose? = null) {
+    data class Probe(
+        val step: Step,
+        val side: Int = -1,
+        val candidate: Pose? = null,
+        /** Üst şeridin ortanca tonu (0–255; -1: ölçülmedi). */
+        val level: Int = -1,
+        /** Sonucu veren aramanın kazancı (256 = 1×; [darkGains]). */
+        val gain: Int = 256,
+    ) {
         /** Zayıf gözlem sayılan aday ([WEAK_SIDE]). */
         val weak: Pose? get() = if (side >= WEAK_SIDE) candidate else null
+    }
+
+    /** Karedeki 16:9 oyun görüntüsü ([picture]) ve yerlerin kare ile görüntü arasında taşınması. */
+    private class View(val image: PhoneImage, private val area: Area, private val w: Double, private val h: Double) {
+        /** Karedeki yer görüntünün içine. */
+        fun inside(pose: Pose) = Pose((pose.topX * w - area.x) / area.width, (pose.topY * h - area.y) / area.height,
+            (pose.bottomX * w - area.x) / area.width, (pose.bottomY * h - area.y) / area.height)
+
+        /** Görüntüdeki yer karenin içine. */
+        fun outside(pose: Pose) = Pose((area.x + pose.topX * area.width) / w, (area.y + pose.topY * area.height) / h,
+            (area.x + pose.bottomX * area.width) / w, (area.y + pose.bottomY * area.height) / h)
+    }
+
+    private fun view(image: PhoneImage): View? {
+        if (image.width < 400 || image.height < 225) return null
+        val w = image.width.toDouble()
+        val h = image.height.toDouble()
+        if (widescreen(image.width, image.height)) return View(image, Area(0, 0, image.width, image.height), w, h)
+        val area = picture(image.width, image.height) { x, y -> image.tone(x, y) shr 8 } ?: return null
+        return View(Cropped(image, area), area, w, h)
+    }
+
+    /** Telefonun izi ([PhonePrint]): [pose]'taki telefonun kasasından üst ve alt şeritte örnekler (kazançsız ham ton). */
+    fun print(image: PhoneImage, pose: Pose): IntArray? {
+        val view = view(image) ?: return null
+        val grid = Grid(view.image)
+        return PhonePrint.samples(view.inside(pose), 0, 0, grid::raw)
+    }
+
+    /** İzin sonucu: tutarsa bulunduğu yer (kayma kadar oynamış), tutmazsa null; en iyi benzerlik. */
+    class Hold(val pose: Pose?, val similarity: Double)
+
+    /** Açık telefonun son yerinde izi tutuyor mu ([PhonePrint.match]). */
+    fun hold(image: PhoneImage, pose: Pose, print: IntArray): Hold {
+        val view = view(image) ?: return Hold(null, 0.0)
+        val grid = Grid(view.image)
+        val local = view.inside(pose)
+        val match = PhonePrint.match(print, local, grid::raw)
+        if (match.similarity < PhonePrint.HOLD_SIMILARITY) return Hold(null, match.similarity)
+        val moved = Pose(local.topX + match.dx / 400.0, local.topY + match.dy / 225.0,
+            local.bottomX + match.dx / 400.0, local.bottomY + match.dy / 225.0)
+        return Hold(view.outside(moved), match.similarity)
     }
 
     /** Arama: bulunan telefon (sıkı arama ya da [near]'da gevşek doğrulama) ve sıkı aramanın sonucu. */
@@ -432,31 +594,139 @@ object GamePhoneGeometry {
 
     private fun locatePicture(image: PhoneImage, near: Pose? = null): Search {
         if (image.width < 400 || image.height < 225 || !widescreen(image.width, image.height)) return Search(null, Probe(Step.NO_PICTURE))
-        val strict = strictPicture(image)
-        if (strict.pose != null) return strict
-        return Search(near?.let { confirmPicture(image, it) }, strict.probe)
+        val whole = Grid(image)
+        val level = whole.level()
+        val first = strictPicture(whole)
+        if (first.pose != null) return Search(first.pose, first.probe.copy(level = level))
+        var probe = first.probe.copy(level = level)
+        val gains = darkGains(level)
+        // Karanlık sahnede kazançlardan sonra ton eşitleme ([equalization]).
+        val passes = if (level < DARK_LEVEL) gains + EQUALIZED else gains
+        for (gain in passes) {
+            val dark = strictPicture(if (gain == EQUALIZED) whole.equalized() else whole.withGain(gain))
+            if (dark.pose != null) return Search(dark.pose, dark.probe.copy(level = level, gain = gain))
+            // Iskada en ileri geçilen ölçüt ve en iyi aday bütün aramalardan.
+            if (dark.probe.step > probe.step) probe = probe.copy(step = dark.probe.step, gain = gain)
+            if (dark.probe.side > probe.side) probe = probe.copy(side = dark.probe.side, candidate = dark.probe.candidate)
+        }
+        if (near == null) return Search(null, probe)
+        val confirmed = confirmPicture(whole, near) ?: gains.firstNotNullOfOrNull { confirmPicture(whole.withGain(it), near) }
+            ?: if (level < DARK_LEVEL) confirmPicture(whole.equalized(), near) else null
+        return Search(confirmed, probe)
     }
 
-    /** Gevşek doğrulamada yarıklar açık telefonun son yerinden en çok bu kadar (400×225 ızgarada) uzak olabilir. */
-    const val CONFIRM_REACH = 4.0
+    /** Karanlık sahne: üst şeridin ortanca tonu bundan azsa (0–255) sıkı arama kazançla da yapılır ([darkGains]). */
+    const val DARK_LEVEL = 56
+    /** Kazançlı aramada üst şeridin ortanca tonunun en çok taşındığı ton; denenen kazançlar (256 = 1×). */
+    const val DARK_TARGET = 96
+    val GAIN_STEPS = intArrayOf(384, 640, 1024)
+
+    /** Kazanç yerine ton eşitleme ([equalization]): [Probe.gain]'de bu değer. */
+    const val EQUALIZED = 0
+
+    /**
+     * Ton eşitleme: ızgaranın ham tonlarının (çeyrek ton adımıyla; [counts], toplam [total]) sırası 0–255'e yayılır (her ton,
+     * kendinden koyu ve yarısı kendisiyle aynı noktaların oranı). Parlaklıktan, gamadan ve gece renk ayarından bağımsızdır:
+     * tonları aynı sırada kalan her karartma aynı ızgarayı verir. Kazanç ([darkGains]) karanlık sahnede yalnız ×4'e kadar
+     * aydınlatıyor, çok karanlıkta (üst şerit 10/255'ten koyu) ve gamayla koyulaşmış görüntüde (açık kasa açık kalır,
+     * gölgeler kararır) sıkı arama hoparlör yarığında, kamerada ya da kasa kenarında kalıyordu (X, beta-107: telefon gündüz
+     * çevriliyor, gece ve kapalı yerde çevrilmiyor; günlükte parlaklık 7–60/255). Karanlık sahnede kazançlardan sonra
+     * denenir (Mac/iPhone ve Windows ile aynı).
+     */
+    fun equalization(counts: IntArray, total: Int): IntArray {
+        val map = IntArray(counts.size)
+        var below = 0
+        for (tone in counts.indices) {
+            map[tone] = minOf(255, 255 * (2 * below + counts[tone]) / maxOf(1, 2 * total))
+            below += counts[tone]
+        }
+        return map
+    }
+
+    /**
+     * Karanlık sahnede denenen kazançlar (256 = 1×; küçükten büyüğe); sahne karanlık değilse boş. Kullanıcı bildirimi (X,
+     * beta.104): "telefonda parlaklık varsa çeviri oluyor karanlıksa olmuyor". Gece ya da karanlık odada telefonun kasası
+     * koyu, hoparlör yarığıyla kasa arasındaki fark mutlak eşiğin (14–20 ton) altında kalıyordu; sıkı arama hoparlör
+     * yarığında kalıyor, telefon hiç açılmıyordu. Ölçütler aynı, yalnız ızgara aydınlatılır. Sahne karanlık ama telefon
+     * aydınlıksa büyük kazanç kasayı doyurur: kazançlar küçükten denenir, üst şeridi [DARK_TARGET]'tan çok aydınlatan
+     * kazanç denenmez (Mac/iPhone ve Windows ile aynı).
+     */
+    fun darkGains(level: Int): List<Int> {
+        if (level >= DARK_LEVEL) return emptyList()
+        val most = 256 * DARK_TARGET / maxOf(8, level)
+        val steps = GAIN_STEPS.filter { it <= most }
+        return steps.ifEmpty { listOf(GAIN_STEPS[0]) }
+    }
+
+    /**
+     * Gevşek doğrulamada yarıklar açık telefonun son yerinden yatayda ve dikeyde en çok bu kadar (400×225 ızgarada) uzak
+     * olabilir: izleyicinin aynı telefon saydığı oynama kadar ([GamePhoneTracker.SAME_TOLERANCE], karenin %3,5'i). Önceden
+     * her yönde 4'tü (yatayda %1, dikeyde %1,8): el titreyince ya da telefon kaldırılınca 330 ms'de %2 oynayan telefon,
+     * sıkı arama da ıskalarsa ~1,1 sn sonra kapanıyordu (#1251, beta-104 günlüğü: "telefon kapandı (1141 ms görülmedi,
+     * 3 ıska)", telefon ekranda; Mac/iPhone ve Windows ile aynı).
+     */
+    const val CONFIRM_REACH_X = 14.0
+    const val CONFIRM_REACH_Y = 8.0
+
+    /**
+     * Yarıkların arandığı en sağ sütun (400×225 ızgarada; arama [SCAN_LEFT]'ten başlar). Önceden 294'tü (karenin %73,5'i): GTA 6
+     * telefonu sağ elde ~%70'te durur, hoparlör yarığının sağ ucu sınıra değiyordu; telefon %1,5 sağa oynayınca yarık
+     * kesiliyor, sıkı arama da gevşek doğrulama da "hoparlör yarığı yok"ta kalıyordu (#1251, beta-104 günlüğü; Mac/iPhone
+     * ve Windows ile aynı).
+     */
+    const val SCAN_RIGHT = 324
+
+    /**
+     * Yarıkların arandığı en sol sütun: [SCAN_RIGHT]'ın aynası (400 − 324). Telefon sol elde tutulunca (#1385, beta-105)
+     * görüntü aynalanır, hoparlör yarığı karenin ~%30'unda durur; arama önceden 105'ten (%26) başlıyordu, telefon biraz sola
+     * oynayınca yarık kesiliyordu (Mac/iPhone ve Windows ile aynı).
+     */
+    const val SCAN_LEFT = 400 - SCAN_RIGHT
+
+    /**
+     * Telefon kutusunun merkezi bu sınırın solundaysa akla yatkın değil (karenin sol kenarındaki HUD, harita). Önceden 0,35'ti:
+     * sol eldeki telefonun merkezi ~0,30'da kaldığından izleyici onu hiç açmıyordu, telefon ne okunuyor ne de ekran yazısından
+     * dışlanıyordu (#1385; Mac/iPhone ve Windows ile aynı).
+     */
+    const val MIN_CENTER_X = 0.2
 
     /**
      * Açık telefonun son yerinde gevşek doğrulama: üstte kameralı hoparlör yarığı ve altta alt çentik, son yerin
-     * [CONFIRM_REACH] kadar çevresinde, sıkı aramayla aynı boy ve oran kurallarıyla; yan kenarların ve çerçevenin gücüne
+     * [CONFIRM_REACH_X]/[CONFIRM_REACH_Y] kadar çevresinde, sıkı aramayla aynı boy ve oran kurallarıyla; yan kenarların ve çerçevenin gücüne
      * bakılmaz (beyaz ekranda yanlar zemine karışır). Bulunmazsa null.
      */
     internal fun confirmPicture(image: PhoneImage, near: Pose): Pose? {
-        val grid = Grid(image)
+        val whole = Grid(image)
+        val level = whole.level()
+        return confirmPicture(whole, near) ?: darkGains(level).firstNotNullOfOrNull { confirmPicture(whole.withGain(it), near) }
+            ?: if (level < DARK_LEVEL) confirmPicture(whole.equalized(), near) else null
+    }
+
+    /**
+     * Gevşek doğrulamanın tarandığı satırlar: `center ± CONFIRM_REACH_Y`, `low until high` şeridinin içinde; şeritle
+     * kesişmiyorsa ya da yer sayı değilse null. #1369 (beta-104, Mac): son yer şeridin dışında kalınca (eksi ya da karenin
+     * altını aşan yer) Mac/iPhone'da aralık ters kuruluyor, uygulama çöküyordu; burada çok büyük yer `toInt` sonrası
+     * toplamada taşıyordu. Önce kırpılır, boşsa atlanır (Mac/iPhone ve Windows ile aynı).
+     */
+    internal fun confirmRows(center: Double, low: Int, high: Int): IntRange? {
+        if (!center.isFinite() || low >= high) return null
+        val reach = CONFIRM_REACH_Y.toInt()
+        val c = rounded(center.coerceIn((low - reach - 1).toDouble(), (high + reach + 1).toDouble()))
+        val from = maxOf(low, c - reach)
+        val to = minOf(high, c + reach + 1)
+        return if (from < to) from until to else null
+    }
+
+    private fun confirmPicture(grid: Grid, near: Pose): Pose? {
         val topX = near.topX * 400
         val topY = near.topY * 225
         val bottomX = near.bottomX * 400
         val bottomY = near.bottomY * 225
-        val reach = CONFIRM_REACH.toInt()
-        val upperRows = maxOf(17, rounded(topY) - reach) until minOf(75, rounded(topY) + reach + 1)
-        val lowerRows = maxOf(145, rounded(bottomY) - reach) until minOf(217, rounded(bottomY) + reach + 1)
-        if (upperRows.isEmpty() || lowerRows.isEmpty()) return null
-        val upper = slots(grid, upperRows, 8..19, 12).filter { abs(it.x - topX) <= CONFIRM_REACH && hasCamera(grid, it) }
-        val lower = slots(grid, lowerRows, 5..14, 16).filter { abs(it.x - bottomX) <= CONFIRM_REACH }
+        if (!topX.isFinite() || !bottomX.isFinite()) return null
+        val upperRows = confirmRows(topY, 17, 75) ?: return null
+        val lowerRows = confirmRows(bottomY, 145, 217) ?: return null
+        val upper = slots(grid, upperRows, 8..19, 12).filter { abs(it.x - topX) <= CONFIRM_REACH_X && hasCamera(grid, it) }
+        val lower = slots(grid, lowerRows, 5..14, 16).filter { abs(it.x - bottomX) <= CONFIRM_REACH_X }
         var best = Double.POSITIVE_INFINITY
         var pose: Pose? = null
         for (top in upper) {
@@ -477,8 +747,7 @@ object GamePhoneGeometry {
         return pose
     }
 
-    private fun strictPicture(image: PhoneImage): Search {
-        val grid = Grid(image)
+    private fun strictPicture(grid: Grid): Search {
         // Olağan oyun görüntüsü burada biter. Gövdeye ancak üst bantta hem hoparlör hem kamera görülünce bakılır.
         val speakers = scan(grid, 17 until 75, 8..19, 12)
         if (speakers.slots.isEmpty()) return Search(null, Probe(if (speakers.crowded) Step.TOP_CROWDED else Step.NO_TOP_SLOT))
@@ -531,8 +800,9 @@ object GamePhoneGeometry {
 
     /** Şeritteki yarıklar; [maximum]'dan çoksa hiçbiri (crowded: menü ya da yazı satırları, telefon aranmaz). */
     private fun scan(grid: Grid, rows: IntRange, lengths: IntRange, maximum: Int): Scan {
-        val left = 95
-        val width = 211
+        if (rows.isEmpty() || rows.first < 4 || rows.last > 220) return Scan(emptyList(), false)
+        val left = SCAN_LEFT - 10
+        val width = SCAN_RIGHT + 11 - left
         val count = rows.last - rows.first + 1
         val band = IntArray((count + 8) * width)
         for (y in (rows.first - 4)..(rows.last + 4)) {
@@ -543,10 +813,10 @@ object GamePhoneGeometry {
         for (y in rows) {
             val row = (y - rows.first + 4) * width
             var start: Int? = null
-            for (x in (105 - left)..(294 - left)) {
+            for (x in (SCAN_LEFT - left)..(SCAN_RIGHT - left)) {
                 val p = row + x
                 val surround = minOf(band[p - 3 * width], band[p + 3 * width])
-                if (x < 294 - left && surround - band[p] >= limit(surround / 3, 14, 25)) {
+                if (x < SCAN_RIGHT - left && surround - band[p] >= limit(surround / 3, 14, 25)) {
                     if (start == null) start = x
                     continue
                 }

@@ -150,6 +150,8 @@ public struct XboxSessionMachine {
         streamingSince = 0
         failures += 1
         if kind == .noFirstFrame { noPictureConnections += 1 }
+        // Xbox ses gönderip görüntü göndermediyse (#1432) yeniden denemek aynı sonucu verir; her deneme Xbox'ta bildirim çıkarır.
+        if kind == .noFirstFrame && XboxStop.isAudioOnly(message) { noPictureConnections = max(noPictureConnections, Self.maxNoPictureAttempts) }
         // Xbox uzaktan oynatma hizmetini başlatamadı (HTTP hatası olarak gelse de): yeniden denemek işe yaramaz (#871).
         let refused = permanent || XboxStop.isPermanent(message)
         // Görüntü gelmiş yayın koptuktan hemen sonra Xbox eski oturumu bırakmadan yenisini reddedebiliyor ("bir kez
@@ -234,6 +236,19 @@ public enum XboxChannels {
         data.append(maxTouchpoints)
         return data
     }
+
+    /// `input` kanalından gelen ikili iletinin günlük metni (#1416): tür, uzunluk ve ilk `inputHexBytes` bayt onaltılı.
+    /// Xbox el sıkışmadan sonra 16 (ServerMetadata) gönderir; içeriği Xbox'ın görüntü ayarını gösterebilir (görüntü hiç
+    /// gelmeyen oturumu çalışan oturumla karşılaştırmak için). 128 (titreşim) her an gelir, yazılmaz (nil).
+    public static func describeInput(_ data: Data) -> String? {
+        let type = data.first.map { Int($0) } ?? -1
+        if type == 128 { return nil }
+        let name = type == 16 ? " (ServerMetadata)" : ""
+        let hex = data.prefix(inputHexBytes).map { String(format: "%02x", $0) }.joined(separator: " ")
+        return "ikili ileti, tür \(type)\(name), \(data.count) bayt" + (hex.isEmpty ? "" : ": \(hex)") + (data.count > inputHexBytes ? " …" : "")
+    }
+
+    public static let inputHexBytes = 32
 
     /// Oynatıcı bir pakette en çok 29 kare onaylar (Input.ts `getMetadataQueue(30)` → `splice(0, 29)`).
     public static let maxFrameAcks = 29

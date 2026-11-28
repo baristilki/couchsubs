@@ -32,6 +32,21 @@ final class FakeServices: AppServices {
     /// PS Remote Play / chiaki-ng bu Mac'te kurulu mu (Ayarlar'daki indirme satırları, ana ekran uyarısı).
     var remotePlayInstalledResult = true
     func remotePlayInstalled(_ app: RemotePlayApp) -> Bool { remotePlayInstalledResult }
+    /// Remote Play penceresi kaynağı: gerçek ScreenCaptureKit'e gidilmez.
+    var windowStreams: [RemotePlayApp] = []
+    func makeWindowStream(app: RemotePlayApp) -> StreamControlling {
+        windowStreams.append(app)
+        let stream = FakeStream()
+        streams.append(stream)
+        return stream
+    }
+    /// Bu Mac'te açık "resmi" Remote Play uygulaması (yalnız günlük için sorulur).
+    var runningRemotePlay: String?
+    var runningRemotePlayAsked = 0
+    func runningRemotePlayApp() -> String? {
+        runningRemotePlayAsked += 1
+        return runningRemotePlay
+    }
     /// Seçilen pencereden okuma: gerçek ScreenCaptureKit'e gidilmez; açık pencereler ve izin elle verilir.
     var captureWindowStreams: [WindowCaptureTarget] = []
     var openCaptureWindows: [WindowCaptureTarget] = []
@@ -1019,6 +1034,43 @@ final class AppModelRunTests: XCTestCase {
         XCTAssertEqual(services.streams.count, 2)
     }
 
+    /// PS5 eşleşmiş ve hesap bağlı olsa da Remote Play penceresi modunda PS5'e bağlanılmaz: başlatma, kopma, "Yeniden
+    /// bağlan", uykudan uyanış ve vazgeçilmiş oturum hiçbiri kendi PS5 oturumunu açmaz (resmi uygulamanın PS5 oturumu
+    /// düşmesin; Windows ile aynı).
+    func testWindowModeNeverOpensOurOwnPS5Session() async throws {
+        let services = FakeServices()
+        let model = readyModel(services)
+        model.settings.frameSource = .remotePlayWindow
+        await model.start()
+        defer { model.stop() }
+        XCTAssertTrue(model.isRunning)
+        XCTAssertEqual(services.windowStreams.count, 1)
+        let stream = try XCTUnwrap(services.streams.last)
+        stream.onState?(.disconnected(.other("pencere yok")))
+        try await Task.sleep(for: .milliseconds(50))
+        model.reconnect()
+        model.systemWoke()
+        stream.hasGivenUp = true
+        stream.onState?(.disconnected(.network))
+        try await Task.sleep(for: .milliseconds(50))
+        model.systemWoke()
+        model.reconnect(reason: "deneme")
+        XCTAssertTrue(services.streamPasscodes.isEmpty, "kendi PS5 oturumu açılmadı")
+        XCTAssertEqual(services.windowStreams.count, 1)
+    }
+
+    /// PS5 modunda bu Mac'te PS Remote Play de açıksa günlüğe uyarı düşer; PS5 bağlantısı yine kurulur.
+    func testPS5ModeWithOfficialAppOpenStillConnectsAndAsksForTheRunningApp() async {
+        let services = FakeServices()
+        services.runningRemotePlay = "PS Remote Play"
+        let model = readyModel(services)
+        await model.start()
+        defer { model.stop() }
+        XCTAssertEqual(services.streamPasscodes.count, 1)
+        XCTAssertGreaterThan(services.runningRemotePlayAsked, 0)
+        XCTAssertTrue(services.windowStreams.isEmpty)
+    }
+
     func testReconnectsOnReturnUnlessRetryingEndsTheSameWay() {
         for reason in [DisconnectReason.registrationInvalid, .loginPasscode, .loginPasscodeIncorrect, .stopped, .consoleClosedRepeatedly] {
             XCTAssertFalse(AppModel.reconnectsOnReturn(after: .disconnected(reason)), "\(reason)")
@@ -1067,6 +1119,37 @@ final class AppModelRunTests: XCTestCase {
         XCTAssertTrue(model.setLoginPasscode("1111"))
         model.resetSetup()
         XCTAssertFalse(model.hasLoginPasscode)
+    }
+
+    /// "PSN'den çıkış yap ve hesabı sıfırla" (iPhone/Android Profil ile aynı): çeviri durur; hesap, PS5 eşleşmesi ve giriş
+    /// şifresi silinir, TV kalır. Ayarlar'da "Hesabı bağla" görünür ve sihirbaz ikinci hesap adımından açılır.
+    func testSignOutOfPSNForgetsAccountAndPS5ButKeepsTheTV() async {
+        let services = FakeServices()
+        let store = MemoryStore()
+        store.save(Data(repeating: 1, count: 8), for: StoreKey.accountId)
+        store.save(RegisteredConsole(host: "192.168.1.253", name: "PS5", registKey: Data(repeating: 0x31, count: 16), morning: Data(repeating: 2, count: 16)), for: StoreKey.console)
+        store.save(LGTV(name: "LG TV", host: "127.0.0.1"), for: StoreKey.tv)
+        store.save("tv-key", for: StoreKey.tvKey)
+        let model = AppModel(services: services, store: store, defaults: .isolated())
+        XCTAssertTrue(model.canSignOutPSN)
+        XCTAssertTrue(model.setLoginPasscode("4321"))
+        await model.start()
+        XCTAssertTrue(model.isRunning)
+
+        model.signOutPSN()
+        XCTAssertFalse(model.isRunning)
+        XCTAssertNil(model.accountId)
+        XCTAssertNil(model.console)
+        XCTAssertFalse(model.hasLoginPasscode)
+        XCTAssertNil(store.load(Data.self, for: StoreKey.accountId))
+        XCTAssertNil(store.load(RegisteredConsole.self, for: StoreKey.console))
+        XCTAssertNil(store.load(String.self, for: StoreKey.loginPasscode))
+        XCTAssertNotNil(store.load(LGTV.self, for: StoreKey.tv), "TV eşleşmesi kalır")
+        XCTAssertEqual(store.load(String.self, for: StoreKey.tvKey), "tv-key")
+        XCTAssertFalse(model.canSignOutPSN)
+        XCTAssertTrue(model.needsPS5Link)
+        model.linkPS5Account()
+        XCTAssertEqual(model.step, .secondAccount)
     }
 
     func testRunningPreventsIdleSleep() async {
@@ -1580,6 +1663,20 @@ final class TVAppInstallTests: XCTestCase {
         XCTAssertNil(model.tvAppOutdated)
         model.tvAppReported("0.6.1")
         XCTAssertNil(model.tvAppOutdated)
+    }
+
+    /// İki TV'li ev (X, beta.105): seçili TV LG, altyazı aynı ağdaki Android TV'nin eski uygulamasına gidiyor. Öbür TV'nin
+    /// bildirdiği sürüm LG'ninki sayılmaz: LG için güncelleme önerilmez, kurulmaya çalışılmaz. LG'nin kendi bildirimi sayılır.
+    func testOtherTVsReportDoesNotAskToUpdateTheSelectedTV() async throws {
+        let services = FakeServices()
+        services.devMode = true
+        let model = model(services)
+        try await model.pair(tv)
+        model.tvAppReported("0.5.0", from: "192.168.1.41")
+        XCTAssertNil(model.tvAppOutdated)
+        XCTAssertEqual(services.installs, 0)
+        model.tvAppReported("0.5.0", from: "192.168.1.153")
+        XCTAssertEqual(model.tvAppOutdated, TVAppOutdated(installed: "0.5.0", bundled: "0.6.1"))
     }
 
     /// Eski TV uygulaması bağlı (eksik değil) ve geliştirici modu kapalı: TV adımında Developer Mode adımları görünür.

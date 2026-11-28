@@ -152,6 +152,32 @@ public class SubtitleServerTests
         Assert.False(SubtitleServer.IsTvAppOutdated("", ""));
     }
 
+    /// <summary>İki TV'li ev (LG OLED ve TCL Google TV): öbür TV'nin bildirdiği sürüm kayıtlı TV'ninki sayılmaz. Adreslerden
+    /// biri bilinmiyorsa (adressiz Android TV, yerel olmayan bağlantı) kayıtlı TV sayılır. Mac/iPhone ve Android ile aynı.</summary>
+    [Fact]
+    public void TvAppReportOnlyConcernsTheSavedTv()
+    {
+        Assert.True(SubtitleServer.IsFromSavedTv("192.168.1.40", "192.168.1.40"));
+        Assert.True(SubtitleServer.IsFromSavedTv("192.168.1.40", " 192.168.1.40 "));
+        Assert.True(SubtitleServer.IsFromSavedTv("192.168.1.40", "::ffff:192.168.1.40"));
+        Assert.False(SubtitleServer.IsFromSavedTv("192.168.1.41", "192.168.1.40"));
+        Assert.True(SubtitleServer.IsFromSavedTv("", "192.168.1.40"));
+        Assert.True(SubtitleServer.IsFromSavedTv("192.168.1.41", ""));
+        Assert.True(SubtitleServer.IsFromSavedTv("192.168.1.41", null));
+        Assert.Equal("TV uygulaması kayıtlı TV'den (192.168.1.40) değil, başka bir TV'den (192.168.1.41) bağlandı, sürüm < 0.9.69; "
+            + "kayıtlı TV için güncelleme ya da kurulum önerilmiyor.", SubtitleServer.OtherTvReportLine("192.168.1.41", "192.168.1.40", ""));
+    }
+
+    /// TV akışı TV ya da ağ tarafından kapanınca nedeni, ne kadar açık kaldığı ve son alındı günlükte (Mac/iPhone ve Android aynı).
+    [Fact]
+    public void TvClosedLineNamesReasonUptimeAndLastAck()
+    {
+        Assert.Equal("TV bağlantısı koptu (TV kapattı): 192.168.1.40, 183 sn açıktı, son alındı 14 sn önce; TV yeniden bağlanacak",
+            SubtitleServer.TvClosedLine("TV kapattı", "192.168.1.40", 183, 14));
+        Assert.Equal("TV bağlantısı koptu (yazma hatası): ?, 0 sn açıktı, son alındı yok; TV yeniden bağlanacak",
+            SubtitleServer.TvClosedLine("yazma hatası", "", -1, null));
+    }
+
     /// Konuşan adını renklendir açıkken adlı satır "speakerNames" alanını taşır (eski "speakers" hiç gitmez: 0.9.79'dan eski
     /// TV uygulamaları onunla bütün satırı boyuyordu); kapalıyken ve adsız satırda alan yoktur.
     [Fact]

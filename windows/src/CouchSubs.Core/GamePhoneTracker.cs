@@ -56,6 +56,13 @@ public sealed class GamePhoneTracker
     private int pendingPoints, pendingMisses;
     private bool pendingStrict;
     private readonly PhoneMissLog missLog = new();
+    private readonly PhoneSearchStatus status = new();
+
+    /// <summary>
+    /// Açık telefonun yeni gözlemi en çok bu kadar oynadıysa (kutunun her kenarı, kareye oranla) aynı telefondur; sıkı
+    /// aramanın gözleminde <see cref="StrictMoveTolerance"/> (Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    internal const double SameTolerance = .035, StrictMoveTolerance = .1;
 
     public bool TrySample(Frame frame, long now, out CropRegion? visible)
     {
@@ -109,16 +116,36 @@ public sealed class GamePhoneTracker
             points = 0;
             strict = false;
         }
+        // Açık telefon bu örnekte bulunamadı: son yerinde izi tutuyorsa telefon yerinde sayılır (PhonePrint). Karanlıkta sıkı
+        // arama telefonu ara sıra buluyor, açılan telefon iki ıskada kapanıp yeniden açılmıyordu (X, beta-107: "bir kez
+        // çevrildi, sonra kayboldu").
+        var held = false;
+        lastSimilarity = 0;
+        if (locateOverride is null && candidate is null && shown is not null && shownPose is { } open && print is { } kept)
+        {
+            var hold = GamePhoneGeometry.Hold(frame, open, kept);
+            lastSimilarity = hold.Similarity;
+            if (hold.Pose is { } heldPose)
+            {
+                pose = heldPose;
+                candidate = heldPose.Bounds;
+                points = WeakPoints;
+                strict = false;
+                held = true;
+            }
+        }
         long unseenMs = 0;
         var unseenMisses = 0;
         CropRegion? movedFrom = null;
-        if (shown is not null && candidate is not null && candidate.IsClose(shown, 0.035))
+        if (shown is not null && candidate is not null && candidate.IsClose(shown, strict ? StrictMoveTolerance : SameTolerance))
         {
-            // Açık telefonun yakınında tek gözlem: aynı telefon, yeri güncellenir.
+            // Açık telefonun yakınında tek gözlem: aynı telefon, yeri güncellenir. Sıkı aramanın bulduğu telefon daha çok
+            // oynamış da olabilir (el hızlı oynadı): yine aynı telefon sayılır, önceden ıska sayılıp telefonu kapatıyordu.
             shown = candidate;
             shownPose = pose;
             misses = 0;
             lastSeen = now;
+            if (!held) KeepPrint(frame, pose, now);
         }
         else if (shown is not null && !Closes(misses + 1, Elapsed(lastSeen, now)))
         {
@@ -139,7 +166,7 @@ public sealed class GamePhoneTracker
         else if (candidate is not null)
         {
             // Yeni telefon: doğrulanmayı bekleyen gözlemin yakınındaysa puanı eklenir, değilse yeni bekleyen gözlem olur.
-            if (pending is not null && candidate.IsClose(pending, 0.035) && (pendingMisses == 0 || PendingFresh(now)))
+            if (pending is not null && candidate.IsClose(pending, SameTolerance) && (pendingMisses == 0 || PendingFresh(now)))
                 pendingPoints += points;
             else
             {
@@ -160,6 +187,8 @@ public sealed class GamePhoneTracker
                 misses = 0;
                 lastSeen = now;
                 ClearPending();
+                print = null;
+                KeepPrint(frame, pose, now);
             }
         }
         else if (pending is not null)
@@ -172,18 +201,46 @@ public sealed class GamePhoneTracker
             }
         }
         if (!wasShown && shown is not null) Trace(PhoneTrace.Opened);
-        else if (wasShown && shown is null) Trace(PhoneTrace.ClosedAfter(unseenMs, unseenMisses));
+        else if (wasShown && shown is null)
+        {
+            Trace(PhoneTrace.ClosedAfter(unseenMs, unseenMisses));
+            if (locateOverride is null && print is not null) Trace(PhoneTrace.PrintLost(lastSimilarity));
+            print = null;
+        }
+        if (held && !holding) Trace(PhoneTrace.Held(lastSimilarity));
+        holding = held && shown is not null;
         // Telefon art arda iki örnekte bulundu ama yeri çok oynadı: hiç açılmıyor, okuma da başlamıyor (önceden sessizdi).
         if (shown is null && candidate is not null && movedFrom is not null)
             Trace(PhoneTrace.Moving(PhoneTrace.Shift(candidate, movedFrom)));
         // İlk açılış ıskalanınca nedeni (en ileri geçilen ölçüt, en iyi aday) sınırlı aralıkla günlüğe (#1251).
         if (shown is not null) missLog.Reset();
         else if (probe is { } missed) missLog.Note(missed, now, Trace);
+        // Arama durumu 30 sn'de bir (telefon hiç bulunamasa da): ıska ölçütü, parlaklık, kare (Mac/iPhone ve Android aynı).
+        if (status.Note(probe, candidate is not null, now))
+            Trace(status.Line(shown is not null, frame.Width, frame.Height, PhoneSearchStatus.Median(frame), frame.Source));
         visible = shown;
         return true;
     }
 
-    private bool PendingFresh(long now) => pending is not null && now >= pendingAt && now - pendingAt <= PendingMs;
+    /// <summary>Açık telefonun izi (son gerçek gözlemden; <see cref="PhonePrint"/>), alındığı an ve iz tutuyor mu.</summary>
+    private int[]? print;
+    private long printAt;
+    private bool holding;
+    private double lastSimilarity;
+    /// <summary>İz gerçek gözlemde en çok bu aralıkla (ms) yenilenir.</summary>
+    internal const long PrintRefreshMs = 1000;
+
+    /// <summary>Açık telefonun izini gerçek gözlemden alır (en çok <see cref="PrintRefreshMs"/>'de bir; denemelerin sahte gözlemlerinde alınmaz).</summary>
+    private void KeepPrint(Frame frame, GamePhoneGeometry.Pose? pose, long now)
+    {
+        if (locateOverride is not null || pose is not { } at) return;
+        if (print is not null && now >= printAt && now - printAt < PrintRefreshMs) return;
+        if (GamePhoneGeometry.Print(frame, at) is not { } fresh) return;
+        print = fresh;
+        printAt = now;
+    }
+
+        private bool PendingFresh(long now) => pending is not null && now >= pendingAt && now - pendingAt <= PendingMs;
 
     private void ClearPending()
     {
@@ -227,7 +284,7 @@ public sealed class GamePhoneTracker
 
     /// <summary>
     /// Telefon kutusu akla yatkın mı: alanı karenin %4–%35'i, piksel olarak dikey (yükseklik/genişlik 0,9–2,6; eğik
-    /// telefonun sınır kutusu dikey telefondan geniştir), yüksekliği karenin en çok %85'i, genişliği en çok yarısı, merkezi karenin sol kenarında ya da üst üçte birinde değil.
+    /// telefonun sınır kutusu dikey telefondan geniştir), yüksekliği karenin en çok %85'i, genişliği en çok yarısı, merkezi karenin sol kenarında (<see cref="GamePhoneGeometry.MinCenterX"/>'in solu; sol eldeki telefon geçer) ya da üst üçte birinde değil.
     /// </summary>
     internal static bool Plausible(CropRegion region, Frame frame)
     {
@@ -239,7 +296,7 @@ public sealed class GamePhoneTracker
         // Test karelerinde (2x2) en-boy anlamsız; gerçek kare 16:9'dur.
         if (frame.Width >= 64 && (aspect < 0.9 || aspect > 2.6)) return false;
         double centerX = (region.Left + region.Right) / 2, centerY = (region.Top + region.Bottom) / 2;
-        return centerX >= 0.35 && centerY >= 1.0 / 3;
+        return centerX >= GamePhoneGeometry.MinCenterX && centerY >= 1.0 / 3;
     }
 
     public void Reset()
@@ -250,13 +307,38 @@ public sealed class GamePhoneTracker
         lastSeen = 0;
         shownPose = null;
         ClearPending();
+        print = null;
+        holding = false;
         missLog.Reset();
+        status.Reset();
     }
 }
 
 internal static class GamePhoneGeometry
 {
-    private const int Width = 400, Height = 225, Left = 95, Right = 305;
+    private const int Width = 400, Height = 225, Left = ScanLeft - 10;
+    /// <summary>
+    /// Yarıkların arandığı en sağ sütun (400×225 ızgarada; arama <see cref="ScanLeft"/>'ten başlar). Önceden 294'tü (karenin %73,5'i): GTA 6
+    /// telefonu sağ elde ~%70'te durur, hoparlör yarığının sağ ucu sınıra değiyordu; telefon %1,5 sağa oynayınca yarık
+    /// kesiliyor, sıkı arama da gevşek doğrulama da "hoparlör yarığı yok"ta kalıyordu (#1251, beta-104 günlüğü: telefon
+    /// açılıp ~1,1 sn içinde kapanıyor, sonraki aramaların çoğu hoparlör yarığında kalıyor; Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    internal const int ScanRight = 324;
+    /// <summary>
+    /// Yarıkların arandığı en sol sütun: <see cref="ScanRight"/>'ın aynası (400 − 324). Telefon sol elde tutulunca (#1385,
+    /// beta-105) görüntü aynalanır, hoparlör yarığı karenin ~%30'unda durur; arama önceden 105'ten (%26) başlıyordu, telefon
+    /// biraz sola oynayınca yarık kesiliyordu (Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    internal const int ScanLeft = Width - ScanRight;
+    /// <summary>
+    /// Telefon kutusunun merkezi bu sınırın solundaysa akla yatkın değil (karenin sol kenarındaki HUD, harita). Önceden
+    /// 0,35'ti: sol eldeki telefonun merkezi ~0,30'da kaldığından izleyici onu hiç açmıyordu, telefon ne okunuyor ne de ekran
+    /// yazısından dışlanıyordu (#1385; Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    internal const double MinCenterX = 0.2;
+    private const int Right = ScanRight + 10;
+    /// <summary>Parlaklığın ölçüldüğü sütunlar (üst şeritte, <see cref="DarkGains"/>).</summary>
+    private const int LevelLeft = 95, LevelRight = 305;
     private readonly record struct Slot(double X, int Y, int Length, int Contrast);
 
     // Noktalar tam kareye göre 0..1; ekran düzleminin yönü hoparlörleri birleştiren eksenden alınabilir.
@@ -275,8 +357,8 @@ internal static class GamePhoneGeometry
 
     internal static CropRegion? Locate(Frame frame) => TryLocate(frame, out var pose) ? pose.Bounds : null;
 
-    /// <summary>Simsiyah şerit: örneklerin hepsi bu tondan koyu (0–255).</summary>
-    internal const int DarkTone = 24;
+    /// <summary>Simsiyah şerit: örneklerin hepsi bu tondan koyu (0–255). Önceden 24'tü: karanlık sahnede (gece, karartılmış oyun) görüntünün kenar sütunları ve alt satırları da şerit sayılıp kırpılıyor, 16:9 olmayan pencerede (Remote Play, şeritli ya da başlık çubuklu) oyun görüntüsü küçük ve kaymış bulunuyor, telefon aranamıyordu. Oyun penceresinin şeritleri simsiyahtır (0–3).</summary>
+    internal const int DarkTone = 8;
 
     private static bool Widescreen(int width, int height) => Math.Abs(width / (double)height - Width / (double)Height) <= .04;
 
@@ -335,25 +417,67 @@ internal static class GamePhoneGeometry
         if (frame.Width < Width || frame.Height < Height) return false;
         if (Widescreen(frame.Width, frame.Height)) return TryLocate(frame, (0, 0, frame.Width, frame.Height), near, out pose, out probe);
         if (!frame.IsConsistent) return false;
+        if (PictureArea(frame) is not { } area) return false;
+        // Açık telefonun yeri görüntünün içine taşınır.
+        Pose? local = near is { } last ? Inside(frame, area, last) : null;
+        var located = TryLocate(frame, area, local, out var within, out probe);
+        if (probe.Candidate is { } candidate) probe = probe with { Candidate = Outside(frame, area, candidate) };
+        if (!located) return false;
+        pose = Outside(frame, area, within);
+        return true;
+    }
+
+    /// <summary>Karedeki 16:9 oyun görüntüsü (<see cref="Picture"/>); kare zaten 16:9 ise tamamı.</summary>
+    private static (int X, int Y, int Width, int Height)? PictureArea(Frame frame)
+    {
+        if (frame.Width < Width || frame.Height < Height || !frame.IsConsistent) return null;
+        if (Widescreen(frame.Width, frame.Height)) return (0, 0, frame.Width, frame.Height);
         int Tone(int x, int y)
         {
             var p = (y * frame.Stride) + (x * 4);
             return (frame.Pixels[p] * 29 + frame.Pixels[p + 1] * 150 + frame.Pixels[p + 2] * 77) >> 8;
         }
-        if (Picture(frame.Width, frame.Height, Tone) is not { } area) return false;
-        // Açık telefonun yeri görüntünün içine taşınır.
-        Pose? local = near is { } last
-            ? new Pose((last.TopX * frame.Width - area.X) / area.Width, (last.TopY * frame.Height - area.Y) / area.Height,
-                       (last.BottomX * frame.Width - area.X) / area.Width, (last.BottomY * frame.Height - area.Y) / area.Height)
-            : null;
-        double X(double value) => (area.X + value * area.Width) / frame.Width;
-        double Y(double value) => (area.Y + value * area.Height) / frame.Height;
-        Pose Outside(Pose inside) => new(X(inside.TopX), Y(inside.TopY), X(inside.BottomX), Y(inside.BottomY));
-        var located = TryLocate(frame, area, local, out var within, out probe);
-        if (probe.Candidate is { } candidate) probe = probe with { Candidate = Outside(candidate) };
-        if (!located) return false;
-        pose = Outside(within);
-        return true;
+        return Picture(frame.Width, frame.Height, Tone);
+    }
+
+    /// <summary>Karedeki yer görüntünün içine.</summary>
+    private static Pose Inside(Frame frame, (int X, int Y, int Width, int Height) area, Pose pose) =>
+        new((pose.TopX * frame.Width - area.X) / area.Width, (pose.TopY * frame.Height - area.Y) / area.Height,
+            (pose.BottomX * frame.Width - area.X) / area.Width, (pose.BottomY * frame.Height - area.Y) / area.Height);
+
+    /// <summary>Görüntüdeki yer karenin içine.</summary>
+    private static Pose Outside(Frame frame, (int X, int Y, int Width, int Height) area, Pose pose) =>
+        new((area.X + pose.TopX * area.Width) / frame.Width, (area.Y + pose.TopY * area.Height) / frame.Height,
+            (area.X + pose.BottomX * area.Width) / frame.Width, (area.Y + pose.BottomY * area.Height) / frame.Height);
+
+    /// <summary>Görüntünün 400×225 ızgarasının kazançsız ham tonları (<see cref="PhonePrint"/>), satır satır.</summary>
+    private static int[] RawGrid(Frame frame, (int X, int Y, int Width, int Height) area)
+    {
+        Span<int> columns = stackalloc int[Width * 2];
+        var grid = new Samples(frame, columns, area, 256);
+        return grid.RawGrid();
+    }
+
+    /// <summary>Telefonun izi (<see cref="PhonePrint"/>): <paramref name="pose"/>'taki telefonun kasasından üst ve alt şeritte örnekler.</summary>
+    internal static int[]? Print(Frame frame, Pose pose)
+    {
+        if (PictureArea(frame) is not { } area) return null;
+        return PhonePrint.Samples(Inside(frame, area, pose), 0, 0, RawGrid(frame, area));
+    }
+
+    /// <summary>
+    /// Açık telefonun son yerinde izi tutuyor mu (<see cref="PhonePrint.Match"/>): tutarsa izin bulunduğu yer (kayma kadar
+    /// oynamış), tutmazsa null; en iyi benzerlik.
+    /// </summary>
+    internal static (Pose? Pose, double Similarity) Hold(Frame frame, Pose pose, int[] print)
+    {
+        if (PictureArea(frame) is not { } area) return (null, 0);
+        var local = Inside(frame, area, pose);
+        var match = PhonePrint.Match(print, local, RawGrid(frame, area));
+        if (match.Similarity < PhonePrint.HoldSimilarity) return (null, match.Similarity);
+        var moved = new Pose(local.TopX + match.Dx / 400.0, local.TopY + match.Dy / 225.0,
+                             local.BottomX + match.Dx / 400.0, local.BottomY + match.Dy / 225.0);
+        return (Outside(frame, area, moved), match.Similarity);
     }
 
     // Telefon karenin içindeki 16:9 görüntüde (area) aranır; yer görüntüye göre 0..1.
@@ -363,29 +487,111 @@ internal static class GamePhoneGeometry
         probe = Probe.Missed(Step.NoPicture);
         if (area.Width < Width || area.Height < Height || !Widescreen(area.Width, area.Height)) return false;
         Span<int> columns = stackalloc int[Width * 2];
-        var grid = new Samples(frame, columns, area);
-        if (Strict(grid, out pose, out probe)) return true;
-        return near is { } last && Confirm(grid, last, out pose);
+        var grid = new Samples(frame, columns, area, 256);
+        int level = grid.Level();
+        var located = Strict(grid, out pose, out probe);
+        probe = probe with { Level = level };
+        if (located) return true;
+        var gains = DarkGains(level);
+        foreach (var gain in gains)
+        {
+            var bright = grid.WithGain(gain);
+            if (Strict(bright, out pose, out var dark))
+            {
+                probe = dark with { Level = level, Gain = gain };
+                return true;
+            }
+            // Iskada en ileri geçilen ölçüt ve en iyi aday bütün aramalardan.
+            if (dark.Step > probe.Step) probe = probe with { Step = dark.Step, Gain = gain };
+            if (dark.Side > probe.Side) probe = probe with { Side = dark.Side, Candidate = dark.Candidate };
+        }
+        // Karanlık sahnede kazançlardan sonra ton eşitleme (Equalization).
+        var dim = level < DarkLevel;
+        if (dim)
+        {
+            var even = grid.Equalized();
+            if (Strict(even, out pose, out var equal))
+            {
+                probe = equal with { Level = level, Gain = Equalized };
+                return true;
+            }
+            if (equal.Step > probe.Step) probe = probe with { Step = equal.Step, Gain = Equalized };
+            if (equal.Side > probe.Side) probe = probe with { Side = equal.Side, Candidate = equal.Candidate };
+        }
+        if (near is not { } last) return false;
+        if (Confirm(grid, last, out pose)) return true;
+        foreach (var gain in gains)
+            if (Confirm(grid.WithGain(gain), last, out pose)) return true;
+        return dim && Confirm(grid.Equalized(), last, out pose);
     }
 
-    /// <summary>Gevşek doğrulamada yarıklar açık telefonun son yerinden en çok bu kadar (400×225 ızgarada) uzak olabilir.</summary>
-    internal const double ConfirmReach = 4.0;
+    /// <summary>Karanlık sahne: üst şeridin ortanca tonu bundan azsa (0–255) sıkı arama kazançla da yapılır (<see cref="DarkGains"/>).</summary>
+    internal const int DarkLevel = 56;
+    /// <summary>Kazançlı aramada üst şeridin ortanca tonunun en çok taşındığı ton; denenen kazançlar (256 = 1×).</summary>
+    internal const int DarkTarget = 96;
+    internal static readonly int[] GainSteps = [384, 640, 1024];
+
+    /// <summary>Kazanç yerine ton eşitleme (<see cref="Equalization"/>): <see cref="Probe.Gain"/>'de bu değer.</summary>
+    internal const int Equalized = 0;
+
+    /// <summary>
+    /// Ton eşitleme: ızgaranın ham tonlarının (çeyrek ton adımıyla; <paramref name="counts"/>, toplam <paramref name="total"/>)
+    /// sırası 0–255'e yayılır (her ton, kendinden koyu ve yarısı kendisiyle aynı noktaların oranı). Parlaklıktan, gamadan ve
+    /// gece renk ayarından bağımsızdır: tonları aynı sırada kalan her karartma aynı ızgarayı verir. Kazanç
+    /// (<see cref="DarkGains"/>) karanlık sahnede yalnız ×4'e kadar aydınlatıyor, çok karanlıkta (üst şerit 10/255'ten koyu)
+    /// ve gamayla koyulaşmış görüntüde (açık kasa açık kalır, gölgeler kararır) sıkı arama hoparlör yarığında, kamerada ya da
+    /// kasa kenarında kalıyordu (X, beta-107: telefon gündüz çevriliyor, gece ve kapalı yerde çevrilmiyor; günlükte parlaklık
+    /// 7–60/255). Karanlık sahnede kazançlardan sonra denenir (Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    internal static int[] Equalization(int[] counts, int total)
+    {
+        var map = new int[counts.Length];
+        var below = 0;
+        for (var tone = 0; tone < counts.Length; tone++)
+        {
+            map[tone] = Math.Min(255, 255 * (2 * below + counts[tone]) / Math.Max(1, 2 * total));
+            below += counts[tone];
+        }
+        return map;
+    }
+
+    /// <summary>
+    /// Karanlık sahnede denenen kazançlar (256 = 1×; küçükten büyüğe); sahne karanlık değilse boş. Kullanıcı bildirimi (X,
+    /// beta.104): "telefonda parlaklık varsa çeviri oluyor karanlıksa olmuyor". Gece ya da karanlık odada telefonun kasası
+    /// koyu, hoparlör yarığıyla kasa arasındaki fark mutlak eşiğin (14–20 ton) altında kalıyordu; sıkı arama hoparlör
+    /// yarığında kalıyor, telefon hiç açılmıyordu. Ölçütler aynı, yalnız ızgara aydınlatılır. Sahne karanlık ama telefon
+    /// aydınlıksa büyük kazanç kasayı doyurur: kazançlar küçükten denenir, üst şeridi <see cref="DarkTarget"/>'tan çok
+    /// aydınlatan kazanç denenmez (Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    internal static int[] DarkGains(int level)
+    {
+        if (level >= DarkLevel) return [];
+        int most = 256 * DarkTarget / Math.Max(8, level);
+        var steps = GainSteps.Where(gain => gain <= most).ToArray();
+        return steps.Length == 0 ? [GainSteps[0]] : steps;
+    }
+
+    /// <summary>
+    /// Gevşek doğrulamada yarıklar açık telefonun son yerinden yatayda ve dikeyde en çok bu kadar (400×225 ızgarada) uzak
+    /// olabilir: izleyicinin aynı telefon saydığı oynama kadar (<see cref="GamePhoneTracker.SameTolerance"/>, karenin %3,5'i).
+    /// Önceden her yönde 4'tü (yatayda %1, dikeyde %1,8): el titreyince ya da telefon kaldırılınca 330 ms'de %2 oynayan
+    /// telefon, sıkı arama da ıskalarsa ~1,1 sn sonra kapanıyordu (#1251, beta-104 günlüğü: "telefon kapandı (1141 ms
+    /// görülmedi, 3 ıska)", telefon ekranda; Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    internal const double ConfirmReachX = 14.0, ConfirmReachY = 8.0;
 
     /// <summary>
     /// Açık telefonun son yerinde gevşek doğrulama: üstte kameralı hoparlör yarığı ve altta alt çentik, son yerin
-    /// <see cref="ConfirmReach"/> kadar çevresinde, sıkı aramayla aynı boy ve oran kurallarıyla; yan kenarların ve çerçevenin
+    /// <see cref="ConfirmReachX"/>/<see cref="ConfirmReachY"/> kadar çevresinde, sıkı aramayla aynı boy ve oran kurallarıyla; yan kenarların ve çerçevenin
     /// gücüne bakılmaz (beyaz ekranda yanlar zemine karışır). Bulunmazsa false (Mac/iPhone ve Android ile aynı).
     /// </summary>
     private static bool Confirm(Samples grid, Pose near, out Pose pose)
     {
         pose = default;
         double topX = near.TopX * Width, topY = near.TopY * Height, bottomX = near.BottomX * Width, bottomY = near.BottomY * Height;
-        var reach = (int)ConfirmReach;
-        int upperFrom = Math.Max(17, (int)Math.Round(topY, MidpointRounding.AwayFromZero) - reach);
-        int upperTo = Math.Min(75, (int)Math.Round(topY, MidpointRounding.AwayFromZero) + reach + 1);
-        int lowerFrom = Math.Max(145, (int)Math.Round(bottomY, MidpointRounding.AwayFromZero) - reach);
-        int lowerTo = Math.Min(217, (int)Math.Round(bottomY, MidpointRounding.AwayFromZero) + reach + 1);
-        if (upperFrom >= upperTo || lowerFrom >= lowerTo) return false;
+        if (!double.IsFinite(topX) || !double.IsFinite(bottomX) ||
+            ConfirmRows(topY, 17, 75) is not var (upperFrom, upperTo) ||
+            ConfirmRows(bottomY, 145, 217) is not var (lowerFrom, lowerTo)) return false;
         Span<Slot> upper = stackalloc Slot[12], lower = stackalloc Slot[16];
         int tops = FindSlots(grid, upperFrom, upperTo, 8, 19, upper);
         if (tops < 1) return false;
@@ -395,10 +601,10 @@ internal static class GamePhoneGeometry
         var found = false;
         foreach (var top in upper[..tops])
         {
-            if (Math.Abs(top.X - topX) > ConfirmReach || !HasCamera(grid, top)) continue;
+            if (Math.Abs(top.X - topX) > ConfirmReachX || !HasCamera(grid, top)) continue;
             foreach (var bottom in lower[..bottoms])
             {
-                if (Math.Abs(bottom.X - bottomX) > ConfirmReach) continue;
+                if (Math.Abs(bottom.X - bottomX) > ConfirmReachX) continue;
                 int h = bottom.Y - top.Y;
                 double dx = bottom.X - top.X;
                 if (h is < 115 or > 179 || Math.Abs(dx) > h * .24 ||
@@ -413,6 +619,21 @@ internal static class GamePhoneGeometry
             }
         }
         return found;
+    }
+
+    /// <summary>
+    /// Gevşek doğrulamanın tarandığı satırlar [from, to): <c>center ± ConfirmReachY</c>, [low, high) şeridinin içinde;
+    /// şeritle kesişmiyorsa ya da yer sayı değilse null. #1369 (beta-104, Mac): son yer şeridin dışında kalınca (eksi ya da
+    /// karenin altını aşan yer) Mac/iPhone'da aralık ters kuruluyor, uygulama çöküyordu; burada sayı olmayan ya da çok büyük
+    /// yer <c>(int)</c> dönüşümünde taşıyordu. Önce kırpılır, boşsa atlanır (Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    internal static (int From, int To)? ConfirmRows(double center, int low, int high)
+    {
+        if (!double.IsFinite(center) || low >= high) return null;
+        var reach = (int)ConfirmReachY;
+        var c = (int)Math.Round(Math.Clamp(center, low - reach - 1, high + reach + 1), MidpointRounding.AwayFromZero);
+        int from = Math.Max(low, c - reach), to = Math.Min(high, c + reach + 1);
+        return from < to ? (from, to) : null;
     }
 
     /// <summary>
@@ -460,7 +681,9 @@ internal static class GamePhoneGeometry
     /// en güçlü olanın zayıf yanı (yoksa -1); <see cref="Candidate"/> o aday (yarık, kamera, çentik, oran ve kasa tutuyor,
     /// yanları zayıf). Aday tek başına telefon açmaz.
     /// </summary>
-    internal readonly record struct Probe(Step Step, int Side, Pose? Candidate)
+    /// <para><see cref="Level"/>: üst şeridin ortanca tonu (0–255; -1: ölçülmedi); <see cref="Gain"/>: sonucu veren aramanın
+    /// kazancı (256 = 1×; <see cref="DarkGains"/>).</para>
+    internal readonly record struct Probe(Step Step, int Side, Pose? Candidate, int Level = -1, int Gain = 256)
     {
         internal static Probe Missed(Step step) => new(step, -1, null);
 
@@ -539,6 +762,7 @@ internal static class GamePhoneGeometry
     private static int FindSlots(Samples grid, int from, int to, int min, int max, Span<Slot> slots)
     {
         const int stride = Right - Left + 1;
+        if (from >= to || from < 4 || to > Height - 4) return 0;
         Span<byte> band = stackalloc byte[(to - from + 8) * stride];
         for (int y = from - 4; y < to + 4; y++)
             grid.Row(y, band.Slice((y - from + 4) * stride, stride));
@@ -551,10 +775,10 @@ internal static class GamePhoneGeometry
             var rimAbove = band.Slice((y - from) * stride, stride);
             var rimBelow = band.Slice((y - from + 8) * stride, stride);
             int start = -1;
-            for (int x = 105 - Left; x <= 294 - Left; x++)
+            for (int x = ScanLeft - Left; x <= ScanRight - Left; x++)
             {
                 int surround = Math.Min(above[x], below[x]);
-                if (x < 294 - Left && surround - row[x] >= Math.Clamp(surround / 3, 14, 25))
+                if (x < ScanRight - Left && surround - row[x] >= Math.Clamp(surround / 3, 14, 25))
                 {
                     if (start < 0) start = x;
                     continue;
@@ -658,9 +882,15 @@ internal static class GamePhoneGeometry
         private readonly Frame frame;
         private readonly Span<int> x1, x2;
         private readonly int top, height;
-        internal Samples(Frame frame, Span<int> columns, (int X, int Y, int Width, int Height) area)
+        /// <summary>Parlaklık kazancı (256 = 1×; <see cref="DarkGains"/>).</summary>
+        private readonly int gain;
+        /// <summary>Ton eşitleme (<see cref="Equalization"/>): ham tonun (dört noktanın toplamı / 256) eşlendiği ton; null: kazanç.</summary>
+        private readonly int[]? map;
+        internal Samples(Frame frame, Span<int> columns, (int X, int Y, int Width, int Height) area, int gain)
         {
             this.frame = frame;
+            this.gain = gain;
+            map = null;
             top = area.Y;
             height = area.Height;
             x1 = columns[..Width];
@@ -672,17 +902,83 @@ internal static class GamePhoneGeometry
             }
         }
 
-        internal void Row(int y, scoped Span<byte> dest)
+        private Samples(Samples source, int gain, int[]? map = null)
         {
-            (int a, int b) = Rows(y);
+            frame = source.frame;
+            x1 = source.x1;
+            x2 = source.x2;
+            top = source.top;
+            height = source.height;
+            this.gain = gain;
+            this.map = map;
+        }
+
+        internal Samples WithGain(int gain) => new(this, gain);
+
+        /// <summary>Ton eşitlemeli kopya (<see cref="Equalization"/>).</summary>
+        internal Samples Equalized()
+        {
+            var counts = new int[1021];
+            var total = 0;
+            for (int y = 0; y < Height; y += 2)
+            {
+                (int a, int b) = Rows(y);
+                for (int x = 0; x < Width; x += 2)
+                {
+                    counts[Math.Min(1020, Raw(x, a, b) >> 8)]++;
+                    total++;
+                }
+            }
+            return new(this, 256, Equalization(counts, total));
+        }
+
+        /// <summary>Üst şeridin (satır 0–89, sütun 95–305) ortanca tonu, kazançsız; her üç noktada bir örnek.</summary>
+        internal int Level()
+        {
+            Span<int> counts = stackalloc int[256];
+            int total = 0;
+            for (int y = 0; y < 90; y += 3)
+            {
+                (int a, int b) = Rows(y);
+                for (int x = LevelLeft; x <= LevelRight; x += 3)
+                {
+                    counts[Raw(x, a, b) >> 10]++;
+                    total++;
+                }
+            }
+            int sum = 0;
+            for (int tone = 0; tone < 256; tone++)
+            {
+                sum += counts[tone];
+                if (2 * sum >= total) return tone;
+            }
+            return 255;
+        }
+
+        /// <summary>Izgaranın kazançsız ham toplamları: dört noktanın tonu × 256 (0–261120; bir ton 1024), satır satır.</summary>
+        internal int[] RawGrid()
+        {
+            var raw = new int[Width * Height];
+            for (int y = 0; y < Height; y++)
+            {
+                (int a, int b) = Rows(y);
+                for (int x = 0; x < Width; x++) raw[y * Width + x] = Raw(x, a, b);
+            }
+            return raw;
+        }
+
+                internal void Row(int y, scoped Span<byte> dest)
+        {
+            (int a, int b) = Rows(Math.Clamp(y, 0, Height - 1));
             for (int i = 0; i < dest.Length; i++)
                 dest[i] = (byte)Sample(Left + i, a, b);
         }
 
         internal int At(int x, int y)
         {
-            (int a, int b) = Rows(y);
-            return Sample(x, a, b);
+            // Izgaranın dışındaki örnek kenardan okunur: dizinin dışına okumak hata atar (#1369).
+            (int a, int b) = Rows(Math.Clamp(y, 0, Height - 1));
+            return Sample(Math.Clamp(x, 0, Width - 1), a, b);
         }
 
         private (int, int) Rows(int y) => (
@@ -691,8 +987,15 @@ internal static class GamePhoneGeometry
 
         private int Sample(int x, int row1, int row2)
         {
+            int sum = Raw(x, row1, row2);
+            if (map is not null) return map[Math.Min(map.Length - 1, sum >> 8)];
+            return gain == 256 ? sum >> 10 : (int)Math.Min(255, ((long)sum * gain) >> 18);
+        }
+
+        private int Raw(int x, int row1, int row2)
+        {
             int a = x1[x], b = x2[x];
-            return (Tone(row1 + a) + Tone(row1 + b) + Tone(row2 + a) + Tone(row2 + b)) >> 10;
+            return Tone(row1 + a) + Tone(row1 + b) + Tone(row2 + a) + Tone(row2 + b);
         }
 
         private int Tone(int p) => frame.Pixels[p] * 29 + frame.Pixels[p + 1] * 150 + frame.Pixels[p + 2] * 77;

@@ -653,7 +653,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
     public void Stop()
     {
         Bump(running: false);
-        queue.Post(CloseBox);
+        queue.Post(() => CloseBox("çeviri durdu"));
     }
 
     /// <summary>Bilgisayar uykudan uyandığında ya da ağ değiştiğinde uygulama tarafından çağrılır.</summary>
@@ -663,7 +663,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
         var current = Bump(running: true);
         queue.Post(() =>
         {
-            CloseBox();
+            CloseBox("uyku ya da ağ değişti; yeniden bağlanılıyor");
             policy.Reset();
             crashLimit.Reset();
             retryLimit.Reset();
@@ -681,7 +681,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
     {
         if (!IsRunning) return;
         var current = Bump(running: true);
-        queue.Post(CloseBox);
+        queue.Post(() => CloseBox("ayar değişti; yeniden açılıyor"));
         queue.PostAfter(ReopenDelay, () =>
         {
             if (!IsCurrent(current)) return;
@@ -829,15 +829,21 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
         box = started;
     }
 
-    /// <summary>Geçerli oturumu kapatır. Kapatma join içerdiği için kuyruğu bekletmemek adına arka planda yapılır.</summary>
-    private void CloseBox()
+    /// <summary>Geçerli oturumu kapatır. Kapatma join içerdiği için kuyruğu bekletmemek adına arka planda yapılır.
+    /// Kapatılan her oturum nedeniyle günlüğe yazılır (Mac/iPhone ve Android'deki closingLine ile aynı).</summary>
+    private void CloseBox(string why)
     {
         streaming = false;
         watchdog.Ended();
         if (box is not { } closing) return;
         box = null;
+        RemotePlayLog.Note(ClosingLine(why));
         Task.Run(closing.TearDown);
     }
+
+    /// <summary>CouchSubs'ın kendi PS5 oturumunu kapattığı satır. Yalnız kendi bağlantımız kapanır; başka bir Remote Play
+    /// uygulamasına (PS Remote Play) dokunulmaz.</summary>
+    internal static string ClosingLine(string why) => $"PS5 oturumu: CouchSubs kendi PS5 bağlantısını kapatıyor ({why})";
 
     /// <summary>Yerel kütüphanenin iş parçacığından çağrılır.</summary>
     private void Handle(int eventType, int quitReason, string? text, int eventGeneration, DisconnectReason? sessionRequestHint)
@@ -875,7 +881,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
                     }
                     // Şifre yok ya da yanlış: yeniden denemek aynı yere çıkar.
                     GiveUp();
-                    CloseBox();
+                    CloseBox("PS5 giriş şifresi yok ya da yanlış");
                     Emit(SessionState.Disconnected(stop ?? DisconnectKind.LoginPasscode));
                 });
                 break;
@@ -893,7 +899,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
                     // Bekçi değil libchiaki kapattı (PS5 ya da ağ); görüntünün son ana kadar gelip gelmediği nedeni ayırır.
                     if (watchdog.Summary(Environment.TickCount64) is { } summary)
                         RemotePlayLog.Note($"PS5 oturumunu libchiaki kapattı ({reason.Kind}); {summary}");
-                    CloseBox();
+                    CloseBox("PS5 ya da ağ oturumu kapattı");
                     policy.Ended(Environment.TickCount64);
                     if (wasStreaming && QualityFallback.CountsAsDrop(reason.Kind)) NoteDrop();
                     if (reason.Kind == DisconnectKind.RegistrationInvalid)
@@ -944,7 +950,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
             NoteHighQualityFailure(box, DisconnectKind.Other, stalled: true);
             RemotePlayLog.Note($"PS5'ten {(int)gap.TotalSeconds} sn'dir görüntü gelmiyor (bağlantı açık); oturumu görüntü bekçisi yeniden kuruyor; "
                                + watchdog.Summary(Environment.TickCount64));
-            CloseBox();
+            CloseBox("görüntü gelmiyor; oturum yeniden kuruluyor");
             policy.Ended(Environment.TickCount64);
             NoteDrop();
             ScheduleReconnect(boxGeneration, new DisconnectReason(DisconnectKind.Other, PictureWatchdog.Reason));
@@ -997,6 +1003,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
 
     private void ScheduleReconnect(int current, DisconnectReason reason)
     {
+        NetworkLoad.Shared.Retry();
         reason = search.Classify(reason, console.Host);
         // PS5 kapattı ya da ağ denemeleri bitti: sınırsız döngü yerine dur, nedeni ve "Yeniden bağlan"ı göster (GitHub #353).
         if (IsCurrent(current) && retryLimit.Ended(reason.Kind, Environment.TickCount64) is { } stop)

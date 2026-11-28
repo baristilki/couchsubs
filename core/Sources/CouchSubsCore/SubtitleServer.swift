@@ -220,6 +220,7 @@ public final class SubtitleServer: @unchecked Sendable {
     public let pairing: SubtitlePairing
     /// 403 alan Origin değerleri günlüğe bir kez yazılır (GitHub #1132).
     private let rejectedOrigins = SubtitleAccess.RejectedOrigins()
+    private let tvEvents = SubtitleAccess.TvEventLog()
     public var onPairingRequest: (@Sendable (SubtitlePairing.Ticket) -> Void)?
     private var legacySeen = false
     public var onLegacyClient: (@Sendable () -> Void)?
@@ -236,6 +237,7 @@ public final class SubtitleServer: @unchecked Sendable {
             legacyClients.removeAll()
             linkIds.removeAll()
             ackMisses.removeAll()
+            tvLinks.removeAll()
             notifyClientsChanged()
         }
     }
@@ -309,6 +311,18 @@ public final class SubtitleServer: @unchecked Sendable {
     static func ackTimeout(pingInterval: TimeInterval) -> TimeInterval { pingInterval * Double(ackMissLimit) }
     /// Bu kadar ping turu alındısız geçerse bağlantı kopmuş sayılır.
     static let ackMissLimit = 3
+
+    /// Açık TV akışının adresi, açıldığı ve son alındısının geldiği an (ms, `uptimeMs`): akış TV ya da ağ tarafından
+    /// kapanınca nedeniyle günlüğe yazılır (`tvClosedLine`).
+    private var tvLinks: [ObjectIdentifier: (host: String, openedAt: Int, ackAt: Int?)] = [:]
+
+    /// TV akışı bizim dışımızda (TV kapattı, okuma/yazma hatası) kapandı: günlük satırı. Beta-106/107'de "bağlantı birkaç
+    /// dakikada bir kopuyor" bildirimlerinde kopmanın hangi taraftan ve ne kadar açık kaldıktan sonra olduğu günlükte
+    /// yoktu. Windows ve Android ile aynı metin.
+    public static func tvClosedLine(why: String, host: String, openSeconds: Int, ackSecondsAgo: Int?) -> String {
+        "TV bağlantısı koptu (\(why)): \(host.isEmpty ? "?" : host), \(max(openSeconds, 0)) sn açıktı, son alındı "
+            + (ackSecondsAgo.map { "\(max($0, 0)) sn önce" } ?? "yok") + "; TV yeniden bağlanacak"
+    }
 
     /// Alındısı kesilen TV bağlantısı kapatıldı (ana iş parçacığında). Çağıran "Yeniden bağlanılıyor" gösterip TV
     /// bekçisini yeniler (uygulama arka plandaysa öne getirilir).
@@ -388,8 +402,9 @@ public final class SubtitleServer: @unchecked Sendable {
     /// hiç "TV uygulamasını güncelle" çıkmıyordu (GitHub #884, #891). Windows ve Android ile aynı.
     public var tvAppVersion: String? { queue.sync { reportedVersion } }
 
-    /// TV uygulaması altyazı akışına her bağlandığında bildirdiği sürümle (boş: eski TV uygulaması) ana iş parçacığında çağrılır.
-    public var onTVAppVersion: (@Sendable (String) -> Void)?
+    /// TV uygulaması altyazı akışına her bağlandığında bildirdiği sürümle (boş: eski TV uygulaması) ve bağlanan TV'nin
+    /// adresiyle (bilinmiyorsa boş; bkz. `SubtitleAccess.tvHost`) ana iş parçacığında çağrılır.
+    public var onTVAppVersion: (@Sendable (_ version: String, _ host: String) -> Void)?
 
     /// `v` parametresi: yalnız rakam ve nokta, en çok 20 karakter; yoksa ya da bozuksa boş (eski TV sayılır).
     static func tvAppVersion(_ value: String?) -> String {
@@ -399,6 +414,22 @@ public final class SubtitleServer: @unchecked Sendable {
 
     /// 0.9.69'den eski TV uygulamaları sürüm bildirmez; ekranda böyle görünür.
     public static let unreportedTVAppVersion = "< 0.9.69"
+
+    /// Sürümü bildiren TV kayıtlı (seçilen ya da bu cihazın kurduğu) TV mi? Adreslerden biri bilinmiyorsa evet sayılır
+    /// (Android TV adressiz eşlenebilir). Aynı ağda iki TV varken (LG ve Android TV) öbür TV'nin uygulaması bağlanıp
+    /// sürümünü bildirince bu sürüm kayıtlı TV'ninki sanılıyor, kayıtlı TV için güncelleme ya da kurulum öneriliyordu.
+    /// Windows ve Android ile aynı.
+    public static func isFromSavedTV(reporter: String, saved: String?) -> Bool {
+        let reporter = reporter.trimmingCharacters(in: .whitespaces)
+        guard !reporter.isEmpty, let saved = saved?.trimmingCharacters(in: .whitespaces), !saved.isEmpty else { return true }
+        return SubtitleAccess.tvHost(fromPeer: saved).lowercased() == reporter.lowercased() || saved.lowercased() == reporter.lowercased()
+    }
+
+    /// Kayıtlı olmayan TV'nin uygulaması bağlandı: günlük satırı (Windows ve Android ile aynı metin).
+    public static func otherTVReportLine(reporter: String, saved: String, version: String) -> String {
+        "TV uygulaması kayıtlı TV'den (\(saved)) değil, başka bir TV'den (\(reporter)) bağlandı, sürüm "
+            + "\(version.isEmpty ? unreportedTVAppVersion : version); kayıtlı TV için güncelleme ya da kurulum önerilmiyor."
+    }
 
     /// TV'nin bildirdiği sürüm (boş: sürüm bildirmeyen eski TV uygulaması) bu cihazdaki TV paketinden eski mi?
     public static func isTVAppOutdated(reported: String, bundled: String) -> Bool {
@@ -523,6 +554,7 @@ public final class SubtitleServer: @unchecked Sendable {
             legacyClients.removeAll()
             linkIds.removeAll()
             ackMisses.removeAll()
+            tvLinks.removeAll()
             if !keepPairing { liveRegions.removeAll() }
         }
     }
@@ -541,6 +573,8 @@ public final class SubtitleServer: @unchecked Sendable {
         if let box { json["box"] = Self.json(box) }
         if paragraphs { json["paragraphs"] = true }
         if replaces { json["replace"] = true }
+        // Ekrandaki görev satırının yeri: TV/OBS altyazı kutusunu onun üstüne taşır (eski TV yok sayar).
+        if !paragraphs, let keep = objectiveLock.withLock({ objective }) { json["keep"] = Self.json(keep) }
         if speakerColors {
             let speakers = SpeakerColors.speakers(in: text, book: speakerBook)
             if !speakers.isEmpty { json["speakerNames"] = speakers.map { ["name": $0.name, "color": $0.color] } }
@@ -645,6 +679,22 @@ public final class SubtitleServer: @unchecked Sendable {
     public func clear() {
         broadcast(event: "clear", json: [:])
         onEvent?(.clear)
+    }
+
+    private let objectiveLock = NSLock()
+    private var objective: TextBox?
+
+    /// Ekrandaki görev satırının karedeki yeri (yoksa nil; `MissionLine.clearance`). Değişince `objective` olayı gider ve
+    /// sonraki her altyazı `keep` alanında taşır (sonradan bağlanan TV de alır). TV ve OBS sayfası altyazıyı (örtüsüyle)
+    /// görev satırının üstüne taşır; eski TV uygulamaları yok sayar. Windows ve Android aynı olayı gönderir.
+    public func sendObjective(_ box: TextBox?) {
+        let changed = objectiveLock.withLock { () -> Bool in
+            guard objective != box else { return false }
+            objective = box
+            return true
+        }
+        guard changed else { return }
+        broadcast(event: "objective", json: box.map { ["box": Self.json($0)] } ?? [:])
     }
 
     /// TV uygulamasını kapatır; çeviri durduğunda TV kendi girişine (HDMI) döner (#268, Windows ile aynı). Yalnız
@@ -1053,17 +1103,25 @@ public final class SubtitleServer: @unchecked Sendable {
                 let version = Self.tvAppVersion(request.parameter("v"))
                 reportedVersion = version
                 unreported = version.isEmpty
-                if let handler = onTVAppVersion { DispatchQueue.main.async { handler(version) } }
+                var peer = ""
+                if case let .hostPort(host, _) = connection.endpoint { peer = SubtitleAccess.tvHost(fromPeer: "\(host)") }
+                if let handler = onTVAppVersion { DispatchQueue.main.async { handler(version, peer) } }
             }
             openStream(connection, viewer: obs, legacy: unreported, cors: cors)
         } else if method == "GET" && path == "/ack" {
             // TV'nin alındısı (bkz. ackTimeout). Bilinmeyen kimlik: sunucuda bu bağlantı yok, TV yeniden bağlanmalı.
             if let id = linkIds[request.parameter("c") ?? ""], clients[id] != nil {
                 ackMisses[id] = 0
+                tvLinks[id]?.ackAt = Self.uptimeMs()
                 respondAndClose(connection, status: "204 No Content", data: Data(), type: nil, cors: cors)
             } else {
                 respondAndClose(connection, status: "404 Not Found", cors: cors)
             }
+        } else if method == "GET" && path == "/tvlog" {
+            // TV uygulamasının olay satırı (TV 0.9.116; bkz. SubtitleAccess.TvEventLog): HDMI'nin yeniden kurulması,
+            // sayfanın yenilenmesi, uygulamanın yeniden açılması nedeniyle günlüğe.
+            if let line = tvEvents.line(message: request.parameter("m"), age: request.parameter("a"), now: Date()) { SubtitleLog.write(line) }
+            respondAndClose(connection, status: "204 No Content", data: Data(), type: nil, cors: cors)
         } else if method == "GET" && path == "/obs" {
             respondAndClose(connection, status: "200 OK", data: Self.obsOverlay, type: "text/html; charset=utf-8", cors: cors)
         } else if method == "GET" && path == SecondScreen.path {
@@ -1119,7 +1177,11 @@ public final class SubtitleServer: @unchecked Sendable {
         connection.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
 
         clients[id] = connection
-        if viewer { viewers.insert(id) }
+        if viewer { viewers.insert(id) } else {
+            var host = ""
+            if case let .hostPort(peer, _) = connection.endpoint { host = SubtitleAccess.tvHost(fromPeer: "\(peer)") }
+            tvLinks[id] = (host, Self.uptimeMs(), nil)
+        }
         if legacy { legacyClients.insert(id) }
         notifyClientsChanged()
         watchForClose(connection, id: id)
@@ -1130,15 +1192,22 @@ public final class SubtitleServer: @unchecked Sendable {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] _, _, isComplete, error in
             guard let self else { return }
             if isComplete || error != nil {
-                self.drop(connection, id: id)
+                self.drop(connection, id: id, why: error.map { "okuma hatası: \($0)" } ?? "TV kapattı")
             } else {
                 self.watchForClose(connection, id: id)
             }
         }
     }
 
-    /// Bağlantıyı kapatır ve listelerden çıkarır (sunucunun kuyruğunda).
-    private func drop(_ connection: NWConnection, id: ObjectIdentifier) {
+    /// Bağlantıyı kapatır ve listelerden çıkarır (sunucunun kuyruğunda). `why`: TV ya da ağ kapattıysa nedeni; açık TV
+    /// akışıysa günlüğe yazılır (`tvClosedLine`). Kendi kapattığımız (alındısız, çıkış) bağlantılar kendi satırını yazar.
+    private func drop(_ connection: NWConnection, id: ObjectIdentifier, why: String? = nil) {
+        if let why, clients[id] != nil, let link = tvLinks[id] {
+            let now = Self.uptimeMs()
+            SubtitleLog.write(Self.tvClosedLine(why: why, host: link.host, openSeconds: (now - link.openedAt) / 1000,
+                                                ackSecondsAgo: link.ackAt.map { (now - $0) / 1000 }))
+        }
+        tvLinks[id] = nil
         connection.cancel()
         viewers.remove(id)
         legacyClients.remove(id)
@@ -1212,7 +1281,7 @@ public final class SubtitleServer: @unchecked Sendable {
     }
 
     static let subtitleEvents: Set<String> = ["subtitle", "clear", "screen", "screen-clear", "style", "region", "region-clear",
-                                              "anchor"]
+                                              "anchor", "objective"]
 
     /// Gönderim hatası alan bağlantı kopmuş sayılır ve listeden çıkarılır. `includingTVs` false ise yalnız izleyiciler
     /// (OBS) alır.
@@ -1221,8 +1290,8 @@ public final class SubtitleServer: @unchecked Sendable {
         for (id, connection) in clients where (includingTVs || viewers.contains(id)) && !except.contains(id)
             && (only?.contains(id) ?? true) {
             connection.send(content: data, completion: .contentProcessed { [weak self] error in
-                guard let self, error != nil else { return }
-                self.drop(connection, id: id)
+                guard let self, let error else { return }
+                self.drop(connection, id: id, why: "yazma hatası: \(error)")
             })
         }
     }

@@ -144,6 +144,7 @@ public partial class SettingsView : UserControl
         ScreenTextHelp.IsChecked = settings.ScreenTextHelp;
         ScreenTextMenus.IsChecked = settings.ScreenTextMenus;
         ScreenTextOther.IsChecked = settings.ScreenTextOther;
+        ScreenTextBeside.IsChecked = settings.ScreenTextBeside;
         ScreenTextKindsPanel.Visibility = settings.AutoScreenText ? Visibility.Visible : Visibility.Collapsed;
         SetTextApart.IsChecked = settings.SetTextApart;
         GameAreaPresets.IsChecked = settings.GameAreaPresets;
@@ -267,6 +268,7 @@ public partial class SettingsView : UserControl
             ConsolePs5Badge.Tone = Controls.ChipTone.Muted;
         }
         Ps5AddressActions.Visibility = !xbox && controller.Console is not null ? Visibility.Visible : Visibility.Collapsed;
+        PsnSignOutRow.Visibility = controller.CanSignOutPsn ? Visibility.Visible : Visibility.Collapsed;
         ConsoleXboxPanel.Visibility = xbox ? Visibility.Visible : Visibility.Collapsed;
         ConsoleXboxName.Text = controller.SelectedXboxConsole is { } console ? "  ·  " + (string.IsNullOrEmpty(console.Name) ? "Xbox" : console.Name) : "";
         // Microsoft hesap kartı (Mac DSAccountCard): girişliyse "Yeniden Giriş Yap" ve Diğer Giriş Yolları'nda Xbox seçimi ve çıkış.
@@ -302,6 +304,17 @@ public partial class SettingsView : UserControl
     private void OnSignOutXbox(object sender, RoutedEventArgs e)
     {
         controller.SignOutXbox();
+        ShowConsole();
+    }
+
+    /// <summary>"PSN'den çıkış yap ve hesabı sıfırla": telefonlardaki gibi önce onay sorulur.</summary>
+    private void OnSignOutPsn(object sender, RoutedEventArgs e)
+    {
+        var text = Localizer.Current;
+        var answer = MessageBox.Show(Host, text["The second PSN account and the PS5 pairing are removed from this computer. To translate again, sign in with Sony and pair the PS5 again."],
+            text["Sign out of PSN?"], MessageBoxButton.OKCancel, MessageBoxImage.Warning);
+        if (answer != MessageBoxResult.OK) return;
+        controller.SignOutPsn();
         ShowConsole();
     }
 
@@ -506,11 +519,14 @@ public partial class SettingsView : UserControl
                                     MessageBoxImage.Question) == MessageBoxResult.Yes)
                     controller.DeleteAreaProfile(key);
             });
-            row.Children.Add(new TextBlock
+            var name = new TextBlock
             {
                 Text = key == active ? game + " · " + text["In use"] : game,
                 TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap,
-            });
+            };
+            // Profil adı gövde yazısı rengiyle (tema kaynağı); sekme öğesinden miras beklenmez (beta.104: koyu temada siyaha yakın).
+            name.SetResourceReference(TextBlock.ForegroundProperty, "textPrimaryBrush");
+            row.Children.Add(name);
             row.Children.Add(buttons);
             GameProfileList.Children.Add(row);
         }
@@ -936,8 +952,9 @@ public partial class SettingsView : UserControl
                 return GamePackImporter.Parse(File.ReadAllBytes(sourcePath), Path.GetFileName(sourcePath));
             });
         }
-        catch (InvalidDataException)
+        catch (InvalidDataException error)
         {
+            SubtitleLog.Write($"Paket içe aktarılamadı ({Path.GetFileName(sourcePath)}): {error.Message}");
             if (IsLoaded)
                 MessageBox.Show(Host, text["The translation file could not be imported. Check its format and encoding."],
                     picker.Title, MessageBoxButton.OK, MessageBoxImage.Error);
@@ -955,6 +972,8 @@ public partial class SettingsView : UserControl
             ImportPack.IsEnabled = true;
         }
 
+        // Kaç satır kabul edildi, kaçı neden atlandı (#1355).
+        SubtitleLog.Write(preview.LogLine(Path.GetFileName(sourcePath)));
         if (IsLoaded && new GamePackImportWindow(preview, sourcePath) { Owner = Host }.ShowDialog() == true)
             controller.ReloadGamePacks();
     }
@@ -985,6 +1004,7 @@ public partial class SettingsView : UserControl
         ScreenTextHelp = ScreenTextHelp.IsChecked == true,
         ScreenTextMenus = ScreenTextMenus.IsChecked == true,
         ScreenTextOther = ScreenTextOther.IsChecked == true,
+        ScreenTextBeside = ScreenTextBeside.IsChecked == true,
     });
 
     private void OnSetTextApart(object sender, RoutedEventArgs e) => Update(s => s with { SetTextApart = SetTextApart.IsChecked == true });
@@ -1502,6 +1522,7 @@ public partial class SettingsView : UserControl
         ScreenTextHelp.IsChecked = defaults.ScreenTextHelp;
         ScreenTextMenus.IsChecked = defaults.ScreenTextMenus;
         ScreenTextOther.IsChecked = defaults.ScreenTextOther;
+        ScreenTextBeside.IsChecked = defaults.ScreenTextBeside;
     }
 
     /// <summary>TV durumu noktası: bağlı yeşil, yeniden bağlanıyor amber, bekliyor gri.</summary>

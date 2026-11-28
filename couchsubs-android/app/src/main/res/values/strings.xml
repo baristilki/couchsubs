@@ -170,7 +170,13 @@
     <string name="packs_import_heading">Oyun paketini içe aktar</string>
     <string name="packs_import_game_title">Oyunun adı</string>
     <string name="packs_import_usable">Kullanılabilir satır</string>
-    <string name="packs_import_invalid">Geçersiz kayıt</string>
+    <string name="packs_import_segments">Cümle parçaları</string>
+    <string name="packs_import_skipped">Atlanan kayıtlar</string>
+    <string name="packs_import_skipped_key">Atlandı: İngilizcesi ya da anahtarı geçersiz</string>
+    <string name="packs_import_skipped_empty">Atlandı: Türkçesi boş</string>
+    <string name="packs_import_skipped_malformed">Atlandı: biçimi bozuk kayıt</string>
+    <string name="packs_import_fuzzy">OCR hatalarına dayanıklı arama verisi de kuruluyor.</string>
+    <string name="packs_import_fuzzy_dropped">Bazı satırlar atlandığı için OCR hatalarına dayanıklı arama verisi kurulamıyor; birebir aynı satırlar yine bulunur.</string>
     <string name="packs_import_duplicate">Yinelenen çeviri çifti</string>
     <string name="packs_import_conflict">Çakışan satır</string>
     <string name="packs_import_install">Paketi yükle</string>
@@ -342,6 +348,7 @@
     <string name="settings_screen_text_mission">Görev ve hedef yazısı</string>
     <string name="settings_screen_text_help">Yardım kutuları ve eylemler (tuş ipuçları)</string>
     <string name="settings_screen_text_menus">Menüler (duraklatma, harita, ayarlar)</string>
+    <string name="settings_screen_text_beside">Menülerde Türkçeyi yanına yaz</string>
     <string name="settings_screen_text_other">Diğer ekran yazıları</string>
     <string name="settings_screen_text_manual">Ekranı çevir her zaman her şeyi çevirir.</string>
     <string name="settings_set_text_apart_short">Ekran yazıları kendi rengini ve yerini korur, altyazı kutusuna benzemez.</string>
@@ -625,6 +632,7 @@
     <string name="xbox_error_no_first_frame">Xbox\'tan görüntü gelmedi. Bir kez daha deneniyor…</string>
     <string name="xbox_error_server_closed">Xbox yayını kapattı. Yeniden bağlanılıyor…</string>
     <string name="xbox_stopped_no_picture">Xbox\'tan görüntü gelmedi, çeviri durdu. Xbox\'ta Ayarlar › Cihazlar ve bağlantılar › Uzak özellikler\'de uzaktan oynatmanın açık olduğunu denetleyin, olabiliyorsa Xbox\'u ağa kabloyla bağlayın (ya da yeniden başlatın), sonra çeviriyi yeniden başlatın.</string>
+    <string name="xbox_stopped_stuck_picture">Xbox ses gönderdi ama görüntü göndermedi: Xbox\'un görüntü yayını takılı kalmış. Xbox\'u güç düğmesine 10 sn basılı tutarak tamamen kapatıp açın (uykudan uyandırmak yetmez), sonra çeviriyi yeniden başlatın.</string>
     <string name="xbox_stopped_dropped">Xbox bağlantısı koptu. Yeniden bağlan\'a basın; sık kopuyorsa Xbox\'ı ağa kabloyla bağlayın ya da yeniden başlatın.</string>
     <string name="xbox_connection_lost">Xbox yayını durdu (%1$s). Çeviriyi yeniden başlatın; sürekli duruyorsa Xbox\'ı yeniden başlatın.</string>
     <string name="xbox_stopped_service">Xbox uzaktan oynatma hizmetini başlatamadı. Xbox\'ı güç düğmesine 10 sn basılı tutarak tam kapatıp açın, Uzak özelliklerin açık olduğunu denetleyin, sonra yeniden deneyin.</string>

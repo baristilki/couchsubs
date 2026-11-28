@@ -13,6 +13,12 @@ public struct MissionLine {
     public static let settleMs = 3000
     /// Bu kadar görülmeyen satır ekrandan kalkmış sayılır.
     public static let forgetMs = 1500
+    /// Görev sayılmış (kendi kutusunda gösterilen) satır ancak bu kadar görülmezse kalkar (histerezis): tek okumada ya da
+    /// kamera geçişinde kaçan görev satırının kutusu kalkıp gelmez, altyazı kutusu aşağı inip yeniden yukarı kaçmaz.
+    /// Sinan Bey (GTA 6, beta.105): görev kutusu yanıp sönüyor, yer değiştiriyor, bazen hiç görünmüyordu. Gerçek kare
+    /// okumalarında (gta6-854-gorev, pencere-kare-5-gorev) görev satırının 2 sn'lik ıskası kutuyu üç kez kaldırıp
+    /// getiriyordu. Windows ve Android aynı.
+    public static let holdMs = 4000
     /// Görev çevirisinin kutusu: koyu kehribar zemin, beyaz yazı. Kullanıcı bildirimi (beta.100): görev yazısının Türkçesi
     /// altyazıyla ve öbür ekran yazılarıyla aynı görünüyor, hangisinin görev olduğu anlaşılmıyordu. TV ve önizlemeler bu
     /// zemini öğenin `style`ından çizer (Windows: MissionLine.Style, Android: MissionLine.STYLE).
@@ -27,12 +33,19 @@ public struct MissionLine {
         var since: Int
         var lastSeen: Int
         var box: TextBox
+        /// Görev sayıldı (`settleMs` doldu): kendi kutusunda gösteriliyor; `holdMs` histerezisi ve `claim` uygulanır.
+        var settled = false
     }
 
     private var tracks: [Track] = []
 
     /// Görevin karedeki bölgesi; görev yoksa nil.
     public private(set) var region: CropRegion?
+    /// Ekranda duran görev satırlarının karedeki yeri (`settleMs` dolmadan da): TV ve OBS sayfası altyazı kutusunu bunun
+    /// üstüne taşır, kutu oyundaki görev satırını örtmez. Kullanıcı bildirimi (X, beta.100–104, GTA 6): "Örtsün"de iki
+    /// satırlık Türkçe İngilizce satırın ortasına göre büyüyor, alttaki görev satırının ("Get in the speedboat") üst
+    /// yarısını kapatıyordu. Okuma kutusunun küçük oynaması değer değiştirmez (yeniden gönderilmez).
+    public private(set) var clearance: TextBox?
     /// Son `observe`ta görev sayılmadan (`settleMs` dolmadan) ekrandan kalkan satırlar: altyazıdan da çıkarıldıkları için
     /// hiç çevrilmediler; günlüğe bir kez yazılır.
     public private(set) var dropped: [String] = []
@@ -54,9 +67,17 @@ public struct MissionLine {
                 tracks.append(Track(text: text, source: line.text, since: time, lastSeen: time, box: placed))
             }
         }
-        dropped = tracks.filter { time - $0.lastSeen > Self.forgetMs && $0.lastSeen - $0.since < Self.settleMs }.map(\.source)
-        tracks.removeAll { time - $0.lastSeen > Self.forgetMs }
-        let settled = tracks.filter { time - $0.since >= Self.settleMs }
+        dropped = tracks.filter { !$0.settled && time - $0.lastSeen > Self.forgetMs && $0.lastSeen - $0.since < Self.settleMs }
+            .map(\.source)
+        tracks.removeAll { time - $0.lastSeen > ($0.settled ? Self.holdMs : Self.forgetMs) }
+        for i in tracks.indices where time - tracks[i].since >= Self.settleMs { tracks[i].settled = true }
+        let shown = tracks.first.map { first in tracks.dropFirst().reduce(first.box) { $0.union($1.box) } }
+        if let shown, let current = clearance, Self.near(shown, current) {
+            // Aynı yer: değişmez.
+        } else {
+            clearance = shown
+        }
+        let settled = tracks.filter(\.settled)
         var next: CropRegion?
         if let first = settled.first {
             let union = settled.dropFirst().reduce(first.box) { $0.union($1.box) }
@@ -80,10 +101,42 @@ public struct MissionLine {
         !ScreenNotices.isNotice(box) && !OcrNoise.isCrumb(text)
     }
 
+    /// Görev sayılmış satırın okumadaki yeni okunuşları: okumadan çıkarılır (`kept`), görev satırı olarak `observe`a verilir
+    /// (`claimed`). Görev satırı sabit satır süzgecinden (`StickyRows`) geçmeden de altyazıdan ayrı kalır: konuşma bitip
+    /// görev tek başına kaldığında ya da ıskadan sonra geri geldiğinde altyazı kutusunda çevrilmez ("Get in the Speedboat"
+    /// altyazı ile görev kutusu arasında gidip geliyordu), sabit satır süzgecinin geri gelen görevi "yeni" sayıp konuşmayı
+    /// sabit (görev) saymasına da yol açmaz. Satır aynı yazıda (`TextMatch.isSimilar`) ve görevin yerinde (dikeyde
+    /// görev kutusuyla örtüşür) olmalı; konuşan adlı satır hiç alınmaz.
+    public func claim(_ reading: Reading, area: TextBox) -> (kept: Reading, claimed: [TextLine]) {
+        let shown = tracks.filter(\.settled)
+        guard !shown.isEmpty else { return (reading, []) }
+        var kept: [TextLine] = [], claimed: [TextLine] = []
+        for line in reading.lines {
+            guard let box = line.box, SpeakerPrefix.split(line.text) == nil else { kept.append(line); continue }
+            let placed = box.placed(in: area)
+            let text = TextMatch.normalize(line.text)
+            let ours = text.count >= 3 && shown.contains { track in
+                let height = min(placed.bottom - placed.top, track.box.bottom - track.box.top)
+                let overlap = min(placed.bottom, track.box.bottom) - max(placed.top, track.box.top)
+                return overlap >= 0.5 * height && TextMatch.isSimilar(track.text, text)
+            }
+            if ours { claimed.append(line) } else { kept.append(line) }
+        }
+        return claimed.isEmpty ? (reading, []) : (Reading(lines: kept), claimed)
+    }
+
     public mutating func reset() {
         tracks.removeAll()
         dropped = []
         region = nil
+        clearance = nil
+    }
+
+    /// İki kutu satır boyunun çeyreğinden az oynamış mı.
+    static func near(_ a: TextBox, _ b: TextBox) -> Bool {
+        let tolerance = 0.25 * min(a.bottom - a.top, b.bottom - b.top)
+        return abs(a.top - b.top) <= tolerance && abs(a.bottom - b.bottom) <= tolerance
+            && abs(a.left - b.left) <= tolerance * 2 && abs(a.right - b.right) <= tolerance * 2
     }
 
     private static func within(_ a: CropRegion, _ b: CropRegion, _ tolerance: Double) -> Bool {

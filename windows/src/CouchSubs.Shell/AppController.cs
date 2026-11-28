@@ -307,7 +307,7 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
         _ = RefreshTvAppAsync();
     });
 
-    private void OnTvAppVersion(string version) => post(() => TvAppReported(version));
+    private void OnTvAppVersion(string version, string host) => post(() => TvAppReported(version, host));
 
     private TvAppOutdated? tvAppOutdated;
 
@@ -339,6 +339,8 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
     private TvAppRunningCheck? runningCheck;
     /// <summary>Bağlı TV uygulamasının son bildirdiği sürüm (boş: eski uygulama); bağlı uygulama yoksa null.</summary>
     private string? runningTvAppVersion;
+    /// <summary>Sürümünü bildiren son kayıtsız TV'nin adresi (aynı satır her bağlantıda yeniden yazılmasın).</summary>
+    private string? lastOtherTvReport;
 
     /// <summary>Ana ekranda "TV uygulamasını güncelle" görünür.</summary>
     public bool ShowTvAppUpdate => HasTv && tvAppOutdated is not null;
@@ -352,10 +354,23 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
     /// Eskiyse ana ekran "TV uygulamasını güncelle" der; geliştirici modu açık ve anahtar kayıtlıysa (LG) ya da TV'ye
     /// ulaşılıyorsa (Samsung, Android TV) güncelleme hemen, sorulmadan kurulur (önceki sürüm denetimiyle aynı yol).
     /// </summary>
-    public void TvAppReported(string version)
+    /// <remarks>
+    /// <paramref name="host"/>: sürümü bildiren TV'nin adresi (bilinmiyorsa boş). Aynı ağda iki TV varken (LG ve Android
+    /// TV) öbür TV'nin uygulaması bağlanınca bildirdiği sürüm seçili TV'ninki sanılıyor, seçili TV'ye güncelleme kurulmaya
+    /// çalışılıyor ve kurulum önerisi kalkmıyordu (X, beta.105). Öneriler yalnız seçili TV'yi ilgilendirir; bir TV uygulaması
+    /// bağlanınca "uygulama yok" bilgisi kalkar (yeniden kurma istendiyse kalır). Mac, iPhone ve Android ile aynı.
+    /// </remarks>
+    public void TvAppReported(string version, string host = "")
     {
         runningTvAppVersion = version;
         ShareLatestTvAppVersion();
+        if (!lgReinstallRequested) tvAppMissing = false;
+        if (!SubtitleServer.IsFromSavedTv(host, tv?.Host))
+        {
+            if (lastOtherTvReport != host) SubtitleLog.Write(SubtitleServer.OtherTvReportLine(host, tv?.Host ?? "", version));
+            lastOtherTvReport = host;
+            return;
+        }
         if (tv?.Brand == TvBrand.Lg && LgRunningReported(version)) return;
         if (BundledVersionForTv is not { } bundled || !SubtitleServer.IsTvAppOutdated(version, bundled))
         {
@@ -579,6 +594,25 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
         xboxToken = null;
         RemotePlayLog.Note("Xbox: Microsoft hesabından çıkıldı");
         Changed(nameof(HasXboxAccount), nameof(CanStart), nameof(CanAdvance), nameof(Ps5StatusText), nameof(NeedsXboxLink), nameof(XboxLinkTitle));
+    }
+
+    /// <summary>PSN hesabı ya da eşleşmiş PS5 kayıtlı: Ayarlar › Konsol'da "PSN'den çıkış yap ve hesabı sıfırla" görünür.</summary>
+    public bool CanSignOutPsn => !IsXbox && (accountId is not null || console is not null);
+
+    /// <summary>
+    /// "PSN'den çıkış yap ve hesabı sıfırla" (iPhone signOutPSN, Android PsnSignOutRow ile aynı): çeviri durur; ikinci
+    /// hesabın kimliği, PS5 eşleşmesi (PS5 o hesaba bağlıdır) ve giriş şifresi bu bilgisayardan silinir. TV, Xbox ve çeviri
+    /// ayarları kalır. Başka PSN hesabıyla girmek isteyen eskiden kurulumu baştan almak zorundaydı.
+    /// </summary>
+    public void SignOutPsn()
+    {
+        Stop();
+        foreach (var key in new[] { StoreKeys.AccountId, StoreKeys.Console, StoreKeys.LoginPasscode }) store.Remove(key);
+        accountId = null;
+        console = null;
+        RemotePlayLog.Note("PSN hesabından çıkıldı; PS5 eşleşmesi silindi");
+        Changed(nameof(HasAccount), nameof(Console), nameof(CanSignOutPsn), nameof(NeedsPs5Link), nameof(CanStart), nameof(CanAdvance),
+            nameof(Ps5StatusText), nameof(HasLoginPasscode));
     }
 
     public async Task<XboxLoginChallenge> BeginXboxLoginAsync()
@@ -2678,6 +2712,7 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
             else if (readsWindow)
             {
                 RemotePlayLog.Note($"Çeviri başladı; görüntü bu bilgisayardaki Remote Play penceresinden ({settings.RemotePlayApp})");
+                RemotePlayLog.Note(RemotePlayCoexistence.WindowModeLine(RemotePlayAppName(settings.RemotePlayApp)));
                 stream = services.MakeWindowStream(settings.RemotePlayApp);
             }
             else if (readsCapture)
@@ -2689,6 +2724,7 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
             else
             {
                 RemotePlayLog.Note($"Çeviri başladı; PS5'e bağlanılıyor: {console!.Name} {console.Host}");
+                NoteRunningRemotePlay(null);
                 stream = MakeConsoleStream();
             }
             sessionIsConsole = !demoMode && !readsWindow && !readsCapture;
@@ -3543,6 +3579,23 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
         keeper?.Reconnect();
     }
 
+    /// <summary>Günlükteki Remote Play uygulaması adı.</summary>
+    private static string RemotePlayAppName(RemotePlayApp app) => app switch
+    {
+        RemotePlayApp.Sony => "PS Remote Play",
+        RemotePlayApp.Chiaki => "chiaki-ng",
+        _ => "PS Remote Play / chiaki-ng",
+    };
+
+    /// <summary>PS5 modunda bu bilgisayarda bir Remote Play uygulaması da açıksa günlüğe yazar (yalnız bakılır, dokunulmaz).</summary>
+    private void NoteRunningRemotePlay(string? reason)
+    {
+        string? running;
+        try { running = services.RunningRemotePlayApp(); }
+        catch (Exception) { running = null; }
+        if (running is not null) RemotePlayLog.Note(RemotePlayCoexistence.ConsoleConflictLine(running, reason));
+    }
+
     /// <summary>Konsola (PS5 ya da Xbox) bağlanan oturumu kurar; başlatmaz. "Çeviriyi başlat" ve "Yeniden bağlan" kullanır.</summary>
     private IStreamSession MakeConsoleStream() => IsXbox
         ? (services.Xbox ?? throw new InvalidOperationException(text["Xbox streaming isn't available in this version."]))
@@ -3911,8 +3964,25 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
         }
         if (RunningGame.Named(game)?.Name is not { } clean) return;
         gameSense.Choose(clean);
-        services.GamePacks?.LimitToGame(gameSense.PackLimit);
+        ApplyPackLimit();
         PlayedGame = clean;
+    }
+
+    /// <summary>Günlüğe son yazılan paket sınırı (<see cref="GameName.Key"/>).</summary>
+    private string? loggedPackLimit;
+
+    /// <summary>
+    /// Paket aramasını seçilen oyuna sınırlar; sınır değişince hangi paketlerde aranacağı günlüğe bir kez yazılır
+    /// (#1355: içe aktarılan paket okunmuyor mu?). Mac/iPhone GameChoice ve Android ile aynı satır.
+    /// </summary>
+    private void ApplyPackLimit()
+    {
+        var limit = gameSense.PackLimit;
+        services.GamePacks?.LimitToGame(limit);
+        var key = limit is null ? null : GameName.Key(limit);
+        if (key == loggedPackLimit) return;
+        loggedPackLimit = key;
+        if (services.GamePacks?.LimitLog(limit) is { } line) SubtitleLog.Write(line);
     }
 
     /// <summary>Paketten tanınan oyunun kayıtlı alanları var; kullanıcıya sorulur. Kartta gösterilen oyun adı.</summary>
@@ -4001,8 +4071,8 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
     /// <summary>Oyun değiştiyse havuza bildirilir; yeni oyunun (havuzdan otomatik) paketi sunucuda yeni çıkmış olabilir.</summary>
     private void PublishGame()
     {
-        // Elle seçilen oyunda satırlar yalnız o oyunun paketinde aranır, paketi yoksa hiç aranmaz (#218).
-        services.GamePacks?.LimitToGame(gameSense.PackLimit);
+        // Elle seçilen oyunda satırlar yalnız o oyunun ve içe aktarılan paketlerde aranır, ikisi de yoksa hiç (#218, #1355).
+        ApplyPackLimit();
         var current = gameSense.Current;
         // Fork: bilinen oyunun paketi öncelikli; başka paketteki genel satır kapsamı o oyuna kaydırmaz.
         services.GamePacks?.PreferGame(current?.Name);
@@ -4356,6 +4426,8 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
             },
             // Telefon ayarı kapalıyken de GTA 6'da telefon aranır (#1282; yalnız bulmak için, okunmaz, çevrilmez).
             FindsPhone = GameName.Key(gameSense.Current?.Name) == "gta 6",
+            // GTA 6'nın altyazısı beyazdır: telefon bulunamasa da sohbet balonları (açık zeminde koyu yazı) altyazı olmaz.
+            LightInkGame = GameName.Key(gameSense.Current?.Name) == "gta 6",
         };
         built.MetricsReady += metrics => post(() =>
         {
@@ -4393,6 +4465,8 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
         built.SpeechReady += lines => post(() => Speak(lines));
         built.PackMissed += OfferToPool;
         built.Log = SubtitleLog.Write;
+        // Altyazının gecikme dökümü 30 sn'de bir tek satır (kare aralığı, yazı tanıma, kararlılık, bekletme, sıra, çeviri).
+        built.TimingLog = SubtitleLog.Write;
         built.PackName = () => services.GamePacks?.SearchScope;
         built.MissionChanged += OnMissionChanged;
         built.OnSceneTextDropped += OnSceneTextDropped;
@@ -4424,6 +4498,8 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
     /// (<see cref="phoneArea"/>; Mac/iPhone ve Android ile aynı).
     /// </summary>
     private bool phoneSeen;
+    /// <summary>Görünen telefonun karedeki yeri (<see cref="phoneSeen"/> iken).</summary>
+    private CropRegion? phoneBounds;
     private CancellationTokenSource? phoneLifetime;
     private bool watcherRequested;
     /// <summary>Ekran yazılarını kendiliğinden bulan (ayar açık ve çeviri sürerken var) ve bulduğu geçici alanlar.</summary>
@@ -4502,7 +4578,10 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
         var request = false;
         lock (regionGate)
         {
-            missionArea = region is null || !settings.AutoScreenText ? null
+            // Görev satırı altyazı alanının içindedir: "Ekran yazılarını otomatik çevir" kapalıyken de kendi kutusunda çevrilir
+            // (yalnız açıkken "Görev ve hedef yazısı" türüne bakılır). Kullanıcı bildirimi (X, beta.100–104): görev satırı
+            // altyazıdan ayrılıyor ama ayar kapalı olduğu için hiç çevrilmiyordu (Mac/iPhone ve Android ile aynı).
+            missionArea = region is null || !settings.ScreenTextAllows(ScreenTextKind.Mission) ? null
                 : new WatchedArea(MissionLine.AreaId, "Mission", region) { Auto = true };
             ComposeWatchedAreas();
             if (missionArea is not null && regionWatcher is null && !watcherRequested) request = watcherRequested = true;
@@ -4515,8 +4594,9 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
     {
         presetAreas = presetRunning ? settings.PresetAreas(gameSense.Current?.Name, phoneArea is not null) : [];
         // Oyun telefonu açıkken telefonun yazıları telefon okuyucusundadır; kenar bildirimi sayılmaz. Telefon görünüyorsa
-        // (phoneSeen; telefon çevirisi kapalıyken de) otomatik ekran yazısı ve kenar bildirimi telefona çizilmez.
-        watchedAreas = [.. savedWatchedAreas, .. presetAreas, .. phoneSeen ? [] : autoAreas,
+        // (phoneSeen; telefon çevirisi kapalıyken de) otomatik ekran yazısı ve kenar bildirimi telefona çizilmez; telefonun
+        // dışındaki ekran yazısı (tuş çubuğu) yine çevrilir (ScreenTextDetector.OutsidePhone).
+        watchedAreas = [.. savedWatchedAreas, .. presetAreas, .. ScreenTextDetector.OutsidePhone(autoAreas, phoneSeen ? phoneBounds : null),
                         .. missionArea is null ? [] : new[] { missionArea }, .. phoneSeen || phoneArea is not null ? [] : noticeAreas,
                         .. phoneArea is null ? [] : new[] { phoneArea }];
     }
@@ -4544,22 +4624,28 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
                 ClosePhone();
                 phoneTracker = null;
                 phoneSeen = false;
+                phoneBounds = null;
             }
             // Altyazı hattı telefonu yalnız GTA 6'da arar: başka oyunda ya da karanlık sahnede yanlış bulunan telefon alt
             // şeritteki altyazıyı silmesin. Telefon ayarı kapalıyken de arar (#1282): telefonun mesaj listesi altyazı olarak
             // çevrilip gidip geliyordu; bulunan telefonun satırları altyazı sayılmaz, ipucu gösterilir (Mac, iPhone, Android
             // ile aynı).
-            if (pipeline is { } current) current.FindsPhone = running && GameName.Key(gameSense.Current?.Name) == "gta 6";
+            if (pipeline is { } current)
+            {
+                current.FindsPhone = running && GameName.Key(gameSense.Current?.Name) == "gta 6";
+                current.LightInkGame = current.FindsPhone;
+            }
             if (running && settings.AutoScreenText && !settings.ExtraAreasPausedByFullScreen)
-                screenText ??= new ScreenTextDetector();
+                // Harita düzeni bulundu/bitti (#1365 tanısı).
+                screenText ??= new ScreenTextDetector { OnLog = SubtitleLog.Write };
             else
             {
                 screenText = null;
                 autoAreas = [];
             }
-            // Otomatik ekran yazısı kapandı (ya da çeviri durdu): görev satırının ayrı kutusu da kalkar; görev yine
-            // altyazıya girmez ama altyazı alanı dışında hiçbir yazı çevrilmez.
-            if (!running || !settings.AutoScreenText) missionArea = null;
+            // Çeviri durdu ya da "Görev ve hedef yazısı" kapandı: görev satırının ayrı kutusu da kalkar; görev yine
+            // altyazıya girmez.
+            if (!running || !settings.ScreenTextAllows(ScreenTextKind.Mission)) missionArea = null;
             if (!running) noticeAreas = [];
             savedWatchedAreas = running ? settings.WatchedAreas() : [];
             presetRunning = running;
@@ -4626,6 +4712,7 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
             ClosePhone();
             phoneTracker?.Reset();
             phoneSeen = false;
+            phoneBounds = null;
             screenText?.Reset();
             autoAreas = [];
             missionArea = null;
@@ -4651,15 +4738,13 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
                 Volatile.Read(ref regionWatcher)?.Timing.Add(RegionWatcher.StageTrack, System.Diagnostics.Stopwatch.GetElapsedTime(tracking));
                 // Telefon görünüyorsa ekran yazısı ve kenar bildirimi telefona çizilmez; telefonun okunması ayarla.
                 var seen = region is not null;
-                if (seen != phoneSeen)
+                if (seen != phoneSeen || region != phoneBounds)
                 {
+                    if (seen != phoneSeen)
+                        SubtitleLog.Write(seen ? "telefon açık: ekran yazısı telefonun dışında aranıyor"
+                                               : "telefon kapandı: ekran yazısı bütün ekranda aranıyor");
                     phoneSeen = seen;
-                    if (seen)
-                    {
-                        // Telefon açıldı: dedektör yeniden başlar (Mac'te telefon açıkken dedektör kalkar), bulduğu alanlar düşer.
-                        screenText?.Reset();
-                        autoAreas = [];
-                    }
+                    phoneBounds = region;
                     ComposeWatchedAreas();
                 }
                 if (region is null || !settings.ReadsGamePhone)
@@ -4677,13 +4762,18 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
                 if (region is not null && regionWatcher is null && !watcherRequested)
                     requestWatcher = watcherRequested = true;
             }
+            // "Menülerde Türkçeyi yanına yaz" kapalıyken (varsayılan) arayüz yazısı yerinde örtülür (Mac/iPhone ve Android aynı).
+            if (regionWatcher is { } watching) watching.WritesBeside = settings.ScreenTextBeside;
             regionWatcher?.Offer(frame, watchedAreas);
-            if (!phoneSeen && screenText is { } detector && detector.Due(arrived) && Interlocked.CompareExchange(ref screenTextBusy, 1, 0) == 0)
+            if (screenText is { } detector && detector.Due(arrived) && Interlocked.CompareExchange(ref screenTextBusy, 1, 0) == 0)
             {
-                // Karo örneği kare iş parçacığını tutmaz: arka planda, tek uçuşta (sürerken gelen kare atlanır).
+                // Karo örneği kare iş parçacığını tutmaz: arka planda, tek uçuşta (sürerken gelen kare atlanır). Görünen
+                // telefon dışlanır: telefonun yazısı ekran yazısı olmaz, dışındaki tuş çubuğu olur.
+                // Hazır alanlar (GTA 6 yardım/mesaj köşesi) dışlanmaz: üstlerine taşan yazı (haritanın konum kartı) tek alan
+                // olarak bulunur, hazır alan o sırada okunmaz (RegionWatcher.YieldingPresets, #1391).
                 IReadOnlyList<CropRegion> excluded = [.. savedWatchedAreas.Select(item => item.Region),
-                                                      .. presetAreas.Select(item => item.Region),
-                                                      .. phoneArea is null ? [] : new[] { phoneArea.Region }];
+                                                      .. phoneArea is null ? [] : new[] { phoneArea.Region },
+                                                      .. phoneSeen && phoneBounds is { } bounds ? new[] { ScreenTextDetector.PaddedPhone(bounds) } : []];
                 var subtitle = settings.Region;
                 _ = Task.Run(() => SampleScreenText(detector, frame, arrived, excluded, subtitle));
             }
@@ -5000,6 +5090,11 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
         // PS5'in kendi tarafındaki çökme ayrıca yazılır: kullanıcının günlüğünde nedeni görünsün (GitHub #519).
         if (state.Reason?.Kind == DisconnectKind.ConsoleRemotePlayCrashed && SessionState.Reason?.Kind != DisconnectKind.ConsoleRemotePlayCrashed)
             SubtitleLog.Write("PS5: Uzaktan Oynatma PS5'te çöktü (Remote Play on Console has crashed); PS5 tamamen kapatılıp açılmalı");
+        // Kendi PS5 oturumumuz başka bir Uzaktan Oynatma yüzünden bittiyse ve bu bilgisayarda resmi uygulama açıksa yazılır:
+        // iki bağlantı PS5'te çakışıyor (resmi uygulamanın "kendiliğinden kapanması" bundan olabilir).
+        if (sessionIsConsole && !IsXbox && state.Reason?.Kind is DisconnectKind.InUse or DisconnectKind.ConsoleClosed or DisconnectKind.ConsoleClosedRepeatedly
+            && state.Reason?.Kind != SessionState.Reason?.Kind)
+            NoteRunningRemotePlay(state.Reason!.Kind.ToString());
         SessionState = state;
         reconnectOffer.Update(live: state.Phase == SessionPhase.Streaming, Clock());
         UpdateReconnectOffer();

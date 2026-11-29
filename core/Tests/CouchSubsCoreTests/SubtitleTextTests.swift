@@ -65,6 +65,18 @@ final class SubtitleSegmenterTests: XCTestCase {
         XCTAssertEqual(pieces("We should keep\nmoving, boy."), ["+We should keep moving, boy."])
     }
 
+    /// Adlı satırın altında cümle sonundan sonra büyük harfle başlayan satır başka konuşanın cevabıdır, kendi satırında kalır
+    /// (GitHub #1443, GTA 6). Adsız blok ve küçük harfle süren sarma birleşir. Windows ve Android aynı.
+    func testReplyUnderNamedLineKeepsItsOwnRow() {
+        XCTAssertEqual(pieces("Raul: Keep that in, okay?\nOkay."), ["=Raul: ", "+Keep that in, okay?", "=\n", "+Okay."])
+        XCTAssertEqual(pieces("Karim: Yeah, he just got there.\n\"Okay.\""),
+                       ["=Karim: ", "+Yeah, he just got there.", "=\n", "+\"Okay.\""])
+        XCTAssertEqual(pieces("Jason: Get us to the freeway,\nwe gotta go!"), ["=Jason: ", "+Get us to the freeway, we gotta go!"])
+        XCTAssertEqual(pieces("Jason: Ask Mr.\nSmith."), ["=Jason: ", "+Ask Mr. Smith."])
+        XCTAssertEqual(pieces("It's getting crowded here.\nI'm gonna punch through."),
+                       ["+It's getting crowded here.", "= ", "+I'm gonna punch through."])
+    }
+
     func testSpeakerLabelsAreNotTranslated() {
         XCTAssertEqual(pieces("ATREUS: Father, look!"), ["=ATREUS: ", "+Father, look!"])
         XCTAssertEqual(pieces("Kratos: Stay close.\nMimir: Aye, brother."),

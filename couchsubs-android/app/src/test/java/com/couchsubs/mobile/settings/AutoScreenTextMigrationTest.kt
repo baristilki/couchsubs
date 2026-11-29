@@ -51,5 +51,10 @@ class AutoScreenTextMigrationTest {
     fun sessionLogShowsThePhoneSetting() {
         assertEquals("otomatik ekran yazısı: kapalı, telefon: açık", SessionLogSummary.of(autoScreenText = false, readsGamePhone = true))
         assertEquals("otomatik ekran yazısı: açık, telefon: kapalı", SessionLogSummary.of(autoScreenText = true, readsGamePhone = false))
+        // #1391: ekran yazısı türleri ve "Menülerde Türkçeyi yanına yaz" günlükte görünür (Mac/iPhone ve Windows ile aynı metin).
+        assertEquals("ekran yazısı türleri: telefon açık, görev açık, yardım açık, menü kapalı, diğer kapalı, menülerde yanına yaz: kapalı",
+            SessionLogSummary.kinds(phone = true, mission = true, help = true, menus = false, other = false, beside = false))
+        assertEquals("ekran yazısı türleri: telefon kapalı, görev kapalı, yardım kapalı, menü açık, diğer açık, menülerde yanına yaz: açık",
+            SessionLogSummary.kinds(phone = false, mission = false, help = false, menus = true, other = true, beside = true))
     }
 }

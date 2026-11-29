@@ -316,4 +316,60 @@ class RateLimitTest {
         failsWithoutLocal { translator.translate("Go!") }
         assertEquals(1, http.count)
     }
+
+    /**
+     * #1461: sınır, kota ya da red yanıtında HTTP kodu ve hata gövdesinin özeti (status, reason, quotaId, ileti) en çok
+     * 200 karakter; anahtar hiçbir biçimde yazılmaz (Mac/iPhone AITranslationTests, Windows AiTranslatorTests ile aynı).
+     */
+    @Test
+    fun errorSummaryShowsStatusAndQuotaWithoutKey() {
+        val day = """{"error":{"code":429,"message":"You exceeded your current quota.","status":"RESOURCE_EXHAUSTED","details":[
+            {"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[
+                {"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"20"}]}]}}"""
+        assertEquals("HTTP 429 RESOURCE_EXHAUSTED quota=GenerateRequestsPerDayPerProjectPerModel-FreeTier: You exceeded your current quota.",
+            AiRequest.errorSummary(429, day, "AIzaSyTestKey1234567890abcdef"))
+        val key = "AIzaSyTestKey1234567890abcdef"
+        val invalid = """{"error":{"code":400,"message":"API key not valid: $key AIzaSyOtherKey1234567890abcd","status":"INVALID_ARGUMENT",
+            "details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID"}]}}"""
+        val summary = AiRequest.errorSummary(400, invalid, key)
+        assertEquals("HTTP 400 INVALID_ARGUMENT reason=API_KEY_INVALID: API key not valid: *** ***", summary)
+        assertEquals("HTTP 403", AiRequest.errorSummary(403, "", key))
+        assertEquals("HTTP 502: <html> bad gateway </html>", AiRequest.errorSummary(502, "<html>\n bad gateway\n</html>", key))
+        val long = AiRequest.errorSummary(429, """{"error":{"status":"RESOURCE_EXHAUSTED","message":"${"x".repeat(500)}"}}""", key)
+        assertEquals(AiRequest.ERROR_SUMMARY_LENGTH, long.length)
+        assertTrue(long.endsWith("…"))
+    }
+
+    /** #1461: Gemini'nin günlük sınır yanıtı uyarıyla birlikte günlüğe de yazılır; dakikalık sınır da yazılır. */
+    @Test
+    fun limitResponseIsLogged() {
+        val lines = mutableListOf<String>()
+        SentenceTranslator.responseLog = { lines.add(it) }
+        try {
+            val key = "AIzaSyTestKey1234567890abcdef"
+            val translator = AiTranslator(AiProvider.GEMINI, key, model, { "yerel: $it" }, ScriptedHttp(perDay), budget = RequestBudget(1000))
+            assertEquals("yerel: Run!", translator.translate("Run!"))
+            assertEquals(OnlineKeyState.QUOTA_EXCEEDED, translator.lastError)
+            assertEquals(listOf("çeviri: gemini hizmet yanıtı: HTTP 429 quota=GenerateRequestsPerDayPerProjectPerModel-FreeTier"), lines)
+            assertFalse(lines.any { key in it })
+        } finally {
+            SentenceTranslator.responseLog = null
+        }
+    }
+
+    @Test
+    fun translationLogKeepsItsTail() {
+        val file = java.io.File.createTempFile("ceviri", ".log")
+        try {
+            TranslationLog.file = file
+            repeat(2000) { TranslationLog.write("satır $it ${"x".repeat(60)}") }
+            assertTrue(file.length() <= TranslationLog.MAX_BYTES + 200)
+            val text = file.readText()
+            assertTrue(text.trimEnd().endsWith("satır 1999 ${"x".repeat(60)}"))
+            assertTrue(text.startsWith("["))
+        } finally {
+            TranslationLog.file = null
+            file.delete()
+        }
+    }
 }

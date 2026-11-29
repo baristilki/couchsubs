@@ -37,6 +37,18 @@ public class SubtitleSegmenterTests
             Render("If we do not find the giant before nightfall,\nwe will have to make camp."));
     }
 
+    /// <summary>
+    /// Adlı satırın altında cümle sonundan sonra büyük harfle başlayan satır başka konuşanın cevabıdır, kendi satırında
+    /// kalır (GitHub #1443, GTA 6). Adsız blok ve küçük harfle süren sarma birleşir. Mac ve Android aynı.
+    /// </summary>
+    [Theory]
+    [InlineData("Raul: Keep that in, okay?\nOkay.", "Raul: [Keep that in, okay?]\n[Okay.]")]
+    [InlineData("Karim: Yeah, he just got there.\n\"Okay.\"", "Karim: [Yeah, he just got there.]\n[\"Okay.\"]")]
+    [InlineData("Jason: Get us to the freeway,\nwe gotta go!", "Jason: [Get us to the freeway, we gotta go!]")]
+    [InlineData("Jason: Ask Mr.\nSmith.", "Jason: [Ask Mr. Smith.]")]
+    [InlineData("It's getting crowded here.\nI'm gonna punch through.", "[It's getting crowded here.] [I'm gonna punch through.]")]
+    public void ReplyUnderNamedLineKeepsItsOwnRow(string text, string expected) => Assert.Equal(expected, Render(text));
+
     [Fact]
     public void KeepsLineBreaksBetweenSpeakers()
     {

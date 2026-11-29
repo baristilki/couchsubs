@@ -165,4 +165,43 @@ final class PackStoreTests: XCTestCase {
         try await store.refresh(force: true)
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.filesDirectory.appendingPathComponent("demo.json.gz").path))
     }
+
+    /// #1465: değişmeyen paket yeniden inmez; inerse nedeni günlükte yazar (Android ile aynı satırlar).
+    func testRedownloadReasonsAreLogged() async throws {
+        StubProtocol.responses["/v1/packs"] = (200, manifest(sha: PackStore.sha256(pack)))
+        StubProtocol.responses["/v1/packs/demo"] = (200, pack)
+        let store = store()
+        try await store.refresh(force: true)
+        var lines = await store.lastLogLines
+        XCTAssertEqual(lines, ["Paketler güncellendi: demo (yeni)"])
+        try await store.refresh(force: true)
+        lines = await store.lastLogLines
+        XCTAssertEqual(lines, ["Paketler güncel: 1 paket değişmedi"])
+        // Diskte bozulan paket yeniden iner, nedeni yazar.
+        try Data("bozuk".utf8).write(to: store.filesDirectory.appendingPathComponent("demo.json.gz"))
+        try await store.refresh(force: true)
+        lines = await store.lastLogLines
+        XCTAssertEqual(lines, ["Paketler güncellendi: demo (dosya bozuktu)"])
+        try FileManager.default.removeItem(at: store.filesDirectory.appendingPathComponent("demo.json.gz"))
+        try await store.refresh(force: true)
+        lines = await store.lastLogLines
+        XCTAssertEqual(lines, ["Paketler güncellendi: demo (dosya yoktu)"])
+        // Süresi gelmediği için bakılmadıysa yazacak satır yok.
+        try await store.refresh()
+        lines = await store.lastLogLines
+        XCTAssertEqual(lines, [])
+        StubProtocol.responses["/v1/packs"] = (200, Data(#"{"packs":[]}"#.utf8))
+        try await store.refresh(force: true)
+        lines = await store.lastLogLines
+        XCTAssertEqual(lines, ["Paketler güncellendi: demo (kaldırıldı)"])
+    }
+
+    func testLogLinesMatchAndroid() {
+        XCTAssertEqual(PackStore.logLines(downloaded: ["gta-6"], removed: ["rdr2"], failed: [], unchanged: 3,
+                                          reasons: ["gta-6": "güncellendi"]),
+                       ["Paketler güncellendi: gta-6 (güncellendi), rdr2 (kaldırıldı)"])
+        XCTAssertEqual(PackStore.logLines(downloaded: [], removed: [], failed: ["gta-6"], unchanged: 0,
+                                          reasons: ["gta-6": "dosya yoktu"]),
+                       ["Paketler inemedi: gta-6 (dosya yoktu)"])
+    }
 }

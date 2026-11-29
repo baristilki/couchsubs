@@ -1,0 +1,1 @@
+0.9.128: TV uygulaması açıldığında ve TV değiştirdiğinde TV'nin görüntü modu ve enerji tasarrufu ayarı TV günlüğüne yazılıyor.

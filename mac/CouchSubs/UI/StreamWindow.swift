@@ -258,8 +258,7 @@ struct GamePhoneBlocks: View {
             if let panel {
                 if let font = panelFont {
                     // Saydam pencere: hizalı panelin kartsız balonları alanın telefon tarafındaki kenarında, alt alta.
-                    PhonePanelAligned(ScreenPhoneCard.stacked(panel, width: proxy.size.width, height: proxy.size.height,
-                                                              font: font),
+                    PhonePanelAligned(Self.stacked(panel, size: proxy.size, font: font),
                                       size: proxy.size, minFont: max(ScreenPhoneCard.stackedMinFont, font))
                         .transition(.opacity)
                 } else {
@@ -286,6 +285,22 @@ struct GamePhoneBlocks: View {
         .allowsHitTesting(false)
         // Hizalı telefon paneli telefon görününce solarak gelir, kalkınca solarak kaybolur (TV ile aynı, 250 ms).
         .animation(.easeOut(duration: 0.25), value: panel == nil)
+    }
+
+    /// Son yazılan saydam pencere paneli satırı (`ScreenPhoneCard.stackedLog`); aynısı yeniden yazılmaz.
+    @MainActor private static var stackedLog: String?
+
+    /// Saydam pencerenin dizilen sohbet paneli; alan ve yazı boyu değişince günlüğe yazılır (#1479, Windows
+    /// PhoneBlocksCanvas ile aynı satır).
+    @MainActor private static func stacked(_ panel: ScreenPhoneCard.Panel, size: CGSize, font: CGFloat) -> ScreenPhoneCard.Panel {
+        let width = Double(size.width), height = Double(size.height)
+        let result = ScreenPhoneCard.stacked(panel, width: width, height: height, font: Double(font))
+        if let line = ScreenPhoneCard.stackedLog(panel, stacked: result, width: width, height: height, font: Double(font)),
+           line != stackedLog {
+            stackedLog = line
+            SubtitleLog.write(line)
+        }
+        return result
     }
 
     private static func color(_ hex: String?, fallback: Color) -> Color {

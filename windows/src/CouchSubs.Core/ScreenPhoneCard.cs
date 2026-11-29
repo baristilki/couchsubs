@@ -811,6 +811,23 @@ public static class ScreenPhoneCard
         return StackedPanel(panel, width, height, given, narrow);
     }
 
+    /// <summary>
+    /// Saydam pencerede dizilen sohbet panelinin günlük satırı: alanın boyu (piksel), çizilen ve istenen yazı boyu, sütunun
+    /// alana oranı ve kaç mesajın sığdığı. #1479 (Windows, beta.109, Chiaki-ng penceresi): telefon çevirileri telefonun
+    /// yanında küçücük çıkıyordu; günlükte saydam pencerenin telefona ayırdığı alan ve yazının neden küçüldüğü yoktu.
+    /// <paramref name="stacked"/> <see cref="Stacked"/>'in sonucu; alan boşsa null. Mac/iPhone: ScreenPhoneCard.stackedLog,
+    /// Android: ScreenPhoneCard.stackedLog (aynı metin).
+    /// </summary>
+    public static string? StackedLog(ChatPanel panel, ChatPanel stacked, double width, double height, double font)
+    {
+        if (!(width > 0) || !(height > 0)) return null;
+        static long Round(double value) => (long)Math.Round(value, MidpointRounding.AwayFromZero);
+        var drawn = stacked.Card.LineHeight * 0.85 * height;
+        var column = (stacked.Card.Box.Right - stacked.Card.Box.Left) * 100;
+        return $"telefon saydam pencerede: alan {Round(width)}x{Round(height)}, yazı {Round(drawn)} (istenen {Round(Math.Max(StackedMinFont, font))}), "
+               + $"sütun %{Round(column)}, {stacked.Messages.Count}/{panel.Messages.Count} mesaj";
+    }
+
     private static ChatPanel StackedPanel(ChatPanel panel, double width, double height, double font, double column)
     {
         // Çiziciler yazı boyunu satır yüksekliğinin 0,85'i alır (PhonePanelView.Aligned).

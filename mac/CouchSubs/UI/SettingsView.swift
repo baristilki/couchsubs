@@ -15,7 +15,7 @@ struct AppearanceCard: View {
         Card {
             // Yer ayarları TV ve OBS katmanı içindir; bilgisayar ekranındaki altyazı penceresi sürüklenerek taşınır (Genzo, 2026-11-13:
             // "ekrandaki konum ayarı işlemiyor").
-            if model.settings.output.showsOnTV || model.settings.output == .obs {
+            if model.settings.output.usesPlacement {
                 DSSelectRow(title: "Placement", selection: $model.settings.style.placement,
                             options: [(SubtitlePlacement.cover, String(localized: "Over the English subtitle")), (SubtitlePlacement.above, String(localized: "Above the English subtitle")), (SubtitlePlacement.below, String(localized: "Below the English subtitle")), (SubtitlePlacement.fixed, String(localized: "Fixed position"))],
                             hint: model.settings.style.placement == .fixed ? nil : "The translation follows where the game shows its own subtitle.")
@@ -32,10 +32,10 @@ struct AppearanceCard: View {
             }
             DSSelectRow(title: "Background area", selection: $model.settings.style.backgroundShape,
                         options: [(SubtitleBackgroundShape.fit, String(localized: "Fit the text")), (SubtitleBackgroundShape.band, String(localized: "Full-width band"))],
-                        hint: "Choose Dark under Subtitle Appearance to fully hide the English subtitle in the game. A full-width band also covers the sides.")
+                        hint: "A full-width band also covers the sides of the English subtitle.")
             SwitchRow(title: "Bold text", isOn: $model.settings.style.bold)
             SwitchRow(title: "Keep previous lines above in fast dialogue", isOn: $model.settings.style.stackPrevious,
-                      hint: "When off, each new line replaces the previous one. Needs TV app 0.9.16 or later.")
+                      hint: "When off, each new line replaces the previous one.")
             if model.settings.output.showsOnTV, model.tv?.brand == .androidTV {
                 AndroidDisplayModePicker(mode: $model.settings.style.displayMode)
             }

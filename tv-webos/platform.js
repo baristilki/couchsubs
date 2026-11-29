@@ -700,6 +700,60 @@
     try { readSoundSettings(); } catch (e) {}
   }
 
+  // --- TV'nin görüntü ayarı (yalnız tanı) ---
+  // X, 28 Kas (webOS 10.3.2-33, iki kullanıcı): "çeviri/altyazı başlayınca ekran kararıyor"; bir başka kullanıcı:
+  // "uygulama açılınca TV'nin oyun modu kapanıyor, HGiG kayboluyor". beta-106'dan (TV uygulaması 0.9.123) bu yana
+  // HDMI yoluna (<video> ext://hdmi, kurma/yeniden kurma), görünüme ve Luna çağrılarına giren tek değişiklik 0.9.126'nın
+  // (#1427) 1920 ve daha geniş ekranda görünüme DOKUNMAMASI ve günlük satırları; görüntü ayarına, tam ekrana, ekran
+  // koruyucuya ya da uygulamanın öne gelmesine dokunan bir şey yok. Uygulama içindeki HDMI görüntüsü TV'nin kendi HDMI
+  // girişinin değil, uygulamanın oynatıcısının görüntü ayarıyla çizilir: TV'nin girişe bağlı Oyun Optimize Edici, HGiG,
+  // ALLM ve VRR ayarları orada yok; görüntü modu, enerji tasarrufu ve HDR ton eşlemesi uygulamanın kendi ayarıdır
+  // (webOS davranışı; sayfa bunu değiştiremez). Günlükte TV'nin hangi görüntü modunda ve enerji tasarrufunda olduğu
+  // yoktu. Artık açılışta (HDMI <video>'su yokken) settingsservice'e bir kez abone olunur; görüntü başlayınca TV modu
+  // değiştirirse (ör. standard → hdrStandard) değişiklik TV'nin kendisinden gelir, sayfa görüntü oynarken yeni istek
+  // yapmaz (#643). Günlükte "tv picture pictureMode eco", "tv picture energySaving auto"; izin yoksa "denied". Anahtarlar
+  // ayrı sorulur (tanınmayan anahtar ötekini bozmasın), anahtar başına en çok PICTURE_LOG_MAX satır.
+  var PICTURE_KEYS = ['pictureMode', 'energySaving'];
+  var PICTURE_LOG_MAX = 8;
+  var tvPicture = { values: {}, logged: {} };
+
+  function notePictureSetting(key, value) {
+    if (tvPicture.values[key] === value) return;
+    tvPicture.values[key] = value;
+    tvPicture.logged[key] = (tvPicture.logged[key] || 0) + 1;
+    if (tvPicture.logged[key] <= PICTURE_LOG_MAX) tvLog('tv picture ' + key + ' ' + value);
+  }
+
+  function watchPictureKey(key) {
+    try {
+      var bridge = new PalmServiceBridge();
+      bridge.onservicecallback = function (msg) {
+        try {
+          var reply = JSON.parse(msg) || {};
+          var value = reply.settings && reply.settings[key];
+          if (value !== undefined && value !== null && value !== '') notePictureSetting(key, String(value).slice(0, 24));
+          else if (reply.returnValue === false) {
+            notePictureSetting(key, 'denied' + (reply.errorCode ? ' ' + reply.errorCode : ''));
+          }
+        } catch (e) {}
+      };
+      bridge.call('luna://com.webos.settingsservice/getSystemSettings',
+        JSON.stringify({ category: 'picture', keys: [key], subscribe: true }));
+      window['__picture_' + key] = bridge;
+    } catch (e) {}
+  }
+
+  function watchPictureSettings() {
+    for (var i = 0; i < PICTURE_KEYS.length; i++) watchPictureKey(PICTURE_KEYS[i]);
+  }
+
+  function pictureText() {
+    var mode = tvPicture.values.pictureMode;
+    var energy = tvPicture.values.energySaving;
+    if (!mode && !energy) return '';
+    return ' · pic ' + (mode || '?') + ' es ' + (energy || '?');
+  }
+
   function buildVideo() {
     // Görüntü gelene kadar 0.9.46'daki kurulumun aynısı (ses adımları: soundSoon).
     var video = document.createElement('video');
@@ -1290,6 +1344,8 @@
       try { register(); } catch (e) {}
       // Ses durumu açılışta, HDMI <video>'su kurulmadan önce bir kez okunur (yalnız tanı; bkz. readSoundAtLaunch).
       readSoundAtLaunch();
+      // TV'nin görüntü modu ve enerji tasarrufu (yalnız tanı; bkz. watchPictureSettings).
+      watchPictureSettings();
     },
 
     launchParams: function () {
@@ -1359,7 +1415,7 @@
     // Bilgi panelindeki ikinci tanı satırı: HDMI görüntüsünün durumu, yeniden kurma sayısı, son hata, webOS sürümü,
     // ekran ve görüntü modu (LG'de hep "in-app": PS5 uygulamanın içinde, ext://hdmi <video> ile).
     diagnostics: function () {
-      return hdmiText() + ' · ' + systemText() + ' · ' + screenText() + ' · mode ' + DISPLAY_MODE;
+      return hdmiText() + ' · ' + systemText() + ' · ' + screenText() + ' · mode ' + DISPLAY_MODE + pictureText();
     },
 
     // Birim testi için (scripts/tv-webos-hdmi.test.js).

@@ -90,6 +90,88 @@ public class CoverInPlaceTests
         }
     }
 
+    /// <summary>
+    /// #1391 (beta.109, Windows): GTA 6 haritası menü sayılmayınca "Screen text" alanı menü türü almıyor, her grubun türü
+    /// yazısından çıkıyordu; kartın kısa etiketleri ("MEDIUM", "TAKE VALUE", sekmeler) Other sayılıp yanına, başlık ve
+    /// açıklama yerinde örtülüyordu (günlükte aynı okumada "örtü … yan …"). Yanına yazma kapalıyken okumada arayüz yazısı
+    /// varsa aynı okumanın bütün grupları yerinde örtülür; bir okumada örtü ile yan karışmaz. Aynı gerçek kareler, alan menü
+    /// bilgisi olmadan.
+    /// </summary>
+    [Fact]
+    public void MapCardIsNotMixedWhenAreaIsNotAMenu()
+    {
+        var covered = 0;
+        foreach (var shot in Shots())
+            foreach (var area in shot.Areas)
+            {
+                var blocks = (RegionWatcher.MakeCandidate(area.Reading, area.Region, RegionCropper.Crop(shot.Image, area.Region),
+                    auto: true, menu: false, styled: true, kind: null, screen: shot.Image, beside: false).Blocks ?? [])
+                    .Where(block => block.Paint is not null).ToList();
+                var modes = blocks.Select(block => block.Paint!.Mode).Distinct().ToList();
+                Assert.True(modes.Count <= 1, $"{shot.Id}: {string.Join(", ", blocks.Select(block => block.Paint!.Mode))}");
+                if (blocks.Count > 1 && modes.SequenceEqual([PaintMode.Cover])) covered++;
+            }
+        // Kartlı okumalar (başlık, açıklama, ayrıntı; görev listesi) yerinde örtülür.
+        Assert.True(covered >= 3, covered.ToString());
+    }
+
+    /// <summary>
+    /// #1391 (beta.109 fotoğraf 2 ve 4): kartın solundaki işaretin uzaklığı ("1.13 km") açıklamanın bir satırıyla aynı boyda
+    /// ve hizada okununca o satıra katılıyordu; çeviriye "1,13 km kulübü" diye giriyor, örtü kartın dışına, işaretin üstüne
+    /// taşıyor, açıklama bölünüyordu. Gerçek harita kartı karesi; "4 ft" yazısının kutusu açıklamanın son satırıyla aynı boyda.
+    /// </summary>
+    [Fact]
+    public void DistanceBesideCardDoesNotJoinTheDescription()
+    {
+        var shot = Shots().Single(shot => shot.Id == "gta6-harita-kart");
+        var area = shot.Areas[0];
+        var row = area.Reading.Lines.Single(line => line.Text == "summer wear.").Box!.Value;
+        var lines = area.Reading.Lines.Select(line => line.Text == "4 ft"
+            ? line with { Box = new TextBox(line.Box!.Value.Left, row.Top, line.Box.Value.Right, row.Bottom), Words = null }
+            : line).ToList();
+        var made = RegionWatcher.MakeCandidate(new Reading(lines), area.Region, RegionCropper.Crop(shot.Image, area.Region),
+            auto: true, menu: area.Menu, styled: true, kind: area.Menu ? ScreenTextKind.Menu : null, screen: shot.Image, beside: false);
+        Assert.DoesNotContain(made.Paragraphs, paragraph => paragraph.Contains("ft"));
+        Assert.Contains(made.Paragraphs, paragraph => paragraph.Contains("summer wear."));
+        // Kartın sol kenarı (başlığın ve açıklamanın solu) alanın %13'ünde; örtü onun solundaki işarete taşımaz.
+        var cardLeft = area.Region.Left + 0.12 * (area.Region.Right - area.Region.Left);
+        foreach (var block in made.Blocks ?? [])
+            if (block.Paint is { } paint) Assert.True(paint.Cover.Left >= cardLeft, $"{paint.Cover.Left} < {cardLeft}");
+    }
+
+    [Fact]
+    public void ReadWithUiTextCoversItsLabelsToo()
+    {
+        Assert.Equal([null, null], RegionWatcher.InPlaceKinds([ScreenTextKind.Mission, ScreenTextKind.Other], false));
+        Assert.Equal([ScreenTextKind.Other, ScreenTextKind.Other],
+                     RegionWatcher.InPlaceKinds([ScreenTextKind.Other, ScreenTextKind.Other], false));
+        Assert.Equal([ScreenTextKind.Mission, ScreenTextKind.Other],
+                     RegionWatcher.InPlaceKinds([ScreenTextKind.Mission, ScreenTextKind.Other], true));
+    }
+
+    /// <summary>
+    /// #1391: satırın saklı kipi yan iken yeni ölçüm onu yerinde örtüyorsa (yanına yazma kapalı) örtü kazanır; önceden eski
+    /// yan geri taşınıyordu, aynı satır başka alanda da ("Help: 1 satırın çizim kipi korundu", sonra "yan") yanına çiziliyordu.
+    /// </summary>
+    [Fact]
+    public void CoverInPlaceWinsOverRememberedBeside()
+    {
+        var box = new TextBox(0.4, 0.5, 0.5, 0.53);
+        var beside = new TextPaint("#203040", 0.03, box) { Mode = PaintMode.Beside, Spot = new TextBox(0.51, 0.5, 0.6, 0.53) };
+        var cover = new TextPaint("#203040", 0.03, box);
+        RegionWatcher.Block Block(TextPaint paint) => new(0, 1, box, 0.03, null, null) { Paint = paint };
+        var memory = new Dictionary<string, RegionWatcher.RowPaint>();
+        RegionWatcher.SteadyPaints([Block(beside)], ["MEDIUM"], memory, false, inPlace: true);
+        var now = RegionWatcher.SteadyPaints([Block(cover)], ["MEDIUM"], memory, false, inPlace: true);
+        Assert.Equal(PaintMode.Cover, now[0].Paint!.Mode);
+        var again = RegionWatcher.SteadyPaints([Block(beside)], ["MEDIUM"], memory, false, inPlace: true);
+        Assert.Equal(PaintMode.Cover, again[0].Paint!.Mode);
+        // Yanına yazma açıkken eski davranış: saklı yan korunur.
+        var open = new Dictionary<string, RegionWatcher.RowPaint>();
+        RegionWatcher.SteadyPaints([Block(beside)], ["MEDIUM"], open, false);
+        Assert.Equal(PaintMode.Beside, RegionWatcher.SteadyPaints([Block(cover)], ["MEDIUM"], open, false)[0].Paint!.Mode);
+    }
+
     [Fact]
     public void BesideStaysAvailableAsAnOption() =>
         Assert.Contains(Shots().SelectMany(shot => Blocks(shot, true)), block => block.Paint is { } paint && paint.Mode != PaintMode.Cover);

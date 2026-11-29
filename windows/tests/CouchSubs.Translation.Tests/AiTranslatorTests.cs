@@ -1218,6 +1218,53 @@ public class AiTranslatorTests
         Assert.Equal([OnlineKeyState.QuotaExceeded], reported);
     }
 
+    /// <summary>
+    /// #1461: sınır, kota ya da red yanıtında HTTP kodu ve hata gövdesinin özeti (status, reason, quotaId, ileti) en çok
+    /// 200 karakter; anahtar hiçbir biçimde yazılmaz (Mac/iPhone AITranslationTests, Android RateLimitTest ile aynı).
+    /// </summary>
+    [Fact]
+    public void ErrorSummaryShowsStatusAndQuotaWithoutKey()
+    {
+        const string key = "AIzaSyTestKey1234567890abcdef";
+        const string day = """{"error":{"code":429,"message":"You exceeded your current quota.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"20"}]}]}}""";
+        Assert.Equal("HTTP 429 RESOURCE_EXHAUSTED quota=GenerateRequestsPerDayPerProjectPerModel-FreeTier: You exceeded your current quota.",
+                     AiRequest.ErrorSummary(HttpStatusCode.TooManyRequests, day, key));
+        var invalid = """{"error":{"code":400,"message":"API key not valid: """ + key +
+                      """ AIzaSyOtherKey1234567890abcd","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID"}]}}""";
+        Assert.Equal("HTTP 400 INVALID_ARGUMENT reason=API_KEY_INVALID: API key not valid: *** ***",
+                     AiRequest.ErrorSummary(HttpStatusCode.BadRequest, invalid, key));
+        Assert.Equal("HTTP 403", AiRequest.ErrorSummary(HttpStatusCode.Forbidden, "", key));
+        Assert.Equal("HTTP 502: <html> bad gateway </html>", AiRequest.ErrorSummary(HttpStatusCode.BadGateway, "<html>\n bad gateway\n</html>", key));
+        var longer = AiRequest.ErrorSummary(HttpStatusCode.TooManyRequests,
+            "{\"error\":{\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"" + new string('x', 500) + "\"}}", key);
+        Assert.Equal(AiRequest.ErrorSummaryLength, longer.Length);
+        Assert.EndsWith("…", longer);
+    }
+
+    /// <summary>#1461: Gemini'nin günlük sınır yanıtı uyarıyla birlikte altyazı günlüğüne de yazılır; anahtar yazılmaz.</summary>
+    [Fact]
+    public async Task LimitResponseIsLogged()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"altyazi-{Guid.NewGuid():N}.log");
+        SubtitleLog.Enable(path);
+        try
+        {
+            var fake = new FakeAi((_, _) => Json(RateLimitBody("GenerateRequestsPerDayPerProjectPerModel-FreeTier", "1000"), HttpStatusCode.TooManyRequests));
+            var translator = Make(AiProvider.Gemini, fake);
+            await translator.TranslateAsync("Run!");
+            SubtitleLog.Flush();
+            var text = File.ReadAllText(path);
+            Assert.Contains("çeviri: gemini hizmet yanıtı: HTTP 429", text);
+            Assert.Contains("quota=GenerateRequestsPerDayPerProjectPerModel-FreeTier", text);
+            Assert.DoesNotContain(Secret, text);
+        }
+        finally
+        {
+            SubtitleLog.Disable();
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public void RateLimitParsing()
     {
@@ -1294,6 +1341,30 @@ public class AiTranslatorTests
     {
         var result = await AiTranslator.TestAsync(AiProvider.Gemini, Secret, null, new HttpClient(new FakeAi()));
         Assert.Equal(new AiTestResult(OnlineKeyState.Valid, "KRATOS: [tr] We go now. [tr] Stay close, boy."), result);
+    }
+
+    /// <summary>
+    /// Yapıştırırken araya giren görünmez karakterler (BOM, sıfır genişlikli boşluk, satır sonu, bölünmez boşluk, araya
+    /// giren boşluk, yumuşak tire) her yerden silinip gönderilir; geriye görünür ASCII dışında karakter kalırsa istek hiç
+    /// gönderilmez (Mac/iPhone ve Android ile aynı kural).
+    /// </summary>
+    [Fact]
+    public async Task TestCleansInvisibleCharactersFromKey()
+    {
+        const string key = "AIzaSyFAKE-test_key_0123456789abcdefghij";
+        string[] pasted = ["﻿" + key + "\n", key[..20] + "​" + key[20..], key[..10] + " " + key[10..],
+                           key[..10] + "\n" + key[10..], " " + key + "‎", key[..5] + "­" + key[5..]];
+        foreach (var typed in pasted)
+        {
+            var fake = new FakeAi();
+            Assert.Equal(OnlineKeyState.Valid, (await AiTranslator.TestAsync(AiProvider.Gemini, typed, null, new HttpClient(fake))).State);
+            Assert.Equal(key, fake.Requests[0].Request.Headers.GetValues("x-goog-api-key").Single());
+        }
+
+        var unused = new FakeAi();
+        Assert.Equal(OnlineKeyState.Invalid, (await AiTranslator.TestAsync(AiProvider.Gemini, key.Replace('a', 'á'), null, new HttpClient(unused))).State);
+        Assert.Equal(OnlineKeyState.Invalid, (await AiTranslator.TestAsync(AiProvider.Gemini, "​ \n", null, new HttpClient(unused))).State);
+        Assert.Empty(unused.Requests);
     }
 
     /// <summary>Anahtar hiçbir hata metninde ya da durumda görünmez.</summary>

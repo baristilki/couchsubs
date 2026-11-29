@@ -156,7 +156,7 @@ public static class AiRequest
                                            IReadOnlyList<(string English, string Turkish)>? terms = null,
                                            IReadOnlyList<int>? limits = null)
     {
-        key = key.Trim();
+        key = DeepLKey.Clean(key);
         var user = UserMessage(sentences, context, game, names, terms, limits);
         var system = SystemPromptWith(instruction);
         HttpRequestMessage request;
@@ -443,6 +443,50 @@ public static class AiRequest
         };
     }
 
+    /// <summary>Günlükteki hizmet yanıtı özetinin en uzun hâli.</summary>
+    public const int ErrorSummaryLength = 200;
+
+    private static readonly System.Text.RegularExpressions.Regex SecretPattern =
+        new(@"AIza[0-9A-Za-z_\-]{16,}|sk-[0-9A-Za-z_\-]{16,}", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Sınır, kota ya da red yanıtının günlük özeti (#1461; Mac/iPhone AIRequest.errorSummary, Android AiRequest.errorSummary
+    /// ile aynı biçim): "HTTP 429 RESOURCE_EXHAUSTED quota=…PerDay…: &lt;ileti&gt;", en çok <see cref="ErrorSummaryLength"/>
+    /// karakter. Gemini'nin error.status'u (OpenAI/Claude'da type ya da code), details[].reason ve violations[].quotaId'si
+    /// yazılır. Anahtar asla yazılmaz: <paramref name="key"/> ve anahtar biçimindeki her dizi "***" olur.
+    /// </summary>
+    public static string ErrorSummary(HttpStatusCode status, string body, string key)
+    {
+        var text = new StringBuilder($"HTTP {(int)status}");
+        JsonObject? error = null;
+        try { error = JsonNode.Parse(body)?["error"] as JsonObject; }
+        catch (JsonException) { }
+        catch (InvalidOperationException) { }
+        if (error is not null)
+        {
+            string? Text(JsonNode? node) =>
+                node?.GetValueKind() == JsonValueKind.String && !string.IsNullOrWhiteSpace(node.GetValue<string>()) ? node.GetValue<string>() : null;
+            if ((Text(error["status"]) ?? Text(error["type"]) ?? Text(error["code"])) is { } kind) text.Append(' ').Append(kind);
+            var items = (error["details"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
+            var reasons = items.Select(item => Text(item["reason"])).OfType<string>().Distinct().ToList();
+            var quotas = items.SelectMany(item => (item["violations"] as JsonArray)?.OfType<JsonObject>() ?? [])
+                .Select(v => Text(v["quotaId"])).OfType<string>().Distinct().ToList();
+            if (reasons.Count > 0) text.Append(" reason=").Append(string.Join(',', reasons));
+            if (quotas.Count > 0) text.Append(" quota=").Append(string.Join(',', quotas));
+            if (Text(error["message"]) is { } message) text.Append(": ").Append(message);
+        }
+        else if (!string.IsNullOrWhiteSpace(body))
+        {
+            text.Append(": ").Append(body);
+        }
+        var result = text.ToString();
+        var cleaned = DeepLKey.Clean(key);
+        if (cleaned.Length >= 8) result = result.Replace(cleaned, "***", StringComparison.Ordinal);
+        result = SecretPattern.Replace(result, "***");
+        result = System.Text.RegularExpressions.Regex.Replace(result, @"\s+", " ").Trim();
+        return result.Length > ErrorSummaryLength ? result[..(ErrorSummaryLength - 1)] + "…" : result;
+    }
+
     /// <summary>
     /// 429 yalnız dakikalık sınırdan geldiyse onun ayrıntısı; gün sınırı, bakiye ya da tanınmayan 429 için null (bunlar
     /// <see cref="OnlineKeyState.QuotaExceeded"/> olarak kullanıcıya gösterilir). Gemini'nin hata gövdesinde error.details[]
@@ -609,7 +653,7 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
         ErrorPause = provider.IsLocal() ? LocalRetryAfter : RetryAfter;
         Model = provider.Model(model);
         Server = provider.IsLocal() ? server ?? LocalAiServer.Create(LocalAiServer.OllamaUrl, Model.Id) : null;
-        _key = key.Trim();
+        _key = DeepLKey.Clean(key);
         _fallback = fallback;
         _http = http ?? ClientFor(provider);
         _screenHttp = http ?? (provider.IsLocal() ? LocalTestClient.Value : ScreenClient.Value);
@@ -953,6 +997,10 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
     {
         if (!response.IsSuccessStatusCode)
         {
+            // Sınır, kota ya da red (4xx): uyarının hizmetten mi geldiği ve hangi sınır olduğu günlükte görülsün (#1461).
+            // Anahtar yazılmaz: özet onu ve anahtar biçimindeki her diziyi siler.
+            if ((int)response.StatusCode is >= 400 and <= 499)
+                SubtitleLog.Write($"çeviri: {Provider.ToString().ToLowerInvariant()} hizmet yanıtı: {AiRequest.ErrorSummary(response.StatusCode, body, _key)}");
             if (AiRequest.RateLimit(response.StatusCode, body) is { } limit) throw new AiRateLimitedException(limit);
             throw new AiException(AiRequest.Failure(response.StatusCode, body));
         }
@@ -967,8 +1015,11 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
                                                      CancellationToken cancellationToken = default, LocalAiServer? server = null,
                                                      string? instruction = null)
     {
-        key = key.Trim();
+        // Yapıştırırken araya giren görünmez karakterler silinir (DeepL ile aynı kural). Geriye görünür ASCII dışında
+        // karakter kalırsa istek gönderilmez: hiçbir hizmetin anahtarında yoktur ve HTTP başlığına yazılamaz.
+        key = DeepLKey.Clean(key);
         if (key.Length == 0 && !provider.IsLocal()) return new(OnlineKeyState.Invalid);
+        if (key.Length > 0 && !DeepLKey.IsWellFormed(key)) return new(OnlineKeyState.Invalid);
         http ??= provider.IsLocal() ? LocalTestClient.Value : CloudTestClient.Value;
         // Deneme tek istektir; çeviri hattının dakikalık hakkından yemez.
         var translator = new AiTranslator(provider, key, model, new FailingTranslator(), http, budget: new RequestBudget(int.MaxValue),

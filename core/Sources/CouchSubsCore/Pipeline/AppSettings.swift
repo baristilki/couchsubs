@@ -86,6 +86,9 @@ public enum SubtitleOutput: String, Codable, CaseIterable {
 
     public var showsOnTV: Bool { self == .tv || self == .both }
     public var showsOnComputer: Bool { self == .computer || self == .both }
+    /// Yer (üstünde/altında/sabit) yalnız TV'de ve OBS katmanında işler; bilgisayar ekranındaki pencere sürüklenerek taşınır,
+    /// telefon ekranı yeri kullanmaz. Kalın yazı ve önceki satırlar her seçimde geçerlidir (#1473).
+    public var usesPlacement: Bool { showsOnTV || self == .obs }
     /// Altyazının gideceği bir yer var mı: TV seçiliyse TV eşleşmiş olmalı; bilgisayar ekranı ve OBS TV istemez.
     public func hasDestination(hasTV: Bool) -> Bool { showsOnComputer || self == .obs || hasTV }
 }

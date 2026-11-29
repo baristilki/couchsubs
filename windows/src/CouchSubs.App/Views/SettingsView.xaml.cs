@@ -146,6 +146,7 @@ public partial class SettingsView : UserControl
         ScreenTextOther.IsChecked = settings.ScreenTextOther;
         ScreenTextBeside.IsChecked = settings.ScreenTextBeside;
         ScreenTextKindsPanel.Visibility = settings.AutoScreenText ? Visibility.Visible : Visibility.Collapsed;
+        ShowAutoScreenFullHint(settings);
         SetTextApart.IsChecked = settings.SetTextApart;
         GameAreaPresets.IsChecked = settings.GameAreaPresets;
         ShowPacks();
@@ -724,7 +725,7 @@ public partial class SettingsView : UserControl
             ? Visibility.Visible : Visibility.Collapsed;
         // Yer ayarları TV içindir; bilgisayar ekranında "ekrandaki konum ayarı işlemiyor" sanılıyordu (Genzo, 2026-11-13).
         // OBS katmanı da yeri kullanır ("Yalnız OBS (yayın)").
-        TvPlacementPanel.Visibility = controller.ShowsOnTv || controller.Settings.Output == SubtitleOutput.Obs ? Visibility.Visible : Visibility.Collapsed;
+        TvPlacementPanel.Visibility = controller.Settings.Output.UsesPlacement() ? Visibility.Visible : Visibility.Collapsed;
         ComputerPlacementPanel.Visibility = controller.ShowsOnComputer ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -996,6 +997,16 @@ public partial class SettingsView : UserControl
         ScreenTextKindsPanel.Visibility = AutoScreenText.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         Update(s => s with { AutoScreenText = AutoScreenText.IsChecked == true });
     }
+
+    /// <summary>
+    /// Altyazı alanı Tam ekranken otomatik ekran yazısı çalışmaz (bkz. <see cref="UserSettings.ExtraAreasPausedByFullScreen"/>);
+    /// seçenekler tepki vermiyor sanılıyordu (#1385). Not yalnız o sırada görünür; Mac, iPhone ve Android aynı.
+    /// </summary>
+    private void ShowAutoScreenFullHint(UserSettings settings) =>
+        AutoScreenFullHint.Visibility = settings.ExtraAreasPausedByFullScreen ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>Nota tıklanınca Altyazı Alanı sayfası açılır.</summary>
+    private void OnAutoScreenFullHint(object sender, MouseButtonEventArgs e) => Sections.SelectedItem = AreaTab;
 
     /// <summary>Otomatik ekran yazısının türleri (bkz. <see cref="ScreenTextKind"/>).</summary>
     private void OnScreenTextKind(object sender, RoutedEventArgs e) => Update(s => s with
@@ -1643,7 +1654,8 @@ public partial class SettingsView : UserControl
     private void ShowMiniSubtitle()
     {
         var style = controller.Settings.Style;
-        var alpha = (byte)Math.Round(Math.Clamp(style.Background, 0, 100) / 100.0 * 255);
+        // Zemin TV'deki gibi (OverlayPlacement.BoxOpacity): "Örtsün"de tek (en yeni) satır her koyulukta tam opak.
+        var alpha = (byte)Math.Round(OverlayPlacement.BoxOpacity(style.Background, style.Placement == SubtitlePlacement.Cover, current: true) * 255);
         MiniSubtitle.Background = new SolidColorBrush(SpeakerText.Rgb(style.BackgroundRgb, alpha));
         MiniSubtitleText.Foreground = new SolidColorBrush(SpeakerText.Rgb(style.TextRgb));
         // Kaydırıcıdaki boy (16–50) yarıya (Mac ile aynı önizleme).
@@ -1792,6 +1804,7 @@ public partial class SettingsView : UserControl
             _ => PresetBottom,
         }).IsChecked = true;
         CustomPanel.Visibility = settings.AreaPreset == AreaPreset.Custom ? Visibility.Visible : Visibility.Collapsed;
+        ShowAutoScreenFullHint(settings);
         var (position, height) = settings.Region.VerticalPercent();
         VerticalPosition.Value = Math.Clamp(Math.Round(position), VerticalPosition.Minimum, VerticalPosition.Maximum);
         AreaHeight.Value = Math.Clamp(Math.Round(height), AreaHeight.Minimum, AreaHeight.Maximum);

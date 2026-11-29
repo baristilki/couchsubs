@@ -419,8 +419,8 @@ public partial class MainView : UserControl
         switch (kind)
         {
             case HomeProblemKind.PictureStopped:
-                ProblemTitle.Text = text.Format("The PS5 picture hasn't arrived for %lld seconds.", pictureGap);
-                ProblemText.Text = text["The connection may have weakened. CouchSubs is trying to reconnect; if it doesn't, check that you're on the same Wi-Fi network as the PS5 and using 5 GHz."];
+                ProblemTitle.Text = ConsoleText.PictureStoppedTitle(text, controller.IsXbox, pictureGap);
+                ProblemText.Text = ConsoleText.PictureStoppedMessage(text, controller.IsXbox);
                 break;
             case HomeProblemKind.MenuOpen:
                 ProblemTitle.Text = text["A menu is open in the game; there's no subtitle."];

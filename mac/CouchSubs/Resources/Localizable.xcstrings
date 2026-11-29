@@ -9,6 +9,7 @@
     "Fit to the game": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Fit to the game"}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyuna uydurma"}}}},
     "Fit to the game (our own look)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Fit to the game (our own look)"}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyuna uydur (kendi görünümümüz)"}}}},
     "The TV and OBS use the same font.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The TV and OBS use the same font."}}, "tr": {"stringUnit": {"state": "translated", "value": "TV ve OBS de aynı yazı tipini kullanır."}}}},
+    "Doesn't work while the subtitle area is Full screen; pick the bottom area in Subtitle Area to turn it on.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Doesn't work while the subtitle area is Full screen; pick the bottom area in Subtitle Area to turn it on."}}, "tr": {"stringUnit": {"state": "translated", "value": "Altyazı alanı Tam ekranken çalışmaz; açmak için Altyazı Alanı'ndan alt bölgeyi seçin."}}}},
     "Write the translation beside menu text": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Write the translation beside menu text"}}, "tr": {"stringUnit": {"state": "translated", "value": "Menülerde Türkçeyi yanına yaz"}}}},
     "The TV's date and time are wrong, so it rejected the TV app package (ipk verified failed). On the TV, open Settings › General › System › Time & Timer › Time, turn off Set Automatically, enter today's date and time, then restart the TV and try again.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The TV's date and time are wrong, so it rejected the TV app package (ipk verified failed). On the TV, open Settings › General › System › Time & Timer › Time, turn off Set Automatically, enter today's date and time, then restart the TV and try again."}}, "tr": {"stringUnit": {"state": "translated", "value": "TV'nin tarihi ve saati yanlış olduğu için TV uygulama paketini reddetti (ipk verified failed). TV'de Ayarlar › Genel › Sistem › Saat ve Zamanlayıcı › Saat'i açın, Otomatik Olarak Ayarla'yı kapatın, bugünün tarihini ve saatini girin, sonra TV'yi yeniden başlatıp tekrar deneyin."}}}},
     "The TV could not verify the TV app package (ipk verified failed). Check that the TV's date and time are right (Settings › General › System › Time & Timer), unplug the TV for 30 seconds, plug it back in and try again. If it fails again, send us the reason below.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The TV could not verify the TV app package (ipk verified failed). Check that the TV's date and time are right (Settings › General › System › Time & Timer), unplug the TV for 30 seconds, plug it back in and try again. If it fails again, send us the reason below."}}, "tr": {"stringUnit": {"state": "translated", "value": "TV, TV uygulama paketini doğrulayamadı (ipk verified failed). TV'nin tarih ve saatinin doğru olduğunu kontrol edin (Ayarlar › Genel › Sistem › Saat ve Zamanlayıcı), TV'nin fişini 30 saniye çekip yeniden takın ve tekrar deneyin. Yine olmazsa aşağıdaki sebebi bize gönderin."}}}},
@@ -2244,18 +2245,18 @@
         }
       }
     },
-    "When off, each new line replaces the previous one. Needs TV app 0.9.16 or later.": {
+    "When off, each new line replaces the previous one.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When off, each new line replaces the previous one. Needs TV app 0.9.16 or later."
+            "value": "When off, each new line replaces the previous one."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kapalıyken her yeni satır öncekinin yerine geçer. TV uygulaması 0.9.16 ve sonrası gerekir."
+            "value": "Kapalıyken her yeni satır öncekinin yerine geçer."
           }
         }
       }
@@ -3920,22 +3921,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tam genişlik bant"
-          }
-        }
-      }
-    },
-    "Drag Background all the way to Solid to fully hide the English subtitle in the game. A full-width band also covers the sides.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Drag Background all the way to Solid to fully hide the English subtitle in the game. A full-width band also covers the sides."
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Arka plan kaydırıcısını sonuna çekince arka plan tamamen opak olur, oyundaki İngilizce yazı kapanır. Tam genişlik bant yanları da örter."
           }
         }
       }
@@ -9728,6 +9713,14 @@
         }
       }
     },
+    "Open the game on the Xbox, then start.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Open the game on the Xbox, then start."}}, "tr": {"stringUnit": {"state": "translated", "value": "Xbox'ta oyunu aç, sonra başlat."}}}},
+    "Tap after you open the game on the Xbox. The phone takes the picture, reads the subtitles and translates them.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Tap after you open the game on the Xbox. The phone takes the picture, reads the subtitles and translates them."}}, "tr": {"stringUnit": {"state": "translated", "value": "Xbox'ta oyunu açtıktan sonra dokun. Telefon görüntüyü alır, altyazıyı okuyup çevirir."}}}},
+    "The Xbox picture hasn't arrived for %lld seconds.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The Xbox picture hasn't arrived for %lld seconds."}}, "tr": {"stringUnit": {"state": "translated", "value": "Xbox görüntüsü %lld saniyedir gelmiyor."}}}},
+    "The connection may have weakened. CouchSubs is trying to reconnect; if it doesn't, check that you're on the same Wi-Fi network as the Xbox and using 5 GHz.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The connection may have weakened. CouchSubs is trying to reconnect; if it doesn't, check that you're on the same Wi-Fi network as the Xbox and using 5 GHz."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bağlantı zayıflamış olabilir. CouchSubs yeniden bağlanmayı deniyor; olmazsa Xbox ile aynı Wi-Fi ağında olduğunuzu ve 5 GHz kullandığınızı kontrol edin."}}}},
+    "Couldn't capture the screen: no picture from the Xbox yet.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Couldn't capture the screen: no picture from the Xbox yet."}}, "tr": {"stringUnit": {"state": "translated", "value": "Ekran yakalanamadı: Xbox'tan henüz görüntü gelmedi."}}}},
+    "Xbox connection lost": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Xbox connection lost"}}, "tr": {"stringUnit": {"state": "translated", "value": "Xbox bağlantısı koptu"}}}},
+    "Xbox connection": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Xbox connection"}}, "tr": {"stringUnit": {"state": "translated", "value": "Xbox bağlantısı"}}}},
+    "%lld Xbox · %lld TV": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "%lld Xbox · %lld TV"}}, "tr": {"stringUnit": {"state": "translated", "value": "%1$lld Xbox · %2$lld TV"}}}},
     "Open the game on the PS5, then start.": {
       "localizations": {
         "en": {
@@ -16868,6 +16861,8 @@
     "%lld px": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "%lld px"}}, "tr": {"stringUnit": {"state": "translated", "value": "%lld px"}}}},
     "Background Color": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Background Color"}}, "tr": {"stringUnit": {"state": "translated", "value": "Zemin Rengi"}}}},
     "Selected: %@.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Selected: %@."}}, "tr": {"stringUnit": {"state": "translated", "value": "Seçili: %@."}}}},
+    "With Cover, the newest line's box always stays fully dark so the English subtitle can't show through. Darkness applies to earlier lines and to the other placements.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "With Cover, the newest line's box always stays fully dark so the English subtitle can't show through. Darkness applies to earlier lines and to the other placements."}}, "tr": {"stringUnit": {"state": "translated", "value": "Örtsün'de en yeni satırın kutusu, İngilizce altyazı alttan görünmesin diye hep tam koyudur. Koyuluk önceki satırlarda ve öbür yerleşimlerde geçerlidir."}}}},
+    "A full-width band also covers the sides of the English subtitle.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "A full-width band also covers the sides of the English subtitle."}}, "tr": {"stringUnit": {"state": "translated", "value": "Tam genişlik bant İngilizce altyazının yanlarını da örter."}}}},
     "Darkness": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Darkness"}}, "tr": {"stringUnit": {"state": "translated", "value": "Koyuluk"}}}},
     "Text Color": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Text Color"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yazı Rengi"}}}},
     "Character Name": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Character Name"}}, "tr": {"stringUnit": {"state": "translated", "value": "Karakter Adı"}}}},
@@ -17034,7 +17029,6 @@
     "Characters you meet while playing appear here.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Characters you meet while playing appear here."}}, "tr": {"stringUnit": {"state": "translated", "value": "Oynarken karşılaştığınız karakterler burada görünür."}}}},
     "Check Unchanged Subtitle Areas More Often": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Check Unchanged Subtitle Areas More Often"}}, "tr": {"stringUnit": {"state": "translated", "value": "Değişmeyen Altyazı Alanını Daha Sık Oku"}}}},
     "Set On-Screen Text Apart from Subtitles": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Set On-Screen Text Apart from Subtitles"}}, "tr": {"stringUnit": {"state": "translated", "value": "Ekran Yazılarını Altyazıdan Ayır"}}}},
-    "Choose Dark under Subtitle Appearance to fully hide the English subtitle in the game. A full-width band also covers the sides.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Choose Dark under Subtitle Appearance to fully hide the English subtitle in the game. A full-width band also covers the sides."}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyundaki İngilizce altyazıyı tamamen gizlemek için Altyazı Görünümü'nde Koyu'yu seçin. Tam genişlik bant yanları da örter."}}}},
     "Xbox · Beta": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Xbox · Beta"}}, "tr": {"stringUnit": {"state": "translated", "value": "Xbox · Beta"}}}},
     "Beta": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Beta"}}, "tr": {"stringUnit": {"state": "translated", "value": "Beta"}}}},
     "Copy All": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Copy All"}}, "tr": {"stringUnit": {"state": "translated", "value": "Tümünü Kopyala"}}}},

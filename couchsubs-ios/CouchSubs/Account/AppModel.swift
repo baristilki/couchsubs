@@ -3,6 +3,7 @@
 import CouchSubsCore
 import Foundation
 import Combine
+import RemotePlay
 
 /// Uygulama düzeyindeki durum: oyun paketlerinin güncellenmesi, ölçüm ve tanıtım turu. Uygulama tamamen ücretsizdir ve
 /// hesap istemez; paketler herkese açık sunucudan indirilir, indirilemezse uygulamayla gelenler kullanılır.
@@ -53,6 +54,7 @@ final class AppModel: ObservableObject {
         packStatus = .downloading
         do {
             let downloaded = try await packStore.refresh(force: force, maxAge: maxAge)
+            await logPackRefresh(packStore)
             if downloaded > 0 {
                 library.reload()
                 analytics.log(.packsUpdated(count: downloaded))
@@ -64,14 +66,24 @@ final class AppModel: ObservableObject {
             packStatus = .ready
             return nil
         } catch let failure as PackStore.Failure {
+            await logPackRefresh(packStore, failure: "\(failure)")
             await packsArrivedDespite(packStore)
             packStatus = .failed(Self.describe(failure))
             return Self.reason(failure)
         } catch {
+            await logPackRefresh(packStore, failure: error.localizedDescription)
             await packsArrivedDespite(packStore)
             packStatus = .failed(error.localizedDescription)
             return error.localizedDescription
         }
+    }
+
+    /// Paket indirme ve doğrulamanın sonucu günlükte (Android, Mac ve Windows ile aynı): neden inen, değişmeyen, inemeyen
+    /// paketler (#1465). Liste hiç alınamadıysa nedeni.
+    private func logPackRefresh(_ packStore: PackStore, failure: String? = nil) async {
+        let lines = await packStore.lastLogLines
+        lines.forEach { RemotePlayLog.write($0) }
+        if lines.isEmpty, let failure { RemotePlayLog.write("Paketlere bakılamadı: \(failure)") }
     }
 
     /// Elle güncelleme: süresine bakmadan listeyi sunucudan (yerel önbelleği atlayarak, gerekirse yedek adresten) alır,

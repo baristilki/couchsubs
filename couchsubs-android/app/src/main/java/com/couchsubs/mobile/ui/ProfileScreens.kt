@@ -120,7 +120,7 @@ fun SettingsScreen(onBack: (() -> Unit)?, onPacks: () -> Unit, onTarget: () -> U
         ))
         // Bildirimler ve arka planda sürdürme telefona özgü (Mac'te karşılığı yok: masaüstü uygulaması arka planda zaten sürer).
         Tile(Modifier.fillMaxWidth(), spacing = Tokens.Space.unit) {
-            SwitchRow(stringResource(R.string.notify_disconnect), checked = notifyDisconnect) { notifyDisconnect = it; settings.notifyDisconnect = it }
+            SwitchRow(stringResource(if (settings.xbox) R.string.notify_disconnect_xbox else R.string.notify_disconnect), checked = notifyDisconnect) { notifyDisconnect = it; settings.notifyDisconnect = it }
             // iPhone ile aynı ad ve açıklama (orada Resim içinde resim penceresi çeviriyi ayakta tutar).
             SwitchRow(stringResource(R.string.settings_background_pip), stringResource(R.string.settings_background_pip_short), backgroundPip) {
                 backgroundPip = it; settings.backgroundPip = it

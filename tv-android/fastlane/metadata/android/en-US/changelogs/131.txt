@@ -1,0 +1,1 @@
+0.9.128: The TV log now records the TV's picture mode and energy saving setting when the app opens and whenever the TV changes them.

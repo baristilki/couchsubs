@@ -112,11 +112,29 @@ actor PackStore {
     private(set) var lastDownloaded: [PackManifest.Entry] = []
     /// Son yenileme bu kurulumdaki ilk paket indirmesiydi: inenler "yeni paket" diye bildirilmez (Android ile aynı).
     private(set) var lastWasFirstCheck = false
+    /// Son yenilemenin günlük satırları (Android ile aynı metin): neden inen paketler ("yeni", "güncellendi", "dosya yoktu",
+    /// "dosya bozuktu"), kaldırılanlar, inemeyenler; değişiklik yoksa "Paketler güncel". Aynı paket her açılışta yeniden
+    /// iniyorsa nedeni günlükte görünsün (#1465).
+    private(set) var lastLogLines: [String] = []
+
+    /// Günlük satırları (Android `PackStore.Refresh.logLines` ile aynı).
+    static func logLines(downloaded: [String], removed: [String], failed: [String], unchanged: Int,
+                         reasons: [String: String]) -> [String] {
+        func named(_ ids: [String]) -> [String] { ids.map { id in reasons[id].map { "\(id) (\($0))" } ?? id } }
+        var lines: [String] = []
+        if !downloaded.isEmpty || !removed.isEmpty {
+            lines.append("Paketler güncellendi: " + (named(downloaded) + removed.map { "\($0) (kaldırıldı)" }).joined(separator: ", "))
+        }
+        if !failed.isEmpty { lines.append("Paketler inemedi: " + named(failed).joined(separator: ", ")) }
+        if lines.isEmpty { lines.append("Paketler güncel: \(unchanged) paket değişmedi") }
+        return lines
+    }
 
     /// Listeyi alır, eksik ya da değişmiş paketleri indirir, listede olmayanları siler. `force` false ise son bakıştan
     /// `maxAge` geçmeden hiçbir şey yapmaz. Dönen değer: indirilen (yeni ya da güncellenen) paket sayısı.
     @discardableResult
     func refresh(force: Bool = false, maxAge: TimeInterval = PackStore.refreshInterval) async throws -> Int {
+        lastLogLines = []
         guard force || needsRefresh(maxAge: maxAge) else { return 0 }
         lastDownloadCount = 0
         lastDownloaded = []
@@ -132,21 +150,32 @@ actor PackStore {
         // kaydedilmediği için her açılışta hepsi baştan indiriliyor ve sıradaki paketler (ör. gta-6) hiç gelmiyordu.
         var saved: [PackManifest.Entry] = []
         var firstFailure: Failure?
+        var reasons: [String: String] = [:]
+        var failed: [String] = []
+        var unchangedCount = 0
         for entry in manifest.packs {
             let file = packFile(entry.id)
             let old = previous?.packs.first { $0.id == entry.id }
-            let unchanged: Bool
-            if old?.sha256 == entry.sha256, manager.fileExists(atPath: file.path),
-               let cached = try? Data(contentsOf: file) {
-                // The manifest can still match after the cached archive is corrupted or truncated.
-                unchanged = Self.sha256(cached) == entry.sha256.lowercased()
+            let reason: String?
+            if old == nil {
+                reason = "yeni"
+            } else if old?.sha256.lowercased() != entry.sha256.lowercased() {
+                reason = "güncellendi"
+            } else if !manager.fileExists(atPath: file.path) {
+                reason = "dosya yoktu"
+            } else if let cached = try? Data(contentsOf: file, options: .mappedIfSafe),
+                      Self.sha256(cached) == entry.sha256.lowercased() {
+                reason = nil
             } else {
-                unchanged = false
+                // The manifest can still match after the cached archive is corrupted or truncated.
+                reason = "dosya bozuktu"
             }
-            if unchanged {
+            guard let reason else {
                 saved.append(entry)
+                unchangedCount += 1
                 continue
             }
+            reasons[entry.id] = reason
             do {
                 let data = try await fetch(path: "v1/packs/\(entry.id)")
                 guard Self.sha256(data) == entry.sha256.lowercased() else { throw Failure.badChecksum(entry.id) }
@@ -156,11 +185,15 @@ actor PackStore {
                 saved.append(entry)
             } catch {
                 firstFailure = firstFailure ?? (error as? Failure) ?? .badResponse
+                failed.append(entry.id)
                 // Eski sürüm diskte kaldıysa eski kaydıyla tutulur; sonraki yenilemede yeni sürüm yeniden denenir.
                 if let old, manager.fileExists(atPath: file.path) { saved.append(old) }
             }
         }
         lastDownloadCount = downloaded
+        let removed = (previous?.packs ?? []).map(\.id).filter { id in !manifest.packs.contains { $0.id == id } }
+        lastLogLines = Self.logLines(downloaded: lastDownloaded.map(\.id), removed: removed, failed: failed,
+                                     unchanged: unchangedCount, reasons: reasons)
         // Sunucudan kalkan paket önbellekte de kalmasın.
         let wanted = Set(manifest.packs.map { packFile($0.id).lastPathComponent })
         for file in (try? manager.contentsOfDirectory(at: filesDirectory, includingPropertiesForKeys: nil)) ?? []

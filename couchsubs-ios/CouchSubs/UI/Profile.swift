@@ -72,7 +72,7 @@ struct SettingsScreen: View {
             Tile(spacing: 0) {
                 toggleRow("Notifications", "New packs and updates", isOn: $notifyPackUpdates)
                 RowDivider()
-                toggleRow("PS5 connection", "Notify me when the connection drops", isOn: $notifyDisconnect)
+                toggleRow(model.isXbox ? "Xbox connection" : "PS5 connection", "Notify me when the connection drops", isOn: $notifyDisconnect)
                 RowDivider()
                 // Android'de aynı ad ve açıklama (ön plan hizmetiyle zaten süren çeviriye küçük pencere).
                 toggleRow("Keep translating in the background (Picture in Picture)",
@@ -114,7 +114,9 @@ struct SettingsScreen: View {
     }
 
     private var devicesText: String {
-        String(format: String(localized: "%lld PS5 · %lld TV"), model.console == nil ? 0 : 1, model.hasTV ? 1 : 0)
+        // Xbox seçiliyken Xbox sayılır (#1470).
+        model.isXbox ? String(format: String(localized: "%lld Xbox · %lld TV"), model.xboxConsole == nil ? 0 : 1, model.hasTV ? 1 : 0)
+            : String(format: String(localized: "%lld PS5 · %lld TV"), model.console == nil ? 0 : 1, model.hasTV ? 1 : 0)
     }
 
     private var targetName: String {
@@ -253,6 +255,10 @@ struct EngineTile: View {
             // DeepL'de neden ayrı yazılır (geçersiz anahtar, geçersiz karakter, sunucu hatası, ağ yok); Mac ile aynı metinler.
             if engine == .deepL, let check = model.lastDeepLCheck {
                 keyResult = DeepLUsageText.describe(check, quotaUsedUp: String(localized: "This month's DeepL limit is used up. Until it renews, the free translation on this phone translates."))
+            } else if let failure = model.lastAIFailure {
+                // Yapay zekâ anahtarında da neden yazılır (geçersiz anahtar ya da hizmete ulaşılamadı); Mac ile aynı metinler.
+                keyResult = OnlineIssueText.describe(OnlineKeyState(failure), engine: engine, server: model.settings.localAIServer,
+                                                     keychainFailure: String(localized: "The API key could not be saved to this iPhone's keychain."))
             } else {
                 keyResult = String(localized: "The key did not work. Check it and try again.")
             }
@@ -263,35 +269,38 @@ struct EngineTile: View {
     }
 }
 
-/// Ayarlar › Çıkış Ekranları: TV'deki yer ve biçim (Mac'teki AppearanceCard; yazı boyu ve renkler Altyazı Görünümü'nde).
+/// Ayarlar › Çıkış Ekranları: yer ve biçim (Mac'teki AppearanceCard; yazı boyu ve renkler Altyazı Görünümü'nde). Yer ve zemin
+/// alanı yalnız TV ve OBS'te; kalın yazı ve önceki satırlar her seçimde (telefon ekranı da uyar, #1473).
 struct PlacementTile: View {
     @EnvironmentObject private var model: PhoneModel
 
     var body: some View {
         Tile(spacing: Mobile.Space.unit) {
-            // TV'de çevirinin yeri (Mac ve Windows'taki Yeri seçimi, Android ile aynı): üstünde/altında seçilince oyundaki
-            // İngilizce altyazı da görünür; sabit yerde yükseklik kaydırıcıyla ayarlanır, bırakınca TV'de örnek altyazı çıkar.
-            SettingUnit(title: "Subtitle position on TV",
-                        hint: model.settings.style.placement == .fixed ? nil : "Cover: the translation hides the English subtitle in the game. Choose Above or Below to see the English subtitle too, with the translation right above or below it.") {
-                SegmentedTabs(options: [SubtitlePlacement.cover: "Cover", .above: "Above", .below: "Below", .fixed: "Fixed"],
-                              selection: $model.settings.style.placement)
-            }
-            if model.settings.style.placement == .fixed {
-                DSSliderRow(title: "Height on screen", valueText: "%\(model.settings.style.bottomPercent)",
-                            value: Binding(get: { Double(model.settings.style.bottomPercent) },
-                                           set: { model.settings.style.bottomPercent = Int($0.rounded()) }), range: 0...85, step: 1,
-                            hint: "A sample subtitle appears on the TV when you let go of the slider. In fixed position you can also move subtitles with the ▲ and ▼ buttons on the TV remote.") { editing in
-                    if !editing { model.sendTestSubtitle() }
+            if model.settings.output.usesPlacement {
+                // TV'de çevirinin yeri (Mac ve Windows'taki Yeri seçimi, Android ile aynı): üstünde/altında seçilince oyundaki
+                // İngilizce altyazı da görünür; sabit yerde yükseklik kaydırıcıyla ayarlanır, bırakınca TV'de örnek altyazı çıkar.
+                SettingUnit(title: "Subtitle position on TV",
+                            hint: model.settings.style.placement == .fixed ? nil : "Cover: the translation hides the English subtitle in the game. Choose Above or Below to see the English subtitle too, with the translation right above or below it.") {
+                    SegmentedTabs(options: [SubtitlePlacement.cover: "Cover", .above: "Above", .below: "Below", .fixed: "Fixed"],
+                                  selection: $model.settings.style.placement)
                 }
-            }
-            SettingUnit(title: "Background area",
-                        hint: "Choose Dark under Subtitle Appearance to fully hide the English subtitle in the game. A full-width band also covers the sides.") {
-                SegmentedTabs(options: [SubtitleBackgroundShape.fit: "Fit the text", .band: "Full-width band"],
-                              selection: $model.settings.style.backgroundShape)
+                if model.settings.style.placement == .fixed {
+                    DSSliderRow(title: "Height on screen", valueText: "%\(model.settings.style.bottomPercent)",
+                                value: Binding(get: { Double(model.settings.style.bottomPercent) },
+                                               set: { model.settings.style.bottomPercent = Int($0.rounded()) }), range: 0...85, step: 1,
+                                hint: "A sample subtitle appears on the TV when you let go of the slider. In fixed position you can also move subtitles with the ▲ and ▼ buttons on the TV remote.") { editing in
+                        if !editing { model.sendTestSubtitle() }
+                    }
+                }
+                SettingUnit(title: "Background area",
+                            hint: "A full-width band also covers the sides of the English subtitle.") {
+                    SegmentedTabs(options: [SubtitleBackgroundShape.fit: "Fit the text", .band: "Full-width band"],
+                                  selection: $model.settings.style.backgroundShape)
+                }
             }
             SettingSwitch(title: "Bold text", isOn: $model.settings.style.bold)
             SettingSwitch(title: "Keep previous lines above in fast dialogue",
-                          subtitle: "When off, each new line replaces the previous one. Needs TV app 0.9.16 or later.",
+                          subtitle: "When off, each new line replaces the previous one.",
                           isOn: $model.settings.style.stackPrevious)
             // Yalnız Android TV uygulaması kullanır: bazı TV'lerde (ör. TCL) uygulama içindeki PS5 görüntüsü siyah kalıyor.
             // Katman'da TV, PS5'i kendi HDMI girişinde gösterir (Mac ve Windows'taki Görüntü modu seçimi, Android ile aynı).
@@ -570,7 +579,9 @@ struct PhoneLogs: Transferable {
     static func file() throws -> URL {
         RemotePlayLog.flush()
         SubtitleLog.flush()
+        // Ekran yazısı ayarları (#1391): kayıtlı ayarlardan (PhoneModel'in okuduğu yer).
         let header = "CouchSubs iOS \(AppIdentity.version) · \(ProcessInfo.processInfo.operatingSystemVersionString)"
+            + "\n" + SubtitleLog.savedSettingsSummary()
         return try LogShare.write(header: header, logs: [
             ("remoteplay.log", RemotePlayLog.defaultFile),
             ("altyazi.log", SubtitleLog.defaultFile),

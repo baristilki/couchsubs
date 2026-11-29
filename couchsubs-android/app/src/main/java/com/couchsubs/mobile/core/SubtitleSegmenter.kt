@@ -58,18 +58,38 @@ object SubtitleSegmenter {
             block.clear()
             pendingSeparator = "\n"
         }
+        var labelled = false
         for (raw in text.replace("\r\n", "\n").split('\n')) {
             val line = raw.trim()
             if (line.isEmpty()) continue
             // Etiketli ya da tireli satır yeni bir konuşmadır; diğer satırlar sarmadır, birleştirilir. Altyazı seçicinin
             // konuşan adı saydığı satır (SpeakerPrefix: "JASON : …", "Lucia：…") da yeni konuşmadır; aynı anda konuşan iki
             // kişinin satırı tek satıra birleşiyordu (beta.103 bildirimi; Windows, Mac ve iPhone aynı).
-            if (speakerLabel(line) != null || SpeakerPrefix.split(line) != null || dialogueDash.containsMatchIn(line)) flushBlock()
+            val named = speakerLabel(line) != null || SpeakerPrefix.split(line) != null
+            if (named || dialogueDash.containsMatchIn(line) || startsReply(line, block.toString(), labelled)) {
+                flushBlock()
+                labelled = named
+            }
             if (block.isNotEmpty()) block.append(' ')
             block.append(line)
         }
         flushBlock()
         return pieces
+    }
+
+    /**
+     * Konuşan adıyla başlayan blok cümle sonuyla bitmişken büyük harfle başlayan satır, altındaki başka konuşanın cevabıdır
+     * ("Raul: Keep that in, okay?" / "Okay."): oyun aynı anda konuşan iki kişiyi alt alta gösterir, alttakinin renkli adı
+     * çoğu karede okunmaz. Sarma sayılıp birleşince iki kişinin sözü tek satırda, ilk konuşanın adıyla görünüyordu
+     * (GitHub #1443, GTA 6). Satır kendi satırında kalır; çevrilen cümleler aynıdır, yalnız satır sonu oyundaki gibidir.
+     * Adsız blokta ve küçük harfle süren satırda sarma kuralı değişmez. Windows, Mac ve iPhone aynı.
+     */
+    internal fun startsReply(line: String, block: String, labelled: Boolean): Boolean {
+        if (!labelled || block.isEmpty()) return false
+        val end = block.trim().trimEnd('"', '\'', '”', '’', ')', ']')
+        if (end.isEmpty() || end.last() !in ".!?…" || endsWithAbbreviation(end)) return false
+        val start = line.trimStart('"', '\'', '“', '‘', '¿', '¡')
+        return start.isNotEmpty() && start[0].isUpperCase()
     }
 
     private fun addBlock(pieces: MutableList<Piece>, original: String) {
@@ -199,14 +219,20 @@ object PackLookup {
             val pieces = mutableListOf<SubtitleSegmenter.Piece>()
             val translations = mutableListOf<String?>()
             var all = true
+            var skipped = false
+            var subtitle = false
             for (line in lines) {
                 val found = single(line, find)
                 if (found == null) {
                     // Altyazıyla aynı bloğa düşen köşe yazısı ("San Andreas", "First Person • zoom") atlanır.
-                    if (isOverlay(line)) continue
+                    if (isOverlay(line)) {
+                        skipped = true
+                        continue
+                    }
                     all = false
                     break
                 }
+                if (hasLowercase(line)) subtitle = true
                 if (pieces.isNotEmpty()) {
                     pieces.add(SubtitleSegmenter.Piece("\n", false))
                     translations.add(null)
@@ -214,7 +240,10 @@ object PackLookup {
                 pieces.addAll(found.first)
                 translations.addAll(found.second)
             }
-            if (all && pieces.isNotEmpty()) return result(pieces, translations)
+            // Köşe yazısı yalnız bulunan satırlardan biri altyazıysa (küçük harf var) atlanır. Bütün satırları büyük harfli
+            // tabelada ("WARNING / WE OPERATE / CAMERAS IN / THIS AREA.") bulunmayan satırlar köşe yazısı değil tabelanın
+            // kendisidir: atlanınca yalnız "Uyarı / BU BÖLGE!" gösteriliyordu; tabela motorla çevrilir (Mac, Windows aynı).
+            if (all && pieces.isNotEmpty() && (!skipped || subtitle)) return result(pieces, translations)
         }
 
         // Cümle cümle (etiket, tire ve ayraçlar olduğu gibi kalır).
@@ -261,6 +290,17 @@ object PackLookup {
         if (words.isEmpty() || words.size > 4) return false
         if (line.contains('•')) return true
         return words.all { word -> Character.isUpperCase(word[0]) && word.all { PackFuzzy.isLetter(it) || PackFuzzy.isDigit(it) } }
+    }
+
+    /** Satırda küçük harf var mı (altyazı satırı; tabela ve köşe yazısı çoğunlukla büyük harflidir). */
+    fun hasLowercase(line: String): Boolean {
+        var index = 0
+        while (index < line.length) {
+            val point = line.codePointAt(index)
+            if (Character.isLowerCase(point)) return true
+            index += Character.charCount(point)
+        }
+        return false
     }
 
     /**

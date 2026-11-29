@@ -244,6 +244,57 @@ class PackStoreTest {
         assertEquals(listOf("gta-v", "rdr2", "rdr2"), server.downloads)
     }
 
+    /**
+     * #1465: değişmeyen paket her açılışta yeniden inmez; inerse nedeni günlükte yazar (yeni, güncellendi, dosya yoktu,
+     * dosya bozuktu). Yerel dosya belleğe alınmadan doğrulanır.
+     */
+    @Test
+    fun redownloadReasonsAreLogged() {
+        val dir = Files.createTempDirectory("packs").toFile()
+        var now = 1_000L
+        val server = FakeServer(listOf(remote("gta-6", gta), remote("rdr2", rdr)), mutableMapOf("gta-6" to gta, "rdr2" to rdr))
+        val store = PackStore(dir, server, { now })
+        val first = store.refresh(force = true)
+        assertEquals(mapOf("gta-6" to PackStore.REASON_NEW, "rdr2" to PackStore.REASON_NEW), first.reasons)
+        assertEquals(listOf("Paketler güncellendi: gta-6 (yeni), rdr2 (yeni)"), first.logLines())
+
+        // Her açılıştaki zorla yenileme: hiçbir şey inmez.
+        now += 1_000
+        val again = store.refresh(force = true)
+        assertEquals(emptyList<String>(), again.downloaded)
+        assertEquals(listOf("gta-6", "rdr2"), again.unchanged)
+        assertEquals(listOf("Paketler güncel: 2 paket değişmedi"), again.logLines())
+        assertEquals(listOf("gta-6", "rdr2"), server.downloads)
+
+        // gta-6 yeni sürüm, rdr2 diskte bozulmuş: ikisi de iner, nedenleri ayrı.
+        val gta10 = "gta v10".toByteArray()
+        server.packs = listOf(remote("gta-6", gta10, version = 10), remote("rdr2", rdr))
+        server.files["gta-6"] = gta10
+        File(dir, "rdr2.json.gz").writeBytes("bozuk".toByteArray())
+        val updated = store.refresh(force = true)
+        assertEquals(mapOf("gta-6" to PackStore.REASON_UPDATED, "rdr2" to PackStore.REASON_CORRUPT), updated.reasons)
+        assertEquals(listOf("Paketler güncellendi: gta-6 (güncellendi), rdr2 (dosya bozuktu)"), updated.logLines())
+
+        // Dosya silinmiş ve sunucudan kalkan paket: nedenleri yazar.
+        File(dir, "gta-6.json.gz").delete()
+        server.packs = listOf(remote("gta-6", gta10, version = 10))
+        val missing = store.refresh(force = true)
+        assertEquals(listOf("Paketler güncellendi: gta-6 (dosya yoktu), rdr2 (kaldırıldı)"), missing.logLines())
+
+        // İnemeyen paket de nedeniyle yazar.
+        File(dir, "gta-6.json.gz").delete()
+        server.status = 429
+        assertEquals(listOf("Paketler inemedi: gta-6 (dosya yoktu)"), store.refresh(force = true).logLines())
+    }
+
+    @Test
+    fun fileHashMatchesInMemoryHash() {
+        val file = Files.createTempFile("pack", ".json.gz").toFile()
+        val data = ByteArray(300_000) { (it * 31).toByte() }
+        file.writeBytes(data)
+        assertEquals(PackStore.sha256(data), PackStore.sha256(file))
+    }
+
     @Test
     fun downloadedPacksLoadIntoTheLibrary() {
         val dir = Files.createTempDirectory("packs").toFile()

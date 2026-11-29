@@ -4,6 +4,44 @@
 import CouchSubsCore
 import Foundation
 
+/// Konsolun adını taşıyan ekran metinleri: konsol Xbox seçiliyken "PS5" yazmaz (#1470). Mac ve iPhone ortak; Windows aynı
+/// anahtarları ConsoleText.cs'ten, Android aynı metinleri strings.xml'deki `_xbox` eşlerinden alır.
+enum ConsoleText {
+    /// Ana ekran "Hazır" başlığının altı (iPhone).
+    static func readyBody(xbox: Bool) -> String {
+        xbox ? String(localized: "Open the game on the Xbox, then start.") : String(localized: "Open the game on the PS5, then start.")
+    }
+
+    /// Kullanım turunun ilk adımı (Çeviriyi başlat düğmesi, iPhone).
+    static func tourStart(xbox: Bool) -> String {
+        xbox ? String(localized: "Tap after you open the game on the Xbox. The phone takes the picture, reads the subtitles and translates them.")
+            : String(localized: "Tap after you open the game on the PS5. The phone takes the picture, reads the subtitles and translates them.")
+    }
+
+    /// Ana ekran "Görüntü durdu" kartının başlığı (Mac).
+    static func pictureStoppedTitle(xbox: Bool, seconds: Int) -> String {
+        String(format: xbox ? String(localized: "The Xbox picture hasn't arrived for %lld seconds.")
+                            : String(localized: "The PS5 picture hasn't arrived for %lld seconds."), seconds)
+    }
+
+    /// Ana ekran "Görüntü durdu" kartının açıklaması (Mac).
+    static func pictureStoppedMessage(xbox: Bool) -> String {
+        xbox ? String(localized: "The connection may have weakened. CouchSubs is trying to reconnect; if it doesn't, check that you're on the same Wi-Fi network as the Xbox and using 5 GHz.")
+            : String(localized: "The connection may have weakened. CouchSubs is trying to reconnect; if it doesn't, check that you're on the same Wi-Fi network as the PS5 and using 5 GHz.")
+    }
+
+    /// Ekran çevirisi istendi ama konsoldan henüz görüntü yok (TV'de kısa altyazı).
+    static func screenNoPicture(xbox: Bool) -> String {
+        xbox ? String(localized: "Couldn't capture the screen: no picture from the Xbox yet.")
+            : String(localized: "Couldn't capture the screen: no picture from the PS5 yet.")
+    }
+
+    /// "Bağlantı koptu" bildiriminin başlığı (iPhone).
+    static func connectionLost(xbox: Bool) -> String {
+        xbox ? String(localized: "Xbox connection lost") : String(localized: "PS5 connection lost")
+    }
+}
+
 enum XboxText {
     /// Kurulum ekranlarında: anlaşılır neden; beklenmedik yanıtta teknik ayrıntı parantez içinde.
     static func problem(_ error: XboxError) -> String {

@@ -83,6 +83,20 @@ class SpokenTogetherTest {
      * Altyazı seçicinin konuşan adı saydığı her satır ("JASON : …", "Lucia：…") kendi satırında kalır; iki konuşanın sözü
      * tek satıra birleşmez (beta.103 bildirimi; Mac ve Windows aynı).
      */
+    /**
+     * Adlı satırın altında cümle sonundan sonra büyük harfle başlayan satır başka konuşanın cevabıdır, kendi satırında kalır
+     * (GitHub #1443, GTA 6). Adsız blok ve küçük harfle süren sarma birleşir. Mac ve Windows aynı.
+     */
+    @Test fun replyUnderNamedLineKeepsItsOwnRow() {
+        fun render(text: String) = SubtitleSegmenter.split(text).joinToString("") { if (it.translate) "[${it.text}]" else it.text }
+        assertEquals("Raul: [Keep that in, okay?]\n[Okay.]", render("Raul: Keep that in, okay?\nOkay."))
+        assertEquals("Karim: [Yeah, he just got there.]\n[\"Okay.\"]", render("Karim: Yeah, he just got there.\n\"Okay.\""))
+        assertEquals("Jason: [Get us to the freeway, we gotta go!]", render("Jason: Get us to the freeway,\nwe gotta go!"))
+        assertEquals("Jason: [Ask Mr. Smith.]", render("Jason: Ask Mr.\nSmith."))
+        assertEquals("[It's getting crowded here.] [I'm gonna punch through.]",
+            render("It's getting crowded here.\nI'm gonna punch through."))
+    }
+
     @Test fun everySpeakerLineStartsItsOwnRow() {
         for (second in listOf("JASON : I'm coming.", "Jason：I'm coming.", "DJ Pooh: I'm coming.")) {
             val pieces = SubtitleSegmenter.split("Lucia: Get in the car.\n$second")

@@ -21,6 +21,18 @@ class SubtitleTargetTest {
         assertFalse(SubtitleTarget.OBS.showsOnPhone)
     }
 
+    /**
+     * Ayarlar › Çıkış Ekranları: yer ve zemin alanı yalnız TV ve OBS'te; "Bu telefon"da gizli. Kart (kalın yazı, önceki satırlar)
+     * her seçimde görünür çünkü telefon ekranı da bu ayarlara uyar (#1473; iPhone/Mac: SubtitleOutput.usesPlacement).
+     */
+    @Test
+    fun placementOnlyForTvAndObs() {
+        assertTrue(SubtitleTarget.TV.usesPlacement)
+        assertTrue(SubtitleTarget.BOTH.usesPlacement)
+        assertTrue(SubtitleTarget.OBS.usesPlacement)
+        assertFalse(SubtitleTarget.PHONE.usesPlacement)
+    }
+
     /** Kayıtlı adlar değişmedi: eski kayıt (TV, PHONE) aynı okunur. */
     @Test
     fun storedNamesAreStable() {

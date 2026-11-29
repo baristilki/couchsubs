@@ -51,7 +51,7 @@ struct CouchSubsApp: App {
         // PS5 bağlantısı koptuğunda yerel bildirim (Profil'deki tercih; testlerde kapalı).
         if !testing {
             model.requestNotificationPermission = { ConnectionAlert.requestPermission() }
-            model.onConnectionLost = { ConnectionAlert.post() }
+            model.onConnectionLost = { [weak model] in ConnectionAlert.post(xbox: model?.isXbox ?? false) }
             model.onPausedInBackground = { [weak model] in ConnectionAlert.schedulePausedInBackground(pipEnabled: model?.backgroundPiP ?? false) }
             model.onResumedFromBackground = {
                 ConnectionAlert.clearPausedInBackground()
@@ -178,10 +178,10 @@ enum ConnectionAlert {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    static func post() {
+    static func post(xbox: Bool) {
         guard UIApplication.shared.applicationState != .active else { return }
         let content = UNMutableNotificationContent()
-        content.title = String(localized: "PS5 connection lost")
+        content.title = ConsoleText.connectionLost(xbox: xbox)
         content.body = String(localized: "Subtitles stopped. Open CouchSubs to reconnect.")
         content.sound = .default
         // Aynı kimlik: art arda kopmalarda bildirimler birikmez, sonuncusu kalır.
@@ -494,7 +494,7 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardShown = false }
         .overlayPreferenceValue(TourAnchorKey.self) { anchors in
             if !app.tourDone && path.isEmpty && tab == .home && !model.isRunning && !model.demoMode {
-                CoachTour(anchors: anchors) { withAnimation { app.tourDone = true } }
+                CoachTour(anchors: anchors, xbox: model.isXbox) { withAnimation { app.tourDone = true } }
             }
         }
         // Kendi ürünlerimizin tanıtımı (promo.json): yalnız boştaki ana ekranda, girişten 10 sn sonra; oturum, bağlanma,

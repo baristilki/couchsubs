@@ -712,7 +712,10 @@ class RegionWatcher(
             // RegionWatcher ve Windows ile aynı.
             val whole = screen?.takeIf { it.isValid }
             val painted = blocks.indices.filter { styles[it] != null }
-            val targets = painted.map { i ->
+            val kinds: List<ScreenTextKind?> = if (modes) inPlaceKinds(painted.map { i ->
+                paintKind(candidate.paragraphs.subList(blocks[i].start, blocks[i].start + blocks[i].count), blocks[i].card, kind)
+            }, beside) else painted.map { null }
+            val targets = painted.mapIndexed { n, i ->
                 val block = blocks[i]
                 val style = styles[i]!!
                 val box = block.box
@@ -723,7 +726,7 @@ class RegionWatcher(
                     if (block.count > 1) maxOf(2, block.rows) else block.rows,
                     style.surface.background, style.surface.foreground, style.look.upper, style.look.align,
                     TextPainter.words((block.start until block.start + block.count).joinToString(" ") { candidate.paragraphs[it] }),
-                    if (modes) inPlaceKind(paintKind(candidate.paragraphs.subList(block.start, block.start + block.count), block.card, kind), beside) else null,
+                    kinds[n],
                     (block.start until block.start + block.count).joinToString(" ") { candidate.paragraphs[it] }.let {
                         it.contains(ButtonIcons.MARKER) || ButtonPrompts.isPrompt(IconText.plain(it))
                     })
@@ -778,6 +781,18 @@ class RegionWatcher(
          */
         internal fun inPlaceKind(kind: ScreenTextKind, beside: Boolean): ScreenTextKind? =
             if (beside || kind == ScreenTextKind.OTHER) kind else null
+
+        /**
+         * Bir okumanın gruplarına [inPlaceKind]: yanına yazma kapalıyken okumada arayüz yazısı (menü, görev/kart, yardım) varsa
+         * aynı okumanın "diğer" sayılan kısa etiketleri de o arayüzün parçasıdır, yerinde örtülür (#1391 beta.109: harita menü
+         * sayılmayınca kartın başlığı ve açıklaması örtülüyor, "MEDIUM", "TAKE VALUE" gibi kısa etiketleri ve sekmeler yanına
+         * yazılıyordu). Yalnız "diğer" yazı taşıyan okuma (oyun dünyasındaki tabela, #1300) türünü korur. Mac/iPhone
+         * (inPlaceKinds) ve Windows aynı.
+         */
+        internal fun inPlaceKinds(kinds: List<ScreenTextKind>, beside: Boolean): List<ScreenTextKind?> {
+            val ui = !beside && kinds.any { inPlaceKind(it, false) == null }
+            return kinds.map { if (ui) null else inPlaceKind(it, beside) }
+        }
 
         /**
          * Yanına yazma kapalıyken ikiz kutu çizilmez: kutunun yazısı kendi dikdörtgenine, kutunun ölçülen zemin renginde
@@ -987,9 +1002,13 @@ class RegionWatcher(
          *   ölçüler satırın yeni yerine taşınır. Satır yana kaydıysa ([ROW_PAINT_SHIFT]) eski ölçüler taşınamaz; satır örtülür
          *   ve bundan sonra hep örtülür (kip en çok bir kez, örtüye döner).
          * - [map]: harita düzeninde ikiz kutu çizilmez (haritanın üstünde yüzen kutular); ikiz seçilen blok örtülür.
+         * - [inPlace] (yanına yazma kapalı): yeni ölçüm satırı yerinde örtüyorsa örtü kazanır, saklı yan/ikiz geri taşınmaz;
+         *   satır bundan sonra hep örtülür (#1391 beta.109: bir kez yana düşen kart etiketi kart bütün okununca da yanda
+         *   kalıyor, aynı yazı başka alanda da yanına çiziliyordu).
          * Mac/iPhone (RegionWatcher.steadyPaints) ve Windows (RegionWatcher.SteadyPaints) aynı.
          */
-        internal fun steadyPaints(blocks: List<Block>, texts: List<String>, memory: MutableMap<String, RowPaint>, map: Boolean): List<Block> {
+        internal fun steadyPaints(blocks: List<Block>, texts: List<String>, memory: MutableMap<String, RowPaint>, map: Boolean,
+                                  inPlace: Boolean = false): List<Block> {
             val seen = HashSet<String>()
             val result = blocks.mapIndexed { i, block ->
                 var paint = block.paint ?: return@mapIndexed block
@@ -999,7 +1018,7 @@ class RegionWatcher(
                 seen.add(key)
                 val box = block.box
                 val kept = memory[key]
-                if (kept != null && kept.mode != paint.mode) {
+                if (kept != null && kept.mode != paint.mode && !(inPlace && paint.mode == TextPaint.MODE_COVER)) {
                     val dx = box.left - kept.box.left
                     val dy = box.top - kept.box.top
                     paint = if (kept.mode == TextPaint.MODE_COVER || kotlin.math.abs(dx) > ROW_PAINT_SHIFT) coverOnly(paint)
@@ -1098,6 +1117,10 @@ class RegionWatcher(
             if (minOf(a, b) <= 0 || maxOf(a, b) > 1.3 * minOf(a, b)) return false
             if (minOf(next.bottom, box.bottom) - maxOf(next.top, box.top) < 0.6 * minOf(a, b)) return false
             if (text.none { it.isLowerCase() } && row.text.none { it.isLowerCase() }) return false
+            // Haritadaki uzaklık ("1.13 km", "4 ft") kartın solundaki işaretin yazısıdır, kartın satırıyla aynı hizada dursa da
+            // ona katılmaz (#1391 beta.109: açıklamanın satırına katılıp çeviriye "1,13 km kulübü" diye giriyor, örtüsü kartın
+            // dışına, işaretin üstüne taşıyor, açıklama bölünüyordu). Mac/iPhone ve Windows aynı.
+            if (ScreenText.isDistance(IconText.plain(text)) || ScreenText.isDistance(IconText.plain(row.text))) return false
             // Tuş çubuğu ("◯ Back  ✕ Select"): her parça kendi başına bir istemse ayrı kalır, ayrı küçük etiket olarak çizilir.
             if (ButtonPrompts.isBarPiece(text) && ButtonPrompts.isBarPiece(row.text)) return false
             val gap = (next.left - box.right) * aspect
@@ -1419,8 +1442,9 @@ class RegionWatcher(
         }
 
     /**
-     * Ekran kilidi ([ScreenLock]): otomatik ekran yazısının kararlı ekranı kilitlenir; küçük değişiklikte kutu taşınmaz,
-     * eklenmez, kalkmaz. Altyazı, görev kutusu, kenar bildirimi ve telefon kilidin dışında. Mac/iPhone ve Windows aynı.
+     * Ekran kilidi ([ScreenLock]): otomatik ekran yazısının ve hazır alanların (#1391) kararlı ekranı kilitlenir; küçük
+     * değişiklikte kutu taşınmaz, eklenmez, kalkmaz. Altyazı, görev kutusu, kenar bildirimi ve telefon kilidin dışında.
+     * Mac/iPhone ve Windows aynı.
      */
     @Volatile var locksScreen = true
         set(value) {
@@ -1440,6 +1464,8 @@ class RegionWatcher(
     /** Telefon açık: izleyicinin telefonu gördüğü son kare. Okuma sonraki [offer] turunda, 450 ms'de bir yapılır. */
     fun observePhone(capture: PhoneCapture) {
         val read = readPhone ?: return
+        if (phoneShield == null) synchronized(shieldLogged) { shieldLogged.clear() }
+        phoneShield = capture.region
         synchronized(lock) {
             (phoneSession ?: PhoneRegionSession(read, translator, sender, { phonePanel() }, phoneMemory)
                 .also {
@@ -1464,15 +1490,36 @@ class RegionWatcher(
             if (states[id]!!.shown.isNotEmpty()) cleared.add(id)
             states.remove(id)
         }
-        // Kilidin çizili tuttuğu kutular da kalkar (izleyici onları çoktan bırakmış olabilir).
-        cleared.addAll(screenLock.displayedIds)
+        // Görev satırının kutusu telefonun alanındaysa (görev yolu telefonun yazısını okumuştu, #1443) o da kalkar.
+        val phone = phoneShield
+        val mission = states[MissionLine.AREA_ID]
+        val missionBox = mission?.renderedBox
+        if (phone != null && mission != null && mission.shown.isNotEmpty() && missionBox != null && PhoneShield.covers(missionBox, phone)) {
+            cleared.add(MissionLine.AREA_ID)
+            states.remove(MissionLine.AREA_ID)
+            onLog?.invoke("telefon açık: görev satırı yolunun telefonun üstündeki kutusu kaldırıldı")
+        }
+        // Kilidin çizili tuttuğu kutular da kalkar (izleyici onları çoktan bırakmış olabilir). Hazır alanın kutusu kalkınca
+        // izleyici de unutur: yazı yeniden okununca yeniden çizilir (#1391).
+        val held = screenLock.displayedIds
+        for (id in held) states.remove(id)
+        cleared.addAll(held)
         screenLock.release("telefon açıldı")
         synchronized(observedBlocks) { observedBlocks.clear() }
         for (id in cleared) sender.sendRegion(id, "", null, null)
     }
 
+    /**
+     * Açık telefonun kutusu (kareye oranla): bu alanda başka yolların okuduğu satırlar atılır ([PhoneShield], #1443). Telefon
+     * kapalıyken null.
+     */
+    @Volatile private var phoneShield: CropRegion? = null
+    /** Telefonun bu açılışında satırları bastırıldığı günlüğe yazılan alanlar. */
+    private val shieldLogged = HashSet<String>()
+
     /** Telefon kapandı: kutusu kalkar, bekleyen çevirisi gösterilmez. */
     fun closePhone() {
+        phoneShield = null
         val phone = synchronized(lock) { phoneSession.also { phoneSession = null } }
         phone?.close()
     }
@@ -1612,13 +1659,21 @@ class RegionWatcher(
         }
         if (!locksScreen || started != session) return
         // Ekran kilidi turun bütün ekran yazısına bakar ([ScreenLock]): kilitlenir, açılır ya da bekleyen yazı güncellenir.
-        val readIds = crops.map { it.first.id }
+        // Hazır alan da kilide girer; iki yolun aynı yerde okuduğu satır öncelikli yolunki sayılır (#1391).
+        val covered = crops.map { it.first }.filter { screenLock.coversArea(it.id) }
+        var filled = emptyList<ExtraArea>()
         val blocks = synchronized(observedBlocks) {
             observedBlocks.keys.retainAll(ids)
             rejectedKeys.keys.retainAll(ids)
-            readIds.filter(ScreenLock::covers).flatMap { observedBlocks[it] ?: emptyList() }
+            filled = covered.filter { !observedBlocks[it.id].isNullOrEmpty() }
+            screenLock.merge(covered.map { it.id to (observedBlocks[it.id] ?: emptyList()) })
         }
-        synchronized(lock) { if (started == session) deliver(screenLock.observe(blocks, clock())) }
+        // Dedektörün bir an önermediği alanın kilitli kutuları hemen ekran değişikliği sayılmaz ([ScreenLock.UNREAD_MS]). Boş
+        // okunan alan da (menü durumu kapanınca menü dışı okunan liste) bir an okunmamış sayılır.
+        val read = if (screenLock.routes) filled.map {
+            ScreenLock.Block("", TextBox(it.region.left, it.region.top, it.region.right, it.region.bottom), ScreenLock.rank(it.id))
+        } else null
+        synchronized(lock) { if (started == session) deliver(screenLock.observe(blocks, clock(), read)) }
     }
 
     /** Ekran yazısı alanının gönderisi ekran kilidinden geçer ([ScreenLock.offer]); diğer alanlar doğrudan gider. */
@@ -1629,8 +1684,12 @@ class RegionWatcher(
         id: String, text: String, box: TextBox?, lineHeight: Double?, icons: List<IconPlacement>?,
         blocks: List<ScreenTranslation.Item>?, plain: Boolean = false,
     ) {
-        if (!locksScreen || !ScreenLock.covers(id)) {
+        if (!locksScreen || !screenLock.coversArea(id)) {
             if (plain) sender.sendRegion(id, text, box, lineHeight) else sender.sendRegion(id, text, box, lineHeight, icons, blocks)
+            // Görev kutusu kilidin dışında ama öncelikli yol: onunla çakışan ekran yazısı çizilmez (#1391).
+            if (locksScreen && ScreenLock.blocks(id)) {
+                deliver(screenLock.block(id, if (text.isEmpty()) null else ScreenLock.Payload(text, box, lineHeight, icons, blocks)))
+            }
             return
         }
         val payload = if (text.isEmpty()) null else ScreenLock.Payload(text, box, lineHeight, icons, blocks)
@@ -1649,7 +1708,7 @@ class RegionWatcher(
 
     /** Bu okumanın ekran kilidine giren blokları: boş ya da az önce çizilmeyip atılan okuma girmez. */
     private fun noteObserved(candidate: Candidate, area: ExtraArea) {
-        if (!locksScreen || !ScreenLock.covers(area.id)) return
+        if (!locksScreen || !screenLock.coversArea(area.id)) return
         synchronized(observedBlocks) {
             observedBlocks[area.id] = if (candidate.key.isEmpty() || rejectedKeys[area.id] == candidate.key) emptyList()
             else blockTexts(candidate).map { (box, text) -> ScreenLock.Block(ScreenLock.key(text), box) }.filter { it.key.isNotEmpty() }
@@ -1658,7 +1717,7 @@ class RegionWatcher(
 
     /** Gürültü/sahne yazısı sayılan okuma kilidin bloklarına girmez. */
     private fun noteRejected(candidate: Candidate, area: ExtraArea) {
-        if (!locksScreen || !ScreenLock.covers(area.id)) return
+        if (!locksScreen || !screenLock.coversArea(area.id)) return
         synchronized(observedBlocks) {
             rejectedKeys[area.id] = candidate.key
             observedBlocks[area.id] = emptyList()
@@ -1700,6 +1759,11 @@ class RegionWatcher(
             state.panelMisses++
             // Tek karelik ıska çeviriyi silmez: kutu [PANEL_MISS_TURNS] tur art arda yoksa gösterilen kutu kalkar.
             if (state.shown.isNotEmpty() && state.panelMisses < PANEL_MISS_TURNS) return
+            // Kilit de bu alanın yazısını gitmiş sayar (#1391: hazır alan kilitte).
+            if (locksScreen && screenLock.coversArea(area.id)) {
+                synchronized(observedBlocks) { observedBlocks[area.id] = emptyList() }
+                synchronized(lock) { if (started == session) deliver(screenLock.withdraw(area.id)) }
+            }
             state.candidate = null
             state.lastRead = null
             state.held = null
@@ -1737,7 +1801,12 @@ class RegionWatcher(
         // (bkz. [SubtitleEcho]). Menüde ve görev satırının kendi alanında yalnız metin eşleşmesi uygulanır.
         val geometry = (area.auto || GameAreaPresets.isPreset(area.id)) && !area.menu && area.id != MissionLine.AREA_ID &&
             !ScreenNotices.isNotice(area.id)
-        val own = subtitleEcho?.filter(reading, area.region.box, geometry) ?: reading
+        // Telefon açıkken telefonun alanındaki satırlar telefon okuyucusunundur; bu yol onları okumaz ([PhoneShield], #1443).
+        val shielded = PhoneShield.filter(reading, area.region, phoneShield)
+        if (shielded.dropped > 0 && synchronized(shieldLogged) { shieldLogged.add(area.id) }) {
+            onLog?.invoke("telefon açık: ${area.name} yolunun telefonun alanındaki ${shielded.dropped} satırı bastırıldı, telefon önde")
+        }
+        val own = subtitleEcho?.filter(shielded.kept, area.region.box, geometry) ?: shielded.kept
         // Otomatik alanda aynı satırın yan yana okunan parçaları tek satırdır; menüde alanın kenarında kesik satır çevrilmez
         // ([joinedPieces], [cutAtAreaEdge]; Sinan Bey beta.100 3380-3383).
         val pieced = if (!area.auto) withoutPresetFragments(own, area) else {
@@ -1813,7 +1882,7 @@ class RegionWatcher(
         // Satırın çizim kipi bir kez seçilir ([steadyPaints]); harita düzeninde ikiz kutu yok.
         candidate.blocks?.let { blocks ->
             val steady = synchronized(rowPaints) {
-                steadyPaints(blocks, blockTexts(candidate).map { it.second }, rowPaints, area.map)
+                steadyPaints(blocks, blockTexts(candidate).map { it.second }, rowPaints, area.map, !writesBeside)
             }
             val kept = blocks.zip(steady).count { (a, b) -> a.paint?.mode != b.paint?.mode }
             candidate = candidate.copy(blocks = steady)

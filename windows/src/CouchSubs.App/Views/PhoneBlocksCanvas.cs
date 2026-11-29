@@ -24,6 +24,8 @@ internal sealed class PhoneBlocksCanvas : Canvas
     /// <summary>Hizalı panelin çizili öğeleri: telefon kalkınca solarak kaybolurlar (TV, Mac ile aynı, 250 ms).</summary>
     private List<FrameworkElement> alignedViews = [];
     private static readonly Duration Fade = new(TimeSpan.FromMilliseconds(250));
+    /// <summary>Son yazılan saydam pencere paneli satırı (<see cref="ScreenPhoneCard.StackedLog"/>); aynısı yeniden yazılmaz.</summary>
+    private string? stackedLog;
 
     public PhoneBlocksCanvas()
     {
@@ -100,7 +102,17 @@ internal sealed class PhoneBlocksCanvas : Canvas
     {
         // Saydam pencere: alan oyun karesi değil; hizalı panelin kartsız balonları alanın telefon tarafındaki kenarında,
         // alt alta (ScreenPhoneCard.Stacked; Mac GamePhoneBlocks panelFont ile aynı).
-        if (PanelFont is { } font) panel = ScreenPhoneCard.Stacked(panel, width, height, font);
+        if (PanelFont is { } font)
+        {
+            var stacked = ScreenPhoneCard.Stacked(panel, width, height, font);
+            // #1479: alan ve yazı boyu günlüğe, yalnız değişince (Mac GamePhoneBlocks ile aynı satır).
+            if (ScreenPhoneCard.StackedLog(panel, stacked, width, height, font) is { } line && line != stackedLog)
+            {
+                stackedLog = line;
+                SubtitleLog.Write(line);
+            }
+            panel = stacked;
+        }
         if (panel.Aligned)
         {
             // Hizalı panel: her parça kendi kutusunda, zeminsiz (PhonePanelView.Aligned); ilk görünüşte solarak gelir.

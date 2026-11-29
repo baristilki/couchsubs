@@ -21,6 +21,32 @@ final class SubtitleLogTests: XCTestCase {
                        "alan: full (0.00-1.00 x 0.00-1.00), otomatik ekran yazısı: kapalı, telefon: kapalı")
     }
 
+    /// #1391: ekran yazısı türleri ve "Menülerde Türkçeyi yanına yaz" günlükte ve paylaşılan günlüğün başlığında görünür.
+    func testScreenTextKindsAndBeside() {
+        var settings = UserSettings()
+        XCTAssertEqual(SubtitleLog.screenTextKinds(settings),
+                       "ekran yazısı türleri: telefon açık, görev açık, yardım açık, menü kapalı, diğer kapalı, menülerde yanına yaz: kapalı")
+        settings.screenTextPhone = false
+        settings.screenTextMission = false
+        settings.screenTextHelp = false
+        settings.screenTextMenus = true
+        settings.screenTextOther = true
+        settings.screenTextBeside = true
+        XCTAssertEqual(SubtitleLog.screenTextKinds(settings),
+                       "ekran yazısı türleri: telefon kapalı, görev kapalı, yardım kapalı, menü açık, diğer açık, menülerde yanına yaz: açık")
+        XCTAssertEqual(SubtitleLog.settingsSummary(settings),
+                       SubtitleLog.areaSummary(settings) + ", " + SubtitleLog.screenTextKinds(settings))
+        // Paylaşılan günlüğün başlığı kayıtlı ayarlardan okunur; kayıt yoksa varsayılanlar.
+        let defaults = TestDefaults.make("SubtitleLogTests")
+        XCTAssertEqual(SubtitleLog.savedSettingsSummary(defaults), SubtitleLog.settingsSummary(UserSettings()))
+        var saved = UserSettings()
+        saved.screenTextBeside = true
+        saved.screenTextMenus = true
+        defaults.set(try! JSONEncoder().encode(saved), forKey: StoreKey.settings)
+        XCTAssertEqual(SubtitleLog.savedSettingsSummary(defaults), SubtitleLog.settingsSummary(saved))
+        XCTAssertTrue(SubtitleLog.savedSettingsSummary(defaults).hasSuffix("menü açık, diğer kapalı, menülerde yanına yaz: açık"))
+    }
+
     func testMenuStateLines() {
         XCTAssertEqual(ScreenTextDetector.menuLog(true), "ekran menüsü açık: altyazı bekletiliyor")
         XCTAssertEqual(ScreenTextDetector.menuLog(false), "ekran menüsü kapandı: altyazı gösteriliyor")

@@ -733,6 +733,21 @@ public enum ScreenPhoneCard {
         return stackedPanel(panel, width: width, height: height, font: given, column: narrow)
     }
 
+    /// Saydam pencerede dizilen sohbet panelinin günlük satırı: alanın boyu (piksel), çizilen ve istenen yazı boyu, sütunun
+    /// alana oranı ve kaç mesajın sığdığı. #1479 (Windows, beta.109, Chiaki-ng penceresi): telefon çevirileri telefonun
+    /// yanında küçücük çıkıyordu; günlükte saydam pencerenin telefona ayırdığı alan ve yazının neden küçüldüğü yoktu.
+    /// `stacked` `stacked(_:width:height:font:)`'in sonucu; alan boşsa nil. Windows: `StackedLog`, Android: `stackedLog`
+    /// (aynı metin).
+    public static func stackedLog(_ panel: Panel, stacked: Panel, width: Double, height: Double, font: Double) -> String? {
+        guard width > 0, height > 0 else { return nil }
+        func round(_ value: Double) -> Int { Int(value.rounded(.toNearestOrAwayFromZero)) }
+        let drawn = stacked.card.lineHeight * 0.85 * height
+        let column = (stacked.card.box.right - stacked.card.box.left) * 100
+        return "telefon saydam pencerede: alan \(round(width))x\(round(height)), yazı \(round(drawn)) "
+            + "(istenen \(round(max(stackedMinFont, font)))), sütun %\(round(column)), "
+            + "\(stacked.messages.count)/\(panel.messages.count) mesaj"
+    }
+
     private static func stackedPanel(_ panel: Panel, width: Double, height: Double, font: Double, column: Double) -> Panel {
         // Çiziciler yazı boyunu satır yüksekliğinin 0,85'i alır (`PhonePanelAligned`).
         let line = font / 0.85 / height

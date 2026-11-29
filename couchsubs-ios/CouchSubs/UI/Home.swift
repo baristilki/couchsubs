@@ -129,7 +129,7 @@ struct HomeScreen: View {
             HomeHeader { EmptyView() }
         } content: {
             ScreenTitle(title: model.canStart ? "Ready" : "Almost ready",
-                        message: model.canStart ? "Open the game on the PS5, then start." : "Finish the setup to start translating.")
+                        message: model.canStart ? LocalizedStringKey(ConsoleText.readyBody(xbox: model.isXbox)) : "Finish the setup to start translating.")
             // Perde: TV önizlemesi kahraman alan; altyazının nerede görüneceğini gösterir, dokununca hedef seçilir.
             Button { path.append(.target) } label: {
                 DSPerdePreview(line: String(localized: "Subtitles will appear here while you play.")) {
@@ -888,15 +888,19 @@ enum Orientation {
 
 struct CoachTour: View {
     let anchors: [TourTarget: Anchor<CGRect>]
+    /// Konsol Xbox seçiliyse ilk adım "Xbox'ta oyunu açtıktan sonra" der (#1470).
+    var xbox = false
     let onFinish: () -> Void
     @State private var step = 0
 
-    private let steps: [(title: LocalizedStringKey, text: LocalizedStringKey)] = [
-        ("Start translating here", "Tap after you open the game on the PS5. The phone takes the picture, reads the subtitles and translates them."),
-        ("Where the subtitles appear", "On the TV over the game, or on this phone. Tap to change it."),
-        ("Ready packs", "In popular games the subtitles come from ready translations, without waiting."),
-        ("Profile and settings", "Your devices, PSN account and translation settings are here."),
-    ]
+    private var steps: [(title: LocalizedStringKey, text: LocalizedStringKey)] {
+        [
+            ("Start translating here", LocalizedStringKey(ConsoleText.tourStart(xbox: xbox))),
+            ("Where the subtitles appear", "On the TV over the game, or on this phone. Tap to change it."),
+            ("Ready packs", "In popular games the subtitles come from ready translations, without waiting."),
+            ("Profile and settings", "Your devices, PSN account and translation settings are here."),
+        ]
+    }
 
     var body: some View {
         GeometryReader { proxy in

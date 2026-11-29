@@ -102,7 +102,11 @@ class CoverInPlaceTest {
     }
 
     /** Alanları üç tur okur (kararlı okuma); çizilen öğeler. */
-    private fun drawn(shot: Shot, beside: Boolean): List<ScreenTranslation.Item> {
+    private fun drawn(shot: Shot, beside: Boolean): List<ScreenTranslation.Item> =
+        drawnByArea(shot, beside).flatMap { it }
+
+    /** Alanları üç tur okur (kararlı okuma); her alanın çizilen öğeleri. */
+    private fun drawnByArea(shot: Shot, beside: Boolean): List<List<ScreenTranslation.Item>> {
         val recorder = Recorder()
         val readings = shot.areas.associate { (area, reading) -> area.id to reading }
         var time = 0L
@@ -117,7 +121,7 @@ class CoverInPlaceTest {
             watcher.pass(shot.areas.map { it.first.id }.toSet(), offered)
             time += RegionWatcher.DEFAULT_INTERVAL_MS
         }
-        return shot.areas.flatMap { recorder.current[it.first.id] ?: emptyList() }
+        return shot.areas.map { recorder.current[it.first.id] ?: emptyList() }
     }
 
     private fun intersects(a: TextBox, b: TextBox) =
@@ -144,6 +148,82 @@ class CoverInPlaceTest {
                 for (zone in shot.clear) assertFalse("${shot.id}: $zone", intersects(paint.cover, zone))
             }
         }
+    }
+
+    /**
+     * #1391 (beta.109, Windows): GTA 6 haritası menü sayılmayınca "Screen text" alanı menü türü almıyor, her grubun türü
+     * yazısından çıkıyordu; kartın kısa etiketleri ("MEDIUM", "TAKE VALUE", sekmeler) diğer sayılıp yanına, başlık ve
+     * açıklama yerinde örtülüyordu (günlükte aynı okumada "örtü … yan …"). Yanına yazma kapalıyken okumada arayüz yazısı
+     * varsa aynı okumanın bütün grupları yerinde örtülür; bir okumada örtü ile yan karışmaz. Aynı gerçek kareler, alan menü
+     * bilgisi olmadan.
+     */
+    @Test
+    fun mapCardIsNotMixedWhenAreaIsNotAMenu() {
+        var covered = 0
+        for (shot in shots()) {
+            val plain = Shot(shot.id, shot.image, shot.clear, shot.areas.map { (area, reading) -> area.copy(menu = false) to reading })
+            for (items in drawnByArea(plain, false)) {
+                val modes = items.mapNotNull { it.paint?.mode }
+                assertTrue("${shot.id}: $modes", modes.toSet().size <= 1)
+                if (modes.size > 1 && modes.toSet() == setOf(TextPaint.MODE_COVER)) covered++
+            }
+        }
+        // Kartlı okumalar (başlık, açıklama, ayrıntı; görev listesi) yerinde örtülür.
+        assertTrue("$covered", covered >= 3)
+    }
+
+    /**
+     * #1391 (beta.109 fotoğraf 2 ve 4): kartın solundaki işaretin uzaklığı ("1.13 km") açıklamanın bir satırıyla aynı boyda
+     * ve hizada okununca o satıra katılıyordu; çeviriye "1,13 km kulübü" diye giriyor, örtü kartın dışına taşıyor, açıklama
+     * bölünüyordu. Gerçek harita kartı karesi; "4 ft" yazısının kutusu açıklamanın son satırıyla aynı boyda.
+     */
+    @Test
+    fun distanceBesideCardDoesNotJoinTheDescription() {
+        val shot = shots().single { it.id == "gta6-harita-kart" }
+        val (area, reading) = shot.areas[0]
+        val row = reading.lines.single { it.text == "summer wear." }.box!!
+        val lines = reading.lines.map { line ->
+            if (line.text == "4 ft") line.copy(box = TextBox(line.box!!.left, row.top, line.box!!.right, row.bottom), words = null) else line
+        }
+        val aspect = (area.region.right - area.region.left) * 16 / ((area.region.bottom - area.region.top) * 9)
+        val joined = RegionWatcher.joinedPieces(lines, aspect)
+        // Açıklamanın satırı kendi kutusunda kalır (kartın sol kenarı alanın %13'ünde), uzaklık ona katılmaz.
+        val description = joined.single { it.text.contains("summer wear.") }
+        assertEquals("summer wear.", description.text)
+        assertTrue("${description.box}", description.box!!.left >= 0.12)
+        val items = drawnByArea(Shot(shot.id, shot.image, shot.clear, listOf(area to Reading(lines))), false).single()
+        assertFalse("${items.map { it.source }}", items.any { it.source.contains("ft") })
+    }
+
+    @Test
+    fun readWithUiTextCoversItsLabelsToo() {
+        assertEquals(listOf(null, null), RegionWatcher.inPlaceKinds(listOf(ScreenTextKind.MISSION, ScreenTextKind.OTHER), false))
+        assertEquals(listOf(ScreenTextKind.OTHER, ScreenTextKind.OTHER),
+            RegionWatcher.inPlaceKinds(listOf(ScreenTextKind.OTHER, ScreenTextKind.OTHER), false))
+        assertEquals(listOf(ScreenTextKind.MISSION, ScreenTextKind.OTHER),
+            RegionWatcher.inPlaceKinds(listOf(ScreenTextKind.MISSION, ScreenTextKind.OTHER), true))
+    }
+
+    /**
+     * #1391: satırın saklı kipi yan iken yeni ölçüm onu yerinde örtüyorsa (yanına yazma kapalı) örtü kazanır; önceden eski
+     * yan geri taşınıyordu, aynı satır başka alanda da ("Help: 1 satırın çizim kipi korundu", sonra "yan") yanına çiziliyordu.
+     */
+    @Test
+    fun coverInPlaceWinsOverRememberedBeside() {
+        val box = TextBox(0.4, 0.5, 0.5, 0.53)
+        val beside = TextPaint("#203040", 0.03, box, mode = TextPaint.MODE_BESIDE, spot = TextBox(0.51, 0.5, 0.6, 0.53))
+        val cover = TextPaint("#203040", 0.03, box)
+        fun block(paint: TextPaint) = RegionWatcher.Block(0, 1, box, 0.03, paint = paint)
+        val memory = mutableMapOf<String, RegionWatcher.RowPaint>()
+        RegionWatcher.steadyPaints(listOf(block(beside)), listOf("MEDIUM"), memory, false, inPlace = true)
+        assertEquals(TextPaint.MODE_COVER,
+            RegionWatcher.steadyPaints(listOf(block(cover)), listOf("MEDIUM"), memory, false, inPlace = true)[0].paint?.mode)
+        assertEquals(TextPaint.MODE_COVER,
+            RegionWatcher.steadyPaints(listOf(block(beside)), listOf("MEDIUM"), memory, false, inPlace = true)[0].paint?.mode)
+        // Yanına yazma açıkken eski davranış: saklı yan korunur.
+        val open = mutableMapOf<String, RegionWatcher.RowPaint>()
+        RegionWatcher.steadyPaints(listOf(block(beside)), listOf("MEDIUM"), open, false)
+        assertEquals(TextPaint.MODE_BESIDE, RegionWatcher.steadyPaints(listOf(block(cover)), listOf("MEDIUM"), open, false)[0].paint?.mode)
     }
 
     @Test

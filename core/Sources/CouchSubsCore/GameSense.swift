@@ -26,6 +26,8 @@ public final class GameSense: @unchecked Sendable {
 
     private let lock = NSLock()
     private var recent: [String?] = []
+    /// Bu oturumda bakılan satır sayısı (`phoneIdleLine` tanısı için; pencere 20 satırla sınırlı).
+    private var seen = 0
     private var titles: [String: String] = [:]
     private var console: RunningGame?
     private var pack: RunningGame?
@@ -37,6 +39,8 @@ public final class GameSense: @unchecked Sendable {
     private var carried = false
     private var running = false
     private var asked = false
+    /// Bu oturumda "telefon aranmıyor" satırı yazıldı (`shouldLogPhoneIdle`).
+    private var phoneIdleLogged = false
 
     public init() {}
 
@@ -61,6 +65,7 @@ public final class GameSense: @unchecked Sendable {
     public func noteLine(packId: String?, title: String?) -> Bool {
         lock.withLock {
             let id = packId.flatMap { $0 == Self.generalPack ? nil : $0 }
+            seen += 1
             recent.append(id)
             if recent.count > Self.window { recent.removeFirst(recent.count - Self.window) }
             guard let id else { return false }
@@ -102,10 +107,12 @@ public final class GameSense: @unchecked Sendable {
     public func startSession() {
         lock.withLock {
             recent.removeAll()
+            seen = 0
             pack = nil
             packId = nil
             console = nil
             asked = false
+            phoneIdleLogged = false
             carried = chosen != nil && chosenWhileRunning
             running = true
         }
@@ -127,6 +134,44 @@ public final class GameSense: @unchecked Sendable {
     public func markAsked() {
         lock.withLock { asked = true }
     }
+
+    /// GTA 6 telefonu yalnız oyun GTA 6 olarak bilinince aranır. Telefon çevirisi açık, çeviri iki dakikadır sürüyor ve
+    /// oyun hiçbir yoldan bilinmiyorsa oturumda bir kez true: günlüğe `phoneIdleLog` yazılır (#1443: telefon hiç
+    /// aranmıyordu, günlükte tek satır yoktu). Windows ve Android ile aynı kural.
+    public func shouldLogPhoneIdle(runningFor seconds: TimeInterval, readsPhone: Bool) -> Bool {
+        lock.withLock {
+            guard readsPhone, !phoneIdleLogged, console == nil, pack == nil, chosen == nil, seconds >= Self.askAfter else { return false }
+            phoneIdleLogged = true
+            return true
+        }
+    }
+
+    /// Günlüğe yazılacak "telefon aranmıyor" satırı: oturumda bakılan satır sayısı ve son 20 satırda en çok oy alan paketin
+    /// oyu (#1443: beta-109 günlüğünde dört dakikada yalnız üç satır GTA 6 paketindeydi, tanımaya beş gerekir; satır neden
+    /// eşleşmedi diye yazıyordu). Windows ve Android ile aynı metin.
+    public var phoneIdleLine: String {
+        lock.withLock {
+            var best: String?
+            var votes = 0
+            for id in recent {
+                guard let id else { continue }
+                let count = recent.filter { $0 == id }.count
+                if count > votes { best = id; votes = count }
+            }
+            return Self.phoneIdleLog(seen: seen, votes: votes, title: best.map { titles[$0] ?? $0 })
+        }
+    }
+
+    public static let phoneIdlePrefix = "telefon aranmıyor: oynanan oyun bilinmiyor"
+
+    static func phoneIdleLog(seen: Int, votes: Int, title: String?) -> String {
+        let read = votes > 0 && title != nil
+            ? "okunan satır: \(seen), yalnız \(title!) paketinde olan: \(votes), tanımak için son \(window) satırda \(threshold) gerekir"
+            : "okunan satır: \(seen), hiçbiri tek bir oyun paketinde değil"
+        return "\(phoneIdlePrefix) (PS5 bildirmedi; \(read); satır geldikçe yeniden deneniyor); GTA 6 telefonu için ana ekrandan oyunu seçin"
+    }
+    /// Oyun okunan satırlardan tanındı (paketler kapalıyken de, #1443).
+    public static func recognizedLog(_ name: String) -> String { "oyun okunan satırlardan tanındı: \(name)" }
 
     /// Xbox'ta son seçilen oyunun saklandığı ad (`lastGames` kaydında; Xbox'un adından bağımsız, Xbox'a özel).
     public static let xboxConsole = "Xbox"

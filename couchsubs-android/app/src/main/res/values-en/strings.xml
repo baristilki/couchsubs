@@ -56,6 +56,7 @@
     <string name="screen_translating">Translating the screen…</string>
     <string name="screen_none">No text found on the screen.</string>
     <string name="screen_no_picture">Couldn\'t capture the screen: no picture from the PS5 yet.</string>
+    <string name="screen_no_picture_xbox">Couldn\'t capture the screen: no picture from the Xbox yet.</string>
     <string name="screen_failed">Couldn\'t translate the screen: %1$s</string>
 
     <string name="welcome1_title">PS5 games with Turkish subtitles</string>
@@ -89,6 +90,12 @@
     <string name="psn_browser_google">Google sign-in does not open inside the app (Google does not allow it), so sign-in moved to the browser. You can choose \"Continue with Google\" there again.</string>
     <string name="psn_browser_field">Page address</string>
     <string name="psn_browser_wrong">This address has no sign-in code. It should start with https://remoteplay.dl.playstation.net/remoteplay/redirect?code=</string>
+    <string name="psn_manual">Enter account ID manually</string>
+    <string name="psn_manual_title">Enter account ID manually</string>
+    <string name="psn_manual_body">If Sony\'s sign-in page does not open (some internet providers block it) or you already have your ID, enter the second account\'s PSN account ID in base64 (12 characters, e.g. AbCdEfGhIjk=).</string>
+    <string name="psn_manual_field">PSN account ID (base64)</string>
+    <string name="psn_manual_wrong">This is not a valid account ID. It is 12 characters in base64, e.g. AbCdEfGhIjk=.</string>
+    <string name="psn_manual_save">Save</string>
     <string name="psn_problem_offline">Couldn\'t reach the internet or Sony. Check your connection.</string>
     <string name="psn_problem_timeout">The page took too long to open.</string>
     <string name="psn_problem_ssl">Couldn\'t make a secure connection (are the date and time right?).</string>
@@ -124,6 +131,7 @@
     <string name="main_target_phone">This phone</string>
     <string name="tour1_title">Start translating here</string>
     <string name="tour1_body">Tap after opening the game on your PS5. The phone receives the picture, reads the subtitles and translates them.</string>
+    <string name="tour1_body_xbox">Tap after opening the game on your Xbox. The phone receives the picture, reads the subtitles and translates them.</string>
     <string name="tour2_title">Where subtitles appear</string>
     <string name="tour2_body">On the TV over the game, or on this phone. Tap to change.</string>
     <string name="tour3_title">Ready packs</string>
@@ -203,7 +211,7 @@
     <string name="settings_packs">Game packs</string>
     <string name="settings_text_size">Subtitle appearance</string>
     <string name="settings_stack_previous">Keep previous lines above in fast dialogue</string>
-    <string name="settings_stack_previous_note">When off, each new line replaces the previous one. Needs TV app 0.9.16 or later.</string>
+    <string name="settings_stack_previous_note">When off, each new line replaces the previous one.</string>
     <string name="settings_display_mode">Picture mode (Android TV)</string>
     <string name="settings_display_mode_auto">Automatic</string>
     <string name="settings_display_mode_in_app">Inside the app</string>
@@ -282,9 +290,12 @@
     <string name="target_android_tv_found">The CouchSubs app on Android TV finds this phone by itself when it is opened.</string>
     <string name="main_ready">Ready</string>
     <string name="main_ready_body">Open the game on your PS5, then start.</string>
+    <string name="main_ready_body_xbox">Open the game on your Xbox, then start.</string>
     <string name="main_unpaired">PS5 not paired</string>
+    <string name="main_unpaired_xbox">Xbox not set up</string>
     <string name="main_unpaired_body">You can already browse the packs and settings.</string>
     <string name="main_unpaired_note">To connect to your PS5, pair it in Settings.</string>
+    <string name="main_unpaired_note_xbox">To connect to your Xbox, sign in with Microsoft in Settings and choose your Xbox.</string>
     <string name="main_pair_button">Pair PS5</string>
     <string name="main_packs_title">Instant subtitles with ready packs</string>
     <string name="main_packs_games">GTA V, RDR2, Mafia and more</string>
@@ -360,6 +371,7 @@
     <string name="running_waiting">Waiting for subtitles…</string>
     <string name="running_from_pack">From ready translation</string>
     <string name="subtitle_connected">PS5 connected</string>
+    <string name="subtitle_connected_xbox">Xbox connected</string>
     <string name="subtitle_waiting">Connecting</string>
     <string name="subtitle_screen_note">Keep the phone screen on while you play; translation stops when the screen turns off. Keep it plugged in.</string>
     <string name="subtitle_screen_gesture_hint">Drag the subtitle up or down; pinch to change the text size.</string>
@@ -386,7 +398,7 @@
     <string name="settings_background_area">Background area</string>
     <string name="settings_background_fit">Fit the text</string>
     <string name="settings_background_band">Full-width band</string>
-    <string name="settings_background_note">Choose Dark under Subtitle Appearance to fully hide the English subtitle in the game. A full-width band also covers the sides.</string>
+    <string name="settings_background_note">A full-width band also covers the sides of the English subtitle.</string>
     <string name="settings_target">Subtitle target</string>
     <string name="settings_placement">Subtitle position on TV</string>
     <string name="settings_placement_cover">Cover</string>
@@ -413,6 +425,7 @@
     <string name="packs_switch_note">When off, all lines are translated with your chosen engine.</string>
     <string name="profile_no_account">CouchSubs has no accounts: your settings stay only on this phone. The app and game packs are free.</string>
     <string name="notify_disconnect">When the PS5 connection drops</string>
+    <string name="notify_disconnect_xbox">When the Xbox connection drops</string>
     <string name="settings_background_pip">Keep translating in the background (Picture in Picture)</string>
     <string name="settings_background_pip_short">When you leave CouchSubs while translating, the game picture and the live subtitle stay in a small window; reading and sending to the TV continue.</string>
     <string name="profile_tvs">TV and subtitle target</string>
@@ -675,6 +688,7 @@
     <string name="dubbing_voice_male_3">Man 3 (crisp)</string>
     <string name="channel_connection">Connection</string>
     <string name="connection_lost_title">PS5 connection lost</string>
+    <string name="connection_lost_title_xbox">Xbox connection lost</string>
     <string name="connection_lost_body">Subtitles stopped. Open CouchSubs to reconnect.</string>
     <string name="tv_lost_away_title">TV connection lost</string>
     <string name="tv_lost_away_body">The TV lost the connection while CouchSubs was in the background. Keep CouchSubs open while you play; open it now and it reconnects by itself.</string>
@@ -808,6 +822,7 @@
     <string name="set_color_red">Red</string>
     <string name="set_color_blue">Blue</string>
     <string name="set_darkness">Darkness</string>
+    <string name="set_darkness_cover_note">With Cover, the newest line\'s box always stays fully dark so the English subtitle can\'t show through. Darkness applies to earlier lines and to the other placements.</string>
     <string name="set_darkness_medium">Medium</string>
     <string name="set_text_color">Text Color</string>
     <string name="set_character_name">Character Name</string>
@@ -825,6 +840,7 @@
     <string name="set_reading">Subtitle reading</string>
     <string name="set_auto_screen">Translate On-Screen Text Automatically</string>
     <string name="set_auto_screen_note">Objectives, menus and other text on the screen.</string>
+    <string name="set_auto_screen_full_note">Doesn\'t work while the subtitle area is Full screen; pick the bottom area in Subtitle Area to turn it on.</string>
     <string name="set_auto_phone">Translate the GTA 6 Phone</string>
     <string name="set_auto_phone_note">Each message is translated over its own bubble.</string>
     <string name="set_apart">Set On-Screen Text Apart from Subtitles</string>

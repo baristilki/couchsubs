@@ -49,6 +49,29 @@ class PackStore(
 
         fun sha256(data: ByteArray): String =
             MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+        /**
+         * Dosyanın SHA-256'sı, dosya belleğe alınmadan (parça parça). Her açılıştaki yenileme inmiş her paketi bununla
+         * doğrular; eskiden dosyanın tamamı okunuyordu, büyük GTA 6 paketi zayıf telefonda her açılışta onlarca MB ayırıyordu.
+         */
+        fun sha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    digest.update(buffer, 0, read)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        }
+
+        /** Paket neden indirildi ([Refresh.reasons]; günlükte, iPhone ile aynı sözcükler). */
+        const val REASON_NEW = "yeni"
+        const val REASON_UPDATED = "güncellendi"
+        const val REASON_MISSING = "dosya yoktu"
+        const val REASON_CORRUPT = "dosya bozuktu"
     }
 
     data class Local(val id: String, val title: String, val version: Long, val sha256: String)
@@ -67,7 +90,30 @@ class PackStore(
         val downloadedPacks: List<RemotePack> = emptyList(),
         /** Bu kurulumda sunucuya ilk bakış: inen paketler "yeni" sayılmaz (bildirim gösterilmez). */
         val firstCheck: Boolean = false,
-    )
+        /** Sunucudakiyle aynı olduğu için indirilmeyen paketler. */
+        val unchanged: List<String> = emptyList(),
+        /**
+         * İnen ya da inmeye çalışılan her paketin neden indirildiği ([REASON_NEW] …). Günlükte yazar: aynı paket her
+         * açılışta yeniden iniyorsa nedeni ("dosya yoktu", "dosya bozuktu") buradan görünür (#1465).
+         */
+        val reasons: Map<String, String> = emptyMap(),
+    ) {
+        /**
+         * Günlük satırları (Mac ve Windows'taki "Paketler güncellendi: …" ile aynı başlangıç; iPhone'da da aynı). Süresi
+         * gelmediği için bakılmadıysa boş.
+         */
+        fun logLines(): List<String> {
+            if (skipped) return emptyList()
+            fun named(ids: List<String>) = ids.joinToString(", ") { id -> reasons[id]?.let { "$id ($it)" } ?: id }
+            val lines = mutableListOf<String>()
+            if (downloaded.isNotEmpty() || removed.isNotEmpty())
+                lines.add("Paketler güncellendi: " + (listOf(named(downloaded)).filter { it.isNotEmpty() } +
+                    removed.map { "$it (kaldırıldı)" }).joinToString(", "))
+            if (failed.isNotEmpty()) lines.add("Paketler inemedi: " + named(failed))
+            if (lines.isEmpty()) lines.add("Paketler güncel: ${unchanged.size} paket değişmedi")
+            return lines
+        }
+    }
 
     private val lock = Any()
 
@@ -95,6 +141,8 @@ class PackStore(
         val downloaded = mutableListOf<String>()
         val downloadedPacks = mutableListOf<RemotePack>()
         val failed = mutableListOf<String>()
+        val unchanged = mutableListOf<String>()
+        val reasons = linkedMapOf<String, String>()
         var networkFailures = 0
         var retry = false
         for (pack in remote) {
@@ -106,12 +154,20 @@ class PackStore(
                 if (file.isFile) file.delete()
                 continue
             }
-            if (existing != null && existing.version == pack.version && existing.sha256.equals(pack.sha256, ignoreCase = true) &&
-                file.isFile && sha256(file.readBytes()).equals(pack.sha256, ignoreCase = true)
-            ) {
-                kept.add(existing)
+            val sameRecord = existing != null && existing.version == pack.version && existing.sha256.equals(pack.sha256, ignoreCase = true)
+            val reason = when {
+                existing == null -> REASON_NEW
+                !sameRecord -> REASON_UPDATED
+                !file.isFile -> REASON_MISSING
+                !sha256(file).equals(pack.sha256, ignoreCase = true) -> REASON_CORRUPT
+                else -> null
+            }
+            if (reason == null) {
+                kept.add(existing!!)
+                unchanged.add(pack.id)
                 continue
             }
+            reasons[pack.id] = reason
             val data = try {
                 server.download(pack.id)
             } catch (error: PackDownloadException) {
@@ -151,7 +207,7 @@ class PackStore(
         // Başarısız indirme ya da checksum doğrulaması sonraki yenilemede yeniden denensin diye kontrol zamanı ilerletilmez.
         writeManifest(if (retry) checked else clock(), kept)
         Refresh(downloaded, removed, failed = failed, offline = failed.isNotEmpty() && networkFailures == failed.size,
-            downloadedPacks = downloadedPacks, firstCheck = checked == 0L && current.isEmpty())
+            downloadedPacks = downloadedPacks, firstCheck = checked == 0L && current.isEmpty(), unchanged = unchanged, reasons = reasons)
     }
 
     /** Ayarlardan "indirilen paketleri sil". */

@@ -48,18 +48,39 @@ public enum SubtitleSegmenter {
             separator = "\n"
         }
 
+        var labelled = false
         for raw in text.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty else { continue }
             // Etiketli ya da tireli satır yeni bir konuşmadır; diğer satırlar sarmadır, birleştirilir. Altyazı seçicinin
             // konuşan adı saydığı satır (`SpeakerPrefix`: "JASON : …", "Lucia：…", "DJ Pooh: …") da yeni konuşmadır; aynı
             // anda konuşan iki kişinin satırı tek satıra birleşiyordu (beta.103 bildirimi).
-            if speakerLabel(in: line) != nil || SpeakerPrefix.split(line) != nil || match(dash, in: line) != nil { flush() }
+            let named = speakerLabel(in: line) != nil || SpeakerPrefix.split(line) != nil
+            if named || match(dash, in: line) != nil || startsReply(line, after: block, labelled: labelled) {
+                flush()
+                labelled = named
+            }
             if !block.isEmpty { block += " " }
             block += line
         }
         flush()
         return pieces
+    }
+
+    /// Konuşan adıyla başlayan blok cümle sonuyla bitmişken büyük harfle başlayan satır, altındaki başka konuşanın cevabıdır
+    /// ("Raul: Keep that in, okay?" / "Okay."): oyun aynı anda konuşan iki kişiyi alt alta gösterir, alttakinin renkli adı
+    /// çoğu karede okunmaz. Sarma sayılıp birleşince iki kişinin sözü tek satırda, ilk konuşanın adıyla görünüyordu
+    /// (GitHub #1443, GTA 6). Satır kendi satırında kalır; çevrilen cümleler aynıdır, yalnız satır sonu oyundaki gibidir.
+    /// Adsız blokta ve küçük harfle süren satırda ("…, / we gotta jet") sarma kuralı değişmez. Windows ve Android aynı.
+    static func startsReply(_ line: String, after block: String, labelled: Bool) -> Bool {
+        guard labelled, !block.isEmpty else { return false }
+        let closers: Set<Character> = ["\"", "'", "”", "’", ")", "]"]
+        var end = block.trimmingCharacters(in: .whitespaces)
+        while let last = end.last, closers.contains(last) { end.removeLast() }
+        guard let last = end.last, [".", "!", "?", "…"].contains(last), !endsWithAbbreviation(end) else { return false }
+        let openers: Set<Character> = ["\"", "'", "“", "‘", "¿", "¡"]
+        guard let first = line.first(where: { !openers.contains($0) }) else { return false }
+        return first.isUppercase
     }
 
     /// Satır başındaki konuşmacı etiketi, boşluğuyla birlikte ("ATREUS: ").

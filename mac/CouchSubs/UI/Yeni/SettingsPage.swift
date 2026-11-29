@@ -349,7 +349,7 @@ struct SubtitlePreviewBox: View {
                 VStack(spacing: DS.space("unitHint")) {
                     Spacer(minLength: 0)
                     ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                        sample(line, index: index, style: style, size: CGFloat(display) * 0.5)
+                        sample(line, index: index, current: index == lines.count - 1, style: style, size: CGFloat(display) * 0.5)
                     }
                 }
                 .padding(DS.space("m"))
@@ -370,13 +370,17 @@ struct SubtitlePreviewBox: View {
     }
 
     /// Tek örnek satır: ad (ayarın renginde) + metin, zemin rengi ve koyuluğu; zeminsizken okunurluk gölgesi.
-    private func sample(_ line: (who: String, text: String), index: Int, style: SubtitleStyle, size: CGFloat) -> some View {
+    /// Zemin TV'deki gibi (OverlayCover.boxOpacity): "Örtsün"de en alttaki (en yeni) satır her koyulukta tam opak, üstteki
+    /// önceki satırlar koyuluğun %83'ü; öbür yerleşimlerde en yeni satır koyuluğun kendisi. Eskiden hepsi koyulukla
+    /// çiziliyordu, önizleme TV'de görünmeyen bir saydamlık gösteriyordu.
+    private func sample(_ line: (who: String, text: String), index: Int, current: Bool, style: SubtitleStyle, size: CGFloat) -> some View {
         let name = Text(verbatim: model.settings.showSpeakerNames ? line.who + ": " : "").foregroundColor(nameColor(line.who, index: index, style: style))
         let textColor: Color = model.settings.speakerColors && style.nameColorMode == .line
             ? nameColor(line.who, index: index, style: style)
             : SubtitlePalette.color(SubtitlePalette.textHex(style)) ?? .white
         let body = Text(verbatim: line.text).foregroundColor(textColor)
-        let plate: Color = (SubtitlePalette.color(style.backgroundColor) ?? .black).opacity(Double(style.background) / 100)
+        let plate: Color = (SubtitlePalette.color(style.backgroundColor) ?? .black)
+            .opacity(OverlayCover.boxOpacity(background: style.background, covering: style.placement == .cover, current: current))
         let bare = style.background == 0
         return (name + body)
             .font(.system(size: size, weight: .semibold))
@@ -485,7 +489,12 @@ private struct SubtitleLookSettings: View {
             update { $0.background = value }
             model.sendTestSubtitle()
         })
-        return DSUnit(title: "Darkness") {
+        // "Örtsün"de en yeni satır her koyulukta tam opak (OverlayCover.boxOpacity); ayar bunu söylemeyince "koyuluk
+        // ayarlanamıyor" sanılıyordu (X ve Google Play, beta.107). Yerleşim seçimi yalnız TV/OBS'de görünse de altyazı
+        // penceresi de "Örtsün"ü uygular, not yerleşime göre çıkar.
+        let note: LocalizedStringKey? = OverlayCover.darknessFixedByCover(placement: style.placement, background: style.background)
+            ? "With Cover, the newest line's box always stays fully dark so the English subtitle can't show through. Darkness applies to earlier lines and to the other placements." : nil
+        return DSUnit(title: "Darkness", hint: note) {
             DSTabs(selection: level, items: [(Int?.some(45), "Light"), (Int?.some(75), "Medium"), (Int?.some(100), "Dark")])
                 .disabled(style.background == 0)
         }
@@ -623,6 +632,15 @@ private struct AdvancedSettings: View {
                 DSCardHeader("On-screen text")
                 DSSwitchRow(title: "Translate On-Screen Text Automatically", subtitle: "Objectives, menus and other text on the screen.",
                             isOn: $model.settings.autoScreenText)
+                // Altyazı alanı Tam ekranken otomatik ekran yazısı çalışmaz (`extraAreasPausedByFullScreen`); seçenekler
+                // tepki vermiyor sanılıyordu (#1385). Nota tıklayınca Altyazı Alanı açılır (iPhone, Windows, Android aynı).
+                if model.settings.extraAreasPausedByFullScreen {
+                    Button { model.openSettings(.area) } label: {
+                        Text("Doesn't work while the subtitle area is Full screen; pick the bottom area in Subtitle Area to turn it on.").dsMuted().multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(Text("Subtitle Area"))
+                }
                 if model.settings.autoScreenText { ScreenTextKindRows(settings: $model.settings) }
                 // Tek telefon anahtarı: eski "GTA 6 telefonunu otomatik çevir" ve "Telefon" türü birlikte yazılır.
                 DSSwitchRow(title: "Translate the GTA 6 Phone", subtitle: "Each message is translated over its own bubble.",
@@ -847,7 +865,9 @@ private struct OutputSettings: View {
                                 isOn: $model.settings.overlayClickThrough, divider: false)
                 }
             }
-            if model.settings.output.showsOnTV || model.settings.output == .obs { AppearanceCard() }
+            // Zemin alanı, kalın yazı ve önceki satırlar bilgisayar ekranındaki pencerede de geçerli: kart her seçimde görünür,
+            // yer yalnız TV ve OBS'te (#1473; Windows, iPhone ve Android ile aynı).
+            AppearanceCard()
             if model.settings.output.showsOnTV { TVAppCard() }
         } right: {
             SecondScreenCard()

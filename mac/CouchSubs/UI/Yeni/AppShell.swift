@@ -201,6 +201,7 @@ private struct LogCopyButton: View {
     private func copy() {
         working = true
         let header = "CouchSubs \(AppIdentity.version), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)"
+            + "\n" + SubtitleLog.savedSettingsSummary()
         Task.detached(priority: .userInitiated) {
             let file = try? LogArchive.make(header: header)
             await MainActor.run {

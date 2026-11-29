@@ -44,6 +44,23 @@ public class LocalizerTests
         Assert.Contains(key, xaml);
     }
 
+    /// Altyazı alanı Tam ekranken "Ekran Yazılarını Otomatik Çevir" altındaki not (#1385): dört platformda aynı metin.
+    /// Windows/Mac/iPhone katalogdan Türkçesini alır, Android aynı metni kendi strings.xml dosyalarında taşır.
+    [Fact]
+    public void AutoScreenTextFullScreenNoteIsTheSameOnEveryPlatform()
+    {
+        const string key = "Doesn't work while the subtitle area is Full screen; pick the bottom area in Subtitle Area to turn it on.";
+        const string turkish = "Altyazı alanı Tam ekranken çalışmaz; açmak için Altyazı Alanı'ndan alt bölgeyi seçin.";
+        Assert.Equal(turkish, Localizer.ForLanguage("tr")[key]);
+        string Read(params string[] parts) => File.ReadAllText(Path.Combine([RepoRoot(), .. parts]));
+        Assert.Contains(key.Replace("'", "\\'"), Read("windows", "src", "CouchSubs.App", "Views", "SettingsView.xaml"));
+        Assert.Contains(key, Read("mac", "CouchSubs", "UI", "Yeni", "SettingsPage.swift"));
+        Assert.Contains(key, Read("couchsubs-ios", "CouchSubs", "UI", "SettingsPages.swift"));
+        var android = Path.Combine("couchsubs-android", "app", "src", "main", "res");
+        Assert.Contains(turkish.Replace("'", "\\'"), Read(android, "values", "strings.xml"));
+        Assert.Contains(key.Replace("'", "\\'"), Read(android, "values-en", "strings.xml"));
+    }
+
     private static string RepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

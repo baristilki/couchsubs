@@ -92,6 +92,81 @@ final class CoverInPlaceTests: XCTestCase {
         }
     }
 
+    /// #1391 (beta.109, Windows): GTA 6 haritası menü sayılmayınca "Screen text" alanı menü türü almıyor, her grubun türü
+    /// yazısından çıkıyordu; kartın kısa etiketleri ("MEDIUM", "TAKE VALUE", sekmeler) diğer sayılıp yanına, başlık ve
+    /// açıklama yerinde örtülüyordu (günlükte aynı okumada "örtü … yan …"). Yanına yazma kapalıyken okumada arayüz yazısı
+    /// varsa aynı okumanın bütün grupları yerinde örtülür; bir okumada örtü ile yan karışmaz. Aynı gerçek kareler, alan menü
+    /// bilgisi olmadan.
+    func testMapCardIsNotMixedWhenAreaIsNotAMenu() throws {
+        var covered = 0
+        for shot in try shots() {
+            let screen = RegionWatcher.ScreenFrame(shot.image)
+            for area in shot.areas {
+                let crop = RegionCropper.crop(shot.image, to: area.region)
+                let modes = (RegionWatcher.candidate(area.reading, in: area.region, frame: crop, auto: true, menu: false,
+                                                     styled: true, kind: nil, screen: screen, beside: false).blocks ?? [])
+                    .compactMap(\.paint?.mode)
+                XCTAssertLessThanOrEqual(Set(modes).count, 1, "\(shot.id): \(modes)")
+                if modes.count > 1, Set(modes) == [.cover] { covered += 1 }
+            }
+        }
+        // Kartlı okumalar (başlık, açıklama, ayrıntı; görev listesi) yerinde örtülür.
+        XCTAssertGreaterThanOrEqual(covered, 3)
+    }
+
+    /// #1391 (beta.109 fotoğraf 2 ve 4): kartın solundaki işaretin uzaklığı ("1.13 km") açıklamanın bir satırıyla aynı boyda
+    /// ve hizada okununca o satıra katılıyordu; çeviriye "1,13 km kulübü" diye giriyor, örtü kartın dışına taşıyor, açıklama
+    /// bölünüyordu. Gerçek harita kartı karesi; "4 ft" yazısının kutusu açıklamanın son satırıyla aynı boyda.
+    func testDistanceBesideCardDoesNotJoinTheDescription() throws {
+        let shot = try XCTUnwrap(try shots().first { $0.id == "gta6-harita-kart" })
+        let area = shot.areas[0]
+        let row = try XCTUnwrap(area.reading.lines.first { $0.text == "summer wear." }?.box)
+        let lines = area.reading.lines.map { line -> TextLine in
+            guard line.text == "4 ft", let box = line.box else { return line }
+            return TextLine(line.text, box: TextBox(left: box.left, top: row.top, right: box.right, bottom: row.bottom),
+                            confidence: line.confidence)
+        }
+        let made = RegionWatcher.candidate(Reading(lines: lines), in: area.region, frame: RegionCropper.crop(shot.image, to: area.region),
+                                           auto: true, menu: area.menu, styled: true, kind: area.menu ? .menu : nil,
+                                           screen: RegionWatcher.ScreenFrame(shot.image), beside: false)
+        XCTAssertFalse(made.paragraphs.contains { $0.contains("ft") }, "\(made.paragraphs)")
+        XCTAssertTrue(made.paragraphs.contains { $0.contains("summer wear.") }, "\(made.paragraphs)")
+        // Kartın sol kenarı alanın %13'ünde; örtü onun solundaki işarete taşımaz.
+        let cardLeft = area.region.left + 0.12 * (area.region.right - area.region.left)
+        for block in made.blocks ?? [] {
+            if let paint = block.paint { XCTAssertGreaterThanOrEqual(paint.cover.left, cardLeft) }
+        }
+    }
+
+    func testReadWithUiTextCoversItsLabelsToo() {
+        XCTAssertEqual(RegionWatcher.inPlaceKinds([.mission, .other], beside: false), [nil, nil])
+        XCTAssertEqual(RegionWatcher.inPlaceKinds([.other, .other], beside: false), [.other, .other])
+        XCTAssertEqual(RegionWatcher.inPlaceKinds([.mission, .other], beside: true), [.mission, .other])
+    }
+
+    /// #1391: satırın saklı kipi yan iken yeni ölçüm onu yerinde örtüyorsa (yanına yazma kapalı) örtü kazanır; önceden eski
+    /// yan geri taşınıyordu, aynı satır başka alanda da ("Help: 1 satırın çizim kipi korundu", sonra "yan") yanına çiziliyordu.
+    func testCoverInPlaceWinsOverRememberedBeside() {
+        let box = TextBox(left: 0.4, top: 0.5, right: 0.5, bottom: 0.53)
+        var beside = TextPaint(background: "#203040", pitch: 0.03, cover: box)
+        beside.mode = .beside
+        beside.spot = TextBox(left: 0.51, top: 0.5, right: 0.6, bottom: 0.53)
+        let cover = TextPaint(background: "#203040", pitch: 0.03, cover: box)
+        func block(_ paint: TextPaint) -> RegionWatcher.Block {
+            RegionWatcher.Block(start: 0, count: 1, box: box, lineHeight: 0.03, paint: paint)
+        }
+        var memory: [String: RegionWatcher.RowPaint] = [:]
+        _ = RegionWatcher.steadyPaints([block(beside)], texts: ["MEDIUM"], memory: &memory, map: false, inPlace: true)
+        let now = RegionWatcher.steadyPaints([block(cover)], texts: ["MEDIUM"], memory: &memory, map: false, inPlace: true)
+        XCTAssertEqual(now[0].paint?.mode, .cover)
+        let again = RegionWatcher.steadyPaints([block(beside)], texts: ["MEDIUM"], memory: &memory, map: false, inPlace: true)
+        XCTAssertEqual(again[0].paint?.mode, .cover)
+        // Yanına yazma açıkken eski davranış: saklı yan korunur.
+        var open: [String: RegionWatcher.RowPaint] = [:]
+        _ = RegionWatcher.steadyPaints([block(beside)], texts: ["MEDIUM"], memory: &open, map: false)
+        XCTAssertEqual(RegionWatcher.steadyPaints([block(cover)], texts: ["MEDIUM"], memory: &open, map: false)[0].paint?.mode, .beside)
+    }
+
     /// "Menülerde Türkçeyi yanına yaz" açıkken eski yerleşim (yanına yazma, ikiz kutu) sürer.
     func testBesideStaysAvailableAsAnOption() throws {
         let modes = try shots().flatMap { blocks($0, beside: true).joined().compactMap(\.paint?.mode) }

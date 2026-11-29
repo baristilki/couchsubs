@@ -6,15 +6,18 @@ CouchSubs'ın yeni deneme sürümü. Türkçe dil desteği olmayan PS5 oyunları
 
 **Bu sürümde yeni**
 
-- **Ekran yazısı kilidi** (#1423): Menü, harita kartı, görev kutusu ve ekran yazısı çevirisi ekran değişmedikçe sabit kalıyor; kutular titremiyor, yer değiştirmiyor, kaybolup gelmiyor. Aynı menüye dönünce çeviri bekletmeden geliyor. 
-- **GTA 6 telefonu karanlıkta** (#1439): Gece ve iç mekânda telefon artık çok daha sık tanınıyor; bir kez bulunan telefon karanlıkta kaybolmuyor, mesajlar okunmaya devam ediyor.
-- **Xbox'ta görüntü gelmemesi** (#1435): Xbox ses gönderip görüntü göndermediğinde uygulama boşuna yeniden bağlanmıyor, ekranda Xbox'u tamamen kapatıp açmanızı söylüyor; Windows'ta boş karenin "bağlandı" sayılması düzeltildi.
-- **Bağlantı kopması günlüğü** (#1436): TV ya da PS5 bağlantısı koptuğunda günlükte nedeni yazıyor. TV uygulaması 0.9.127.
-- **Tabela ve kitap kapağı** (#1428): Tabela, kitap kapağı ya da telefon sohbetinden arta kalan tek satır ayrıca çevrilmiyor.
-- **TV kurulumunda klavye** (#1422): iPhone ve Mac'te IP ve port kutusunun her yerine dokununca klavye açılıyor.
-- **Mac'te tekrarlayan güncelleme** (#1424): Güncelleme penceresi yeniden çıkıyorsa ana ekranda nedeni (başka kopya, disk görüntüsünden çalışma) ve çözümü gösteriliyor.
-- **LG** (#1427): Ekranını 1920 ya da daha geniş bildiren LG'lerde sayfa gereksiz yere yeniden ölçeklenmiyor; TV günlüğüne webOS sürümü, model ve HDMI görüntü durumu yazılıyor.
-- **PS Remote Play** (#1426): Remote Play penceresi kapanınca günlükte nedeni (uygulama kendisi mi kapandı, çöktü mü) görünüyor.
+- **Telefon ısınması** (#1480): iPhone'da altyazı okuması saniyede en çok 5 kez yapılıyor; telefon ısınınca 2'ye ve 1'e iniyor. Android'de de ısıya göre yavaşlıyor.
+- **Android'de kapatma** (#1482): Uygulama son kullanılanlardan kaydırılarak kapatılınca çeviri de duruyor.
+- **GTA 6 harita kartı** (#1483, #1486): Kartın Türkçesi karışık yerleşmiyor; harita işaretinin uzaklığı açıklamaya katılmıyor, örtü kartın dışına taşmıyor.
+- **Xbox metinleri** (#1471): Xbox seçiliyken ana ekran ve bildirimler PS5 yerine Xbox diyor.
+- **PSN hesap kimliği** (#1165): Elle giriş iPhone, Android ve Linux'ta da var.
+- **Windows tam ekran** (#1232): Remote Play penceresi tam ekrandayken bilgisayardaki altyazı görünüyor.
+- **Ayarlar** (#1475, #1476): "Hızlı konuşmada önceki satırları üstte göster" her çıkış modunda görünüyor.
+- **Günlük** (#1467, #1481, #1484, #1485): Yapay zekâ hata kodu, saydam pencerede telefon alanı, oyun tanıma durumu ve ekran yazısı ayarları yazılıyor.
+
+**beta.109'da gelenler:** GTA 6 telefonu karanlıkta, bildirim kartı, harita ve görev kutuları, aynı anda konuşanlar, paket çevirisi, Gemini anahtarı, Android paket ekranı.
+
+**beta.108'de gelenler:** Ekran yazısı kilidi, karanlıkta telefon, Xbox görüntü uyarısı, bağlantı kopması günlüğü, tabela/kitap kapağı, TV kurulumunda klavye, Mac'te tekrarlayan güncelleme, LG ölçekleme.
 
 **beta.107'de gelenler:** GTA 6 menü ve görev kutularında Türkçe yazının üstünde, telefon/görev/ekran yazılarının birbirinin yerine geçmemesi, tabela/plaka sızması, bilgisayarda PSN çıkışı, büyük telefon paneli.
 

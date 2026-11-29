@@ -196,5 +196,55 @@ class GameSenseTest {
         assertTrue("Red Dead Redemption 2 (ek satırlar)" in shelf[1].titles)
         assertEquals(listOf("pool-ppsa09999"), shelf[2].packIds)
     }
+
+    /**
+     * #1443: telefon çevirisi açıkken oyun iki dakikada tanınmazsa oturumda bir kez "telefon aranmıyor" yazılır; oyun
+     * biliniyorsa ya da telefon kapalıysa yazılmaz (Windows GameSenseTests, Mac/iPhone GameSenseTests ile aynı).
+     */
+    @Test
+    fun phoneIdleIsLoggedOncePerSessionWhileTheGameIsUnknown() {
+        val sense = GameSense()
+        sense.startSession()
+        assertFalse(sense.shouldLogPhoneIdle(60_000, readsPhone = true))
+        assertFalse(sense.shouldLogPhoneIdle(130_000, readsPhone = false))
+        assertTrue(sense.shouldLogPhoneIdle(130_000, readsPhone = true))
+        assertFalse(sense.shouldLogPhoneIdle(145_000, readsPhone = true))
+        sense.startSession()
+        sense.choose("GTA 6")
+        assertFalse(sense.shouldLogPhoneIdle(130_000, readsPhone = true))
+        assertTrue(sense.phoneIdleLine.startsWith(GameSense.PHONE_IDLE_PREFIX))
+    }
+
+    /**
+     * #1443 beta-109 günlüğü (paketler kapalı, PS5 oyunu bildirmedi): dört dakikada altyazı hattından 11 satır geçti, yalnız
+     * üçü ("Locals: Why you trippin'?…", iki kez "That's so sweet. / Thank you!") yalnız GTA 6 paketindeydi; tanımaya beş
+     * gerekir. Tanı satırı bunu yazar; tanıma vazgeçmez, sonra gelen satırlarla oyun tanınır (Windows, Mac, iPhone ile aynı).
+     */
+    @Test
+    fun phoneIdleLineCountsVotesAndRecognitionKeepsTryingAfterwards() {
+        val sense = GameSense()
+        sense.startSession()
+        assertEquals(
+            "telefon aranmıyor: oynanan oyun bilinmiyor (PS5 bildirmedi; okunan satır: 0, hiçbiri tek bir oyun paketinde değil; satır geldikçe yeniden deneniyor); GTA 6 telefonu için ana ekrandan oyunu seçin",
+            sense.phoneIdleLine,
+        )
+        // Extra, menü satırları, Update, Active (birkaç pakette ortak), bozuk okuma: oy yok.
+        repeat(7) { assertFalse(sense.noteLine(null, null)) }
+        assertFalse(sense.noteLine("gta-6", "Grand Theft Auto VI")) // Locals: Why you trippin'?
+        assertFalse(sense.noteLine(null, null)) // Yo Dimez performing at
+        assertFalse(sense.noteLine("gta-6", "Grand Theft Auto VI")) // That's so sweet. / Thank you!
+        assertFalse(sense.noteLine("gta-6", "Grand Theft Auto VI"))
+        assertTrue(sense.shouldLogPhoneIdle(130_000, readsPhone = true))
+        assertEquals(
+            "telefon aranmıyor: oynanan oyun bilinmiyor (PS5 bildirmedi; okunan satır: 11, yalnız Grand Theft Auto VI paketinde olan: 3, tanımak için son 20 satırda 5 gerekir; satır geldikçe yeniden deneniyor); GTA 6 telefonu için ana ekrandan oyunu seçin",
+            sense.phoneIdleLine,
+        )
+        assertNull(sense.current)
+        // Tanı satırından sonra gelen satırlar da sayılır: iki GTA 6 satırı daha gelince oyun tanınır.
+        assertFalse(sense.noteLine("gta-6", "Grand Theft Auto VI"))
+        assertTrue(sense.noteLine("gta-6", "Grand Theft Auto VI"))
+        assertEquals(GameSense.Source.PACK, sense.source)
+        assertEquals("gta 6", GameName.key(sense.current?.name ?: ""))
+    }
 }
 

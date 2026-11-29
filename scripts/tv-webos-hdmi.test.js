@@ -504,7 +504,8 @@ test('webOS HDMI: ses çıkışı ve ses düzeyi açılışta bir kez okunur, g�
     return null;
   } });
   tv.platform.init();
-  assert.strictEqual(lunaCalls(tv, 'settingsservice').length, 2, 'soundOutput ve soundOutputDigital');
+  assert.strictEqual(tv.sent.filter((c) => c.uri.indexOf('settingsservice') >= 0 && c.params.category === 'sound').length, 2,
+    'soundOutput ve soundOutputDigital');
   assert.strictEqual(lunaCalls(tv, 'com.webos.audio/getVolume').length, 1);
   const before = lunaCalls(tv, 'com.webos.audio').length + lunaCalls(tv, 'settingsservice').length;
   tv.show(2);
@@ -1200,4 +1201,51 @@ test('webOS HDMI günlüğü: açılışta TV satırı (webOS, model, mod), ilk 
   tv.hide();
   tv.unhide();
   assert.deepStrictEqual(lines.filter((l) => /^page /.test(l)), ['page hidden (hdmi playing)', 'page visible']);
+});
+
+// X, 28 Kas (webOS 10.3.2-33): "çeviri başlayınca ekran kararıyor", "uygulama açılınca oyun modu ve HGiG gidiyor".
+// Günlükte TV'nin görüntü modu ve enerji tasarrufu yoktu. Açılışta bir kez abone olunur; değişiklik TV'den gelir,
+// görüntü oynarken yeni istek yapılmaz.
+test('webOS günlüğü: TV\'nin görüntü modu ve enerji tasarrufu açılışta abonelikle okunur, değişince yazılır', () => {
+  const tv = startTv({ luna: (uri, params) => {
+    if (uri.indexOf('settingsservice') < 0 || params.category !== 'picture') return null;
+    const key = params.keys[0];
+    if (key === 'pictureMode') return { returnValue: true, subscribe: true, settings: { pictureMode: 'standard' } };
+    return { returnValue: false, errorCode: -32604, errorText: 'denied' };
+  } });
+  const lines = [];
+  tv.window.COUCHSUBS_TVLOG = (text) => lines.push(text);
+  tv.platform.init();
+  const asks = tv.sent.filter((c) => c.uri.indexOf('settingsservice') >= 0 && c.params.category === 'picture');
+  assert.deepStrictEqual(asks.map((c) => c.params.keys[0]), ['pictureMode', 'energySaving']);
+  assert.ok(asks.every((c) => c.params.subscribe === true), 'abonelik');
+  assert.ok(lines.includes('tv picture pictureMode standard'), JSON.stringify(lines));
+  assert.ok(lines.includes('tv picture energySaving denied -32604'), JSON.stringify(lines));
+
+  const before = tv.sent.length;
+  tv.show(2);
+  tv.video.start();
+  // TV görüntü başlayınca modu kendisi değiştirir (HDR): abonelikten gelir, bir kez yazılır.
+  const bridge = tv.window.__picture_pictureMode;
+  bridge.onservicecallback(JSON.stringify({ returnValue: true, settings: { pictureMode: 'hdrStandard' } }));
+  bridge.onservicecallback(JSON.stringify({ returnValue: true, settings: { pictureMode: 'hdrStandard' } }));
+  tv.advance(10 * 60000);
+  assert.strictEqual(lines.filter((l) => /^tv picture pictureMode /.test(l)).length, 2, JSON.stringify(lines));
+  assert.ok(lines.includes('tv picture pictureMode hdrStandard'));
+  assert.strictEqual(tv.sent.filter((c) => c.uri.indexOf('settingsservice') >= 0).length,
+    tv.sent.slice(0, before).filter((c) => c.uri.indexOf('settingsservice') >= 0).length, 'görüntü oynarken okunmaz');
+  assert.strictEqual(tv.videos.length, 1, 'görüntüye dokunulmaz');
+  assert.match(tv.platform.diagnostics(), / · mode in-app · pic hdrStandard es denied -32604$/);
+});
+
+test('webOS günlüğü: görüntü modu sürekli değişse de en çok sekiz satır yazılır', () => {
+  const tv = startTv({ luna: () => null });
+  const lines = [];
+  tv.window.COUCHSUBS_TVLOG = (text) => lines.push(text);
+  tv.platform.init();
+  const bridge = tv.window.__picture_pictureMode;
+  for (let i = 0; i < 20; i++) {
+    bridge.onservicecallback(JSON.stringify({ returnValue: true, settings: { pictureMode: i % 2 ? 'game' : 'hdrGame' } }));
+  }
+  assert.strictEqual(lines.filter((l) => /^tv picture pictureMode /.test(l)).length, 8);
 });

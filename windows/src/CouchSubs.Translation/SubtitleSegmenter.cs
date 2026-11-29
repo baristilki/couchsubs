@@ -75,6 +75,7 @@ internal static partial class SubtitleSegmenter
             pendingSeparator = "\n";
         }
 
+        var labelled = false;
         foreach (var raw in lines)
         {
             var line = raw.Trim();
@@ -82,13 +83,33 @@ internal static partial class SubtitleSegmenter
             // Etiketli ya da tireli satır yeni bir konuşmadır; diğer satırlar sarmadır, birleştirilir. Altyazı seçicinin
             // konuşan adı saydığı satır (SpeakerPrefix: "JASON : …", "Lucia：…") da yeni konuşmadır; aynı anda konuşan iki
             // kişinin satırı tek satıra birleşiyordu (beta.103 bildirimi; Mac, iPhone ve Android aynı).
-            if (SpeakerLabel(line) is not null || CouchSubs.Core.SpeakerPrefix.Parse(line) is not null
-                || DialogueDash().IsMatch(line)) FlushBlock();
+            var named = SpeakerLabel(line) is not null || CouchSubs.Core.SpeakerPrefix.Parse(line) is not null;
+            if (named || DialogueDash().IsMatch(line) || StartsReply(line, block.ToString(), labelled))
+            {
+                FlushBlock();
+                labelled = named;
+            }
             if (block.Length > 0) block.Append(' ');
             block.Append(line);
         }
         FlushBlock();
         return pieces;
+    }
+
+    /// <summary>
+    /// Konuşan adıyla başlayan blok cümle sonuyla bitmişken büyük harfle başlayan satır, altındaki başka konuşanın
+    /// cevabıdır ("Raul: Keep that in, okay?" / "Okay."): oyun aynı anda konuşan iki kişiyi alt alta gösterir, alttakinin
+    /// renkli adı çoğu karede okunmaz. Sarma sayılıp birleşince iki kişinin sözü tek satırda, ilk konuşanın adıyla
+    /// görünüyordu (GitHub #1443, GTA 6). Satır kendi satırında kalır; çevrilen cümleler aynıdır, yalnız satır sonu
+    /// oyundaki gibidir. Adsız blokta ve küçük harfle süren satırda sarma kuralı değişmez. Mac, iPhone ve Android aynı.
+    /// </summary>
+    internal static bool StartsReply(string line, string block, bool labelled)
+    {
+        if (!labelled || block.Length == 0) return false;
+        var end = block.Trim().TrimEnd('"', '\'', '”', '’', ')', ']');
+        if (end.Length == 0 || ".!?…".IndexOf(end[^1]) < 0 || EndsWithAbbreviation(end)) return false;
+        var start = line.TrimStart('"', '\'', '“', '‘', '¿', '¡');
+        return start.Length > 0 && char.IsUpper(start[0]);
     }
 
     private static void AddBlock(List<Piece> pieces, string block)

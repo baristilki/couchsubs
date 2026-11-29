@@ -25,6 +25,19 @@ public class ComputerScreenTests
     private static AppController Make(FakeServices? services = null, MemoryStore? store = null, MemorySettings? settings = null) =>
         AppControllerTests.Make(services, store ?? StoreWithoutTv(), settings);
 
+    /// <summary>
+    /// Ayarlar › Çıkış Ekranları (#1473): yer yalnız TV ve OBS'te; görünüm kartı (zemin alanı, kalın yazı, önceki satırlar) her
+    /// seçimde görünür çünkü bilgisayar ekranındaki pencere de bu ayarlara uyar (Mac/iPhone: SubtitleOutput.usesPlacement).
+    /// </summary>
+    [Fact]
+    public void PlacementOnlyForTvAndObs()
+    {
+        Assert.True(SubtitleOutput.Tv.UsesPlacement());
+        Assert.True(SubtitleOutput.Both.UsesPlacement());
+        Assert.True(SubtitleOutput.Obs.UsesPlacement());
+        Assert.False(SubtitleOutput.Computer.UsesPlacement());
+    }
+
     [Fact]
     public void ExistingSettingsDefaultToTv()
     {

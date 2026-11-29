@@ -101,7 +101,7 @@ struct SettingsPageScreen: View {
             switch section {
             case .basics: BasicsPage(path: $path)
             case .appearance: AppearancePage()
-            case .advanced: AdvancedPage()
+            case .advanced: AdvancedPage(path: $path)
             case .area: AreaPage()
             case .packs: PackSettingsTile()
             case .dubbing: DubbingTile()
@@ -201,7 +201,11 @@ struct PhoneSubtitlePreview: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, Mobile.Space.inline)
                         .padding(.vertical, Mobile.Space.micro)
-                        .background((SubtitlePalette.color(style.backgroundColor) ?? .black).opacity(Double(style.background) / 100),
+                        // Zemin TV'deki gibi (OverlayCover.boxOpacity; Mac SubtitlePreviewBox, Android aynı): "Örtsün"de en
+                        // alttaki (en yeni) satır her koyulukta tam opak, önceki satırlar koyuluğun %83'ü.
+                        .background((SubtitlePalette.color(style.backgroundColor) ?? .black)
+                                        .opacity(OverlayCover.boxOpacity(background: style.background, covering: style.placement == .cover,
+                                                                         current: index == lines.count - 1)),
                                     in: RoundedRectangle(cornerRadius: DS.radius("small")))
                         .shadow(color: style.background == 0 ? .black.opacity(0.85) : .clear, radius: 1.5, y: 1)
                 }
@@ -313,7 +317,11 @@ private struct AppearancePage: View {
             update { $0.background = value }
             model.sendTestSubtitle()
         })
-        return SettingUnit(title: "Darkness") {
+        // "Örtsün"de en yeni satır her koyulukta tam opak; ayar bunu söylemeyince "koyuluk ayarlanamıyor" sanılıyordu
+        // (X ve Google Play, beta.107). Mac ve Android aynı not.
+        let note: LocalizedStringKey? = OverlayCover.darknessFixedByCover(placement: style.placement, background: style.background)
+            ? "With Cover, the newest line's box always stays fully dark so the English subtitle can't show through. Darkness applies to earlier lines and to the other placements." : nil
+        return SettingUnit(title: "Darkness", hint: note) {
             DSTabs(selection: level, items: [(Int?.some(45), "Light"), (Int?.some(75), "Medium"), (Int?.some(100), "Dark")])
                 .disabled(style.background == 0)
                 .opacity(style.background == 0 ? 0.5 : 1)
@@ -462,6 +470,7 @@ private struct CharacterColors: View {
 // MARK: - Gelişmiş
 
 private struct AdvancedPage: View {
+    @Binding var path: [Route]
     @EnvironmentObject private var model: PhoneModel
 
     var body: some View {
@@ -471,6 +480,15 @@ private struct AdvancedPage: View {
             Text("On-screen text").font(Mobile.TypeScale.cardTitle).foregroundStyle(Mobile.Palette.text)
             SettingSwitch(title: "Translate On-Screen Text Automatically", subtitle: "Objectives, menus and other text on the screen.",
                           isOn: $model.settings.autoScreenText)
+            // Altyazı alanı Tam ekranken otomatik ekran yazısı çalışmaz (`extraAreasPausedByFullScreen`); seçenekler tepki
+            // vermiyor sanılıyordu (#1385). Nota dokununca Altyazı Alanı açılır (Mac, Windows, Android aynı).
+            if model.settings.extraAreasPausedByFullScreen {
+                Button { path.append(.settingsPage(.area)) } label: {
+                    Text("Doesn't work while the subtitle area is Full screen; pick the bottom area in Subtitle Area to turn it on.").dsMuted().multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(Text("Subtitle Area"))
+            }
             // Türler yalnız ayar açıkken görünür; dört platformda aynı ad ve sıra (bkz. ScreenTextKind). Telefon türü ayrı
             // satır değil: tek "GTA 6 Telefonunu Çevir" anahtarı onu da yazar (`translatesGamePhone`).
             if model.settings.autoScreenText {
@@ -625,7 +643,9 @@ private struct OutputsPage: View {
                 MobileNote(text: String(localized: "The test subtitle did not reach the TV because the TV app is not connected. Open CouchSubs on the TV. If the TV shows a 6-digit code, don't type it anywhere: approve it in the “Pair this TV?” window that opens on this phone, then test again."))
             }
         }
-        if model.settings.output.showsOnTV || model.settings.output == .obs { PlacementTile() }
+        // Kalın yazı ve önceki satırlar bu telefonun ekranında da geçerli: kart her seçimde görünür, yer ve zemin alanı yalnız
+        // TV ve OBS'te (#1473; Android, Mac ve Windows ile aynı).
+        PlacementTile()
         OBSTile()
         Tile(spacing: 0) {
             NavigationLink(value: Route.target) { ListRow(symbol: "tv", title: "Subtitle target", detail: targetName) }

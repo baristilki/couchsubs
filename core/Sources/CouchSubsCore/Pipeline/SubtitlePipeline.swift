@@ -232,6 +232,12 @@ public final class SubtitlePipeline {
     /// Oyunun altyazısı bilinen açık renkli yazı (GTA 6; uygulama `findsPhone` ile birlikte ayarlar): açık zemindeki koyu
     /// yazı kuralı (`InkTone`) oturumda kapanmaz; telefon bulunamasa da sohbet balonları altyazı olmaz (`DarkInkStyle`).
     public var lightInkGame = false
+    /// GTA 6'nın sağ alttaki açık bildirim kartı (`NoticeCard`; gelen arama, mesaj, uyarı) altyazı alanı ne olursa olsun
+    /// sahne yazısı süzgeçlerinden önce ayrılır, kartın tamamı "auto-notice-<n>" ek alanı olarak kendi yerinde çevrilir
+    /// (#1443). Uygulama oyun GTA 6 iken ve ekran yazısı ya da telefon çevirisi açıkken açar (Windows ve Android aynı).
+    public var findsNoticeCards = false
+    /// Günlüğe yazılmış son bildirim kartı (her karede yeniden yazılmasın).
+    private var loggedCard = ""
     /// Telefon arandı (bulundu mu); `findsPhone` açıkken `GamePhoneTracker.intervalMs` arayla. Telefon çevirisi kapalıyken
     /// "Telefon çevirisi kapalı, açmak ister misiniz?" ipucu (`GamePhoneHint.observePhone`, #1282). Kararları değiştirmez.
     public var onPhoneLooked: ((Bool) -> Void)?
@@ -243,6 +249,8 @@ public final class SubtitlePipeline {
     /// izleyicinin toleransıyla tutulur ve son yerinde gevşek doğrulanır (`GamePhoneGeometry.locate(near:)`; Windows ve
     /// Android ile aynı).
     private var phoneMisses = 0
+    /// Açık telefonun ekran ışığı: karanlıkta arama ıskalasa da ışığı tutan telefon bırakılmaz (`PhoneGlowKeeper`, #1443).
+    private var phoneGlow = PhoneGlowKeeper()
     /// Doğrulanmamış telefon adayı (sıkı aramada yanları zayıf kalan; `GamePhoneGeometry.Probe.weak`) ve ilk görüldüğü an.
     /// Adayın ekranındaki satırlar `candidateHoldMs` boyunca altyazı sayılmaz; sonraki aramada adayın yerinde gevşek
     /// doğrulama telefonu bulursa süzgeç telefonu tutar, bulamazsa satırlar süre dolunca altyazıya geçer (#1251: telefon
@@ -373,13 +381,26 @@ public final class SubtitlePipeline {
         let looks = findsPhone && phoneLookedAt.map { captured < $0 || captured - $0 >= GamePhoneTracker.intervalMs } ?? findsPhone
         if looks { phoneLookedAt = captured }
         let near = phone ?? phoneCandidate
-        let (area, signature, search) = await Task.detached(priority: .userInitiated) {
+        let kept = phone
+        let keeper = phoneGlow
+        let (area, signature, search, glowing) = await Task.detached(priority: .userInitiated) {
             let area = RegionCropper.crop(frame, to: region)
             let none: (phone: ScreenPhoneCard.Handset?, candidate: ScreenPhoneCard.Handset?) = (nil, nil)
-            return (area, RegionCropper.signature(of: area), looks ? ScreenPhoneCard.search(in: frame, near: near) : none)
+            let search = looks ? ScreenPhoneCard.search(in: frame, near: near) : none
+            // Karanlıkta arama ıskalarsa son yerinde ekranın ışığına bakılır (izleyiciyle aynı eşikler ve süre, #1443).
+            var glow = keeper
+            let result = looks ? glow.observe(found: search.phone?.pose, shown: kept?.pose, now: captured,
+                                              measure: { GamePhoneGeometry.glow(frame, $0) }) : (holds: false, began: nil)
+            return (area, RegionCropper.signature(of: area), search, (keeper: glow, holds: result.holds, began: result.began))
         }.value
         if looks {
-            let next = Self.heldPhone(search.phone, shown: phone, misses: &phoneMisses)
+            phoneGlow = glowing.keeper
+            if let began = glowing.began {
+                log("telefon karanlıkta ekranının ışığıyla tutuluyor, ekranındaki satırlar altyazı sayılmıyor (ekran "
+                    + "\(Int(began.screen.rounded(.toNearestOrAwayFromZero)))/255, çevresi "
+                    + "\(Int(began.ring.rounded(.toNearestOrAwayFromZero)))/255)")
+            }
+            let next = Self.heldPhone(search.phone, shown: phone, misses: &phoneMisses, glowing: glowing.holds)
             (phoneCandidate, phoneCandidateSince) = Self.candidate(next == nil ? search.candidate : nil, previous: phoneCandidate,
                                                                    since: phoneCandidateSince, now: captured)
             // Telefonun bulunması/kalkması günlüğe yazılır: yanlış bulunan telefon altyazı satırlarını atarsa görünsün.
@@ -461,7 +482,14 @@ public final class SubtitlePipeline {
             log("kendi altyazısı: \(SubtitleLog.excerpt(ownLines.map(\.text).joined(separator: " "))) karede okundu, yok "
                 + "sayıldı (görüntü kaynağı CouchSubs'ın OBS katmanını da içeriyor; OBS'te Kaynak projektörünü seçin)")
         }
-        let joined = seen.withoutButtonPrompts().withoutOcrNoise().joiningRows()
+        var joined = seen.withoutButtonPrompts().withoutOcrNoise().joiningRows()
+        // Sağ alttaki bildirim kartı (#1443) görev/HUD, sahne yazısı ve koyu yazı (kâğıt/tabela) süzgeçlerinden önce ayrılır:
+        // altyazı alanı kartı kesse de kartın tamamı kendi yerinde çevrilir (`NoticeCard`).
+        var cards: [(block: Reading, card: TextBox)] = []
+        if findsNoticeCards {
+            (joined, cards) = NoticeCard.split(joined, in: place, card: NoticeCard.sampler(frame))
+            logCards(cards)
+        }
         // Görev sayılmış satır (kendi kutusunda gösteriliyor) tek başına kalsa ya da ıskadan sonra dönse de altyazı olmaz
         // (`MissionLine.claim`); görev satırı olarak görülmüş sayılır.
         let (cleaned, claimed) = mission.claim(joined, area: place)
@@ -532,7 +560,7 @@ public final class SubtitlePipeline {
         logStale(staleTexts)
         logLeftOut(rows, chosen: reading, logged: sceneTexts + staleTexts + edge.flatMap { $0.lines.map(\.text) })
         // Kenardaki bildirim kartı altyazının yerinde (ekranın ortasında) değil, kendi yerinde çevrilir.
-        if notices.observe(edge, at: now()) {
+        if notices.observe(edge, cards: cards.map(\.card), at: now()) {
             log(notices.areas.isEmpty ? "kenar bildirimi kalktı" : "kenar bildirimi kendi yerinde gösteriliyor (\(notices.areas.count))")
             onNoticesChanged?(notices.areas)
         }
@@ -1199,6 +1227,17 @@ public final class SubtitlePipeline {
     }
 
     /// Uzun süredir değişmeyen ortalı blok (haber bandı) yeni beliren bloğun yanında altyazı sayılmadı (GitHub #933).
+    /// Bulunan bildirim kartları günlüğe (yazısı değişince bir kez): yazısı, karedeki yeri ve altyazı sayılmadığı.
+    private func logCards(_ cards: [(block: Reading, card: TextBox)]) {
+        let line = cards.map { entry in
+            "\(SubtitleLog.excerpt(entry.block.lines.map(\.text).joined(separator: " / "))) sağda açık kart ("
+                + String(format: "x %.2f-%.2f, y %.2f-%.2f", entry.card.left, entry.card.right, entry.card.top, entry.card.bottom) + ")"
+        }.joined(separator: "; ")
+        guard line != loggedCard else { return }
+        loggedCard = line
+        if !line.isEmpty { log("bildirim kartı: \(line), altyazı sayılmadı; kart kendi yerinde çevrilecek") }
+    }
+
     private func logStale(_ texts: [String]) {
         if !texts.isEmpty { countReject("sabit blok (\(Reading.staleMs / 1000) sn değişmeyen)") }
         let key = texts.joined(separator: "\n")
@@ -1257,10 +1296,17 @@ public final class SubtitlePipeline {
         candidate != nil && now >= since && now - since < candidateHoldMs
     }
 
-    static func heldPhone(_ found: ScreenPhoneCard.Handset?, shown: ScreenPhoneCard.Handset?, misses: inout Int) -> ScreenPhoneCard.Handset? {
+    /// `glowing`: açık telefon son yerinde ekran ışığıyla tutuluyor (`PhoneGlowKeeper`, #1443): telefon bırakılmaz, ıskalar
+    /// `missGrace`'te durur; ışık tutmayınca (süre doldu, telefon indirildi) ilk ıskada kalkar (izleyiciyle aynı süre).
+    static func heldPhone(_ found: ScreenPhoneCard.Handset?, shown: ScreenPhoneCard.Handset?, misses: inout Int,
+                          glowing: Bool = false) -> ScreenPhoneCard.Handset? {
         if let found {
             misses = 0
             return found
+        }
+        if let shown, glowing {
+            misses = min(misses + 1, GamePhoneTracker.missGrace)
+            return shown
         }
         guard let shown, misses < GamePhoneTracker.missGrace else {
             misses = 0
@@ -1283,6 +1329,7 @@ public final class SubtitlePipeline {
         phone = nil
         phoneLookedAt = nil
         phoneMisses = 0
+        phoneGlow.reset()
         phoneCandidate = nil
         phoneCandidateSince = 0
         loggedLeftOut = ""
@@ -1318,6 +1365,7 @@ public final class SubtitlePipeline {
             server.sendObjective(nil)
         }
         notices.reset()
+        loggedCard = ""
         echo?.reset()
         loggedOwn = nil
         if stabilizer.reset() == .clear { clearScreen() }

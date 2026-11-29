@@ -16,6 +16,7 @@
 // (gecenin ilk tetiklemesi plan, sonrakiler oyun başına çeviri parçaları ve en son paket). Durum R2'de auto/state.json.
 
 import { accepts } from "./filter.js";
+import { EMPTY_EVIDENCE, cleanPool, decodeEvidence } from "./packclean.js";
 import { STATS_KEY, canon, key } from "./index.js";
 import { EXTRA_SUFFIX, gameKey, gameSlug } from "./games.js";
 
@@ -549,6 +550,36 @@ async function loadKnown(env) {
   return new BigUint64Array(buffer);
 }
 
+/** Aynı oyunun elle hazırlanmış paketinin kimliği (listede auto olmayan, adı ya da oyun kimliği aynı); yoksa null. */
+export function mainPackFor(job, packs) {
+  const id = jobPackId(job);
+  const k = gameKey(job.game || job.titleId);
+  const main = packs.find((p) => p && !p.auto && p.id !== id
+    && ((k && typeof p.title === "string" && gameKey(p.title) === k) || (job.titleId && p.titleId === job.titleId)));
+  return main?.id ?? null;
+}
+
+/** Elle hazırlanmış paketin temizlik kanıtı (scripts/build-evidence.mjs). Kanıt yoksa ya da okunamazsa paket yine
+ *  kurulur (yalnız havuzun kendi satırları kanıt sayılır) ama durum sessiz geçmez: günlüğe açık bir satır düşer ve
+ *  `status` paket sonucuyla auto/state.json'a yazılır ("yok", "okunamadi: …", "tamam"). */
+export async function loadEvidence(env, mainId) {
+  if (!mainId) return { evidence: EMPTY_EVIDENCE, status: "asil-paket-yok" };
+  const key = `auto/evidence/${mainId}.bin`;
+  try {
+    const object = await env.PACKS.get(key);
+    if (!object?.arrayBuffer) {
+      console.log(`autopack: temizlik kanıtı yok (${key}); havuz paketi yalnız kendi satırlarıyla temizleniyor`);
+      return { evidence: EMPTY_EVIDENCE, status: "yok" };
+    }
+    const evidence = decodeEvidence(new Uint8Array(await object.arrayBuffer()));
+    return { evidence, status: "tamam" };
+  } catch (e) {
+    const reason = String(e?.message || e);
+    console.log(`autopack: HATA temizlik kanıtı okunamadı (${key}): ${reason}; havuz paketi kanıtsız temizleniyor`);
+    return { evidence: EMPTY_EVIDENCE, status: `okunamadi: ${reason}`.slice(0, 200) };
+  }
+}
+
 async function sha256Hex(data) {
   const digest = await crypto.subtle.digest("SHA-256", data);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -561,8 +592,11 @@ async function gzip(text) {
 
 const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 
-/** Çeviri önbelleğinden paket gövdesi (elle hazırlanmış paketlerdeki anahtarlar hariç). */
-export function packBody(id, title, cache, known, titleId = null) {
+/** Çeviri önbelleğinden paket gövdesi (elle hazırlanmış paketlerdeki anahtarlar hariç). Yazı tanıma kaynaklı bozuk
+ *  satırlar (iki konuşmacının birleştiği, iki kez okunan, İngilizce büyük harf çöpü kalan) parçaları pakette ya da aynı
+ *  oyunun elle hazırlanmış paketinde (`evidence`, R2 auto/evidence/<paket>.bin) zaten varsa pakete girmez
+ *  (src/packclean.js; tools/packs/packclean.py ile aynı kurallar). */
+export function packBody(id, title, cache, known, titleId = null, evidence = EMPTY_EVIDENCE) {
   const entries = {};
   const segments = {};
   for (const [pool, line] of Object.entries(cache.lines)) {
@@ -573,11 +607,12 @@ export function packBody(id, title, cache, known, titleId = null) {
     if (pool !== line.k && !isKnown(known, pool)) segments[pool] = line.tr;
   }
   for (const k of Object.keys(segments)) if (k in entries) delete segments[k];
+  const removed = cleanPool({ entries, segments }, evidence ?? EMPTY_EVIDENCE, (k) => isKnown(known, k));
   const count = Object.keys(entries).length;
   // Oyun kimliği uygulamalara da gider: paketle tanınan oyun havuza kimliğiyle döner.
   const head = titleId ? { format: 2, id, title, titleId } : { format: 2, id, title };
   const body = JSON.stringify({ ...head, source: SOURCE, entries: sorted(entries), segments: sorted(segments) });
-  return { body, count };
+  return { body, count, cleaned: removed.length };
 }
 
 async function readIndex(env) {
@@ -617,13 +652,18 @@ async function buildPack(env, job, cache, known) {
   // Ad gövdede de durduğundan ad değişince (asıl paket eklendi ya da kalktı) içerik özeti de değişir ve paket aynı
   // gece yeniden yazılır; listedeki ad böylece kendiliğinden güncellenir.
   const title = packTitle(job, packs);
-  const { body, count } = packBody(id, title, cache, known, job.titleId === GENERAL ? null : job.titleId);
+  const { evidence, status } = job.titleId === GENERAL
+    ? { evidence: EMPTY_EVIDENCE, status: "genel" } : await loadEvidence(env, mainPackFor(job, packs));
+  const { body, count, cleaned } = packBody(id, title, cache, known, job.titleId === GENERAL ? null : job.titleId, evidence);
+  // Temizlik her pakette görünür: yayındaki kodun temizliği gerçekten çalıştırdığı günlükten ve state.json'dan okunur.
+  console.log(`autopack: temizlik ${id} kanıt=${status} silinen=${cleaned} kalan=${count}`);
+  const clean = { cleaned, evidence: status };
   const previous = packs.find((p) => p.id === id);
   // A syntactically valid but empty translation cache (or lines filtered into
   // segments only) can produce a pack clients reject: GamePack requires entries.
   // Never replace an already published working pack with that empty result.
-  if (previous && count === 0) return { id, built: false, preserved: true, entries: count };
-  if (!previous && count < MIN_LINES) return { id, built: false, entries: count };
+  if (previous && count === 0) return { id, built: false, preserved: true, entries: count, ...clean };
+  if (!previous && count < MIN_LINES) return { id, built: false, entries: count, ...clean };
   const contentSha = await sha256Hex(new TextEncoder().encode(body));
   if (previous && cache.contentSha === contentSha) {
     // The index may outlive an R2 object removed independently.
@@ -632,7 +672,7 @@ async function buildPack(env, job, cache, known) {
     const published = env.PACKS.head
       ? await env.PACKS.head(packKey)
       : await env.PACKS.get(packKey);
-    if (published) return { id, built: false, unchanged: true, entries: count };
+    if (published) return { id, built: false, unchanged: true, entries: count, ...clean };
   }
   const data = await gzip(body);
   const sha256 = await sha256Hex(data);
@@ -649,7 +689,7 @@ async function buildPack(env, job, cache, known) {
   await putJson(env, "index.json", { packs: list });
   cache.contentSha = contentSha;
   await putJson(env, cacheFile(job), cache);
-  return { id, built: true, version, entries: count, size: data.length };
+  return { id, built: true, version, entries: count, size: data.length, ...clean };
 }
 
 /** Herkese açık sayıların gecelik özeti (R2 auto/stats.json; GET /v1/stats yalnız bunu okur). Ağır sorgu (bütün

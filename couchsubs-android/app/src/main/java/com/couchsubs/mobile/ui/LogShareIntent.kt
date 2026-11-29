@@ -27,9 +27,16 @@ internal fun shareLogs(context: Context) {
             process.inputStream.bufferedReader().use { it.readText() }.takeLast(LogShare.MAX_BYTES_PER_LOG)
         }.getOrNull()
         val header = "CouchSubs Android ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · " +
-            "${Build.MANUFACTURER} ${Build.MODEL}"
+            "${Build.MANUFACTURER} ${Build.MODEL}" +
+            // Ekran yazısı ayarları (#1391).
+            (runCatching { "\n" + com.couchsubs.mobile.settings.SessionLogSummary.of(com.couchsubs.mobile.settings.AppSettings(app)) }
+                .getOrDefault(""))
         val text = LogShare.combined(header, listOf(
             "logcat (Remote Play, altyazı)" to logcat,
+            // Çevrimiçi motorun hata durumu ve hizmetin sınır/kota/red yanıtı (#1461); logcat bunu kısa sürede siler.
+            com.couchsubs.mobile.translation.TranslationLog.FILE_NAME to runCatching {
+                LogShare.tail(File(app.filesDir, com.couchsubs.mobile.translation.TranslationLog.FILE_NAME))
+            }.getOrNull(),
             "tvinstall.log" to runCatching { LogShare.tail(File(app.filesDir, "tvinstall.log")) }.getOrNull(),
         ))
         val file = runCatching {

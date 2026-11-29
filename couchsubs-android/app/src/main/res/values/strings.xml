@@ -56,6 +56,7 @@
     <string name="screen_translating">Ekran çevriliyor…</string>
     <string name="screen_none">Ekranda yazı bulunamadı.</string>
     <string name="screen_no_picture">Ekran alınamadı: PS5\'ten henüz görüntü gelmedi.</string>
+    <string name="screen_no_picture_xbox">Ekran alınamadı: Xbox\'tan henüz görüntü gelmedi.</string>
     <string name="screen_failed">Ekran çevrilemedi: %1$s</string>
 
 
@@ -91,6 +92,12 @@
     <string name="psn_browser_google">Google ile giriş uygulama içinde açılmıyor (Google buna izin vermiyor), bu yüzden giriş tarayıcıya taşındı. Tarayıcıda yine \"Google ile giriş yap\"ı seçebilirsin.</string>
     <string name="psn_browser_field">Sayfanın adresi</string>
     <string name="psn_browser_wrong">Bu adreste giriş kodu yok. Adres https://remoteplay.dl.playstation.net/remoteplay/redirect?code= ile başlamalı.</string>
+    <string name="psn_manual">Hesap kimliğini elle gir</string>
+    <string name="psn_manual_title">Hesap kimliğini elle gir</string>
+    <string name="psn_manual_body">Sony\'nin giriş sayfası açılmıyorsa (bazı internet sağlayıcıları engelliyor) ya da kimliğini zaten biliyorsan, ikinci hesabın PSN hesap kimliğini base64 olarak yaz (12 karakter, ör. AbCdEfGhIjk=).</string>
+    <string name="psn_manual_field">PSN hesap kimliği (base64)</string>
+    <string name="psn_manual_wrong">Bu geçerli bir hesap kimliği değil. Kimlik base64 biçiminde 12 karakterdir, ör. AbCdEfGhIjk=.</string>
+    <string name="psn_manual_save">Kaydet</string>
     <string name="psn_problem_offline">İnternete ya da Sony\'ye ulaşılamadı. Bağlantını kontrol et.</string>
     <string name="psn_problem_timeout">Sayfa çok uzun sürede açılmadı.</string>
     <string name="psn_problem_ssl">Güvenli bağlantı kurulamadı (saat ve tarih doğru mu?).</string>
@@ -126,6 +133,7 @@
     <string name="main_target_phone">Bu telefon</string>
     <string name="tour1_title">Çeviriyi buradan başlat</string>
     <string name="tour1_body">PS5\'te oyunu açtıktan sonra dokun. Telefon görüntüyü alır, altyazıyı okuyup çevirir.</string>
+    <string name="tour1_body_xbox">Xbox\'ta oyunu açtıktan sonra dokun. Telefon görüntüyü alır, altyazıyı okuyup çevirir.</string>
     <string name="tour2_title">Altyazı nerede görünsün</string>
     <string name="tour2_body">TV\'de oyunun üstünde ya da bu telefonda. Dokunup değiştirebilirsin.</string>
     <string name="tour3_title">Hazır paketler</string>
@@ -206,7 +214,7 @@
     <string name="settings_packs">Oyun paketleri</string>
     <string name="settings_text_size">Altyazı görünümü</string>
     <string name="settings_stack_previous">Hızlı konuşmada önceki satırları üstte göster</string>
-    <string name="settings_stack_previous_note">Kapalıyken her yeni satır öncekinin yerine geçer. TV uygulaması 0.9.16 ve sonrası gerekir.</string>
+    <string name="settings_stack_previous_note">Kapalıyken her yeni satır öncekinin yerine geçer.</string>
     <string name="settings_display_mode">Görüntü modu (Android TV)</string>
     <string name="settings_display_mode_auto">Otomatik</string>
     <string name="settings_display_mode_in_app">Uygulama içinde</string>
@@ -289,9 +297,12 @@
     <string name="target_android_tv_found">Android TV\'deki CouchSubs uygulaması açılınca bu telefonu kendisi bulur.</string>
     <string name="main_ready">Hazır</string>
     <string name="main_ready_body">PS5\'te oyunu aç, sonra başlat.</string>
+    <string name="main_ready_body_xbox">Xbox\'ta oyunu aç, sonra başlat.</string>
     <string name="main_unpaired">PS5 eşlenmedi</string>
+    <string name="main_unpaired_xbox">Xbox kurulmadı</string>
     <string name="main_unpaired_body">Paketlere ve ayarlara şimdiden bakabilirsin.</string>
     <string name="main_unpaired_note">PS5\'e bağlanmak için Ayarlar\'dan eşle.</string>
+    <string name="main_unpaired_note_xbox">Xbox\'a bağlanmak için Ayarlar\'dan Microsoft ile giriş yapıp Xbox\'ını seç.</string>
     <string name="main_pair_button">PS5\'i eşle</string>
     <string name="main_packs_title">Hazır paketlerle anında altyazı</string>
     <string name="main_packs_games">GTA V, RDR2, Mafia ve diğerleri</string>
@@ -367,6 +378,7 @@
     <string name="running_waiting">Altyazı bekleniyor…</string>
     <string name="running_from_pack">Hazır çeviriden</string>
     <string name="subtitle_connected">PS5 bağlı</string>
+    <string name="subtitle_connected_xbox">Xbox bağlı</string>
     <string name="subtitle_waiting">Bağlanıyor</string>
     <string name="subtitle_screen_note">Oynarken telefonun ekranını açık tutun; ekran kapanınca çeviri durur. Şarja takılı olsun.</string>
     <string name="subtitle_screen_gesture_hint">Altyazıyı parmağınızla yukarı ya da aşağı taşıyın; yazı boyunu iki parmakla değiştirin.</string>
@@ -393,7 +405,7 @@
     <string name="settings_background_area">Arka plan alanı</string>
     <string name="settings_background_fit">Yazı kadar</string>
     <string name="settings_background_band">Tam genişlik bant</string>
-    <string name="settings_background_note">Oyundaki İngilizce altyazıyı tamamen gizlemek için Altyazı Görünümü\'nde Koyu\'yu seçin. Tam genişlik bant yanları da örter.</string>
+    <string name="settings_background_note">Tam genişlik bant İngilizce altyazının yanlarını da örter.</string>
     <string name="settings_target">Altyazı hedefi</string>
     <string name="settings_placement">TV\'de altyazının yeri</string>
     <string name="settings_placement_cover">Örtsün</string>
@@ -420,6 +432,7 @@
     <string name="packs_switch_note">Kapalıysa bütün satırlar seçtiğin motorla çevrilir.</string>
     <string name="profile_no_account">CouchSubs\'ta hesap yok: ayarların yalnız bu telefonda durur. Uygulama ve oyun paketleri ücretsizdir.</string>
     <string name="notify_disconnect">PS5 bağlantısı koptuğunda</string>
+    <string name="notify_disconnect_xbox">Xbox bağlantısı koptuğunda</string>
     <string name="settings_background_pip">Arka planda sürdür (Resim içinde resim)</string>
     <string name="settings_background_pip_short">Çeviri sürerken CouchSubs’tan çıkınca oyun görüntüsü ve canlı altyazı küçük bir pencerede kalır; okuma ve TV’ye gönderim sürer.</string>
     <string name="profile_tvs">TV ve altyazı hedefi</string>
@@ -684,6 +697,7 @@
     <string name="dubbing_voice_male_3">Erkek 3 (net)</string>
     <string name="channel_connection">Bağlantı</string>
     <string name="connection_lost_title">PS5 bağlantısı koptu</string>
+    <string name="connection_lost_title_xbox">Xbox bağlantısı koptu</string>
     <string name="connection_lost_body">Altyazı durdu. Yeniden bağlanmak için CouchSubs\'ı aç.</string>
     <string name="tv_lost_away_title">TV bağlantısı koptu</string>
     <string name="tv_lost_away_body">CouchSubs arka plandayken TV ile bağlantı koptu. Oynarken CouchSubs\'ı açık tutun; şimdi açın, kendiliğinden yeniden bağlanır.</string>
@@ -817,6 +831,7 @@
     <string name="set_color_red">Kırmızı</string>
     <string name="set_color_blue">Mavi</string>
     <string name="set_darkness">Koyuluk</string>
+    <string name="set_darkness_cover_note">Örtsün\'de en yeni satırın kutusu, İngilizce altyazı alttan görünmesin diye hep tam koyudur. Koyuluk önceki satırlarda ve öbür yerleşimlerde geçerlidir.</string>
     <string name="set_darkness_medium">Orta</string>
     <string name="set_text_color">Yazı Rengi</string>
     <string name="set_character_name">Karakter Adı</string>
@@ -834,6 +849,7 @@
     <string name="set_reading">Altyazı okuma</string>
     <string name="set_auto_screen">Ekran Yazılarını Otomatik Çevir</string>
     <string name="set_auto_screen_note">Görev, menü ve ekrandaki diğer yazılar.</string>
+    <string name="set_auto_screen_full_note">Altyazı alanı Tam ekranken çalışmaz; açmak için Altyazı Alanı\'ndan alt bölgeyi seçin.</string>
     <string name="set_auto_phone">GTA 6 Telefonunu Çevir</string>
     <string name="set_auto_phone_note">Her mesaj kendi balonunun üstünde çevrilir.</string>
     <string name="set_apart">Ekran Yazılarını Altyazıdan Ayır</string>

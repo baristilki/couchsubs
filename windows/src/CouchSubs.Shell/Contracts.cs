@@ -204,6 +204,11 @@ public static class SubtitleOutputs
 {
     public static bool ShowsOnTv(this SubtitleOutput output) => output is SubtitleOutput.Tv or SubtitleOutput.Both;
     public static bool ShowsOnComputer(this SubtitleOutput output) => output is SubtitleOutput.Computer or SubtitleOutput.Both;
+    /// <summary>
+    /// Yer (üstünde/altında/sabit) yalnız TV'de ve OBS katmanında işler; bilgisayar ekranındaki pencere sürüklenerek taşınır.
+    /// Zemin alanı, kalın yazı ve önceki satırlar her seçimde geçerlidir (#1473; Mac ve iPhone'daki usesPlacement).
+    /// </summary>
+    public static bool UsesPlacement(this SubtitleOutput output) => output.ShowsOnTv() || output == SubtitleOutput.Obs;
     /// <summary>Altyazının gideceği bir yer var mı: TV seçiliyse TV eşleşmiş olmalı; bilgisayar ekranı ve OBS TV istemez.</summary>
     public static bool HasDestination(this SubtitleOutput output, bool hasTv) => output.ShowsOnComputer() || output == SubtitleOutput.Obs || hasTv;
 }
@@ -428,6 +433,19 @@ public static class SessionSummary
 {
     public static string ScreenText(UserSettings settings) =>
         $"otomatik ekran yazısı: {(settings.AutoScreenText ? "açık" : "kapalı")}, telefon: {(settings.ReadsGamePhone ? "açık" : "kapalı")}";
+
+    /// <summary>
+    /// Ekran yazısı türlerinin anahtarları ve "Menülerde Türkçeyi yanına yaz" (#1391: günlükte ve bilgi.txt'de ayar görünmüyordu,
+    /// aynı ekranda örtü ile yanın birlikte geçmesinin ayardan mı geldiği anlaşılamıyordu). "oturum başladı" satırının sonu ve
+    /// günlük zip'inin bilgi.txt'si. Mac/iPhone (SubtitleLog.screenTextKinds) ve Android (SessionLogSummary.kinds) aynı.
+    /// </summary>
+    public static string ScreenTextKinds(UserSettings settings)
+    {
+        static string On(bool value) => value ? "açık" : "kapalı";
+        return $"ekran yazısı türleri: telefon {On(settings.ScreenTextPhone)}, görev {On(settings.ScreenTextMission)}, "
+            + $"yardım {On(settings.ScreenTextHelp)}, menü {On(settings.ScreenTextMenus)}, diğer {On(settings.ScreenTextOther)}, "
+            + $"menülerde yanına yaz: {On(settings.ScreenTextBeside)}";
+    }
 }
 
 public sealed record UserSettings
@@ -1145,8 +1163,6 @@ public interface IAppServices
     GamePackLibrary? GamePacks => null;
     /// <summary>Satırın paketteki Türkçesi: konuşmacı etiketi, satır ve cümle parçalarıyla (CouchSubs.Translation.PackLookup).</summary>
     PackMatch? FindInPacks(string text) => null;
-    /// <summary>Çok satırlı okumanın yalnız bir satırı pakette yoksa satır satır sonuç (CouchSubs.Translation.PackLookup.MatchPartial).</summary>
-    PackPartial? FindPartialInPacks(string text) => null;
     /// <summary>Ortak havuz; testlerde null (hiçbir şey gönderilmez).</summary>
     LinePool? Pool => null;
     /// <summary>Kullanım verisi (GA4 Measurement Protocol); derlemede kimlik yoksa ve testlerde null (hiçbir şey gönderilmez).</summary>

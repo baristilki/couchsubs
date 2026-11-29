@@ -39,8 +39,10 @@
       "It works.": "Ortak LocalAIText'in (Mac ile ortak) geçerli durum iletisi; telefonda 'Bağlantıyı dene' başarıda örnek çeviriyi gösteren metni kullanır, Android de öyle.",
       "%@ PS5 · %@ TV": "Yerleşim farkı: iPhone Profil'in 'Cihazlar' kutusu; Android aynı bilgiyi PS5 ve TV kutularında ayrı gösterir.",
       "Devices": "Yerleşim farkı: bkz. '%@ PS5 · %@ TV'.",
+      "%@ Xbox · %@ TV": "Yerleşim farkı: bkz. '%@ PS5 · %@ TV' (konsol Xbox seçiliyken, #1470).",
       "Notifications": "Yerleşim farkı: iPhone bildirim anahtarlarını başlıklı satırda gösterir; Android'de başlık yok, anahtarlar aynı.",
       "PS5 connection": "Yerleşim farkı: bkz. 'Notifications'.",
+      "Xbox connection": "Yerleşim farkı: bkz. 'PS5 connection' (konsol Xbox seçiliyken aynı anahtarın adı, #1470).",
       "Fast and cheap (recommended)": "Android aynı seçeneği kısa adla gösterir: 'Fast (recommended)' (settings_model_fast, ProfileScreens dışından seçilir).",
       "Better quality, a little slower": "Android aynı seçeneği kısa adla gösterir: 'Better quality, slower'.",
       "Enter the 4-digit passcode.": "Android şifre alanı yalnız rakam ve en çok 4 hane alır, her tuşta kaydeder; eksik şifre uyarısı yerine 'Kaydedildi' etiketi 4 hanede görünür.",
@@ -50,6 +52,7 @@
       "CouchSubs": "Yerleşim farkı: iPhone Hakkında ekranındaki uygulama adı (sürümle birlikte); Android Hakkında penceresinin başlığında aynı ad sürümle yazar."
     },
     "android_only": {
+      "When the Xbox connection drops": "iPhone aynı anahtarı 'Xbox connection' başlığı ve 'Notify me when the connection drops' açıklamasıyla gösterir (konsol Xbox seçiliyken, #1470).",
       "Beta": "Xbox etiketi; iPhone Xbox satırını etiketsiz gösterir (Xbox iPhone'da da beta).",
       "Not responding — searching again…": "Eşli TV kartının durum metni; iPhone'da PhoneModel.tvStatusText'te (taranan ekran dosyası değil), Android'de PairedTvCard.kt'de.",
       "TV's IP address (on the TV under Settings › Network)": "Eşli TV kartındaki IP alanının etiketi; iPhone'da aynı alan TVText.address (TVText.swift, taranan ekran dosyası değil).",

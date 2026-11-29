@@ -7,10 +7,10 @@ düzeltme) → `translate.py` (Claude ile cümle cümle çeviri) → `review.py`
 
 GTA VI için kısa OCR satırlarını kapsama önizlemesine dahil etmek üzere:
 `python3 tools/packs/coverage.py yerel-rows.jsonl yerel-havuz.json - --title "Grand Theft Auto VI"`.
-Başlık verilmezse genel 16 karakterlik alt sınır kullanılır; GTA başlığıyla Windows GTA
-paketlerindeki 8 karakterlik bulanık eşleşme alt sınırı kullanılır. **Bu yalnız tahmindir:**
-`fuzzy>=0.6` gerçek istemcinin benzerlik/eşsiz aday eşiği değildir, 8–15 karakterlik
-bulanık aramayı Mac/iOS dahil tüm platformlarda garanti etmez. Yerel oyun metinleri ve
+Başlık verilmezse genel 16 karakterlik alt sınır kullanılır; GTA başlığıyla 8 karakterlik alt sınır
+kullanılır (paket GTA'ya kısa satır imzası da yazar). **Bu yalnız tahmindir:** `fuzzy>=0.6` gerçek
+istemcinin benzerlik/eşsiz aday eşiği değildir; uygulamalar (dört platform) 16 karakterden kısa satırda
+bulanık arama yapmaz. Yerel oyun metinleri ve
 OCR dışa aktarımları repoya eklenmez.
 
 Anthropic anahtarı `~/.config/couchsubs/anthropic-key` dosyasından okunur; depoya konmaz. Harcama `ledger.jsonl`'a
@@ -74,3 +74,32 @@ güncellemesiyle gider; kuruluysa paket R2'ye yüklenince Mac, Windows, iPhone v
    `curl -X POST -H "authorization: Bearer $ADMIN_TOKEN" --data @/tmp/gta6/gta-6.pool-keys.json
    https://couchsubs-pool.enmera.workers.dev/v1/exported`
    Gün içinde yeni satırlar biriktikçe 2-8 tekrarlanır; `--limit` her turda küçük tutulur.
+
+## Bozuk satır temizliği (`packclean.py`)
+
+Yayınlanmış paketten yazı tanıma kaynaklı bozuk satırları siler; API yok, çeviriye dokunmaz (küfür, ton olduğu gibi
+kalır), yalnız satırı siler. Silinen türler: iki konuşmacının tek satıra birleştiği satır ("… Boobie: …"), aynı
+altyazının iki kez okunduğu satır, başında/sonunda çevrilmemiş büyük harf çöpü kalan satır. Her biri yalnız asıl
+parçaları pakette ayrı satır olarak zaten varsa silinir; havuz paketindeki (pool-*) anahtar ana pakette de varsa havuzdaki
+silinir (döküm öncelikli). Ayrıntılar betiğin başında.
+
+```sh
+python3 scripts/fetch-packs.py   # ya da paketleri R2'den packs/ önekinden indir
+python3 tools/packs/packclean.py /tmp/temiz gta-6.json.gz pool-gta-6.json.gz --report /tmp/silinen.jsonl
+python3 -m unittest tools/packs/test_packclean.py
+```
+
+Yayından önce `silinen.jsonl`'dan rastgele 200 satır elle gözden geçirilir (doğru satır silinme oranı %2'nin altında
+olmalı). Yayın: `server/packs/README.md` ("Yeni ya da güncellenen elle paket"): `packs/<id>.json.gz` yüklenir ve
+`index.json`'da sürüm artırılıp `sha256`/`size`/`entries` güncellenir.
+
+Havuz paketleri (`pool-*`) sunucuda her gece aynı kurallarla temizlenir (`server/pool/src/packclean.js`; ortak deneme
+dosyası `tools/packs/fixtures/packclean-cases.json`, `packcleanfixture.py` üretir). Önce döküm paketleri kendi aralarında,
+sonra havuz paketleri temizlenmiş döküm kanıt sayılarak temizlenir; sunucu dökümü R2'deki kanıt dosyasından okur. Elle
+paket değişince kanıt yenilenir:
+`cd server/pool && node scripts/build-evidence.mjs gta-6.json.gz > gta-6.bin && npx wrangler r2 object put
+couchsubs-packs/auto/evidence/gta-6.bin --file gta-6.bin --remote`.
+
+28 Kasım 2026: `gta-6` v10 bu adımla yayınlandı (v9'dan 5.728 satır silindi: 5.344 birleşik konuşmacı, 281 tekrar, 103
+büyük harf çöpü; 200 satırlık elle denetimde doğru satır silinme oranı ~%1). v9 ve silinenler listesi R2'de
+`arsiv/2026-11-28/` altında.

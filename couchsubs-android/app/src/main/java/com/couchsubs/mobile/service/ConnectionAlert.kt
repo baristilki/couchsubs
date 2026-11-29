@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import com.couchsubs.mobile.R
 import com.couchsubs.mobile.remoteplay.DisconnectKind
+import com.couchsubs.mobile.ui.ConsoleText
 import com.couchsubs.mobile.ui.MainActivity
 
 /**
@@ -39,7 +40,7 @@ object ConnectionAlert {
         val open = PendingIntent.getActivity(context, 2, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(context.getString(R.string.connection_lost_title))
+            .setContentTitle(context.getString(ConsoleText.connectionLost(com.couchsubs.mobile.Services.settings.xbox)))
             .setContentText(context.getString(R.string.connection_lost_body))
             .setContentIntent(open)
             .setAutoCancel(true)

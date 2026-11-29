@@ -745,7 +745,10 @@ final class AppModel: ObservableObject {
                 server.setApart = settings.setTextApart
                 server.sendStyle(settings.style)
             }
-            if settings.autoScreenText != oldValue.autoScreenText { showsAutoScreenTextNotice = false }
+            if settings.autoScreenText != oldValue.autoScreenText {
+                showsAutoScreenTextNotice = false
+                updateNoticeCards()
+            }
             if settings.hotkeys != oldValue.hotkeys { applyHotkeys() }
             if settings.usageData != oldValue.usageData {
                 usage.setEnabled(settings.usageData)
@@ -1701,9 +1704,7 @@ final class AppModel: ObservableObject {
 
     /// Base64 PSN hesap kimliği: boşluklar atılır, çözülen değer tam 8 bayt olmalı (12 karakter).
     static func accountId(fromBase64 value: String) -> Data? {
-        let trimmed = value.filter { !$0.isWhitespace }
-        guard trimmed.count == 12, let data = Data(base64Encoded: trimmed), data.count == 8 else { return nil }
-        return data
+        PSNAccount.accountId(fromBase64: value)
     }
 
     func discoverTVs() async -> [LGTV] { await services.discoverTVs() }
@@ -2541,7 +2542,7 @@ final class AppModel: ObservableObject {
             + "motor: \(onlineTranslationActive ? settings.onlineEngine.rawValue : "ücretsiz"), "
             + "seçilen motor: \(settings.translationEngine.rawValue), paketler: \(settings.gamePacks ? "açık" : "kapalı"), "
             + "görüntü: \(demoMode ? "deneme modu" : xbox != nil ? "Xbox (Beta)" : readsWindow ? "PS Remote Play penceresi" : captureTarget != nil ? "seçilen pencere" : "PS5"), "
-            + SubtitleLog.areaSummary(settings))
+            + SubtitleLog.settingsSummary(settings))
 
         let session: StreamControlling
         if demoMode {
@@ -2584,7 +2585,7 @@ final class AppModel: ObservableObject {
             // Xbox çalışan oyunu bildirmez: Xbox için son seçilen oyun (Xbox penceresinden okurken de) kendiliğinden
             // kullanılır, hiç seçim yoksa Oyun karosu vurgulanır (`GameChoice.xboxNeedsGame`).
             let consoleName = isXbox ? nil : console.map { $0.name.isEmpty ? $0.host : $0.name }
-            gameChoice.start(console: consoleName, xbox: isXbox) { [weak self] in
+            gameChoice.start(console: consoleName, xbox: isXbox, readsPhone: { [weak self] in self?.settings.readsGamePhone ?? false }) { [weak self] in
                 guard let self else { return false }
                 return self.settings.askGame && self.settings.sharePool
             }
@@ -2969,7 +2970,7 @@ final class AppModel: ObservableObject {
         guard let frame = lastFrame else {
             // Çeviri sürüyor ama PS5'ten henüz görüntü gelmedi: tuş sessizce yok sayılmasın.
             if !refresh {
-                server.sendSubtitle(String(localized: "Couldn't capture the screen: no picture from the PS5 yet."), durationMs: 4000)
+                server.sendSubtitle(ConsoleText.screenNoPicture(xbox: isXbox), durationMs: 4000)
             }
             return
         }
@@ -3315,7 +3316,11 @@ final class AppModel: ObservableObject {
             self?.subtitleOffTip.lineShown()
             self?.updateSubtitleOffTip()
             self?.addToHistory(source: source, translation: translation, origin: pipeline?.lastOrigin == "paket" ? .pack : .engine)
-            if let self { self.gameChoice.noteLine(fromPack: pipeline?.lastOrigin == "paket", packs: self.packs) }
+            // Paketler kapalıyken satır pakette yalnız oyunu tanımak için aranır (#1443; GameChoice.noteLine).
+            if let self {
+                let packsOff = !self.demoMode && !(self.settings.gamePacks && self.settings.sourceLanguage == "en" && self.settings.targetLanguage == "tr")
+                self.gameChoice.noteLine(fromPack: pipeline?.lastOrigin == "paket", packs: self.packs, identify: packsOff ? source : nil)
+            }
             self?.countUsageLine(fromPack: pipeline?.lastOrigin == "paket")
             if let box = pipeline?.lastBox { self?.lastSubtitleBox = box }
         }
@@ -3377,6 +3382,14 @@ final class AppModel: ObservableObject {
         pipeline?.findsPhone = Self.findsGamePhone(running: pipeline != nil, game: gameChoice.game?.name)
         // GTA 6'nın altyazısı beyazdır: telefon bulunamasa da sohbet balonları (açık zeminde koyu yazı) altyazı olmaz.
         pipeline?.lightInkGame = pipeline?.findsPhone ?? false
+        updateNoticeCards()
+    }
+
+    /// GTA 6'nın sağ alttaki bildirim kartı (gelen arama, mesaj) altyazı alanından bağımsız kendi yerinde çevrilir: oyun
+    /// GTA 6 iken ve ekran yazısı ya da telefon çevirisi açıkken (`NoticeCard`, #1443; iPhone, Windows, Android aynı).
+    private func updateNoticeCards() {
+        pipeline?.findsNoticeCards = NoticeCard.enabled(running: pipeline != nil, game: gameChoice.game?.name,
+                                                        screenText: settings.autoScreenText, phone: settings.readsGamePhone)
     }
 
     /// Altyazı hattı telefonu arar mı: çeviri sürüyor ve oyun GTA 6 (telefon ayarından bağımsız, #1282).
@@ -3539,7 +3552,8 @@ final class AppModel: ObservableObject {
     /// Yapay zekâ anahtarı örnek bir satırla denenir. Anahtar kabul edildiyse (bakiye bitmiş ya da model adı yanlış olsa
     /// da) Anahtarlık'a yazılır ve bu motor seçilir.
     func setAIKey(_ key: String, for provider: AIProvider) async -> Result<String, AIFailure> {
-        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Görünmez karakterler (araya giren boşluk, satır sonu, bölünmez boşluk…) her yerden silinir (DeepL ile aynı).
+        let key = DeepLKey.clean(key)
         SubtitleLog.write("API anahtarı testi başladı: \(provider.rawValue)")
         let result = await services.testAIKey(provider: provider, key: key, model: settings.model(for: provider))
         if case .failure(let error) = result {

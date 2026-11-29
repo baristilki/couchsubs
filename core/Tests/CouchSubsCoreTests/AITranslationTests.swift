@@ -1076,6 +1076,42 @@ final class AITranslationTests: XCTestCase {
         XCTAssertEqual(reported, [.quotaExceeded])
     }
 
+    /// #1461: sınır, kota ya da red yanıtında HTTP kodu ve hata gövdesinin özeti (status, reason, quotaId, ileti) en çok
+    /// 200 karakter; anahtar hiçbir biçimde yazılmaz (Android RateLimitTest, Windows AiTranslatorTests ile aynı).
+    func testErrorSummaryShowsStatusAndQuotaWithoutKey() {
+        let day = #"{"error":{"code":429,"message":"You exceeded your current quota.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"20"}]}]}}"#
+        let key = "AIzaSyTestKey1234567890abcdef"
+        XCTAssertEqual(AIRequest.errorSummary(status: 429, body: Data(day.utf8), key: key),
+                       "HTTP 429 RESOURCE_EXHAUSTED quota=GenerateRequestsPerDayPerProjectPerModel-FreeTier: You exceeded your current quota.")
+        let invalid = #"{"error":{"code":400,"message":"API key not valid: "# + key + #" AIzaSyOtherKey1234567890abcd","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID"}]}}"#
+        XCTAssertEqual(AIRequest.errorSummary(status: 400, body: Data(invalid.utf8), key: key),
+                       "HTTP 400 INVALID_ARGUMENT reason=API_KEY_INVALID: API key not valid: *** ***")
+        XCTAssertEqual(AIRequest.errorSummary(status: 403, body: Data(), key: key), "HTTP 403")
+        XCTAssertEqual(AIRequest.errorSummary(status: 502, body: Data("<html>\n bad gateway\n</html>".utf8), key: key),
+                       "HTTP 502: <html> bad gateway </html>")
+        let long = AIRequest.errorSummary(status: 429, body: Data((#"{"error":{"status":"RESOURCE_EXHAUSTED","message":""# + String(repeating: "x", count: 500) + #""}}"#).utf8), key: key)
+        XCTAssertEqual(long.count, AIRequest.errorSummaryLength)
+        XCTAssertTrue(long.hasSuffix("…"))
+    }
+
+    /// #1461: Gemini'nin günlük sınır yanıtı uyarıyla birlikte altyazı günlüğüne de yazılır; anahtar yazılmaz.
+    func testLimitResponseIsLogged() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("altyazi-\(UUID().uuidString).log")
+        SubtitleLog.enable(file: file)
+        defer {
+            SubtitleLog.disable()
+            try? FileManager.default.removeItem(at: file)
+        }
+        FakeAI.failure = (429, rateLimitBody(quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier", value: "1000"))
+        let translator = make(.gemini)
+        _ = try await translator.translate("Run!", fallback: local)
+        SubtitleLog.flush()
+        let text = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(text.contains("çeviri: gemini hizmet yanıtı: HTTP 429"), text)
+        XCTAssertTrue(text.contains("quota=GenerateRequestsPerDayPerProjectPerModel-FreeTier"), text)
+        XCTAssertFalse(text.contains(secret), text)
+    }
+
     func testRateLimitParsing() {
         let minute = AIRequest.rateLimit(status: 429, body: Data(rateLimitBody(quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
                                                                               value: "10", delay: "37.5s").utf8))
@@ -1136,6 +1172,30 @@ final class AITranslationTests: XCTestCase {
     func testTestTranslatesTheSample() async {
         let result = await AITranslationCore.test(provider: .gemini, key: secret, model: nil, session: FakeAI.session())
         XCTAssertEqual(result, .success("KRATOS: [tr] We go now. [tr] Stay close, boy."))
+    }
+
+    /// Yapıştırırken araya giren görünmez karakterler (BOM, sıfır genişlikli boşluk, satır sonu, bölünmez boşluk, araya
+    /// giren boşluk, yumuşak tire) her yerden silinip gönderilir; geriye görünür ASCII dışında karakter kalırsa istek hiç
+    /// gönderilmez (Windows ve Android ile aynı kural).
+    func testTestCleansInvisibleCharactersFromKey() async {
+        let key = "AIzaSyFAKE-test_key_0123456789abcdefghij"
+        let head = { (count: Int) in String(key.prefix(count)) }
+        let tail = { (count: Int) in String(key.dropFirst(count)) }
+        let pasted = ["\u{FEFF}\(key)\n", head(20) + "\u{200B}" + tail(20), head(10) + " " + tail(10),
+                      head(10) + "\n" + tail(10), "\u{00A0}\(key)\u{200E}", head(5) + "\u{00AD}" + tail(5)]
+        for typed in pasted {
+            let result = await AITranslationCore.test(provider: .gemini, key: typed, model: nil, session: FakeAI.session())
+            XCTAssertEqual(result, .success("KRATOS: [tr] We go now. [tr] Stay close, boy."))
+        }
+        XCTAssertEqual(FakeAI.requests.map { $0.request.value(forHTTPHeaderField: "x-goog-api-key") }, Array(repeating: key, count: pasted.count))
+
+        FakeAI.requests = []
+        let accented = await AITranslationCore.test(provider: .gemini, key: key.replacingOccurrences(of: "a", with: "á"), model: nil,
+                                                    session: FakeAI.session())
+        XCTAssertEqual(accented, .failure(.invalidKey))
+        let blank = await AITranslationCore.test(provider: .gemini, key: "\u{200B} \n", model: nil, session: FakeAI.session())
+        XCTAssertEqual(blank, .failure(.invalidKey))
+        XCTAssertTrue(FakeAI.requests.isEmpty)
     }
 
     /// Anahtar hiçbir hata metninde ya da durumda görünmez.

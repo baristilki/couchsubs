@@ -75,8 +75,8 @@ struct ProblemCard: View {
         switch problem {
         case .pictureStopped:
             if let last = model.lastFrameAt {
-                return LocalizedStringKey(String(format: String(localized: "The PS5 picture hasn't arrived for %lld seconds."),
-                                                 max(1, Int(ticker.now.timeIntervalSince(last)))))
+                return LocalizedStringKey(ConsoleText.pictureStoppedTitle(xbox: model.isXbox,
+                                                                    seconds: max(1, Int(ticker.now.timeIntervalSince(last)))))
             }
             return "Picture Stopped"
         case .readingStuck, .readingFailed: return "macOS can't read the text on the screen."
@@ -91,7 +91,7 @@ struct ProblemCard: View {
     private var message: String {
         switch problem {
         case .pictureStopped:
-            return String(localized: "The connection may have weakened. CouchSubs is trying to reconnect; if it doesn't, check that you're on the same Wi-Fi network as the PS5 and using 5 GHz.")
+            return ConsoleText.pictureStoppedMessage(xbox: model.isXbox)
                 + "\n\n" + model.ps5StatusText
         case .readingStuck:
             return String(localized: "Text reading got stuck. It usually recovers within a minute or two: macOS prepares its text model after the first launch or an update. Don't quit while waiting. If it doesn't recover, restart CouchSubs.")

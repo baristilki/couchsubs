@@ -277,6 +277,8 @@ class MainActivity : ComponentActivity() {
         Tokens.foreground = true
         // #1303: arka plandayken TV bağlantısı koptuysa ana ekranda "CouchSubs'ı açık tutun" (iPhone ile aynı).
         com.couchsubs.mobile.service.TvAwayAlert.returned(this)
+        // Arka planda geçen süre ve şimdiki ısı günlüğe (telefon ısınması tanısı; iPhone ile aynı).
+        com.couchsubs.mobile.service.TranslationService.appReturned()
     }
 
     override fun onStop() {
@@ -284,7 +286,10 @@ class MainActivity : ComponentActivity() {
         // Uygulama arka plandayken sürekli animasyonlar durur (hareket kapısı).
         Tokens.foreground = false
         // Yapılandırma değişikliğinde (döndürme) ekran yeniden kurulur: bu arka plana geçiş değildir.
-        if (!isChangingConfigurations) com.couchsubs.mobile.service.TvAwayAlert.left()
+        if (!isChangingConfigurations) {
+            com.couchsubs.mobile.service.TvAwayAlert.left()
+            com.couchsubs.mobile.service.TranslationService.appLeft()
+        }
     }
 
     /** Durum ve gezinme çubuğu: koyu görünümde açık simgeler, açık görünümde koyu simgeler. */

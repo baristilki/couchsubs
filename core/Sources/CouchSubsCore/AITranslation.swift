@@ -381,7 +381,7 @@ public enum AIRequest {
                             context: [AIContextLine], game: String? = nil, server: LocalAIServer? = nil,
                             maxOutputTokens: Int = AIRequest.maxOutputTokens, thinkingOff: Bool = true,
                             names: [String] = [], instruction: String? = nil, limits: [Int]? = nil) -> URLRequest {
-        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = DeepLKey.clean(key)
         let user = userMessage(sentences: sentences, context: context, game: game, names: names, limits: limits)
         let system = systemPromptWith(instruction)
         var request: URLRequest
@@ -595,6 +595,45 @@ public enum AIRequest {
         }
     }
 
+    /// Günlükteki hizmet yanıtı özetinin en uzun hâli.
+    public static let errorSummaryLength = 200
+
+    /// Sınır, kota ya da red yanıtının günlük özeti (#1461; Android AiRequest.errorSummary, Windows AiRequest.ErrorSummary
+    /// ile aynı biçim): "HTTP 429 RESOURCE_EXHAUSTED quota=…PerDay…: <ileti>", en çok `errorSummaryLength` karakter.
+    /// Gemini'nin error.status'u (OpenAI/Claude'da type ya da code), details[].reason ve violations[].quotaId'si yazılır.
+    /// Anahtar asla yazılmaz: `key` ve anahtar biçimindeki her dizi "***" olur.
+    public static func errorSummary(status: Int, body: Data, key: String) -> String {
+        var text = "HTTP \(status)"
+        if let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let error = root["error"] as? [String: Any] {
+            func string(_ name: String) -> String? {
+                guard let value = error[name] as? String,
+                      !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                return value
+            }
+            if let kind = string("status") ?? string("type") ?? string("code") { text += " " + kind }
+            let items = error["details"] as? [[String: Any]] ?? []
+            func unique(_ values: [String]) -> [String] {
+                var seen = Set<String>()
+                return values.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && seen.insert($0).inserted }
+            }
+            let reasons = unique(items.compactMap { $0["reason"] as? String })
+            let quotas = unique(items.flatMap { $0["violations"] as? [[String: Any]] ?? [] }.compactMap { $0["quotaId"] as? String })
+            if !reasons.isEmpty { text += " reason=" + reasons.joined(separator: ",") }
+            if !quotas.isEmpty { text += " quota=" + quotas.joined(separator: ",") }
+            if let message = string("message") { text += ": " + message }
+        } else if let raw = String(data: body, encoding: .utf8),
+                  !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            text += ": " + raw
+        }
+        let cleaned = DeepLKey.clean(key)
+        if cleaned.count >= 8 { text = text.replacingOccurrences(of: cleaned, with: "***") }
+        text = text.replacingOccurrences(of: "AIza[0-9A-Za-z_\\-]{16,}|sk-[0-9A-Za-z_\\-]{16,}", with: "***", options: .regularExpression)
+        text = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.count > errorSummaryLength ? String(text.prefix(errorSummaryLength - 1)) + "…" : text
+    }
+
     /// 429 yalnız dakikalık sınırdan geldiyse onun ayrıntısı; gün sınırı, bakiye ya da tanınmayan 429 için nil (bunlar
     /// `quotaExceeded` olarak kullanıcıya gösterilir). OpenAI'nin `rate_limit_error`/`slow_down` yanıtları kısa bekleme
     /// olarak ele alınır. Gemini'nin hata gövdesinde error.details[] içinde
@@ -694,7 +733,7 @@ public final class AITranslationCore: @unchecked Sendable {
         self.game = game
         self.instruction = AIRequest.instruction(instruction)
         instructionTag = AIRequest.instructionTag(instruction)
-        self.key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.key = DeepLKey.clean(key)
         let resolved = provider.model(model)
         self.model = resolved
         self.server = provider.isLocal ? server ?? LocalAIServer(baseURL: LocalAIServer.ollamaURL, model: resolved.id) : nil
@@ -1014,6 +1053,14 @@ public final class AITranslationCore: @unchecked Sendable {
         }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             if thinkingOff, http.statusCode == 400 { throw ThinkingRejected() }
+            // Sınır, kota ya da red (4xx): uyarının Google'dan mı geldiği ve hangi sınır olduğu günlükte görülsün (#1461).
+            // Anahtar istek başlığındadır; özet onu ve anahtar biçimindeki her diziyi siler.
+            if (400..<500).contains(http.statusCode) {
+                let key = ["x-goog-api-key", "x-api-key", "Authorization"].lazy
+                    .compactMap { request.value(forHTTPHeaderField: $0) }.first?
+                    .replacingOccurrences(of: "Bearer ", with: "") ?? ""
+                SubtitleLog.write("çeviri: \(provider.rawValue) hizmet yanıtı: \(AIRequest.errorSummary(status: http.statusCode, body: data, key: key))")
+            }
             if let limit = AIRequest.rateLimit(status: http.statusCode, body: data) { throw AIRateLimited(limit: limit) }
             throw AIRequest.failure(status: http.statusCode, body: data)
         }
@@ -1024,8 +1071,11 @@ public final class AITranslationCore: @unchecked Sendable {
     /// anahtar isteğe bağlıdır ve model belleğe yüklenirken uzun beklenir.
     public static func test(provider: AIProvider, key: String, model: String?, server: LocalAIServer? = nil,
                             sample: String = AITranslationCore.sample, session: URLSession? = nil) async -> Result<String, AIFailure> {
-        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Yapıştırırken araya giren görünmez karakterler silinir (DeepL ile aynı kural). Geriye görünür ASCII dışında
+        // karakter kalırsa istek gönderilmez: hiçbir hizmetin anahtarında yoktur ve HTTP başlığına yazılamaz.
+        let key = DeepLKey.clean(key)
         guard !key.isEmpty || provider.isLocal else { return .failure(.invalidKey) }
+        guard key.isEmpty || DeepLKey.isWellFormed(key) else { return .failure(.invalidKey) }
         let session = session ?? makeKeyTestSession(provider: provider)
         // Deneme tek istektir; çeviri hattının dakikalık hakkından yemez.
         let translator = AITranslationCore(provider: provider, key: key, model: model, server: server, session: session,

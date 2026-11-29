@@ -364,6 +364,36 @@ final class ScreenPhoneCardTests: XCTestCase {
     /// (kartsız balonlar, telefonun balon rengi), balonlar alanın telefon tarafındaki kenarında alt alta, sırası ve
     /// aralıklarıyla; yazı alt sınırın altına inmez, küçülmez; aynı içerik birebir aynı çıktı. Windows
     /// ScreenPhoneCardTests.StackedPanel…, Android ScreenPhoneCardTest.stackedPanel… aynı durumlar.
+    /// #1479 (Windows, beta.109, Chiaki-ng penceresi): saydam pencerede telefon çevirileri telefonun yanında küçücük çıkıyordu;
+    /// günlükte panelin hangi alana, hangi yazı boyuyla dizildiği yoktu (Windows StackedLogTellsTheAreaAndTheFont, Android
+    /// stackedLogTellsTheAreaAndTheFont aynı metin).
+    func testStackedLogTellsTheAreaAndTheFont() {
+        func part(_ text: String, _ panel: ScreenPhoneCard.PanelPart, top: Double, bottom: Double) -> ScreenTranslation.Item {
+            var item = ScreenTranslation.Item(source: text, translation: text, box: TextBox(left: 0.1, top: top, right: 0.3, bottom: bottom),
+                                              lineHeight: 0.03)
+            item.panel = panel
+            return item
+        }
+        var card = part(ScreenPhoneCard.backdropText, .card, top: 0.2, bottom: 0.8)
+        card.aligned = true
+        let items = [card,
+                     part("Lucia", .title, top: 0.2, bottom: 0.24),
+                     part("Hey, başka meditasyon yeri buldun mu? Burası güzelmiş.", .theirs, top: 0.30, bottom: 0.40),
+                     part("Şelale Meditasyon Noktası", .theirs, top: 0.42, bottom: 0.46),
+                     part("Aa güzel, bir bakarım. Ne zaman iyi bir yer bulsam biri silah patlatıyor.", .mine, top: 0.50, bottom: 0.70),
+                     part("Göt heriflerin arasında olmayı severim. İnsanı tetikte tutar.", .mine, top: 0.72, bottom: 0.80)]
+        let panel = ScreenPhoneCard.panel(items)!
+        // Geniş alan: yazı istenen boyda, dar sütun.
+        let roomy = ScreenPhoneCard.stacked(panel, width: 1600, height: 1000, font: 20)
+        XCTAssertEqual(ScreenPhoneCard.stackedLog(panel, stacked: roomy, width: 1600, height: 1000, font: 20),
+                       "telefon saydam pencerede: alan 1600x1000, yazı 20 (istenen 20), sütun %25, 4/4 mesaj")
+        // Alçak alan (kullanıcının altyazı penceresi): yazı küçülür, sütun genişler; satır bunu söyler.
+        let low = ScreenPhoneCard.stacked(panel, width: 840, height: 190, font: 25.3)
+        XCTAssertEqual(ScreenPhoneCard.stackedLog(panel, stacked: low, width: 840, height: 190, font: 25.3),
+                       "telefon saydam pencerede: alan 840x190, yazı 13 (istenen 25), sütun %90, 4/4 mesaj")
+        XCTAssertNil(ScreenPhoneCard.stackedLog(panel, stacked: panel, width: 0, height: 190, font: 25))
+    }
+
     func testStackedPanelInTheOverlayWindowKeepsTheAlignedLook() {
         func part(_ text: String, _ panel: ScreenPhoneCard.PanelPart, top: Double, bottom: Double,
                   style: PhoneTextStyle? = nil, align: TextLook.Align = .left) -> ScreenTranslation.Item {

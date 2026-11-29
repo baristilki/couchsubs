@@ -24,10 +24,12 @@ public static class LogArchive
     public static string? Last { get; private set; }
 
     /// <summary>Zip'i hazırlar ve panoya dosya olarak koyar; başarıda zip'in yolunu, olmazsa null döner.</summary>
-    public static async Task<string?> CopyAsync()
+    /// <param name="settings">bilgi.txt'nin ikinci satırı: ekran yazısı ayarları (SessionSummary).</param>
+    public static async Task<string?> CopyAsync(string? settings = null)
     {
         var header = $"CouchSubs {AppVersion.Current(Assembly.GetEntryAssembly() ?? typeof(LogArchive).Assembly)}, " +
-                     $"Windows {Environment.OSVersion.Version}, {DateTime.Now:yyyy-MM-dd HH:mm}";
+                     $"Windows {Environment.OSVersion.Version}, {DateTime.Now:yyyy-MM-dd HH:mm}"
+                     + (settings is null ? "" : "\n" + settings);
         string zip;
         try
         {

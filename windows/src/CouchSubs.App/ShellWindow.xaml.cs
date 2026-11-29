@@ -342,7 +342,8 @@ public partial class ShellWindow : Window
     {
         LogCopy.IsEnabled = false;
         LogCopyText.Text = Localizer.Current["Copying…"];
-        var zip = await LogArchive.CopyAsync();
+        var zip = await LogArchive.CopyAsync(
+            $"{SessionSummary.ScreenText(controller.Settings)}, {SessionSummary.ScreenTextKinds(controller.Settings)}");
         LogCopy.IsEnabled = true;
         LogCopyText.Text = Localizer.Current["Copy Log"];
         LogCopiedOk.Visibility = LogShow.Visibility = zip is null ? Visibility.Collapsed : Visibility.Visible;

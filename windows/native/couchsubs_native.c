@@ -656,6 +656,19 @@ struct cs_session {
 	cs_decoder decoder;
 	cs_throttle throttle;
 	bool decoder_ready;
+	/* Fork: BGRA'ya çevirme ve kareyi uygulamaya verme ayrı iş parçacığında (cs_convert_run). Akış iş parçacığı (libchiaki
+	 * Takion) yalnız çözer ve son kareyi buraya bırakır: 60 kare/sn yüksek kalitede çevirme + kopyalama kare süresini
+	 * (16,6 ms) aşınca Takion paketleri okuyamıyor, alma tamponu taşıyor, FEC tutmuyor ve PS5 sürekli anahtar kare
+	 * gönderiyordu (görüntü takılıp donuyordu, 2026-11-28 günlüğü). Dönüştürücü yetişemezse eski kare atlanır, en yenisi
+	 * gösterilir; akış hiç bekletilmez. */
+	ChiakiThread convert_thread;
+	ChiakiMutex convert_lock;
+	ChiakiCond convert_cond;
+	AVFrame *convert_pending;
+	bool convert_has;
+	bool convert_stop;
+	bool convert_started;
+	unsigned convert_skipped;
 	/* Oyun sesi (cs_session_start_ex, audio != NULL): libchiaki Opus verir, burada PCM'e çözülür. Başlık ve kareler
 	 * aynı ses iş parçacığında gelir; çözücü yalnız orada ve durdurma sonrasında (join'den sonra) kullanılır. */
 	cs_audio_cb audio;
@@ -755,10 +768,110 @@ static bool cs_session_video_sample(uint8_t *buf, size_t buf_size, int32_t frame
 	if(!cs_throttle_should_pass(&session->throttle, chiaki_time_now_monotonic_us()))
 		return true;
 	cs_decoder *decoder = &session->decoder;
-	if(cs_decoder_convert(decoder, decoder->frame))
-		session->frame(decoder->bgra, decoder->width, decoder->height, decoder->stride, session->user);
-	av_frame_unref(decoder->frame);
+	if(!session->convert_started)
+	{
+		/* Dönüştürme iş parçacığı açılamadıysa eskisi gibi burada çevrilir. */
+		if(cs_decoder_convert(decoder, decoder->frame))
+			session->frame(decoder->bgra, decoder->width, decoder->height, decoder->stride, session->user);
+		av_frame_unref(decoder->frame);
+		return true;
+	}
+	chiaki_mutex_lock(&session->convert_lock);
+	if(session->convert_has)
+	{
+		/* Dönüştürücü önceki kareyi henüz almadı: o atlanır, en yenisi gösterilir. */
+		av_frame_unref(session->convert_pending);
+		session->convert_skipped++;
+	}
+	av_frame_move_ref(session->convert_pending, decoder->frame);
+	session->convert_has = true;
+	chiaki_cond_signal(&session->convert_cond);
+	chiaki_mutex_unlock(&session->convert_lock);
 	return true;
+}
+
+/* Fork: dönüştürme iş parçacığı: posta kutusundaki son kareyi BGRA'ya çevirir ve uygulamaya verir. Çevirme
+ * tamponları (sws, bgra, sw_frame) yalnız burada kullanılır; çözücünün kendisi akış iş parçacığındadır. */
+static void *cs_convert_run(void *user)
+{
+	cs_session *session = user;
+	AVFrame *work = av_frame_alloc();
+	if(!work)
+		return NULL;
+	uint64_t last_note = chiaki_time_now_monotonic_ms();
+	for(;;)
+	{
+		chiaki_mutex_lock(&session->convert_lock);
+		while(!session->convert_has && !session->convert_stop)
+			chiaki_cond_wait(&session->convert_cond, &session->convert_lock);
+		if(session->convert_stop)
+		{
+			chiaki_mutex_unlock(&session->convert_lock);
+			break;
+		}
+		av_frame_move_ref(work, session->convert_pending);
+		session->convert_has = false;
+		unsigned skipped = session->convert_skipped;
+		chiaki_mutex_unlock(&session->convert_lock);
+
+		cs_decoder *decoder = &session->decoder;
+		if(cs_decoder_convert(decoder, work) && session->frame)
+			session->frame(decoder->bgra, decoder->width, decoder->height, decoder->stride, session->user);
+		av_frame_unref(work);
+
+		/* Atlanan kareler dakikada bir günlükte (bilgisayar yetişemiyor mu). */
+		uint64_t now = chiaki_time_now_monotonic_ms();
+		if(now - last_note >= 60000)
+		{
+			if(skipped)
+				CHIAKI_LOGI(&session->log, "Görüntü çevirme: son dakikada %u kare atlandı (çevirme yetişemedi)", skipped);
+			chiaki_mutex_lock(&session->convert_lock);
+			session->convert_skipped = 0;
+			chiaki_mutex_unlock(&session->convert_lock);
+			last_note = now;
+		}
+	}
+	av_frame_free(&work);
+	return NULL;
+}
+
+/* Fork: dönüştürme iş parçacığını başlatır; açılamazsa çevirme akış iş parçacığında kalır. */
+static void cs_convert_start(cs_session *session)
+{
+	session->convert_pending = av_frame_alloc();
+	if(!session->convert_pending)
+		return;
+	if(chiaki_mutex_init(&session->convert_lock, false) != CHIAKI_ERR_SUCCESS)
+		return;
+	if(chiaki_cond_init(&session->convert_cond) != CHIAKI_ERR_SUCCESS)
+	{
+		chiaki_mutex_fini(&session->convert_lock);
+		return;
+	}
+	if(chiaki_thread_create(&session->convert_thread, cs_convert_run, session) != CHIAKI_ERR_SUCCESS)
+	{
+		chiaki_cond_fini(&session->convert_cond);
+		chiaki_mutex_fini(&session->convert_lock);
+		return;
+	}
+	session->convert_started = true;
+}
+
+/* Fork: akış durduktan sonra (join) çağrılır: iş parçacığı bekletilir, bekleyen kare bırakılır. */
+static void cs_convert_stop(cs_session *session)
+{
+	if(session->convert_started)
+	{
+		chiaki_mutex_lock(&session->convert_lock);
+		session->convert_stop = true;
+		chiaki_cond_signal(&session->convert_cond);
+		chiaki_mutex_unlock(&session->convert_lock);
+		chiaki_thread_join(&session->convert_thread, NULL);
+		chiaki_cond_fini(&session->convert_cond);
+		chiaki_mutex_fini(&session->convert_lock);
+		session->convert_started = false;
+	}
+	av_frame_free(&session->convert_pending);
 }
 
 /* PS5 "bu görüntü yayınlanamaz" (korumalı içerik) ya da "yeniden yayınlanabilir" dediğinde libchiaki'nin ctrl iş parçacığı bu
@@ -868,6 +981,7 @@ CS_API cs_session *cs_session_start_ex2(const char *host, const uint8_t regist_k
 	/* Fork: hangi çözücü kullanılıyor (günlükte). */
 	cs_logf(log, user, 2, "%s", cs_decoder_is_hardware(&session->decoder) ? "Çözücü: ekran kartı (D3D11VA)" : "Çözücü: işlemci (yazılım)");
 	session->decoder_ready = true;
+	cs_convert_start(session);
 
 	ChiakiConnectInfo info;
 	memset(&info, 0, sizeof(info));
@@ -905,6 +1019,7 @@ CS_API cs_session *cs_session_start_ex2(const char *host, const uint8_t regist_k
 	if(err != CHIAKI_ERR_SUCCESS)
 	{
 		cs_logf(log, user, 0, "Session init failed: %s", chiaki_error_string(err));
+		cs_convert_stop(session);
 		cs_decoder_fini(&session->decoder);
 		free(session);
 		return NULL;
@@ -925,6 +1040,7 @@ CS_API cs_session *cs_session_start_ex2(const char *host, const uint8_t regist_k
 		/* Başlamamış oturumun beklenecek iş parçacığı yok; yalnız bellek bırakılır. */
 		cs_logf(log, user, 0, "Session start failed: %s", chiaki_error_string(err));
 		chiaki_session_fini(&session->session);
+		cs_convert_stop(session);
 		cs_decoder_fini(&session->decoder);
 		free(session);
 		return NULL;
@@ -958,6 +1074,8 @@ CS_API void cs_session_stop(cs_session *session)
 	chiaki_session_stop(&session->session);
 	chiaki_session_join(&session->session);
 	chiaki_session_fini(&session->session);
+	/* Akış durdu: artık kare gelmez; dönüştürücü son karesini bitirip kapanır, sonra çözücü bırakılır. */
+	cs_convert_stop(session);
 	cs_decoder_fini(&session->decoder);
 	cs_audio_close(session);
 	free(session);

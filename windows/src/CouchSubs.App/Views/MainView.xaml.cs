@@ -80,7 +80,9 @@ public partial class MainView : UserControl
         {
             case nameof(AppController.LastFrame):
                 framesThisSecond++;
-                if (IsVisible) Preview.SetFrame(controller.LastFrame);
+                // Fork: yayın penceresi oyun görüntüsünü gösterirken ana penceredeki önizleme durur (aynı oyunu iki pencerede
+                // çizmek arayüz iş parçacığını yoruyordu); son kare kalır.
+                if (IsVisible && !controller.GameVideoActive) Preview.SetFrame(controller.LastFrame);
                 return;
             case nameof(AppController.IsRunning):
                 if (controller.IsRunning) sessionStartedAt = DateTime.UtcNow;

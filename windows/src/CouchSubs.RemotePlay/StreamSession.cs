@@ -279,6 +279,42 @@ internal sealed class QualityFallback
 }
 
 /// <summary>
+/// Fork: oyun görüntüsü yüksek kalitedeyken (HEVC, yüksek bit hızı) ağ kaldıramıyor mu. Paket kaybında libchiaki bozuk
+/// kareyi onaramaz ve PS5'ten anahtar kare (IDR) ister; o gelene kadar görüntü donar. Wi-Fi'daki PS5'te 60 kare/sn yüksek
+/// kalitede bu saniyede birkaç kez oluyor, yayın penceresi takılıp donuyordu (2026-11-28: 20 sn'de 133 FEC hatası; aynı
+/// gün standart kalitede 1,5 saatte hiç). <see cref="Window"/> içinde <see cref="RequestsToLower"/> IDR isteği gelirse
+/// bu oturum boyunca standart kaliteye inilir.
+/// </summary>
+internal sealed class LossWatch
+{
+    public static readonly TimeSpan Window = TimeSpan.FromSeconds(10);
+    public const int RequestsToLower = 8;
+    private readonly Queue<long> requests = new();
+    private readonly object gate = new();
+
+    /// <summary>libchiaki'nin günlük satırı IDR isteği mi.</summary>
+    public static bool IsIdrRequest(string? line) => line is not null && line.Contains("requesting IDR frame", StringComparison.Ordinal);
+
+    /// <summary>Bir IDR isteği geldi. Eşik bu istekle aşıldıysa true (sayaç sıfırlanır).</summary>
+    public bool Requested(long nowMs)
+    {
+        lock (gate)
+        {
+            requests.Enqueue(nowMs);
+            while (requests.Count > 0 && nowMs - requests.Peek() > (long)Window.TotalMilliseconds) requests.Dequeue();
+            if (requests.Count < RequestsToLower) return false;
+            requests.Clear();
+            return true;
+        }
+    }
+
+    public void Reset()
+    {
+        lock (gate) requests.Clear();
+    }
+}
+
+/// <summary>
 /// Bağlı oturumda PS5'ten görüntü gelmiyor mu (Mac'teki PictureWatchdog ve Android'deki eşi ile aynı kural).
 /// libchiaki bir karenin FEC onarımı tutmayınca PS5'ten yeni anahtar kare (IDR) ister ve o gelene kadar bütün kareleri
 /// atlar (enable_idr_on_fec_failure). İstek ya da IDR karesi kaybolursa eskiden bir daha istenmiyordu: bağlantı açık
@@ -605,6 +641,8 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
     private readonly WakePolicy wakePolicy = new();
     /// <summary>Bağlantı sık koparsa görüntü 720p'ye düşürülür (yalnız kuyrukta).</summary>
     private readonly QualityFallback quality = new();
+    /// <summary>Fork: yüksek kalitede sık bozulan görüntü (<see cref="LossWatch"/>).</summary>
+    private readonly LossWatch loss = new();
     /// <summary>Geçerli oturum bağlandı mı (yalnız kuyrukta): yalnız akış sürerken olan kopmalar sayılır.</summary>
     private bool streaming;
     /// <summary>Bağlıyken görüntü gelmezse oturum yeniden kurulur (kare iş parçacığından da yazılır, kendi kilidi var).</summary>
@@ -993,6 +1031,24 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
 
     internal static bool ShouldRejectHighQuality(int failures) => failures >= HighQualityTries;
 
+    /// <summary>
+    /// Fork: libchiaki yüksek kalitedeki oyun görüntüsü için sık sık IDR istiyor (paket kaybı): bu oturum boyunca standart
+    /// kaliteye inilir ve bağlantı yeniden açılır. Yerel kütüphanenin iş parçacığından çağrılır.
+    /// </summary>
+    private void NoteIdrRequest(SessionBox current)
+    {
+        if (!current.High || highQualityRejected || GameVideo is null) return;
+        if (!loss.Requested(Environment.TickCount64)) return;
+        queue.Post(() =>
+        {
+            if (highQualityRejected || !IsRunning) return;
+            highQualityRejected = true;
+            RemotePlayLog.Note($"oyun görüntüsü yüksek kalitede sık bozuluyor ({LossWatch.Window.TotalSeconds:0} sn içinde " +
+                               $"{LossWatch.RequestsToLower} anahtar kare isteği; ağ bu bit hızını taşımıyor): bu oturumda standart kaliteye geçiliyor");
+            Reopen();
+        });
+    }
+
     /// <summary>Akış sürerken bağlantı koptu: sık oluyorsa sonraki oturumlar 720p açılır.</summary>
     private void NoteDrop()
     {
@@ -1181,6 +1237,8 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
                     box.lastError = text;
                     if (DisconnectReasons.SessionRequestHint(text) is { } hint) box.sessionRequestHint = hint;
                 }
+                // Fork: sık IDR isteği (paket kaybı) yüksek kaliteden standarda indirir.
+                if (LossWatch.IsIdrRequest(text) && From(user) is { } lossy) lossy.owner.NoteIdrRequest(lossy);
                 RemotePlayLog.Write(level, text);
             }
             catch

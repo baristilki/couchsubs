@@ -740,3 +740,31 @@ public class SessionClosingLineTests
     public void ClosingLineNamesOurOwnConnectionAndTheReason() =>
         Assert.Equal("PS5 oturumu: CouchSubs kendi PS5 bağlantısını kapatıyor (çeviri durdu)", StreamSession.ClosingLine("çeviri durdu"));
 }
+
+/// <summary>Fork: yüksek kalitede sık bozulan oyun görüntüsü standart kaliteye iner (LossWatch).</summary>
+public class LossWatchTests
+{
+    [Fact]
+    public void ManyIdrRequestsInTenSecondsLowerTheQuality()
+    {
+        var watch = new LossWatch();
+        for (var i = 0; i < LossWatch.RequestsToLower - 1; i++) Assert.False(watch.Requested(1_000 + (i * 500)));
+        Assert.True(watch.Requested(1_000 + (LossWatch.RequestsToLower * 500)));
+        // Eşik aşılınca sayaç sıfırlanır.
+        Assert.False(watch.Requested(9_000));
+    }
+
+    [Fact]
+    public void OccasionalIdrRequestsAreTolerated()
+    {
+        var watch = new LossWatch();
+        // Dakikada birkaç bozulma (kısa kesinti) kaliteyi düşürmez.
+        for (var i = 0; i < 30; i++) Assert.False(watch.Requested(i * 3_000L));
+    }
+
+    [Theory]
+    [InlineData("StreamConnection requesting IDR frame", true)]
+    [InlineData("Received IDR frame, resuming decode", false)]
+    [InlineData(null, false)]
+    public void RecognisesIdrRequests(string? line, bool expected) => Assert.Equal(expected, LossWatch.IsIdrRequest(line));
+}

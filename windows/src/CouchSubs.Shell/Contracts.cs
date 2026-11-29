@@ -49,6 +49,8 @@ public static class StoreKeys
     public const string StreamHighQuality = "streamHighQuality";
     public const string StreamDirectX = "streamDirectX";
     public const string StreamLowLatency = "streamLowLatency";
+    /// <summary>Fork: yayın penceresinde ve oyun modunda FPS göstergesi (vars. kapalı).</summary>
+    public const string StreamShowFps = "streamShowFps";
     public const string StreamSuperResolution = "streamSuperResolution";
     /// <summary>
     /// Fork: oyuna uyan kendi görünümümüz (renk, boy, örtü, yer) açık mı (vars. açık). Kapalıyken yayın penceresi, OBS ve

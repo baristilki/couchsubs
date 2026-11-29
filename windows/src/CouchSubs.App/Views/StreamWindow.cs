@@ -135,8 +135,11 @@ public sealed partial class StreamWindow : Window
         root.Children.Add(game);
         root.Children.Add(cover);
         root.Children.Add(linesHost);
+        // Fork: FPS göstergesi (sol üst; F ya da menü). Yayına da girer, isteyen kapatır.
+        root.Children.Add(fpsText);
         Content = root;
         InitGameLayout();
+        ShowFpsGauge();
         if (!overlay) InitMenu();
         // Katman ayarları en sonda: yukarıdaki pencere ayarlarının (ortala, boyutlandırılabilir) üstüne yazılır.
         if (overlay) InitOverlay();
@@ -203,6 +206,11 @@ public sealed partial class StreamWindow : Window
         else if (e.Key == System.Windows.Input.Key.G)
         {
             ToggleGameMode();
+            e.Handled = true;
+        }
+        else if (e.Key == System.Windows.Input.Key.F && !overlay)
+        {
+            controller.StreamShowFps = !controller.StreamShowFps;
             e.Handled = true;
         }
         else if (e.Key == System.Windows.Input.Key.Escape && fullScreen)
@@ -330,7 +338,15 @@ public sealed partial class StreamWindow : Window
             lastRendering = args.RenderingTime;
         }
         renderTicks++;
+        fpsTicks++;
+        var drawStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        var before = gameVersion;
         DrawLatestFrame();
+        if (gameVersion != before && gameVersion >= 0)
+        {
+            fpsShown++;
+            fpsDrawMs += System.Diagnostics.Stopwatch.GetElapsedTime(drawStarted).TotalMilliseconds;
+        }
     }
 
     private readonly DispatcherTimer staleCheck = new() { Interval = TimeSpan.FromMilliseconds(500) };
@@ -470,6 +486,61 @@ public sealed partial class StreamWindow : Window
         directX = null;
     }
 
+    /// <summary>Fork: FPS göstergesi: gelen ve gösterilen kare hızı, ekran yenilemesi, kare başına çizim süresi.</summary>
+    private readonly TextBlock fpsText = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Left,
+        VerticalAlignment = VerticalAlignment.Top,
+        Margin = new Thickness(12),
+        Padding = new Thickness(8, 4, 8, 4),
+        FontFamily = new FontFamily("Consolas"),
+        FontSize = 15,
+        Foreground = Brushes.White,
+        Background = new SolidColorBrush(Color.FromArgb(0xA0, 0, 0, 0)),
+        IsHitTestVisible = false,
+        Visibility = Visibility.Collapsed,
+    };
+    private readonly System.Windows.Threading.DispatcherTimer fpsTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private int fpsShown, fpsTicks;
+    private long fpsSince = Environment.TickCount64, fpsVersion = -1;
+    private double fpsDrawMs;
+
+    private void ShowFpsGauge()
+    {
+        if (overlay) return;
+        var on = controller.StreamShowFps;
+        fpsText.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        if (gameMode is { } mode) mode.ShowFps = on;
+        if (on && !fpsTimer.IsEnabled)
+        {
+            fpsTimer.Tick -= OnFpsTick;
+            fpsTimer.Tick += OnFpsTick;
+            fpsSince = Environment.TickCount64;
+            fpsShown = fpsTicks = 0;
+            fpsDrawMs = 0;
+            fpsVersion = -1;
+            fpsTimer.Start();
+        }
+        else if (!on) fpsTimer.Stop();
+    }
+
+    private void OnFpsTick(object? sender, EventArgs e)
+    {
+        var elapsed = Math.Max(1, Environment.TickCount64 - fpsSince);
+        var version = controller.GameVideo.Version;
+        var arrived = fpsVersion < 0 ? 0 : (version - fpsVersion) * 1000.0 / elapsed;
+        var shown = fpsShown * 1000.0 / elapsed;
+        var hz = fpsTicks * 1000.0 / elapsed;
+        var draw = fpsShown > 0 ? fpsDrawMs / fpsShown : 0;
+        fpsText.Text = GameModeOn
+            ? Localizer.Current["Game mode: the FPS gauge is on the game screen."]
+            : $"FPS {shown:0}  PS5 {arrived:0}\nEKRAN {hz:0} HZ  CIZIM {draw:0.0} MS";
+        fpsSince = Environment.TickCount64;
+        fpsVersion = version;
+        fpsShown = fpsTicks = 0;
+        fpsDrawMs = 0;
+    }
+
     private int shownFrames;
     /// <summary>Fork: gösterilen karelerin kuyrukta bekleme süreleri toplamı (günlükte ortalaması).</summary>
     private double waitTotal;
@@ -501,6 +572,7 @@ public sealed partial class StreamWindow : Window
 
     private void OnChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(AppController.StreamShowFps)) ShowFpsGauge();
         if (e.PropertyName == nameof(AppController.GameVideoActive)) UpdateGameRendering();
         if (e.PropertyName == nameof(AppController.StreamSharpness)) ApplySharpness();
         if (e.PropertyName == nameof(AppController.StreamDirectX)) directXFailed = false;

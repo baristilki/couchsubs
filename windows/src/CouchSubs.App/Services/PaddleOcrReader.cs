@@ -119,13 +119,13 @@ public sealed class PaddleOcrReader : ITextReader
         public static Engine Load(string directory)
         {
             var characters = PaddleOcr.ParseCharacters(File.ReadAllText(Path.Combine(directory, PaddleOcr.RecognitionConfigFile)));
-            var gpu = GraphicsAdapters.Best();
+            var gpu = GraphicsAdapters.ForReading();
             if (gpu is { } index)
             {
                 try
                 {
                     return new Engine(Session(Path.Combine(directory, PaddleOcr.DetectionFile), index),
-                        Session(Path.Combine(directory, PaddleOcr.RecognitionFile), index), characters, "gpu");
+                        Session(Path.Combine(directory, PaddleOcr.RecognitionFile), index), characters, $"gpu {index} ({GraphicsAdapters.List().FirstOrDefault(x => x.Index == index).Name?.Trim()})");
                 }
                 catch (Exception error) when (error is OnnxRuntimeException or DllNotFoundException or EntryPointNotFoundException)
                 {
@@ -236,6 +236,71 @@ public sealed class PaddleOcrReader : ITextReader
             public nuint DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
             public long AdapterLuid;
             public uint Flags;
+        }
+
+        /// <summary>Fork: donanım adaptörleri (sıra, ad, ayrılmış video belleği); yazılım adaptörü yok.</summary>
+        public static List<(int Index, string Name, nuint Memory)> List()
+        {
+            var found = new List<(int, string, nuint)>();
+            Enumerate((index, desc) => found.Add((index, desc.Description, desc.DedicatedVideoMemory)));
+            return found;
+        }
+
+        /// <summary>
+        /// Fork: yazı okuma için adaptör: en çok video belleği olan kart (eskisi gibi). Ölçüm (2026-11-29, RTX 3080 Ti +
+        /// Ryzen 9800X3D'nin Radeon'u): okuma RTX'te 70 ms ama oyun modunun karelerini 25-150 ms bekletebiliyor; Radeon'da
+        /// oyun modu kusursuz ama okuma 775 ms, işlemcide 365 ms (altyazı için yavaş). Denemek için
+        /// COUCHSUBS_OCR_ADAPTER=büyük|küçük|cpu|sıra.
+        /// </summary>
+        public static int? ForReading()
+        {
+            var adapters = List().Where(a => a.Memory >= 256UL << 20).OrderByDescending(a => a.Memory).ToList();
+            if (adapters.Count == 0) return Best();
+            var wanted = Environment.GetEnvironmentVariable("COUCHSUBS_OCR_ADAPTER");
+            if (wanted is "cpu" or "işlemci") return null;
+            if (int.TryParse(wanted, out var forced) && adapters.Any(a => a.Index == forced)) return forced;
+            if (wanted is "büyük" or "buyuk" or "big") return adapters[0].Index;
+            if (wanted is "küçük" or "kucuk" or "small" && adapters.Count >= 2) return adapters[^1].Index;
+            return adapters[0].Index;
+        }
+
+        private static void Enumerate(Action<int, AdapterDesc1> each)
+        {
+            try
+            {
+                if (CreateDXGIFactory1(IdxgiFactory1, out var factory) < 0 || factory == IntPtr.Zero) return;
+                try
+                {
+                    var vtable = *(IntPtr**)factory;
+                    var enumAdapters1 = (delegate* unmanaged[Stdcall]<IntPtr, uint, out IntPtr, int>)vtable[12];
+                    for (uint index = 0; index < 16; index++)
+                    {
+                        if (enumAdapters1(factory, index, out var adapter) < 0 || adapter == IntPtr.Zero) break;
+                        var adapterTable = *(IntPtr**)adapter;
+                        var getDesc1 = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)adapterTable[10];
+                        var buffer = Marshal.AllocHGlobal(Marshal.SizeOf<AdapterDesc1>());
+                        try
+                        {
+                            if (getDesc1(adapter, buffer) >= 0)
+                            {
+                                var desc = Marshal.PtrToStructure<AdapterDesc1>(buffer);
+                                const uint software = 2;
+                                if ((desc.Flags & software) == 0) each((int)index, desc);
+                            }
+                        }
+                        finally
+                        {
+                            Marshal.FreeHGlobal(buffer);
+                            ((delegate* unmanaged[Stdcall]<IntPtr, uint>)adapterTable[2])(adapter);
+                        }
+                    }
+                }
+                finally
+                {
+                    ((delegate* unmanaged[Stdcall]<IntPtr, uint>)(*(IntPtr**)factory)[2])(factory);
+                }
+            }
+            catch (DllNotFoundException) { }
         }
 
         public static int? Best()

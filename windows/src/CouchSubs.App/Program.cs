@@ -34,6 +34,10 @@ public static class Program
             if (args is ["--crash-test", var kind]) return CrashTest(kind);
             if (args is ["--crash-report", var output]) return CrashReport(output);
             if (args is ["--stress-okuma", var seconds, var result]) return ReadStressRun(seconds, result);
+            // Fork: oyun modunun ölçümü (PS5 gerekmez; Services/GameModeBench.cs).
+            if (args is ["--olc-oyun-modu", var benchSeconds, var benchResult, ..var benchRest])
+                return Services.GameModeBench.Run(benchSeconds, benchResult, benchRest.Length > 0 ? benchRest[0] : null,
+                    benchRest.Length > 1 ? benchRest[1] : null, benchRest.Length > 2 ? benchRest[2] : null);
             // Yerel çökmeler (erişim ihlali) .NET'in hata düzenine uğramaz; kayıt için işleyici en başta kurulur.
             InstallCrashHandler();
             try

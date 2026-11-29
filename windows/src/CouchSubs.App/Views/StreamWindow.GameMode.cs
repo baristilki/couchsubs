@@ -30,10 +30,12 @@ public sealed partial class StreamWindow
     /// <summary>Katman penceresinin görünüşü (kurucuda, gösterilmeden önce).</summary>
     private void InitOverlay()
     {
+        // Fork: katman ekranda hiç görünmez (içeriği oyun penceresine basılır). Eskiden saydam, en üstte, tam ekran bir
+        // pencereydi (Opacity 0): WPF onu yazılımla çizip her değişimde 14,7 MB'ı masaüstü birleştiricisine veriyor,
+        // birleştirici de her karede oyun penceresinin üstüne katıyordu. Artık donanımla çizilir ve DWM'den gizlenir
+        // (cloak); yerleşim ve RenderTargetBitmap aynen çalışır.
         WindowStyle = WindowStyle.None;
-        AllowsTransparency = true;
         ResizeMode = ResizeMode.NoResize;
-        Topmost = true;
         ShowInTaskbar = false;
         ShowActivated = false;
         WindowStartupLocation = WindowStartupLocation.Manual;
@@ -42,7 +44,9 @@ public sealed partial class StreamWindow
         {
             var handle = new WindowInteropHelper(this).Handle;
             var style = GetWindowLongW(handle, GwlExStyle);
-            SetWindowLongW(handle, GwlExStyle, style | WsExTransparent | WsExLayered | WsExNoActivate | WsExToolWindow);
+            SetWindowLongW(handle, GwlExStyle, style | WsExTransparent | WsExNoActivate | WsExToolWindow);
+            var cloak = 1;
+            DwmSetWindowAttribute(handle, DwmwaCloak, ref cloak, sizeof(int));
         };
     }
 
@@ -62,7 +66,9 @@ public sealed partial class StreamWindow
         gameMode = GameModeWindow.Open(controller.GameVideo, new Vortice.RawRect(screen.Left, screen.Top, screen.Right, screen.Bottom),
             () => controller.StreamSuperResolution,
             line => CouchSubs.RemotePlay.RemotePlayLog.Note($"yayın penceresi: {line}"),
-            () => Dispatcher.BeginInvoke(StopGameMode));
+            () => Dispatcher.BeginInvoke(StopGameMode),
+            controller.StreamShowFps,
+            on => Dispatcher.BeginInvoke(() => controller.StreamShowFps = on));
         // Katman, oyun penceresiyle aynı ekranı kaplar (WPF birimine çevrilmiş).
         var dpi = VisualTreeHelper.GetDpi(this);
         var mode = gameMode;
@@ -75,8 +81,6 @@ public sealed partial class StreamWindow
             // Katman ekranın sol üstünden başlar; kutu yerleri oyun penceresinin pikselleriyle aynıdır.
             blurSink = areas => mode.SetBlurAreas(areas),
             overlaySink = image => mode.SetOverlay(image),
-            // Katman ekranda görünmez; görüntüsü oyun penceresine basılır (tek pencere).
-            Opacity = 0,
         };
         gameOverlay.Show();
         // Asıl pencere simge durumuna küçülür: görev çubuğunda ikinci bir görüntü penceresi kalmaz, görüntü iki kez çizilmez.
@@ -122,7 +126,9 @@ public sealed partial class StreamWindow
     }
 
     private const int GwlExStyle = -20;
-    private const int WsExTransparent = 0x20, WsExLayered = 0x80000, WsExNoActivate = 0x08000000, WsExToolWindow = 0x80;
+    private const int WsExTransparent = 0x20, WsExNoActivate = 0x08000000, WsExToolWindow = 0x80;
+    /// <summary>DWMWA_CLOAK: pencere masaüstü birleştiricisinde gizlenir (çizilir ama ekrana katılmaz).</summary>
+    private const int DwmwaCloak = 13;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect
@@ -140,6 +146,7 @@ public sealed partial class StreamWindow
     }
 
     [DllImport("user32.dll")] private static extern int GetWindowLongW(nint handle, int index);
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint handle, int attribute, ref int value, int size);
     [DllImport("user32.dll")] private static extern int SetWindowLongW(nint handle, int index, int value);
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint handle, uint flags);
     [DllImport("user32.dll")] private static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);

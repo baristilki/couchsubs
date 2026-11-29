@@ -16,7 +16,7 @@ namespace CouchSubs.App.Views;
 /// Altyazı ve kutular aynı pencereye basılır: yayın penceresinin katman kopyası (<see cref="StreamWindow"/>, katman modu,
 /// ekranda görünmez) değiştikçe kendini görüntüye çizer (<see cref="SetOverlay"/>), bu pencere her karede onu üstüne
 /// koyar. Tek pencere: OBS'in Oyun Yakalama'sı altyazıyla birlikte alır, ayrı altyazı kaynağı gerekmez.
-/// Esc ya da F11 kapatır.
+/// Esc ya da F11 kapatır. F: FPS göstergesi (sol üstte kare hızı ve adım süreleri; açık/kapalı kalıcı).
 /// </summary>
 public sealed class GameModeWindow : IDisposable
 {
@@ -32,9 +32,16 @@ public sealed class GameModeWindow : IDisposable
     private volatile BlurArea[] blurAreas = [];
     private nint window;
     private WndProc? procedure;
+    /// <summary>Fork: FPS göstergesi açık mı (F tuşu); değişince <see cref="fpsToggled"/> kaydeder.</summary>
+    private volatile bool showFps;
+    private readonly Action<bool>? fpsToggled;
+    private readonly GameModeStats stats = new();
 
-    private GameModeWindow(VideoFrameBuffer frames, RawRect bounds, Func<bool> superResolution, Action<string> log, Action closed)
+    private GameModeWindow(VideoFrameBuffer frames, RawRect bounds, Func<bool> superResolution, Action<string> log, Action closed,
+                           bool showFps, Action<bool>? fpsToggled)
     {
+        this.showFps = showFps;
+        this.fpsToggled = fpsToggled;
         this.frames = frames;
         this.bounds = bounds;
         this.superResolution = superResolution;
@@ -47,9 +54,10 @@ public sealed class GameModeWindow : IDisposable
     /// Oyun modunu <paramref name="bounds"/> ekran dikdörtgeninde (fiziksel piksel) açar. <paramref name="closed"/>
     /// pencere kapanınca (Esc, hata) oyun modunun iş parçacığında çağrılır.
     /// </summary>
-    public static GameModeWindow Open(VideoFrameBuffer frames, RawRect bounds, Func<bool> superResolution, Action<string> log, Action closed)
+    public static GameModeWindow Open(VideoFrameBuffer frames, RawRect bounds, Func<bool> superResolution, Action<string> log, Action closed,
+                                      bool showFps = false, Action<bool>? fpsToggled = null)
     {
-        var mode = new GameModeWindow(frames, bounds, superResolution, log, closed);
+        var mode = new GameModeWindow(frames, bounds, superResolution, log, closed, showFps, fpsToggled);
         frames.FrameWritten += mode.OnFrame;
         mode.thread.Start();
         return mode;
@@ -99,6 +107,18 @@ public sealed class GameModeWindow : IDisposable
         frameReady.Set();
     }
 
+    /// <summary>FPS göstergesi (yayın penceresinin menüsünden de açılıp kapanır).</summary>
+    public bool ShowFps
+    {
+        get => showFps;
+        set
+        {
+            showFps = value;
+            overlayChanged = true;
+            frameReady.Set();
+        }
+    }
+
     public void Dispose()
     {
         stopping = true;
@@ -113,11 +133,14 @@ public sealed class GameModeWindow : IDisposable
         {
             window = CreateWindow();
             scaler = new Scaler(window, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top);
-            log("oyun modu açıldı (DirectX tam ekran, en düşük gecikme)");
+            log($"oyun modu açıldı (DirectX tam ekran, en düşük gecikme; ekran kartı önceliği {scaler.GpuPriority})");
             var version = -1L;
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            long since = 0, shown = 0;
-            double work = 0, waited = 0;
+            long since = 0, gaugeSince = 0;
+            var lastWritten = frames.Version;
+            string[] gauge = ["FPS --"];
+            long lastSlowLog = -10_000;
+            var gaugeShown = false;
             // Fork: düzensiz gelen kareler küçük bir payla eşit aralıkla gösterilir (hareket halinde takılma olmasın).
             var smoother = new ArrivalSmoother();
             var arrivedVersion = -1L;
@@ -135,40 +158,62 @@ public sealed class GameModeWindow : IDisposable
                     arrivedVersion = written;
                     var due = smoother.Due(arrived, count);
                     var now = System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                    if (due > now)
-                    {
-                        waited += due - now;
-                        WaitUntil(due);
-                    }
+                    if (due > now + 100) log($"oyun modu: akıcılık beklemesi çok uzun ({due - now:0} ms), beklenmeden gösteriliyor");
+                    else if (due > now) WaitUntil(due);
                 }
-                var started = clock.Elapsed.TotalMilliseconds;
                 // Fork: altyazı katmanı değiştiyse yüklenir.
                 var redraw = overlayChanged;
                 if (redraw)
                 {
                     overlayChanged = false;
-                    if (Interlocked.Exchange(ref pendingOverlay, null) is { } image) scaler.SetOverlay(image);
+                    if (Interlocked.Exchange(ref pendingOverlay, null) is { } image)
+                    {
+                        var overlayStarted = clock.Elapsed.TotalMilliseconds;
+                        scaler.SetOverlay(image);
+                        stats.Overlay(clock.Elapsed.TotalMilliseconds - overlayStarted);
+                    }
                 }
+                // Gösterge açılıp kapandıysa ya da yazısı değiştiyse yüklenir.
+                if (showFps != gaugeShown)
+                {
+                    gaugeShown = showFps;
+                    scaler.SetGauge(gaugeShown ? gauge : null);
+                    redraw = true;
+                }
+                var total = frames.Version;
+                stats.Arrived(total - lastWritten);
+                lastWritten = total;
                 var newer = frames.ReadIfNewer(version, (pixels, width, height) => scaler.Draw(pixels, width, height, superResolution()));
                 if (newer is { } read)
                 {
+                    if (version < 0) log($"oyun modu: ilk kare gösteriliyor ({scaler.UploadMs + scaler.ScaleMs:0.0} ms)");
                     version = read;
                     scaler.Present(blurAreas);
-                    shown++;
-                    work += clock.Elapsed.TotalMilliseconds - started;
+                    stats.Frame(scaler.UploadMs, scaler.ScaleMs, scaler.ComposeMs, scaler.PresentMs);
+                    // Takılma anında hangi adım: 100 ms'den uzun kare hemen günlüğe (en çok 10 sn'de bir).
+                    var slow = scaler.UploadMs + scaler.ScaleMs + scaler.ComposeMs + scaler.PresentMs;
+                    if (slow > 100 && clock.ElapsedMilliseconds - lastSlowLog > 10_000)
+                    {
+                        lastSlowLog = clock.ElapsedMilliseconds;
+                        log($"oyun modu: uzun kare {slow:0} ms: yükleme {scaler.UploadMs:0.0}, büyütme {scaler.ScaleMs:0.0}, " +
+                            $"katman {scaler.ComposeMs:0.0}, gösterme {scaler.PresentMs:0.0} ms");
+                    }
                 }
                 // Görüntü gelmiyorken (duraklatma, menü) değişen altyazı son karenin üstüne hemen basılır.
                 else if (redraw && version >= 0) scaler.Present(blurAreas);
-                // Takılma şikâyetinde bakılabilsin: 10 sn'de bir gösterilen kare hızı ve kare başına çizim süresi.
-                if (clock.ElapsedMilliseconds - since >= 10_000)
+                // Gösterge yarım saniyede bir; günlük (takılma şikâyetinde bakılsın) 10 sn'de bir.
+                var elapsed = clock.ElapsedMilliseconds;
+                if (elapsed - gaugeSince >= 500)
                 {
-                    var seconds = (clock.ElapsedMilliseconds - since) / 1000.0;
-                    log($"oyun modu: {shown / seconds:0.0} kare/sn, kare başına {(shown > 0 ? work / shown : 0):0.0} ms (yükleme + büyütme + gösterme)" +
-                        $", akıcılık payı {smoother.MarginMs:0.0} ms (ortalama bekleme {(shown > 0 ? waited / shown : 0):0.0} ms)");
-                    since = clock.ElapsedMilliseconds;
-                    shown = 0;
-                    work = 0;
-                    waited = 0;
+                    var (lines, line) = stats.Summarize((elapsed - gaugeSince) / 1000.0, superResolution());
+                    gauge = lines;
+                    if (gaugeShown) scaler.SetGauge(gauge);
+                    if (elapsed - since >= 10_000)
+                    {
+                        log(line + $", akıcılık payı {smoother.MarginMs:0.0} ms");
+                        since = elapsed;
+                    }
+                    gaugeSince = elapsed;
                 }
             }
         }
@@ -228,6 +273,11 @@ public sealed class GameModeWindow : IDisposable
             case WmKeyDown when wParam is VkEscape or VkF11:
                 PostQuitMessage(0);
                 return 0;
+            case WmKeyDown when wParam == VkF:
+                // Fork: FPS göstergesi.
+                showFps = !showFps;
+                fpsToggled?.Invoke(showFps);
+                return 0;
             case WmClose:
                 PostQuitMessage(0);
                 return 0;
@@ -280,6 +330,23 @@ public sealed class GameModeWindow : IDisposable
         private ID3D11Texture2D? overlayTexture;
         private ID3D11ShaderResourceView? overlayView;
         private bool overlayEmpty = true;
+        /// <summary>Fork: FPS göstergesi (sol üst; ekranla aynı koordinatta okunur, dışı saydam).</summary>
+        private ID3D11Texture2D? gaugeTexture;
+        private ID3D11ShaderResourceView? gaugeView;
+        private byte[]? gaugePixels;
+        private int gaugeWidth, gaugeHeight;
+        private bool gaugeOn;
+
+        /// <summary>Son karenin adım süreleri (ms, işlemci tarafı; ekran kartını beklemek de dahil).</summary>
+        public double UploadMs { get; private set; }
+        public double ScaleMs { get; private set; }
+        public double ComposeMs { get; private set; }
+        public double PresentMs { get; private set; }
+
+        /// <summary>Ekran kartı iş önceliği (-7..7; 0 olağan).</summary>
+        public int GpuPriority { get; }
+
+        private static double Now() => System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct BlurConstants
@@ -300,7 +367,14 @@ public sealed class GameModeWindow : IDisposable
             context = immediate!;
             videoDevice = device.QueryInterface<ID3D11VideoDevice>();
             videoContext = context.QueryInterface<ID3D11VideoContext>();
-            using (var dxgiDevice = device.QueryInterface<IDXGIDevice1>()) dxgiDevice.SetMaximumFrameLatency(1);
+            using (var dxgiDevice = device.QueryInterface<IDXGIDevice1>())
+            {
+                dxgiDevice.SetMaximumFrameLatency(1);
+                // Fork: oyun görüntüsünün ekran kartı işleri öncelikli (aynı kartta DirectML yazı okuması ve Gemma da çalışıyor;
+                // okuma sürerken kare gösterimi 150 ms'ye kadar bekliyordu). Yükseltilemezse (izin yok) olduğu gibi kalır.
+                var raised = dxgiDevice.SetGPUThreadPriority(7);
+                GpuPriority = raised.Success ? dxgiDevice.GetGPUThreadPriority(out var level).Success ? level : 0 : 0;
+            }
             using var factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(false);
             using (var factory5 = factory.QueryInterfaceOrNull<IDXGIFactory5>()) tearing = factory5?.PresentAllowTearing == true;
             swapChain = factory.CreateSwapChainForHwnd(device, window, new SwapChainDescription1
@@ -367,11 +441,57 @@ public sealed class GameModeWindow : IDisposable
             context.OMSetRenderTargets((ID3D11RenderTargetView)null!, null);
         }
 
+        /// <summary>FPS göstergesinin satırları; null gizler. Yazı ekranın sol üstüne, ekran pikseliyle basılır.</summary>
+        public unsafe void SetGauge(IReadOnlyList<string>? lines)
+        {
+            gaugeOn = lines is { Count: > 0 };
+            if (!gaugeOn) return;
+            var scale = height >= 2000 ? 4 : height >= 1300 ? 3 : 2;
+            var (w, h) = PixelFont.Size(42, 5, scale);
+            w = Math.Min(w, width);
+            h = Math.Min(h, height);
+            if (gaugeTexture is null || w != gaugeWidth || h != gaugeHeight)
+            {
+                gaugeView?.Dispose();
+                gaugeTexture?.Dispose();
+                gaugeWidth = w;
+                gaugeHeight = h;
+                gaugePixels = new byte[w * h * 4];
+                gaugeTexture = device.CreateTexture2D(new Texture2DDescription(Format.B8G8R8A8_UNorm, (uint)w, (uint)h, 1, 1,
+                    BindFlags.ShaderResource));
+                gaugeView = device.CreateShaderResourceView(gaugeTexture, null);
+            }
+            PixelFont.Draw(gaugePixels!, w, h, lines!, scale);
+            fixed (byte* pixels = gaugePixels)
+                context.UpdateSubresource(gaugeTexture, 0, null, (nint)pixels, (uint)(w * 4), (uint)(w * h * 4));
+        }
+
+        private void DrawGauge(ID3D11Texture2D back)
+        {
+            if (!gaugeOn || gaugeView is null) return;
+            using var output = device.CreateRenderTargetView(back, null);
+            context.OMSetRenderTargets(output, null);
+            context.RSSetViewport(0, 0, width, height, 0, 1);
+            context.RSSetState(scissor);
+            context.RSSetScissorRect(0, 0, gaugeWidth, gaugeHeight);
+            context.OMSetBlendState(overlayBlend);
+            context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+            context.VSSetShader(blurVertex);
+            context.PSSetShader(overlayPixel);
+            context.PSSetShaderResource(0, gaugeView);
+            context.Draw(3, 0);
+            context.PSSetShaderResource(0, null!);
+            context.OMSetRenderTargets((ID3D11RenderTargetView)null!, null);
+        }
+
         public unsafe void Draw(byte[] bgra, int frameWidth, int frameHeight, bool wantSuperResolution)
         {
+            var started = Now();
             EnsureProcessor(frameWidth, frameHeight);
             fixed (byte* pixels = bgra)
                 context.UpdateSubresource(input!, 0, null, (nint)pixels, (uint)(frameWidth * 4), (uint)(frameWidth * frameHeight * 4));
+            var uploaded = Now();
+            UploadMs = uploaded - started;
             if (superResolution != wantSuperResolution)
             {
                 superResolution = wantSuperResolution;
@@ -380,18 +500,24 @@ public sealed class GameModeWindow : IDisposable
                 catch (Exception) { }
             }
             videoContext.VideoProcessorBlt(processor!, outputView!, 0, 1, [new VideoProcessorStream { Enable = true, InputSurface = inputView! }]);
+            ScaleMs = Now() - uploaded;
         }
 
         public void Present(BlurArea[] areas)
         {
+            var started = Now();
             using (var back = swapChain.GetBuffer<ID3D11Texture2D>(0))
             {
                 context.CopySubresourceRegion(back, 0, 0, 0, 0, target, 0, null);
                 if (areas.Length > 0) DrawBlur(back, areas);
                 DrawOverlay(back);
+                DrawGauge(back);
             }
+            var composed = Now();
+            ComposeMs = composed - started;
             // Dikey eşitleme beklenmez: kare hemen ekrana (G-SYNC açıksa yırtılmasız).
             swapChain.Present(0, tearing ? PresentFlags.AllowTearing : PresentFlags.None);
+            PresentMs = Now() - composed;
         }
 
         /// <summary>Kutuların arkasını küçültülmüş kareden bulanık çizer (yuvarlak köşe, hafif karartma).</summary>
@@ -483,6 +609,8 @@ public sealed class GameModeWindow : IDisposable
             input?.Dispose();
             overlayView?.Dispose();
             overlayTexture?.Dispose();
+            gaugeView?.Dispose();
+            gaugeTexture?.Dispose();
             overlayBlend.Dispose();
             overlayPixel.Dispose();
             blend.Dispose();
@@ -504,7 +632,7 @@ public sealed class GameModeWindow : IDisposable
     // --- Win32 ---
     private const uint WsPopup = 0x80000000, WsVisible = 0x10000000, WsExAppWindow = 0x00040000;
     private const uint WmKeyDown = 0x0100, WmClose = 0x0010, WmQuit = 0x0012, WmSetCursor = 0x0020;
-    private const nint VkEscape = 0x1B, VkF11 = 0x7A;
+    private const nint VkEscape = 0x1B, VkF11 = 0x7A, VkF = 0x46;
 
     private delegate nint WndProc(nint handle, uint message, nint wParam, nint lParam);
 

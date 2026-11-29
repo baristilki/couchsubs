@@ -3406,6 +3406,18 @@ public sealed class AppController : INotifyPropertyChanged, IDisposable
     /// Fork: yayın penceresinde oynarken düşük gecikme: kareler kuyrukta beklemeden, gelir gelmez gösterilir. Kapalıyken
     /// eşit aralıklı (akıcı) gösterim, yalnız yayın izleyenler için. Varsayılan açık (pencereye bakarak oynanıyor).
     /// </summary>
+    /// <summary>Fork: yayın penceresinde ve oyun modunda FPS göstergesi (F tuşu ya da menü). Varsayılan kapalı.</summary>
+    public bool StreamShowFps
+    {
+        get => store.Load<bool?>(StoreKeys.StreamShowFps) ?? false;
+        set
+        {
+            if (value == StreamShowFps) return;
+            store.Save(StoreKeys.StreamShowFps, value);
+            Changed(nameof(StreamShowFps));
+        }
+    }
+
     public bool StreamLowLatency
     {
         get => store.Load<bool?>(StoreKeys.StreamLowLatency) ?? true;

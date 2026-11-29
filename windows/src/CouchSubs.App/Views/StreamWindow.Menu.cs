@@ -61,6 +61,9 @@ public sealed partial class StreamWindow
         if (controller.GameVideoActive || GameModeOn)
             menu.Items.Add(Item(text[GameModeOn ? "Exit game mode" : "Game mode: full screen, lowest latency (G)"], ToggleGameMode,
                 isChecked: GameModeOn));
+        // Fork: FPS göstergesi (F): kare hızı ve kare başına süre; oyun modunda adım adım.
+        menu.Items.Add(Item(text["Show FPS (F)"], () => controller.StreamShowFps = !controller.StreamShowFps,
+            isChecked: controller.StreamShowFps));
         menu.Items.Add(new Separator());
         menu.Items.Add(Item(text["Mute game sound (M)"], () => controller.StreamGameMuted = !controller.StreamGameMuted,
             isChecked: controller.StreamGameMuted));

@@ -1,6 +1,8 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Game mode: the FPS gauge is on the game screen.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Game mode: the FPS gauge is on the game screen."}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyun modu: FPS göstergesi oyun ekranında."}}}},
+    "Show FPS (F)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Show FPS (F)"}}, "tr": {"stringUnit": {"state": "translated", "value": "FPS göstergesi (F)"}}}},
     "Stream Window, Game Mode": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Stream Window, Game Mode"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yayın Penceresi, Oyun Modu"}}}},
     "Game Picture": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Game Picture"}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyun Görüntüsü"}}}},
     "Drag the translation with the mouse in the stream window to move it; the game subtitle then stays visible too.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Drag the translation with the mouse in the stream window to move it; the game subtitle then stays visible too."}}, "tr": {"stringUnit": {"state": "translated", "value": "Çeviriyi taşımak için yayın penceresinde fareyle sürükle; oyunun altyazısı da o zaman görünür kalır."}}}},

@@ -125,6 +125,9 @@ public sealed partial class StreamWindow
     /// <summary>Çeviriyi yerine koyar ve gerekiyorsa örtüyü yerleştirir (kutuların ölçüsü bilindikten sonra).</summary>
     private void PositionGameSubtitle()
     {
+        // Fork: oyun modu katmanında altyazının görüntüsü yer değişince her seferinde yeniden çekilir (QueueBlurAreas
+        // → SendOverlayImage; aynı turda bir kez).
+        if (overlay) QueueBlurAreas();
         if (!positioned || linesPanel.Children.Count == 0)
         {
             HideCover();

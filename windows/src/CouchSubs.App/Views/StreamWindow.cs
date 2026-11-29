@@ -711,11 +711,14 @@ public sealed partial class StreamWindow : Window
             }
             linesPanel.Children.Add(box);
         }
-        // Fork: ek alan kutularının arkası bulanık (yerleştikten sonra).
-        QueueBlurAreas();
         // Yerleştirme kutuların ölçüsünü bilmeli: yerleşimden sonra yapılır.
+        // Fork: yerleştirme kutu yerlerinden (ve oyun modunda altyazı görüntüsünü çekmekten) ÖNCE kuyruğa girer. Eskiden
+        // görüntü önce çekiliyordu: yeni satır henüz sol üstteyken (kenar boşluğu 0) oyun ekranına basılıyor, koyu kutu ya
+        // da örtüsüz seçimde bir daha çekilmediği için altyazı oyun modunda sol üstte kalıyordu (2026-11-29).
         if (positioned) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, PositionGameSubtitle);
         else HideCover();
+        // Fork: ek alan kutularının arkası bulanık (yerleştikten sonra).
+        QueueBlurAreas();
         timer.Stop();
         if (ScreenRegions.NextChange(stack.NextChange(now), screenRegionUntil) is { } next)
         {

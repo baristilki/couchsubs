@@ -288,7 +288,11 @@ internal sealed class QualityFallback
 internal sealed class LossWatch
 {
     public static readonly TimeSpan Window = TimeSpan.FromSeconds(10);
-    public const int RequestsToLower = 8;
+    /// <summary>
+    /// 20: 8 iken (2026-11-29) asıl neden ağ değil oyun modunun gösterimiyken tetiklenip oturumu H.264 15 Mbps'e düşürdü,
+    /// görüntü "çamurlu" kaldı. Gerçek ağ kaybında (FEC tutmayınca) saniyede birkaç istek gelir; 20 yine yakalar.
+    /// </summary>
+    public const int RequestsToLower = 20;
     private readonly Queue<long> requests = new();
     private readonly object gate = new();
 

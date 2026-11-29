@@ -94,9 +94,11 @@ internal static class GameModeBench
         }
         var clock = System.Diagnostics.Stopwatch.StartNew();
         long index = 0;
+        // COUCHSUBS_BENCH_BURST=1: kareler ikişer gelir (33 ms'de bir çift; HEVC'de ağdan böyle geliyor).
+        var burst = Environment.GetEnvironmentVariable("COUCHSUBS_BENCH_BURST") == "1";
         while (!stop.IsCancellationRequested)
         {
-            var due = index * 1000.0 / 60;
+            var due = (burst ? index / 2 * 2 : index) * 1000.0 / 60;
             var wait = due - clock.Elapsed.TotalMilliseconds;
             if (wait > 1) Thread.Sleep((int)wait);
             fixed (byte* pixels = patterns[index % patterns.Length])

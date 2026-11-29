@@ -159,6 +159,8 @@ public sealed partial class StreamWindow : Window
         };
         staleCheck.Tick += (_, _) =>
         {
+            // Fork: oyun modunda kareleri oyun penceresi alır; simge durumundaki bu pencere kuyruktan kare çalmasın.
+            if (GameModeOn) return;
             DrawLatestFrame();
         };
         KeyDown += OnKey;

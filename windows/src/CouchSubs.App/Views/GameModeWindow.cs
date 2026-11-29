@@ -145,21 +145,29 @@ public sealed class GameModeWindow : IDisposable
             var smoother = new ArrivalSmoother();
             var arrivedVersion = -1L;
             timeBeginPeriod(1);
+            // Fork: kuyrukta gösterilmeyi bekleyen kare varsa olay beklenmez; kareler eşit aralıkla sırayla gösterilir.
+            var backlog = 0;
+            var lastShown = double.NaN;
             while (!stopping)
             {
-                var signaled = frameReady.WaitOne(50);
+                var signaled = backlog > 0 || frameReady.WaitOne(50);
                 if (!PumpMessages()) break;
                 if (signaled)
                 {
                     var arrived = Volatile.Read(ref lastArrivalTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                    // Son uyanıştan beri gelen kare sayısı: saat kare sayacıyla ilerler.
+                    // Son uyanıştan beri gelen kare sayısı: aralık (kaynağın kare hızı) kare sayacıyla öğrenilir.
                     var written = frames.Version;
-                    var count = arrivedVersion < 0 ? 1 : (int)Math.Clamp(written - arrivedVersion, 1, 8);
-                    arrivedVersion = written;
-                    var due = smoother.Due(arrived, count);
+                    if (written != arrivedVersion)
+                    {
+                        var count = arrivedVersion < 0 ? 1 : (int)Math.Clamp(written - arrivedVersion, 1, 8);
+                        arrivedVersion = written;
+                        smoother.Due(arrived, count);
+                    }
+                    // Önceki gösterimden bir kare aralığı (küçük payla) geçmeden sıradaki gösterilmez: art arda gelen iki
+                    // kare de görünür, ama ikisi aynı anda ekrana basılıp biri kaybolmaz.
                     var now = System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                    if (due > now + 100) log($"oyun modu: akıcılık beklemesi çok uzun ({due - now:0} ms), beklenmeden gösteriliyor");
-                    else if (due > now) WaitUntil(due);
+                    var due = double.IsNaN(lastShown) ? now : lastShown + (smoother.IntervalMs * 0.85);
+                    if (due > now && due - now < smoother.IntervalMs) WaitUntil(due);
                 }
                 // Fork: altyazı katmanı değiştiyse yüklenir.
                 var redraw = overlayChanged;
@@ -183,11 +191,13 @@ public sealed class GameModeWindow : IDisposable
                 var total = frames.Version;
                 stats.Arrived(total - lastWritten);
                 lastWritten = total;
-                var newer = frames.ReadIfNewer(version, (pixels, width, height) => scaler.Draw(pixels, width, height, superResolution()));
-                if (newer is { } read)
+                var next = frames.ReadNext((pixels, width, height) => scaler.Draw(pixels, width, height, superResolution()));
+                backlog = next?.Remaining ?? 0;
+                if (next is { Version: var read })
                 {
                     if (version < 0) log($"oyun modu: ilk kare gösteriliyor ({scaler.UploadMs + scaler.ScaleMs:0.0} ms)");
                     version = read;
+                    lastShown = System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                     scaler.Present(blurAreas);
                     stats.Frame(scaler.UploadMs, scaler.ScaleMs, scaler.ComposeMs, scaler.PresentMs);
                     // Takılma anında hangi adım: 100 ms'den uzun kare hemen günlüğe (en çok 10 sn'de bir).
@@ -259,7 +269,9 @@ public sealed class GameModeWindow : IDisposable
             lpszClassName = className,
         };
         RegisterClassExW(ref type);
-        var handle = CreateWindowExW(WsExAppWindow, className, "CouchSubs oyun modu", WsPopup | WsVisible,
+        // Deneme: COUCHSUBS_GM_TOPMOST=1 pencere en üstte.
+        var exStyle = WsExAppWindow | (Environment.GetEnvironmentVariable("COUCHSUBS_GM_TOPMOST") == "1" ? 0x8u : 0u);
+        var handle = CreateWindowExW(exStyle, className, "CouchSubs oyun modu", WsPopup | WsVisible,
             bounds.Left, bounds.Top, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, 0, 0, instance, 0);
         if (handle == 0) throw new InvalidOperationException($"pencere açılamadı ({Marshal.GetLastWin32Error()})");
         SetForegroundWindow(handle);
@@ -369,7 +381,7 @@ public sealed class GameModeWindow : IDisposable
             videoContext = context.QueryInterface<ID3D11VideoContext>();
             using (var dxgiDevice = device.QueryInterface<IDXGIDevice1>())
             {
-                dxgiDevice.SetMaximumFrameLatency(1);
+                dxgiDevice.SetMaximumFrameLatency(uint.TryParse(Environment.GetEnvironmentVariable("COUCHSUBS_GM_LATENCY"), out var latency) ? latency : 1);
                 // Fork: oyun görüntüsünün ekran kartı işleri öncelikli (aynı kartta DirectML yazı okuması ve Gemma da çalışıyor;
                 // okuma sürerken kare gösterimi 150 ms'ye kadar bekliyordu). Yükseltilemezse (izin yok) olduğu gibi kalır.
                 var raised = dxgiDevice.SetGPUThreadPriority(7);
@@ -384,7 +396,7 @@ public sealed class GameModeWindow : IDisposable
                 Format = Format.B8G8R8A8_UNorm,
                 SampleDescription = new SampleDescription(1, 0),
                 BufferUsage = Usage.RenderTargetOutput,
-                BufferCount = 2,
+                BufferCount = uint.TryParse(Environment.GetEnvironmentVariable("COUCHSUBS_GM_BUFFERS"), out var buffers) ? buffers : 2,
                 Scaling = Scaling.None,
                 SwapEffect = SwapEffect.FlipDiscard,
                 AlphaMode = AlphaMode.Ignore,
@@ -516,7 +528,8 @@ public sealed class GameModeWindow : IDisposable
             var composed = Now();
             ComposeMs = composed - started;
             // Dikey eşitleme beklenmez: kare hemen ekrana (G-SYNC açıksa yırtılmasız).
-            swapChain.Present(0, tearing ? PresentFlags.AllowTearing : PresentFlags.None);
+            if (Environment.GetEnvironmentVariable("COUCHSUBS_GM_SYNC") == "1") swapChain.Present(1, PresentFlags.None);
+            else swapChain.Present(0, tearing ? PresentFlags.AllowTearing : PresentFlags.None);
             PresentMs = Now() - composed;
         }
 

@@ -144,6 +144,26 @@ public sealed class VideoFrameBuffer
         }
     }
 
+    /// <summary>
+    /// Fork: oyun modu için sıradaki kare: kuyruktaki en eski kare <paramref name="use"/>'a verilir (kilit altında) ve
+    /// sürümü ile kuyrukta kalan kare sayısı döner; kuyruk boşsa null. <paramref name="keep"/>'ten çok kare birikmişse
+    /// (oyun penceresi takıldı) eskiler atlanır, gecikme büyümez. Eskiden oyun modu yalnız en son kareyi gösteriyordu:
+    /// iki kare art arda gelince birincisi hiç gösterilmiyor, 60 karenin 30-45'i ekrana çıkıyordu (2026-11-29).
+    /// </summary>
+    public (long Version, int Remaining)? ReadNext(Action<byte[], int, int> use, int keep = 2)
+    {
+        lock (gate)
+        {
+            if (pending.Count == 0) return null;
+            while (pending.Count > keep) Release(pending.Dequeue().Data);
+            var frame = pending.Dequeue();
+            use(frame.Data, frame.Width, frame.Height);
+            Release(frame.Data);
+            LastWaitMs = clock() - frame.ArrivedMs;
+            return (frame.Version, pending.Count);
+        }
+    }
+
     /// <summary>Fork: son gösterilen karenin gelişinden gösterilmesine kadar kuyrukta beklediği süre (ms).</summary>
     public double LastWaitMs { get; private set; }
 

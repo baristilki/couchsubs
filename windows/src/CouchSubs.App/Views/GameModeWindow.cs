@@ -22,6 +22,8 @@ public sealed class GameModeWindow : IDisposable
 {
     private readonly VideoFrameBuffer frames;
     private readonly Func<bool> superResolution;
+    /// <summary>Fork: keskinlik düzeyi (0 kapalı .. 3 güçlü; yayın penceresinin "Görüntü keskinliği" ayarı).</summary>
+    private readonly Func<int> sharpness;
     private readonly Action<string> log;
     private readonly Action closed;
     private readonly RawRect bounds;
@@ -38,8 +40,9 @@ public sealed class GameModeWindow : IDisposable
     private readonly GameModeStats stats = new();
 
     private GameModeWindow(VideoFrameBuffer frames, RawRect bounds, Func<bool> superResolution, Action<string> log, Action closed,
-                           bool showFps, Action<bool>? fpsToggled)
+                           bool showFps, Action<bool>? fpsToggled, Func<int>? sharpness)
     {
+        this.sharpness = sharpness ?? (() => 0);
         this.showFps = showFps;
         this.fpsToggled = fpsToggled;
         this.frames = frames;
@@ -55,9 +58,9 @@ public sealed class GameModeWindow : IDisposable
     /// pencere kapanınca (Esc, hata) oyun modunun iş parçacığında çağrılır.
     /// </summary>
     public static GameModeWindow Open(VideoFrameBuffer frames, RawRect bounds, Func<bool> superResolution, Action<string> log, Action closed,
-                                      bool showFps = false, Action<bool>? fpsToggled = null)
+                                      bool showFps = false, Action<bool>? fpsToggled = null, Func<int>? sharpness = null)
     {
-        var mode = new GameModeWindow(frames, bounds, superResolution, log, closed, showFps, fpsToggled);
+        var mode = new GameModeWindow(frames, bounds, superResolution, log, closed, showFps, fpsToggled, sharpness);
         frames.FrameWritten += mode.OnFrame;
         mode.thread.Start();
         return mode;
@@ -198,6 +201,7 @@ public sealed class GameModeWindow : IDisposable
                     if (version < 0) log($"oyun modu: ilk kare gösteriliyor ({scaler.UploadMs + scaler.ScaleMs:0.0} ms)");
                     version = read;
                     lastShown = System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    scaler.Sharpness = sharpness();
                     scaler.Present(blurAreas);
                     stats.Frame(scaler.UploadMs, scaler.ScaleMs, scaler.ComposeMs, scaler.PresentMs);
                     // Takılma anında hangi adım: 100 ms'den uzun kare hemen günlüğe (en çok 10 sn'de bir).
@@ -332,6 +336,11 @@ public sealed class GameModeWindow : IDisposable
         private readonly ID3D11ShaderResourceView targetView;
         private readonly ID3D11VertexShader blurVertex;
         private readonly ID3D11PixelShader blurPixel;
+        private readonly ID3D11PixelShader sharpenPixel;
+        private readonly ID3D11Buffer sharpenConstants;
+
+        /// <summary>Keskinlik düzeyi (0-3); 0'da kare doğrudan kopyalanır.</summary>
+        public int Sharpness { get; set; }
         private readonly ID3D11Buffer blurConstants;
         private readonly ID3D11SamplerState sampler;
         private readonly ID3D11RasterizerState scissor;
@@ -409,6 +418,9 @@ public sealed class GameModeWindow : IDisposable
             targetView = device.CreateShaderResourceView(target, null);
             blurVertex = device.CreateVertexShader(GameModeShaders.BlurVertex, null);
             blurPixel = device.CreatePixelShader(GameModeShaders.BlurPixel, null);
+            sharpenPixel = device.CreatePixelShader(GameModeShaders.SharpenPixel, null);
+            sharpenConstants = device.CreateBuffer((uint)Marshal.SizeOf<System.Numerics.Vector4>(), BindFlags.ConstantBuffer,
+                ResourceUsage.Default, CpuAccessFlags.None, ResourceOptionFlags.None, 0);
             blurConstants = device.CreateBuffer((uint)Marshal.SizeOf<BlurConstants>(), BindFlags.ConstantBuffer, ResourceUsage.Default,
                 CpuAccessFlags.None, ResourceOptionFlags.None, 0);
             sampler = device.CreateSamplerState(SamplerDescription.LinearClamp);
@@ -520,7 +532,8 @@ public sealed class GameModeWindow : IDisposable
             var started = Now();
             using (var back = swapChain.GetBuffer<ID3D11Texture2D>(0))
             {
-                context.CopySubresourceRegion(back, 0, 0, 0, 0, target, 0, null);
+                if (Sharpness > 0) DrawSharpened(back);
+                else context.CopySubresourceRegion(back, 0, 0, 0, 0, target, 0, null);
                 if (areas.Length > 0) DrawBlur(back, areas);
                 DrawOverlay(back);
                 DrawGauge(back);
@@ -531,6 +544,28 @@ public sealed class GameModeWindow : IDisposable
             if (Environment.GetEnvironmentVariable("COUCHSUBS_GM_SYNC") == "1") swapChain.Present(1, PresentFlags.None);
             else swapChain.Present(0, tearing ? PresentFlags.AllowTearing : PresentFlags.None);
             PresentMs = Now() - composed;
+        }
+
+        /// <summary>Fork: kareyi keskinleştirerek arka tampona çizer (Shaders/GameSharpen.hlsl; yayın penceresiyle aynı güçler).</summary>
+        private void DrawSharpened(ID3D11Texture2D back)
+        {
+            var strength = Sharpness switch { 1 => 0.3f, 2 => 0.6f, >= 3 => 1f, _ => 0f };
+            var settings = new System.Numerics.Vector4(strength, width, height, 0);
+            context.UpdateSubresource(ref settings, sharpenConstants);
+            using var output = device.CreateRenderTargetView(back, null);
+            context.OMSetRenderTargets(output, null);
+            context.RSSetViewport(0, 0, width, height, 0, 1);
+            context.RSSetState(scissor);
+            context.RSSetScissorRect(0, 0, width, height);
+            context.OMSetBlendState(null);
+            context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+            context.VSSetShader(blurVertex);
+            context.PSSetShader(sharpenPixel);
+            context.PSSetConstantBuffer(0, sharpenConstants);
+            context.PSSetShaderResource(0, targetView);
+            context.Draw(3, 0);
+            context.PSSetShaderResource(0, null!);
+            context.OMSetRenderTargets((ID3D11RenderTargetView)null!, null);
         }
 
         /// <summary>Kutuların arkasını küçültülmüş kareden bulanık çizer (yuvarlak köşe, hafif karartma).</summary>
@@ -629,6 +664,8 @@ public sealed class GameModeWindow : IDisposable
             blend.Dispose();
             scissor.Dispose();
             sampler.Dispose();
+            sharpenConstants.Dispose();
+            sharpenPixel.Dispose();
             blurConstants.Dispose();
             blurPixel.Dispose();
             blurVertex.Dispose();

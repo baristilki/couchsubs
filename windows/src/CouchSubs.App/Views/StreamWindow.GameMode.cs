@@ -68,7 +68,8 @@ public sealed partial class StreamWindow
             line => CouchSubs.RemotePlay.RemotePlayLog.Note($"yayın penceresi: {line}"),
             () => Dispatcher.BeginInvoke(StopGameMode),
             controller.StreamShowFps,
-            on => Dispatcher.BeginInvoke(() => controller.StreamShowFps = on));
+            on => Dispatcher.BeginInvoke(() => controller.StreamShowFps = on),
+            () => controller.StreamSharpness);
         // Katman, oyun penceresiyle aynı ekranı kaplar (WPF birimine çevrilmiş).
         var dpi = VisualTreeHelper.GetDpi(this);
         var mode = gameMode;

@@ -325,6 +325,8 @@
     // Örtü bulanık ya da yoksa TV'deki gibi zemin yok, gölge var.
     document.body.classList.toggle('game-look', !pageColor && (look.cover === 'blur' || look.cover === 'none'));
     apply(lastStyle);
+  }
+
   /// "Örtsün"ün zemini seçilen zemin renginde ve "Zemin koyuluğu"ndan bağımsız tam opaktır: oyundaki altyazıyı kapatmak bu
   /// yerleşimin işi (TV app.js ownBackground ile aynı). Eskiden koyuluğu izliyordu (#225): varsayılan %72'de ve kaydırıcı
   /// düşükken İngilizce satır Türkçenin altından görünüyordu (X, MertTurna19). Renkli sayfada (chroma key) siyah.

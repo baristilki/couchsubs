@@ -476,6 +476,17 @@ static enum AVPixelFormat cs_get_format(AVCodecContext *codec, const enum AVPixe
 	return avcodec_default_get_format(codec, formats);
 }
 
+/* Fork: yüksek kalitenin bit hızı: COUCHSUBS_PS5_BITRATE_KBPS ile 15000-100000 arası (yoksa CS_HIGH_BITRATE_KBPS).
+   Bilgisayar ve PS5 kabloluyken 40 Mbps'ten yüksek denenebilir (HEVC'de ağaç, çimen ve hızlı sahnede daha az bloklanma). */
+static unsigned cs_high_bitrate_kbps(void)
+{
+	const char *text = getenv("COUCHSUBS_PS5_BITRATE_KBPS");
+	long value = text ? strtol(text, NULL, 10) : 0;
+	if(value < 15000 || value > 100000)
+		return CS_HIGH_BITRATE_KBPS;
+	return (unsigned)value;
+}
+
 /* Fork: ekran kartında çözme yalnız COUCHSUBS_HARDWARE_DECODE=1 ile. Ölçüm (RTX 3080 Ti, 1080p HEVC 40 Mbps, kare
    başına çözme + BGRA): işlemci 3,3 ms, ekran kartı 7,8 ms. Kareyi ekran kartından belleğe almak (altyazı okuma ve
    yayın penceresi için gerekli) kazancı yiyor; yazılım çözücü bu bilgisayarda daha hızlı. */
@@ -996,7 +1007,7 @@ CS_API cs_session *cs_session_start_ex2(const char *host, const uint8_t regist_k
 	info.video_profile.codec = hevc ? CHIAKI_CODEC_H265 : CHIAKI_CODEC_H264;
 	/* Bağlantı sık kopup 720p'ye düşüldüyse yüksek bit hızı istenmez (bant genişliği yetmiyor). */
 	if(quality == CS_QUALITY_HIGH && !low)
-		info.video_profile.bitrate = CS_HIGH_BITRATE_KBPS;
+		info.video_profile.bitrate = cs_high_bitrate_kbps();
 	if(log)
 	{
 		char line[96];

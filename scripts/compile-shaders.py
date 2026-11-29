@@ -44,3 +44,4 @@ def compile_shader(source: pathlib.Path, entry: str, target: str, out: pathlib.P
 compile_shader(shaders / 'GameBlur.hlsl', 'vs', 'vs_4_0', shaders / 'GameBlur.vs.cso')
 compile_shader(shaders / 'GameBlur.hlsl', 'ps', 'ps_4_0', shaders / 'GameBlur.ps.cso')
 compile_shader(shaders / 'GameOverlay.hlsl', 'ps', 'ps_4_0', shaders / 'GameOverlay.ps.cso')
+compile_shader(shaders / 'GameSharpen.hlsl', 'ps', 'ps_4_0', shaders / 'GameSharpen.ps.cso')

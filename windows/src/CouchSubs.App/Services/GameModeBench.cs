@@ -32,7 +32,8 @@ internal static class GameModeBench
         lines.Add($"ekran: {width}x{height}");
         var closed = new ManualResetEventSlim();
         var mode = GameModeWindow.Open(frames, new Vortice.RawRect(0, 0, width, height), () => superResolution,
-            line => { lock (lines) lines.Add(line); }, closed.Set, showFps: true);
+            line => { lock (lines) lines.Add(line); }, closed.Set, showFps: true,
+            sharpness: () => int.TryParse(Environment.GetEnvironmentVariable("COUCHSUBS_BENCH_SHARPEN"), out var level) ? level : 2);
         var stop = new CancellationTokenSource();
         var writer = new Thread(() => WriteFrames(frames, stop.Token)) { IsBackground = true, Priority = ThreadPriority.AboveNormal };
         writer.Start();

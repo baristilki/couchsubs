@@ -166,6 +166,38 @@ object NoticeCard {
         })
     }
 
+    /**
+     * Bloğun sol kenarı (karede) en az bu kadar sağdaysa blok kartın yerindedir: GTA 6'nın altyazısı ortalıdır, sol kenarı
+     * karenin ortasını geçmez; kartlar 0,68–0,81'den başlar.
+     */
+    const val SIDE_LEFT = 0.6
+
+    /** Kart bulunamayan sağ kenar bloğunun günlükteki nedeni. */
+    const val SIDE_REASON = "sağ kenardaki bildirim kartının yeri, kart henüz bulunamadı"
+
+    /** Kalan satırlar ve atılan sağ kenar blokları ([withoutSide]). */
+    data class Side(val kept: Reading, val side: List<Reading>)
+
+    /**
+     * GTA 6'da (kart araması açıkken) kartı bulunamayan sağ kenar blokları ([SIDE_LEFT]) altyazı değildir. #1443 (beta.116,
+     * günlük 09:28:35 ve 11:03:20): uzun mesaj kartın içinde kayarken (ya da karanlık sahnede) kart 6–10 sn bulunamadı;
+     * alanın kestiği parçalar ("Hey, hope y, / of", "off the stuff / Felipe, he se", "Felipe, he s / trash Brian'") altyazı
+     * diye art arda çevrilip birer saniye gösterildi ("telefon mesajları gelip kaçıyor, okunmuyor"). Kart bulununca kart
+     * kendi yerinde çevrilir; o zamana dek parçalar altyazıya girmez. Kalan satırlar okumadaki sırasıyla; atılan bloklar
+     * alana oranlı (Windows ve Mac/iPhone aynı).
+     */
+    fun withoutSide(reading: Reading, area: TextBox): Side {
+        val lines = reading.lines
+        if (lines.isEmpty() || lines.any { it.box == null }) return Side(reading, emptyList())
+        val side = Reading.blocks(lines, area).filter { block ->
+            block.map { lines[it].box!!.placedIn(area) }.reduce { a, c -> a.union(c) }.left >= SIDE_LEFT
+        }
+        if (side.isEmpty()) return Side(reading, emptyList())
+        val taken = side.flatten().toSet()
+        return Side(Reading(lines.indices.filter { it !in taken }.map { lines[it] }),
+            side.map { block -> Reading(block.sorted().map { lines[it] }) })
+    }
+
     /** Kutu kartın içinde mi (yazı tanımanın kutu payıyla). */
     internal fun contains(card: TextBox, box: TextBox): Boolean {
         val pad = 0.005

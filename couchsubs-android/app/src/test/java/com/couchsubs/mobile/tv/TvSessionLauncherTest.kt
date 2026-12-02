@@ -378,4 +378,18 @@ class TvSessionLauncherTest {
         assertFalse(com.couchsubs.mobile.tv.samsung.SamsungInstaller.sdbLaunched("app_id[CouchSubsT.CouchSubs] launch failed"))
         assertEquals(com.couchsubs.mobile.R.string.tv_open_not_opened, TvOpenProblem.reason(TvOpenProblem.NOT_OPENED))
     }
+
+    /**
+     * Samsung 55QN70F (30 Kas): modem TV'ye yeni adres verince sdb eski adreste açamıyor, uzaktan kumanda komutu da eski
+     * adrese gidiyordu. sdb açamazsa TV ağda aranır; yeni adreste bulunduysa açma yeni adresle baştan denenir. sdb açtıysa
+     * ağ aranmaz (Windows SamsungLauncherTests, Mac/iPhone SSAPClientTests ile aynı).
+     */
+    @Test fun samsungSdbFailureLooksForMovedTvBeforeRemote() {
+        var searches = 0
+        assertEquals(TvSessionLauncher.SamsungFirstOpen.OPENED, TvSessionLauncher.openSamsungFirst({ true }) { searches++; true })
+        assertEquals(0, searches)
+        assertEquals(TvSessionLauncher.SamsungFirstOpen.MOVED, TvSessionLauncher.openSamsungFirst({ false }) { searches++; true })
+        assertEquals(TvSessionLauncher.SamsungFirstOpen.NOT_OPENED, TvSessionLauncher.openSamsungFirst({ false }) { searches++; false })
+        assertEquals(2, searches)
+    }
 }

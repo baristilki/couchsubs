@@ -1,0 +1,16 @@
+[
+ {"status": 201, "body": "{\"code\":\"CS-7F3K9Q\"}", "expected": "sent:CS-7F3K9Q"},
+ {"status": 200, "body": "{\"code\":\"CS-ABCDEF\",\"extra\":1}", "expected": "sent:CS-ABCDEF"},
+ {"status": 201, "body": "{\"code\":\"CS-7F3K0Q\"}", "expected": "failed"},
+ {"status": 201, "body": "{\"code\":\"cs-7f3k9q\"}", "expected": "failed"},
+ {"status": 201, "body": "{\"code\":\"CS-7F3K9Q2\"}", "expected": "failed"},
+ {"status": 201, "body": "merhaba", "expected": "failed"},
+ {"status": 201, "body": "", "expected": "failed"},
+ {"status": 429, "body": "{\"error\":\"rate_limited\",\"retryAfter\":2400}", "expected": "rate_limited"},
+ {"status": 413, "body": "{\"error\":\"too_large\"}", "expected": "too_large"},
+ {"status": 400, "body": "{\"error\":\"bad_gzip\"}", "expected": "failed"},
+ {"status": 415, "body": "{\"error\":\"unsupported_type\"}", "expected": "failed"},
+ {"status": 503, "body": "{\"error\":\"busy\"}", "expected": "failed"},
+ {"status": 500, "body": "", "expected": "failed"},
+ {"status": 404, "body": "{\"code\":\"CS-7F3K9Q\"}", "expected": "failed"}
+]

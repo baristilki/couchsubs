@@ -160,6 +160,26 @@ final class MapFlickerTests: XCTestCase {
         }
     }
 
+    /// Harita düzeni geç bulununca (CS-SF2Y83, iPhone 1.0.17): harita açılırken tuş çubuğu ("RECENTER", "ADD MARKER")
+    /// düzen bulunmadan ikiz seçildi; düzen bulunduktan sonra satır hafızası ikizi geri taşıyor, haritanın üstünde dev ikiz
+    /// kutular kalıyordu. Düzen sürerken saklı ikiz geri gelmez, satır yerinde örtülür. Windows ve Android aynı.
+    func testStoredTwinDoesNotReturnInMapLayout() {
+        var memory: [String: RegionWatcher.RowPaint] = [:]
+        let rows: [(String, TextBox)] = [
+            ("RECENTER", TextBox(left: 0.30, top: 0.93, right: 0.36, bottom: 0.96)),
+            ("ADD MARKER", TextBox(left: 0.40, top: 0.93, right: 0.47, bottom: 0.96)),
+        ]
+        func pass(_ mode: String, map: Bool) -> [TextPaint.Mode?] {
+            let blocks = rows.enumerated().map { i, row in
+                RegionWatcher.Block(start: i, count: 1, box: row.1, lineHeight: 0.03, paint: Self.paint(mode, row.1))
+            }
+            return RegionWatcher.steadyPaints(blocks, texts: rows.map(\.0), memory: &memory, map: map).map { $0.paint?.mode }
+        }
+        XCTAssertEqual(pass("twin", map: false), [.twin, .twin], "düzen bulunmadan ikiz")
+        XCTAssertEqual(pass("twin", map: true), [.cover, .cover], "düzen: ölçücü yine ikiz verdi")
+        XCTAssertEqual(pass("beside", map: true), [.cover, .cover], "düzen: saklı ikiz geri gelmez")
+    }
+
     /// Düzenin sürmesi: bulunan düzen panel yerinde durdukça kalır; panel art arda `mapMissSamples` örnek yoksa ya da
     /// ekran bütünüyle değişirse biter; aynı yanda bir karo oynayan genişlik düzeni değiştirmez.
     func testMapHold() {

@@ -8,9 +8,10 @@ import java.util.Base64
 import java.net.NetworkInterface
 
 /**
- * Ağda bulunan PS5. [runningAppTitleId] ve [runningAppName]: o an çalışan uygulama (keşif yanıtındaki
- * `running-app-titleid`, `running-app-name`); ana ekranda ya da dinlenme modunda null. [hostId]: PS5'in değişmeyen kimliği
- * (keşif yanıtındaki `host-id`, yani PS5'in MAC adresi; bkz. [ConsoleIdentity.normalized]); yanıtta yoksa null.
+ * Ağda bulunan PS5 ya da PS4. [runningAppTitleId] ve [runningAppName]: o an çalışan uygulama (keşif yanıtındaki
+ * `running-app-titleid`, `running-app-name`); ana ekranda ya da dinlenme modunda null. [hostId]: konsolun değişmeyen kimliği
+ * (keşif yanıtındaki `host-id`, yani MAC adresi; bkz. [ConsoleIdentity.normalized]); yanıtta yoksa null. [target]: libchiaki
+ * hedefi ([ConsoleTarget]); yoksa PS5.
  */
 data class ConsoleInfo(
     val host: String,
@@ -19,7 +20,11 @@ data class ConsoleInfo(
     val runningAppTitleId: String? = null,
     val runningAppName: String? = null,
     val hostId: String? = null,
-)
+    val target: Int? = null,
+) {
+    /** Konsolun türü (hedef bilinmiyorsa PS5). */
+    val kind: ConsoleKind get() = ConsoleTarget.kindOf(target ?: ConsoleTarget.PS5_1)
+}
 
 /**
  * PS5'e kaydedilmiş bu telefonun bağlantı bilgileri (Windows: RegisteredConsole). Şifreli saklanır. [hostId]: PS5'in
@@ -33,8 +38,16 @@ class RegisteredConsole(
     val registKey: ByteArray,
     val morning: ByteArray,
     hostId: String? = null,
+    /** libchiaki hedefi ([ConsoleTarget]): PS4 ya da PS5 ve PS4'ün protokol sürümü. PS4 desteğinden önceki kayıtlarda yok: PS5. */
+    val target: Int? = null,
 ) {
     val hostId: String? = ConsoleIdentity.normalized(hostId)
+
+    /** Kayıtlı hedef (eski kayıtta PS5). */
+    val consoleTarget: Int get() = target ?: ConsoleTarget.PS5_1
+
+    /** Konsolun türü: oturumda ps5 bayrağı, uyandırmada kapı ve aramada paket buna göre seçilir. */
+    val kind: ConsoleKind get() = ConsoleTarget.kindOf(consoleTarget)
 
     /** Uyandırma için kayıt anahtarının onaltılık değeri. */
     val wakeCredential: Long?
@@ -48,13 +61,14 @@ class RegisteredConsole(
             }
         }
 
-    fun withHost(newHost: String) = RegisteredConsole(newHost, name, registKey, morning, hostId)
+    fun withHost(newHost: String) = RegisteredConsole(newHost, name, registKey, morning, hostId, target)
 
     /** Saklanan biçim (AppSettings, şifreli). */
     fun toJson(): String = JSONObject().put("host", host).put("name", name)
         .put("registKey", Base64.getEncoder().encodeToString(registKey))
         .put("morning", Base64.getEncoder().encodeToString(morning))
-        .apply { hostId?.let { put("hostId", it) } }.toString()
+        .apply { hostId?.let { put("hostId", it) } }
+        .apply { target?.let { put("target", it) } }.toString()
 
     companion object {
         /** Saklanan kayıt; okunamazsa null. Eski kayıtlarda "hostId" yok: PS5 ilk kez adıyla bulununca yazılır ([ConsoleIdentity]). */
@@ -64,6 +78,7 @@ class RegisteredConsole(
                 json.getString("host"), json.getString("name"),
                 Base64.getDecoder().decode(json.getString("registKey")), Base64.getDecoder().decode(json.getString("morning")),
                 json.optString("hostId").ifEmpty { null },
+                if (json.has("target")) json.getInt("target") else null,
             )
         } catch (error: Exception) {
             null
@@ -84,6 +99,29 @@ enum class RegistrationFailure {
 class RegistrationException(val failure: RegistrationFailure, val reason: Int? = null, val detail: String? = null) :
     Exception("PS5 registration failed: $failure ${detail ?: ""}")
 
+/** Kayıt aramasının (SRC2/SRC3, UDP 9295) gidiş yolu. Windows `RegistSearch`, Mac/iPhone `RegistSearch` ile aynı. */
+enum class RegistSearch {
+    /** Konsolun adresine bağlı soketten (chiaki-ng arayüzünün varsayılanı): yanıt yalnız o adres ve kapıdan alınır. */
+    DIRECT,
+    /** Konsolun adresine bağlanmamış soketten: yanıt hangi adresten gelirse alınır. */
+    OPEN,
+    /**
+     * 255.255.255.255'e yayın (chiaki-ng'nin elle kayıttaki yayın adresi): konsol doğrudan aramaya yanıt vermiyorsa. Kayıt
+     * isteği yanıt veren adrese gider.
+     */
+    BROADCAST,
+}
+
+/** Kurulumdaki konsol aramasının günlük satırı (Windows ve Mac/iPhone `ConsoleSearchLog` ile aynı); PS4'te kayıt hedefi de yazılır. */
+object ConsoleSearchLog {
+    fun line(found: List<ConsoleInfo>): String = "Konsol araması: " + if (found.isEmpty()) "bulunamadı" else
+        found.joinToString(", ") { console ->
+            "${console.name} ${console.host}" +
+                (if (console.kind == ConsoleKind.PS4) " (PS4, hedef ${console.target ?: ConsoleTarget.PS4_10})" else "") +
+                (if (console.isAwake) "" else " (dinlenmede)")
+        }
+}
+
 object Registration {
     private const val INVALID_PSN_ID = 0x80108b02.toInt()
     private const val REGIST_FAILED = 0x80108b09.toInt()
@@ -91,6 +129,7 @@ object Registration {
     private const val VERSION = 0x80108b11.toInt()
     private const val CRASH = 0x80108b15.toInt()
     private const val SEARCH_ATTEMPTS = 3
+    const val BROADCAST_HOST = "255.255.255.255"
     private const val REASON_PREFIX = "Reported Application Reason: "
     /** Boş port ya da soket kalmadığını söyleyen strerror metinleri (EADDRNOTAVAIL, ENOBUFS, EMFILE). */
     private val NO_FREE_PORT_ERRORS = arrayOf("assign requested address", "No buffer space", "Too many open files")
@@ -101,6 +140,41 @@ object Registration {
      * "Connection refused"u görüp PS5'in bağlanmayı reddettiğini sanıyordu (GitHub #590).
      */
     fun shouldRetry(failure: RegistrationFailure, attempt: Int) = failure == RegistrationFailure.NO_ANSWER && attempt < SEARCH_ATTEMPTS
+
+    /**
+     * Kaçıncı denemede aramanın hangi yoldan gideceği. PS5: hep [RegistSearch.DIRECT] (değişmedi). PS4: önce doğrudan, yanıt
+     * yoksa bağlanmamış soketten, o da yanıtsızsa yayınla (IPv6 adreste yayın yok). İlk gerçek PS4 denemesinde (#1576, Windows
+     * beta.117) PS4 aramada bulundu ama doğrudan kayıt aramasına üç kez yanıt vermedi.
+     */
+    fun searchMode(kind: ConsoleKind, attempt: Int, host: String): RegistSearch = when {
+        kind == ConsoleKind.PS5 || attempt <= 1 -> RegistSearch.DIRECT
+        attempt == 2 || host.contains(':') -> RegistSearch.OPEN
+        else -> RegistSearch.BROADCAST
+    }
+
+    /** Aramanın gönderileceği adres: yayında 255.255.255.255, yoksa konsolun adresi. */
+    fun searchHost(host: String, mode: RegistSearch) = if (mode == RegistSearch.BROADCAST) BROADCAST_HOST else host
+
+    /** Konsol aramaya yanıt verdikten sonra mı düştü (kod, hesap, bağlantı ya da yanıt hatası). */
+    fun consoleAnswered(failure: RegistrationFailure) = failure in setOf(
+        RegistrationFailure.WRONG_ACCOUNT, RegistrationFailure.WRONG_CODE, RegistrationFailure.IN_USE,
+        RegistrationFailure.VERSION_MISMATCH, RegistrationFailure.CONSOLE_CRASHED, RegistrationFailure.PAIRING_CLOSED,
+        RegistrationFailure.CONNECT_FAILED, RegistrationFailure.NO_REPLY,
+    )
+
+    /**
+     * Önceki denemenin hatası mı gösterilsin: yedek yol (bağlanmamış soket, yayın) konsola hiç ulaşmadan düştüyse (ör. yayın
+     * bu ağda gönderilemedi) asıl hata önceki denemenin "yanıt vermedi"sidir.
+     */
+    fun keepPrevious(previous: RegistrationFailure, current: RegistrationFailure, mode: RegistSearch) =
+        mode != RegistSearch.DIRECT && previous == RegistrationFailure.NO_ANSWER && !consoleAnswered(current)
+
+    /** Yedek yolla yapılan denemenin günlük satırı. */
+    fun searchNote(kind: ConsoleKind, mode: RegistSearch, attempt: Int) = when (mode) {
+        RegistSearch.OPEN -> "${kind.displayName} kayıt araması bağlanmamış soketle (deneme $attempt)"
+        RegistSearch.BROADCAST -> "${kind.displayName} kayıt araması ağa yayınla, $BROADCAST_HOST (deneme $attempt)"
+        RegistSearch.DIRECT -> "${kind.displayName} kayıt araması doğrudan (deneme $attempt)"
+    }
 
     /** PS5'in gösterdiği 8 haneli kod; boşluk, tire, nokta atlanır. Başka karakter ya da 8'den farklı hane: null. */
     fun parsePin(text: String?): Int? {
@@ -146,17 +220,29 @@ object Registration {
         return errors.firstOrNull()
     }
 
-    /** PS5'in "Cihazı Bağla" ekranındaki kodla kayıt olur (bloklar, en çok ~30 sn × deneme). */
-    fun register(host: String, accountId: ByteArray, pin: Int): RegisteredConsole {
+    /** Adresteki konsolun hedefi: adres PS5 ve PS4 aramasıyla bir kez sorulur; yanıt yoksa PS5. */
+    fun probeTarget(host: String): Int =
+        ConsoleDiscovery.discover(host, 1500, ConsoleKind.ALL).firstOrNull()?.target ?: ConsoleTarget.PS5_1
+
+    /**
+     * PS5'in (ya da PS4'ün) "Cihazı Bağla" ekranındaki kodla kayıt olur (bloklar, en çok ~30 sn × deneme). [target]: konsolun
+     * hedefi (aramada bulunan [ConsoleInfo.target]); verilmezse adres bir kez sorulur, yanıt yoksa PS5 sayılır.
+     */
+    fun register(host: String, accountId: ByteArray, pin: Int, target: Int? = null): RegisteredConsole {
         require(accountId.size == 8) { "PSN account id must be 8 bytes" }
         if (!NativeBridge.available) throw RegistrationException(RegistrationFailure.FAILED, detail = "native library missing")
+        val resolved = target ?: probeTarget(host)
+        val kind = ConsoleTarget.kindOf(resolved)
         var attempt = 1
+        var previous: RegistrationException? = null
         while (true) {
+            val mode = searchMode(kind, attempt, host)
+            if (mode != RegistSearch.DIRECT) runCatching { android.util.Log.i("CouchSubsSession", searchNote(kind, mode, attempt)) }
             val outcome = NativeOutcome()
-            NativeBridge.register(host, accountId, pin, outcome)
+            NativeBridge.register(searchHost(host, mode), accountId, pin, resolved, mode != RegistSearch.DIRECT, outcome)
             if (outcome.code == 0) {
-                return RegisteredConsole(host, outcome.nickname ?: "PS5", outcome.registKey!!, outcome.morning!!,
-                    ConsoleIdentity.fromMac(outcome.serverMac))
+                return RegisteredConsole(host, outcome.nickname ?: kind.displayName, outcome.registKey!!, outcome.morning!!,
+                    ConsoleIdentity.fromMac(outcome.serverMac), resolved)
             }
             val lines = outcome.errorLines
             val reported = if (outcome.code == 1 && outcome.reason != 0) outcome.reason else null
@@ -166,34 +252,49 @@ object Registration {
                 else -> RegistrationFailure.FAILED
             }
             // Kod PS5'e gitmeden biten arama aşamasında paket kaybı olabilir; yeniden denemek güvenlidir.
-            if (!shouldRetry(failure, attempt))
-                throw RegistrationException(failure, reported, detailFrom(lines))
+            val error = RegistrationException(failure, reported, detailFrom(lines))
+            if (!shouldRetry(failure, attempt)) {
+                val earlier = previous
+                if (earlier != null && keepPrevious(earlier.failure, failure, mode)) throw earlier
+                throw error
+            }
+            previous = error
             attempt++
             Thread.sleep(500)
         }
     }
 }
 
-/** PS5'i ağda arar ve uyandırır (libchiaki'nin arama protokolü). */
+/** PS5 ve PS4'ü ağda arar ve uyandırır (libchiaki'nin arama protokolü). */
 object ConsoleDiscovery {
-    /** [host] verilirse yalnız ona, yoksa telefonun bulunduğu /24 ağın bütün adreslerine sorar (bloklar). */
-    fun discover(host: String?, timeoutMs: Int = 2000): List<ConsoleInfo> {
+    /**
+     * [host] verilirse yalnız ona, yoksa telefonun bulunduğu /24 ağın bütün adreslerine sorar (bloklar). [kinds]: aranan türler
+     * (kurulumda ikisi; kayıtlı konsol yalnız kendi türüyle aranır, PS5 kaydında ağa giden paket değişmez).
+     */
+    fun discover(host: String?, timeoutMs: Int = 2000, kinds: Collection<ConsoleKind> = ConsoleKind.ALL): List<ConsoleInfo> {
         if (!NativeBridge.available) return emptyList()
         val targets = if (host != null) listOf(host) else subnetAddresses()
         if (targets.isEmpty()) return emptyList()
-        val found = NativeBridge.discover(targets.toTypedArray(), timeoutMs)?.mapNotNull { line ->
+        val found = NativeBridge.discover(targets.toTypedArray(), timeoutMs, ConsoleKind.nativeMask(kinds))?.mapNotNull { line ->
             parseLine(line)
         } ?: emptyList()
-        NetworkLoad.shared.discovery(SweepPacing.isSweep(targets.size), SweepPacing.plannedPackets(targets.size, timeoutMs))
+        NetworkLoad.shared.discovery(SweepPacing.isSweep(targets.size),
+            SweepPacing.plannedPackets(targets.size, timeoutMs) * kinds.toSet().size.coerceAtLeast(1))
         return found
     }
 
-    /** "adres\tad\tuyanık(0/1)[\toyun kimliği\toyun adı[\thost-id]]" (yerel kütüphanenin yanıt satırı). */
+    /**
+     * "adres\tad\tuyanık(0/1)[\toyun kimliği\toyun adı[\thost-id[\ttür(4/5)\tsistem sürümü]]]" (yerel kütüphanenin yanıt
+     * satırı). Tür yoksa PS5.
+     */
     fun parseLine(line: String): ConsoleInfo? {
         val parts = line.split('\t')
         if (parts.size < 3) return null
+        val target = parts.getOrNull(6)?.ifEmpty { null }?.let { kind ->
+            ConsoleTarget.from(if (kind == "4") ConsoleKind.PS4 else ConsoleKind.PS5, parts.getOrNull(7)?.ifEmpty { null })
+        }
         return ConsoleInfo(parts[0], parts[1], parts[2] == "1", parts.getOrNull(3)?.ifEmpty { null }, parts.getOrNull(4)?.ifEmpty { null },
-            ConsoleIdentity.normalized(parts.getOrNull(5)))
+            ConsoleIdentity.normalized(parts.getOrNull(5)), target)
     }
 
     /**
@@ -206,7 +307,7 @@ object ConsoleDiscovery {
 
     fun wake(console: RegisteredConsole) {
         val credential = console.wakeCredential ?: throw IllegalStateException("Registration key is not a wake credential")
-        NativeBridge.wake(console.host, credential)
+        NativeBridge.wake(console.host, credential, console.kind == ConsoleKind.PS5)
     }
 
     /**

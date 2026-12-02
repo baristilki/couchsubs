@@ -14,7 +14,8 @@ namespace CouchSubs.Core;
 /// onlardan birine <see cref="Similarity"/> oranında benziyorsa altyazı bloğu seçilmeden çıkarılır. Kamerayla kayan yazı,
 /// düşük güven, ortadaki kısa satır, ürün yazısı ve menü listesi hatırlanmaz; <see cref="MinLetters"/> harften kısa satır
 /// ne hatırlanır ne çıkarılır, <see cref="ExactLetters"/> harften kısa satır yalnız harfleri birebir aynıysa çıkarılır;
-/// konuşan adlı satır hiç çıkarılmaz; süre her atılışta tazelenir. Mac/iPhone (SceneTextMemory.swift) ve Android
+/// konuşan adlı satır hiç çıkarılmaz; eğik satır (tabela) diye hatırlanan satırın sözcük yerleriyle yatay ölçülen okunuşu
+/// çıkarılmaz (beta.112, Mafia: "me in San Celeste" zincirleme atılıyordu); süre her atılışta tazelenir. Mac/iPhone (SceneTextMemory.swift) ve Android
 /// (SceneTextMemory.kt) aynı kuralları ve eşikleri uygular; ortak deneme dosyası
 /// core/Tests/CouchSubsCoreTests/Fixtures/scene-text-memory.json.
 /// </summary>
@@ -99,7 +100,8 @@ public sealed class SceneTextMemory
         if (entries.Count == 0) return reading;
         var reasons = new Dictionary<TextLine, string>(ReferenceEqualityComparer.Instance);
         foreach (var line in reading.Lines)
-            if (Match(line.Text) is { } entry)
+            // Eğik sayılan satırın yatay ölçülen yeniden okunuşu tabela değildir: eğiklik her karede ölçülür (zincir kırılır).
+            if (Match(line.Text) is { } entry && !(entry.Reason == SceneText.TiltedReason && SceneText.IsLevel(line)))
             {
                 removed.Add((line, entry.Reason));
                 reasons[line] = entry.Reason;

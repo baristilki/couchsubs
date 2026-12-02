@@ -47,8 +47,26 @@ typedef void (*cs_console_id_cb)(const char *host, const char *name, int awake, 
 /* cs_discover ile aynı; yanıtlar cs_console_id_cb ile bildirilir. */
 CS_API int cs_discover_id(const char *const *targets, int target_count, int timeout_ms, cs_console_id_cb callback, void *user);
 
+/* Aranan konsol türleri (cs_discover_kind). Yukarıdaki eski işlevler yalnız PS5 arar. */
+enum {
+    CS_KIND_PS5 = 1,
+    CS_KIND_PS4 = 2
+};
+
+/* cs_console_id_cb'ye ek olarak konsolun türü (kind: 5 PS5, 4 PS4) ve sistem yazılımı sürümü (keşif yanıtındaki
+ * system-version, ör. "08520001"; yoksa NULL). PS4'ün kayıt hedefi sürümden seçilir. */
+typedef void (*cs_console_kind_cb)(const char *host, const char *name, int awake, const char *running_app_titleid,
+		const char *running_app_name, const char *host_id, int kind, const char *system_version, void *user);
+
+/* cs_discover ile aynı; kinds (CS_KIND_PS5 | CS_KIND_PS4) türlerine ayrı paket gider (PS5 9302, PS4 987 kapısı). */
+CS_API int cs_discover_kind(const char *const *targets, int target_count, int timeout_ms, int kinds,
+		cs_console_kind_cb callback, void *user);
+
 /* Kayıtlı PS5'i dinlenme modundan uyandırır. credential: kayıt anahtarının onaltılık değeri. */
 CS_API int cs_wake(const char *host, uint64_t credential);
+
+/* cs_wake ile aynı; ps5 0 ise PS4 uyandırılır (PS4'ün kapısı ve protokolü). */
+CS_API int cs_wake_kind(const char *host, uint64_t credential, int ps5);
 
 /* --- Kayıt (PS5'in "Cihazı Eşleştir" kodu) --- */
 
@@ -63,6 +81,17 @@ typedef struct {
  * (ör. 0x80108b02 = hesap tanınmadı); bilinmiyorsa 0. Dönüş: 0 başarı, 1 başarısız, 2 iptal, <0 başlatılamadı. */
 CS_API int cs_register(const char *host, const uint8_t account_id[8], uint32_t pin,
                        cs_registered_console *out, uint32_t *reason, cs_log_cb log, void *user);
+
+/* cs_register ile aynı; target libchiaki'nin ChiakiTarget değeri (PS5 1000100; PS4 8.0+ 1000, 7.x 900, eski 800).
+ * cs_register PS5 hedefiyle bunu çağırır. */
+CS_API int cs_register_target(const char *host, const uint8_t account_id[8], uint32_t pin, int target,
+                              cs_registered_console *out, uint32_t *reason, cs_log_cb log, void *user);
+
+/* cs_register_target ile aynı; broadcast 1 ise kayıt araması (SRC2/SRC3) bağlanmamış soketten gönderilir ve yanıt
+ * hangi adresten gelirse alınır (libchiaki ChiakiRegistInfo.broadcast). host 255.255.255.255 ise ağın tamamına sorulur.
+ * cs_register_target broadcast 0 ile bunu çağırır. */
+CS_API int cs_register_search(const char *host, const uint8_t account_id[8], uint32_t pin, int target, int broadcast,
+                              cs_registered_console *out, uint32_t *reason, cs_log_cb log, void *user);
 
 /* --- Görüntü akışı --- */
 
@@ -124,6 +153,17 @@ CS_API cs_session *cs_session_start_ex2(const char *host, const uint8_t regist_k
  * girdisi olmayınca bağlantı 20 dakikada bir kapanıyordu; ara sıra oyunun ölü bölgesinde kalan küçük bir dürtme
  * gönderilir. Olay geri çağrısı içinden çağrılmamalı. */
 CS_API int cs_session_nudge(cs_session *session, int left_x);
+/* cs_session_start_ex ile aynı; ps5 0 ise PS4'e bağlanılır (H.264; düz PS4'te 1080p isteği 720p'ye iner, PS4 Pro
+ * 1080p verir). cs_session_start_ex PS5 ile bunu çağırır. */
+CS_API cs_session *cs_session_start_console(const char *host, const uint8_t regist_key[0x10], const uint8_t morning[0x10],
+                                            const uint8_t account_id[8], int max_fps, int video_height, int ps5,
+                                            cs_frame_cb frame, cs_event_cb event, cs_log_cb log, void *user);
+
+/* Fork: cs_session_start_ex2 + ps5 (0: PS4; PS4'te HEVC ve yüksek bit hızı istenmez, görüntü H.264). */
+CS_API cs_session *cs_session_start_ex3(const char *host, const uint8_t regist_key[0x10], const uint8_t morning[0x10],
+                                        const uint8_t account_id[8], int max_fps, int video_fps, int video_height,
+                                        int quality, int ps5, cs_frame_cb frame, cs_audio_cb audio, cs_event_cb event,
+                                        cs_log_cb log, void *user);
 
 /* PS5'in istediği giriş şifresini (ASCII rakamlar) gönderir. Olay geri çağrısı içinden çağrılmamalı (libchiaki olayı
  * kilit tutarken verir). Dönüş: 0 başarı. */

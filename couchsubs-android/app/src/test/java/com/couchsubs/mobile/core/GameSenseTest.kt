@@ -246,5 +246,43 @@ class GameSenseTest {
         assertEquals(GameSense.Source.PACK, sense.source)
         assertEquals("gta 6", GameName.key(sense.current?.name ?: ""))
     }
+
+    /**
+     * #1576 (Windows beta.116 günlüğü): GTA 6'dan PS5 ana ekranına dönüp Lies of P'ye geçilince paketten tanınan GTA 6
+     * kalıyor, GTA 6'nın alanları ve telefon araması Lies of P'de de çalışıyordu. Ortak deneme dosyası game-change.json
+     * (Windows GameSenseTests.cs ve Mac GameSenseTests.swift aynı dosyayı okur).
+     */
+    @Test
+    fun gameChangesFollowTheConsoleHomeAndOtherGamesLines() {
+        val vectors = org.json.JSONObject(Fixtures.text("game-change.json"))
+        val homes = vectors.getJSONArray("homes")
+        for (i in 0 until homes.length()) assertTrue(homes.getString(i), GameSense.isConsoleHome(homes.getString(i)))
+        val others = vectors.getJSONArray("notHomes")
+        for (i in 0 until others.length()) assertFalse(others.getString(i), GameSense.isConsoleHome(others.getString(i)))
+        val scenarios = vectors.getJSONArray("scenarios")
+        for (s in 0 until scenarios.length()) {
+            val scenario = scenarios.getJSONObject(s)
+            val sense = GameSense()
+            sense.startSession()
+            val steps = scenario.getJSONArray("steps")
+            for (n in 0 until steps.length()) {
+                val item = steps.getJSONObject(n)
+                val where = "${scenario.getString("name")} / adım ${n + 1}"
+                val at = item.optLong("at", 0L)
+                val changed = when {
+                    item.has("choose") -> {
+                        sense.choose(item.getString("choose"))
+                        false
+                    }
+                    item.has("screen") -> sense.noteScreenText(item.getString("screen"))
+                    item.isNull("line") -> sense.noteLine(null, null, at)
+                    else -> item.getJSONArray("line").let { sense.noteLine(it.getString(0), it.getString(1), at) }
+                }
+                assertEquals(where, item.getBoolean("changed"), changed)
+                assertEquals(where, if (item.isNull("game")) null else item.getString("game"), sense.current?.name)
+                if (item.has("log")) assertEquals(where, item.getString("log"), sense.changeLine)
+            }
+        }
+    }
 }
 

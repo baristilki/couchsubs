@@ -884,6 +884,85 @@ final class ReadQueueTests: XCTestCase {
         XCTAssertEqual(value, 5)
     }
 
+    /// #1503 (iPhone 1.0.13–1.0.14, #1490, #1494): takılan Vision isteği iptal edilse de dönmedi, yeniden kurulan okuyucu da
+    /// takıldı; yedek olmadığından okumalar uygulama kapatılana dek `stuck` ile döndü ("çeviri 10 dakikada bir duruyor",
+    /// "Ekran çevrilemedi"). Artık iPhone'un yedeği kilitlenince devreye girer; kilitlenmeden önce hiç kullanılmaz (aynı
+    /// süreçte ikinci Vision isteği yok), kilit çözülünce asıl okuyucuya dönülür.
+    func testParkedOnlyRescueTakesOverWhenLockedAndNeverBefore() async throws {
+        defer { VisionReader.useFastLevel = false }
+        let vision = VisionLock()
+        defer { vision.free() }
+        let queue = ReadQueue(label: "test.parked.only", timeoutMs: 50, subtitleTimeoutMs: 20, abandonStallAfterMs: 100,
+                              abandonRetryMs: 30)
+        let rescuer = FakeRescuer()
+        queue.rescuer = rescuer
+        queue.rescuesOnlyWhenParked = true
+        let events = Events()
+        queue.onEvent = { events.add($0) }
+
+        // İlk takılma: yedek kullanılmaz, okuma eskisi gibi `stuck` alır.
+        _ = try? await queue.run { if ReadQueue.activeRescuer == nil { vision.pass() } }
+        XCTAssertNotNil(queue.stalledMs)
+        XCTAssertFalse(queue.isRescuing)
+        do {
+            _ = try await queue.run { try Self.rescuedOrPrimary() }
+            XCTFail("kilitlenmeden önce yedek kullanılmamalıydı")
+        } catch {
+            XCTAssertEqual(error as? ReadQueueError, .stuck)
+        }
+        XCTAssertEqual(rescuer.reads.value, 0)
+
+        // Takılan okuma bırakılır; yeniden kurulan okuyucu da takılınca asıl okuyucu kilitli sayılır, okuma yedeğe geçer.
+        for _ in 0..<200 where Self.count(events, Self.isAbandoned) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(Self.count(events, Self.isAbandoned), 1)
+        _ = try? await queue.run { if ReadQueue.activeRescuer == nil { vision.pass() } }
+        XCTAssertTrue(queue.isPrimaryParked)
+        XCTAssertEqual(events.all.first(where: Self.isParked), .parked(stillStuck: 1, rescued: true))
+        let rescued = try await queue.run { try Self.rescuedOrPrimary() }
+        XCTAssertEqual(rescued.text, "yedekten")
+        XCTAssertTrue(queue.isRescuing)
+        XCTAssertFalse(queue.showsRescueNotice, "yedek isabetliyse uyarı gösterilmez")
+
+        // Kilit çözülünce asıl okuyucuya dönülür, yedek kapatılır.
+        vision.free()
+        for _ in 0..<300 where queue.isPrimaryParked || queue.stalledMs != nil || queue.isRescuing {
+            _ = try? await queue.run { try Self.rescuedOrPrimary() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(queue.isPrimaryParked)
+        XCTAssertNil(queue.stalledMs)
+        let primary = try await queue.run { try Self.rescuedOrPrimary() }
+        XCTAssertEqual(primary.text, "asıl")
+        XCTAssertGreaterThan(rescuer.standDowns.value, 0)
+    }
+
+    /// Yedek de takılırsa bırakılır ve yeniden denenir; art arda sınır dolunca okumalar eskisi gibi `stuck` alır (#1503).
+    func testParkedOnlyRescueThatAlsoHangsGivesUp() async throws {
+        defer { VisionReader.useFastLevel = false }
+        let vision = VisionLock()
+        defer { vision.free() }
+        let queue = ReadQueue(label: "test.parked.only.hang", timeoutMs: 50, maxRescueFailures: 2, abandonStallAfterMs: 100,
+                              abandonRetryMs: 30)
+        let rescuer = FakeRescuer()
+        queue.rescuer = rescuer
+        queue.rescuesOnlyWhenParked = true
+        let events = Events()
+        queue.onEvent = { events.add($0) }
+
+        _ = try? await queue.run { vision.pass() }
+        for _ in 0..<200 where Self.count(events, Self.isAbandoned) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        _ = try? await queue.run { vision.pass() }
+        XCTAssertTrue(queue.isPrimaryParked)
+        for _ in 0..<2 { _ = try? await queue.run { vision.pass() } }
+        XCTAssertEqual(rescuer.abandons.value, 2)
+        do {
+            _ = try await queue.run { 1 }
+            XCTFail("yedek de bırakılınca okuma verilmemeliydi")
+        } catch {
+            XCTAssertEqual(error as? ReadQueueError, .stuck)
+        }
+    }
+
     private static func wasCancelled(_ event: ReadQueue.Event?) -> Bool? {
         guard case .abandoned(_, _, let cancelled)? = event else { return nil }
         return cancelled
@@ -1153,6 +1232,26 @@ final class FrameMailboxTests: XCTestCase {
         XCTAssertEqual(box.takeDropped(), 199)
         XCTAssertNotNil(box.take())
         XCTAssertNil(box.take())
+    }
+
+    /// #1488/#1490 tanısı: teslim işinin kutu boşalmadan aldığı en uzun kare dizisi (ana iş parçacığı yetişemiyor mu).
+    func testLongestRunCountsFramesWithoutIdle() {
+        let box = FrameMailbox<Int>()
+        XCTAssertEqual(box.takeLongestRun(), 0)
+        XCTAssertTrue(box.put(1))
+        for i in 2...6 {
+            XCTAssertNotNil(box.take())
+            XCTAssertFalse(box.put(i), "teslim işi sürüyor")
+        }
+        XCTAssertNotNil(box.take())
+        XCTAssertEqual(box.takeLongestRun(), 6, "kutu boşalmadan 6 kare")
+        XCTAssertEqual(box.takeLongestRun(), 6, "dizi sürüyor: okununca sürmekte olan dizi kadar kalır")
+        XCTAssertNil(box.take(), "kutu boş: dizi biter")
+        XCTAssertTrue(box.put(7))
+        XCTAssertNotNil(box.take())
+        XCTAssertNil(box.take())
+        XCTAssertEqual(box.takeLongestRun(), 6)
+        XCTAssertEqual(box.takeLongestRun(), 0)
     }
 }
 

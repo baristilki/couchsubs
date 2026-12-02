@@ -76,3 +76,55 @@ public static class Responsive
         }
     }
 }
+
+/// <summary>
+/// Cam çubukların arkasından kayan içeriğin kenarında ince solma (Mac SettingsScrollFade, #1617): çubuklar neredeyse
+/// opak olduğundan arkalarındaki yarım kart kesik sanılıyordu. <c>Insets</c> (shell.inset) kadar üstte ve altta içerik
+/// görünmez, çubuğun kenarından itibaren <c>l</c> (24) boyunca saydamdan tama solar. Alt çubuk yoksa altta solma yok.
+/// </summary>
+public static class ScrollFade
+{
+    public static readonly DependencyProperty InsetsProperty = DependencyProperty.RegisterAttached("Insets", typeof(Thickness), typeof(ScrollFade),
+        new PropertyMetadata(new Thickness(), OnInsets));
+
+    private static readonly DependencyProperty HookedProperty = DependencyProperty.RegisterAttached("Hooked", typeof(bool), typeof(ScrollFade),
+        new PropertyMetadata(false));
+
+    public static Thickness GetInsets(DependencyObject element) => (Thickness)element.GetValue(InsetsProperty);
+    public static void SetInsets(DependencyObject element, Thickness value) => element.SetValue(InsetsProperty, value);
+
+    private static void OnInsets(DependencyObject element, DependencyPropertyChangedEventArgs e)
+    {
+        if (element is not FrameworkElement view) return;
+        if (!(bool)view.GetValue(HookedProperty))
+        {
+            view.SetValue(HookedProperty, true);
+            view.SizeChanged += (_, _) => Apply(view);
+        }
+        Apply(view);
+    }
+
+    /// <summary>Saydamlık maskesinin durakları (0–1, yukarıdan aşağı; görünür mü): çizim ve testler için.</summary>
+    public static (double Offset, bool Visible)[] Stops(double height, Thickness insets, double fade)
+    {
+        if (height <= 0) return [];
+        double At(double y) => Math.Clamp(y / height, 0, 1);
+        var bottomFade = insets.Bottom > 0 ? fade : 0;
+        return
+        [
+            (0, insets.Top <= 0), (At(insets.Top), insets.Top <= 0), (At(insets.Top + fade), true),
+            (At(height - insets.Bottom - bottomFade), true), (At(height - insets.Bottom), insets.Bottom <= 0), (1, insets.Bottom <= 0),
+        ];
+    }
+
+    private static void Apply(FrameworkElement view)
+    {
+        var stops = Stops(view.ActualHeight, GetInsets(view), Sp.V("l"));
+        if (stops.Length == 0) return;
+        var brush = new System.Windows.Media.LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        foreach (var (offset, visible) in stops)
+            brush.GradientStops.Add(new System.Windows.Media.GradientStop(visible ? System.Windows.Media.Colors.Black : System.Windows.Media.Colors.Transparent, offset));
+        brush.Freeze();
+        view.OpacityMask = brush;
+    }
+}

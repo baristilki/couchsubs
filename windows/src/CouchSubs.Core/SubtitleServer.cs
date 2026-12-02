@@ -33,6 +33,16 @@ public enum SubtitleBackgroundShape
     Band,
 }
 
+/// <summary>Altyazı kutusunun köşeleri (Ayarlar › Altyazı › Görünüm › Köşe; #1613).</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<SubtitleCorners>))]
+public enum SubtitleCorners
+{
+    /// <summary>Yuvarlak köşeli kutu (varsayılan; alanı olmayan eski ayarlar da böyle okunur).</summary>
+    Round,
+    /// <summary>Köşeli: oyunun kendi altyazı zemini gibi düz, sivri köşeli dikdörtgen.</summary>
+    Square,
+}
+
 /// <summary>TV'de altyazının görünümü. Eski sürümün kaydettiği ayarlarda olmayan alanlar varsayılanla dolar.</summary>
 /// <param name="FontSize">36 (küçük), 46 (orta), 58 (büyük), 72 (çok büyük)</param>
 /// <param name="BottomPercent">Sabit yerleşimde altyazının ekranın altından uzaklığı, yüzde.</param>
@@ -49,6 +59,7 @@ public enum SubtitleBackgroundShape
 /// <param name="CharacterColors">"Karaktere Göre"de seçilen renkler (küçük harfli ad → "#RRGGBB").</param>
 /// <param name="NameOnly">Konuşan rengi yalnız adı boyar (yeni arayüz). TV'ye <c>nameOnly</c>.</param>
 /// <param name="HdmiInput">Kurulumda seçilen TV girişi (1–4); yoksa null. TV'ye <c>hdmiInput</c>.</param>
+/// <param name="Corners">Kutunun köşeleri. TV'ye <c>corners</c> ("round"/"square"); eski TV uygulamaları tanımaz, yuvarlak çizer.</param>
 public sealed record SubtitleStyle(
     int FontSize = 46,
     int BottomPercent = 7,
@@ -65,9 +76,13 @@ public sealed record SubtitleStyle(
     string? NameHex = null,
     IReadOnlyDictionary<string, string>? CharacterColors = null,
     bool NameOnly = false,
-    int? HdmiInput = null)
+    int? HdmiInput = null,
+    SubtitleCorners Corners = SubtitleCorners.Round)
 {
     public const string DefaultBackgroundColor = "#101014";
+
+    /// <summary>Köşeli kutu seçiliyse 0, değilse verilen yuvarlak köşe yarıçapı (bizim çizdiğimiz kutular için).</summary>
+    public double Corner(double round) => Corners == SubtitleCorners.Square ? 0 : round;
 
     /// <summary>Geçerli "#RRGGBB" ise büyük harfle; değilse null (Mac SubtitleStyle.hex ile aynı).</summary>
     public static string? Hex(string? value) =>
@@ -957,6 +972,10 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
         }
         // Telefon mesajı kendi balonunda: TV çeviriyi balona sığdırır (eski TV yok sayar, özgün stilde çizer).
         if (item.Bubble) json["bubble"] = true;
+        // OCR kutusu balonun dış kenarını içermez. Köşe, oyun görünüşündeki gibi satır yüksekliğinin 0,6'sı kadar
+        // (kare yüksekliğine oranla, TextPaint.Radius ile aynı birimde); ölçülmemiş kuyruk gönderilmez.
+        if (item.Phone?.Role.IsBubble() == true && !json.ContainsKey("radius") && item.LineHeight > 0)
+            json["radius"] = Round(ScreenPhoneCard.BubbleRadius * item.LineHeight);
         // Telefonun yanındaki sohbet panelinin parçası: yeni TV paneli akışla çizer; eski TV alanı yok sayar.
         if (item.Panel is { } panel) json["panel"] = panel.Json();
         // Hizalı panel (TV uygulaması 0.9.106): parçalar kutularının yerinde, zeminsiz; eski TV akışla çizer (Mac ile aynı).
@@ -1413,6 +1432,7 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
             ["nameOnly"] = style.NameOnly,
             ["wholeLine"] = style.NameColorMode == NameColorMode.Line,
             ["backgroundShape"] = style.BackgroundShape.ToString().ToLowerInvariant(),
+            ["corners"] = style.Corners.ToString().ToLowerInvariant(),
             ["bold"] = style.Bold,
             ["bottomPercent"] = style.BottomPercent,
             ["displayMode"] = style.DisplayMode switch

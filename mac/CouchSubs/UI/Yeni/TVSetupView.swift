@@ -442,6 +442,11 @@ struct TVChecklistCard: View {
                     DSCopyField(text: model.computerAddress ?? "?")
                 }
             }
+            // Android 11+ kablosuz hata ayıklama (#1433): eşli Android TV'de hata ayıklama kapalı görünürken ya da
+            // bağlantı/eşleme hatasında eşleme kodu formu (Windows TvAppCard ile aynı).
+            if brand == .androidTV, model.tv?.brand == .androidTV, model.tvApp.showsAndroidWirelessForm {
+                AndroidWirelessForm()
+            }
             if brand == .lg {
                 DSUnit(title: "Passphrase", hint: "Open the Developer Mode app on the TV, turn on Key Server and keep the app on screen. Type the Passphrase it shows.") {
                     DSFieldChrome(mono: true) {
@@ -594,6 +599,8 @@ enum TVErrorTitle {
         case .connectionLost: "The Connection Dropped"
         case .foreignApp: "Another App Is Installed"
         case .tvNotResponding: "The TV Isn't Responding"
+        case .notPaired: "The TV Doesn't Know This Computer"
+        case .pairingFailed: "Pairing Didn't Work"
         }
     }
 }

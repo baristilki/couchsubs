@@ -197,6 +197,23 @@ public static class AiRequest
                 };
                 if (model.Effort is { } effort) body["reasoning_effort"] = effort;
                 break;
+            case AiProvider.DeepSeek:
+                // https://api-docs.deepseek.com/api/create-chat-completion (OpenAI uyumlu): POST /chat/completions,
+                // "Authorization: Bearer", "system" rolü ve "max_tokens". Düşünme varsayılan olarak açıktır; altyazı için
+                // hız önemli olduğundan listedeki modelle kapatılır ("thinking": {"type": "disabled"}).
+                request = new HttpRequestMessage(HttpMethod.Post, "https://api.deepseek.com/chat/completions");
+                request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {key}");
+                body = new JsonObject
+                {
+                    ["model"] = model.Id,
+                    ["messages"] = new JsonArray(
+                        new JsonObject { ["role"] = "system", ["content"] = system },
+                        new JsonObject { ["role"] = "user", ["content"] = user }),
+                    ["max_tokens"] = maxOutputTokens,
+                    ["stream"] = false,
+                };
+                if (model.Thinking is { } deepSeekThinking) body["thinking"] = new JsonObject { ["type"] = deepSeekThinking };
+                break;
             case AiProvider.Local:
                 // Ollama ve LM Studio'nun OpenAI uyumlu Chat Completions'ı: POST {adres}/chat/completions. Yalnız iki
                 // sunucunun da tanıdığı alanlar gider ("developer" rolü, reasoning_effort, max_completion_tokens gitmez).
@@ -267,7 +284,7 @@ public static class AiRequest
                         .Where(p => p?["thought"]?.GetValueKind() is not JsonValueKind.True)
                         .Select(p => p?["text"]?.GetValue<string>() ?? ""));
                     break;
-                case AiProvider.OpenAi or AiProvider.Local:
+                case AiProvider.OpenAi or AiProvider.DeepSeek or AiProvider.Local:
                     text = root?["choices"]?.AsArray().FirstOrDefault()?["message"]?["content"]?.GetValue<string>();
                     break;
                 default:
@@ -426,17 +443,21 @@ public static class AiRequest
         return type == "rate_limit_error" || code is "slow_down" or "rate_limit_exceeded";
     }
 
-    public static OnlineKeyState Failure(HttpStatusCode status, string body)
+    /// <summary>
+    /// DeepSeek'te 429 her zaman geçici hız sınırıdır, bakiye bitmesi 402'dir (api-docs.deepseek.com/quick_start/error_codes);
+    /// hata gövdesinin biçimi belgelenmediği için gövdeye bakılmaz (Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    public static OnlineKeyState Failure(HttpStatusCode status, string body, AiProvider? provider = null)
     {
         var message = body.ToLowerInvariant();
         return (int)status switch
         {
             401 or 403 => OnlineKeyState.Invalid,
-            429 when IsTemporaryProviderRateLimit(body) => OnlineKeyState.Busy,
+            429 when provider == AiProvider.DeepSeek || IsTemporaryProviderRateLimit(body) => OnlineKeyState.Busy,
             402 or 429 => OnlineKeyState.QuotaExceeded,
             400 when message.Contains("api_key_invalid") || message.Contains("api key not valid") => OnlineKeyState.Invalid,
             400 when message.Contains("credit balance") || message.Contains("insufficient_quota") => OnlineKeyState.QuotaExceeded,
-            400 or 404 => OnlineKeyState.ModelRejected,
+            400 or 404 or 422 => OnlineKeyState.ModelRejected,
             // Hizmete ulaşıldı ama şu an yoğun ya da arızalı (Gemini 503 "overloaded", Claude 529); internet çalışıyor.
             408 or (>= 500 and <= 599) => OnlineKeyState.Busy,
             _ => OnlineKeyState.Unreachable,
@@ -493,10 +514,10 @@ public static class AiRequest
     /// içinde google.rpc.QuotaFailure (violations[].quotaId, ör. "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
     /// quotaValue "15") ve google.rpc.RetryInfo (retryDelay "37s") bulunur.
     /// </summary>
-    public static AiRateLimit? RateLimit(HttpStatusCode status, string body)
+    public static AiRateLimit? RateLimit(HttpStatusCode status, string body, AiProvider? provider = null)
     {
         if ((int)status != 429) return null;
-        if (IsTemporaryProviderRateLimit(body)) return new AiRateLimit();
+        if (provider == AiProvider.DeepSeek || IsTemporaryProviderRateLimit(body)) return new AiRateLimit();
         JsonArray? details;
         try { details = JsonNode.Parse(body)?["error"]?["details"] as JsonArray; }
         catch (JsonException) { return null; }
@@ -700,13 +721,14 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
         var game = _game?.Invoke()?.Trim();
         // Bağlam, bu satırdan önce gösterilenlerdir; satırın kendisi bağlama girmez.
         var context = ContextBeforeShowing(text, game);
-        if (_cache.TryGet(CacheKey(text, game), out var cached)) return Remember(cached, text, game);
+        // Önbellekte eski sürümden kalmış bozuk kodlamalı çeviri de onarılarak gösterilir (#1551).
+        if (_cache.TryGet(CacheKey(text, game), out var cached)) return Remember(MojibakeRepair.Repair(cached), text, game);
 
         var pieces = SubtitleSegmenter.Split(text);
         foreach (var name in pieces.Select(SubtitleSegmenter.LabelName).OfType<string>()) NoteSpeaker(name);
         var names = _names.Keys.ToHashSet(StringComparer.Ordinal);
         // Önbellekte duran cümleler yeniden gönderilmez.
-        var translations = pieces.Select(p => p.Translate && _cache.TryGet(CacheKey(p.Text, game), out var known) ? known : null).ToList();
+        var translations = pieces.Select(p => p.Translate && _cache.TryGet(CacheKey(p.Text, game), out var known) ? MojibakeRepair.Repair(known) : null).ToList();
         var missing = Enumerable.Range(0, pieces.Count).Where(i => pieces[i].Translate && translations[i] is null).ToList();
         var sources = missing.Select(i => SubtitleSegmenter.NormalizeCase(pieces[i].Text, names)).ToList();
         // Hizmetin beklemesi yalnız eksik çeviriler içindir; önbellekteki parçalar yerel motor istemez. Hata sonrası
@@ -741,7 +763,9 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
         try
         {
             var present = SpeakerNameGuard.Occurring(_speakers.Protected, string.Join("\n", sources), exact: true);
-            translated = sources.Count == 0 ? [] : await RequestAsync(sources, context, game, present, cancellationToken).ConfigureAwait(false);
+            translated = sources.Count == 0 ? [] : await RepairedEncodingAsync(
+                await RequestAsync(sources, context, game, present, cancellationToken).ConfigureAwait(false), sources, game, present,
+                cancellationToken).ConfigureAwait(false);
             if (sources.Count > 0) Report(null);
         }
         catch (AiRateLimitedException limited) when (!cancellationToken.IsCancellationRequested)
@@ -828,7 +852,7 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
 
     /// <summary>Önbellekteki çevirisi (<see cref="TranslateAllAsync"/> ile aynı anahtar: oynanan oyunla); istek göndermez.</summary>
     public string? CachedTranslation(string text) =>
-        _cache.TryGet(CacheKey(text, _game?.Invoke()?.Trim()), out var known) ? known : null;
+        _cache.TryGet(CacheKey(text, _game?.Invoke()?.Trim()), out var known) ? MojibakeRepair.Repair(known) : null;
 
     /// <summary>
     /// "Ekranı çevir": birbirinden bağımsız parçalar (menü satırı, görev yazısı...) tek istekte, aynı sırada çevrilir.
@@ -841,7 +865,7 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
     {
         ArgumentNullException.ThrowIfNull(texts);
         var game = _game?.Invoke()?.Trim();
-        var results = texts.Select(text => _cache.TryGet(CacheKey(text, game), out var known) ? known : null).ToArray();
+        var results = texts.Select(text => _cache.TryGet(CacheKey(text, game), out var known) ? MojibakeRepair.Repair(known) : null).ToArray();
         var missing = Enumerable.Range(0, texts.Count).Where(i => results[i] is null).ToList();
         var failed = DateTimeOffset.UtcNow < _pausedUntil;
         for (var start = 0; start < missing.Count && !failed; start += ScreenBatch)
@@ -860,10 +884,18 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
                 var limits = AiRequest.ScreenLimits(sentences);
                 for (var i = 0; i < chunk.Count; i++)
                 {
-                    if (AiRequest.ScreenIssue(texts[chunk[i]], translated[i], limits[i]) is { } issue)
+                    // Bozuk kodlama onarılır; onarılamıyorsa parça önbelleğe yazılmaz, ücretsiz motorla çevrilir (#1551).
+                    var translation = MojibakeRepair.Repair(translated[i]);
+                    if (translation != translated[i]) SubtitleLog.Write($"çeviri: {LogName} bozuk kodlamalı yanıt onarıldı");
+                    if (MojibakeRepair.IsBroken(translation))
+                    {
+                        SubtitleLog.Write($"çeviri: {LogName} bozuk kodlamalı yanıt onarılamadı, ücretsiz motora düştü");
+                        continue;
+                    }
+                    if (AiRequest.ScreenIssue(texts[chunk[i]], translation, limits[i]) is { } issue)
                         _drops.Note("translateAll", issue, texts[chunk[i]]);
-                    results[chunk[i]] = translated[i];
-                    _cache.Store(CacheKey(texts[chunk[i]], game), translated[i]);
+                    results[chunk[i]] = translation;
+                    _cache.Store(CacheKey(texts[chunk[i]], game), translation);
                 }
             }
             catch (AiRateLimitedException limited) when (!cancellationToken.IsCancellationRequested)
@@ -941,6 +973,50 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
         FailureChanged?.Invoke(state);
     }
 
+    private string LogName => Provider.ToString().ToLowerInvariant();
+
+    /// <summary>
+    /// Bozuk kodlamalı yanıt (#1551: "Saƒü ol"): önce baytlar geri çevrilir; yine bozuksa cümle bağlamsız bir kez yeniden
+    /// istenir (bağlamdaki bozuk satır modeli aynı yazıma çekmesin); o da bozuksa boş sayılır ve cümle ücretsiz motorla
+    /// çevrilir (boş yanıt kuralı). Yeniden istekteki hata satırı düşürmez. Mac/iPhone ve Android ile aynı.
+    /// </summary>
+    private async Task<string[]> RepairedEncodingAsync(string[] translated, List<string> sources, string? game,
+                                                       IReadOnlyList<string> names, CancellationToken cancellationToken)
+    {
+        var result = translated.ToArray();
+        for (var i = 0; i < result.Length; i++)
+        {
+            var fixedText = MojibakeRepair.Repair(result[i]);
+            if (fixedText != result[i])
+            {
+                SubtitleLog.Write($"çeviri: {LogName} bozuk kodlamalı yanıt onarıldı");
+                result[i] = fixedText;
+            }
+            if (!MojibakeRepair.IsBroken(result[i]) || i >= sources.Count) continue;
+            string? again;
+            try
+            {
+                var reply = await RequestAsync([sources[i]], [], game, names, cancellationToken).ConfigureAwait(false);
+                again = reply.Length > 0 ? MojibakeRepair.Repair(reply[0]) : null;
+            }
+            catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                again = null;
+            }
+            if (!string.IsNullOrWhiteSpace(again) && !MojibakeRepair.IsBroken(again))
+            {
+                SubtitleLog.Write($"çeviri: {LogName} bozuk kodlamalı yanıt yeniden istendi, düzgün geldi");
+                result[i] = again;
+            }
+            else
+            {
+                SubtitleLog.Write($"çeviri: {LogName} bozuk kodlamalı yanıt yeniden istendi, yine bozuk; ücretsiz motora düştü");
+                result[i] = "";
+            }
+        }
+        return result;
+    }
+
     private async Task<string> FallbackAsync(string text, CancellationToken cancellationToken) =>
         _fallback is null ? throw new TranslatorException(TranslatorStatus.NeedsDownload)
             : await _fallback.TranslateAsync(text, cancellationToken).ConfigureAwait(false);
@@ -1001,8 +1077,8 @@ public sealed class AiTranslator : ITextTranslator, IOnlineTranslator
             // Anahtar yazılmaz: özet onu ve anahtar biçimindeki her diziyi siler.
             if ((int)response.StatusCode is >= 400 and <= 499)
                 SubtitleLog.Write($"çeviri: {Provider.ToString().ToLowerInvariant()} hizmet yanıtı: {AiRequest.ErrorSummary(response.StatusCode, body, _key)}");
-            if (AiRequest.RateLimit(response.StatusCode, body) is { } limit) throw new AiRateLimitedException(limit);
-            throw new AiException(AiRequest.Failure(response.StatusCode, body));
+            if (AiRequest.RateLimit(response.StatusCode, body, Provider) is { } limit) throw new AiRateLimitedException(limit);
+            throw new AiException(AiRequest.Failure(response.StatusCode, body, Provider));
         }
         return AiRequest.Translations(AiRequest.Text(Provider, body), count);
     }

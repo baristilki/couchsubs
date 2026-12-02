@@ -90,6 +90,27 @@ public sealed class TvKeeper(Func<Task<ITvControl>> connect, string appId, IRead
     public static bool IsConsoleInput(string appId, int? port) =>
         port is >= 1 and <= 4 && appId == "com.webos.app.hdmi" + port;
 
+    /// <summary>
+    /// TV'nin geçtiği HDMI girişi, TV uygulamasının gösterdiğinden başkaysa numarası (yoksa null). Uygulama bununla
+    /// yeniden açılır (<c>seenInput</c>): kayıtlı giriş yanlışsa (konsol başka girişte, #1598) TV uygulaması doğru girişe
+    /// geçer.
+    /// </summary>
+    public static int? SeenInput(string appId, int? port)
+    {
+        const string prefix = "com.webos.app.hdmi";
+        if (!appId.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        if (!int.TryParse(appId.AsSpan(prefix.Length), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var number)) return null;
+        return number is >= 1 and <= 4 && number != port ? number : null;
+    }
+
+    private static IReadOnlyDictionary<string, string> WithSeenInput(IReadOnlyDictionary<string, string> parameters, int? seen)
+    {
+        if (seen is not { } input) return parameters;
+        var copy = new Dictionary<string, string>(parameters) { ["seenInput"] = input.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+        return copy;
+    }
+
     /// <summary>Bir kontrol. Hata fırlatmaz; bağlantı sorununda bir sonraki kontrolde yeniden dener.</summary>
     public async Task TickAsync()
     {
@@ -148,7 +169,7 @@ public sealed class TvKeeper(Func<Task<ITvControl>> connect, string appId, IRead
             }
             forced.Add(time);
             lastForced = time;
-            await control.LaunchAsync(appId, parameters);
+            await control.LaunchAsync(appId, WithSeenInput(parameters, SeenInput(current, consolePort?.Invoke())));
         }
         catch
         {

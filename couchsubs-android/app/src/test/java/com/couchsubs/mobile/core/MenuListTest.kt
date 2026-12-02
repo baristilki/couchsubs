@@ -184,4 +184,34 @@ class MenuListTest {
             executor.shutdownNow()
         }
     }
+
+    /**
+     * #1240: altyazı alanından okunup çevrilen adsız konuşma satırı ("Yeah." gibi) gönderilirken dedektöre bildirilir
+     * ([SubtitlePipeline.onDialogue]): ara sahnede ekran yazıları menü sanılsa da menü biter, satır bekletilmez.
+     * Bildirim gönderimden önce.
+     */
+    @Test
+    fun sentDialogueLineEndsTheMenu() {
+        val executor = Executors.newSingleThreadExecutor()
+        val sent = Collections.synchronizedList(mutableListOf<String>())
+        val translator = object : TextTranslator {
+            override fun translate(text: String): String = "TR $text"
+        }
+        val sender = object : SubtitleSender {
+            override fun sendSubtitle(text: String, durationMs: Int, box: TextBox?, replaces: Boolean) { sent.add(text) }
+            override fun clear() {}
+        }
+        var sentBefore = -1
+        val pipeline = SubtitlePipeline(translator, sender, { 1_000_000L }, executor).apply {
+            onDialogue = { sentBefore = sent.size }
+        }
+        try {
+            pipeline.process(Reading(listOf(TextLine("Yeah. Alright.", TextBox(0.25, 0.5, 0.75, 1.0)))), CropRegion().box)
+            executor.submit {}.get(5, TimeUnit.SECONDS)
+            assertEquals(listOf("TR Yeah. Alright."), sent.toList())
+            assertEquals(0, sentBefore)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
 }

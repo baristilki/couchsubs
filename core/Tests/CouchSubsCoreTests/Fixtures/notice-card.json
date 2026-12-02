@@ -31,5 +31,52 @@
       { "name": "kart karenin sağ kenarına dayalı (kapalı kart değil)", "shift": 0.04, "invert": false, "card": null },
       { "name": "koyu zeminde açık yazı (altyazı gibi): kart değil", "shift": 0, "invert": true, "card": null }
     ]
+  },
+  "side": {
+    "about": "Kartı bulunamayan sağ kenar blokları (NoticeCard.WithoutSide, #1443 beta.116 günlüğü 09:28:35 ve 11:03:20): uzun mesaj kartın içinde kayarken kart 6-10 sn bulunamadı, alanın kestiği parçalar altyazı diye art arda çevrilip birer saniye gösterildi. Alan alt şerit (kartı x 0.87'de kesiyor); satır kutuları karede, testler alana oranlar. kept: altyazı hattında kalan satırlar; side: atılan bloklar (satırları).",
+    "area": [0.1, 0.62, 0.87, 0.97],
+    "cases": [
+      {
+        "name": "11:03:22 kayan mesajın kesik parçası (kart bulunamadı)",
+        "lines": [
+          { "text": "Hey, hope y,", "box": [0.805, 0.80, 0.87, 0.83] },
+          { "text": "off the stuff", "box": [0.805, 0.845, 0.87, 0.875] }
+        ],
+        "kept": [],
+        "side": [["Hey, hope y,", "off the stuff"]]
+      },
+      {
+        "name": "09:28:38 kayan mesaj üç satır",
+        "lines": [
+          { "text": "Hey. Found", "box": [0.80, 0.72, 0.87, 0.75] },
+          { "text": "lab I just toc", "box": [0.80, 0.765, 0.87, 0.795] },
+          { "text": "a gas static", "box": [0.80, 0.81, 0.87, 0.84] }
+        ],
+        "kept": [],
+        "side": [["Hey. Found", "lab I just toc", "a gas static"]]
+      },
+      {
+        "name": "konuşma ve aynı karede kart parçası: konuşma kalır",
+        "lines": [
+          { "text": "Felipe, he s", "box": [0.805, 0.74, 0.87, 0.77] },
+          { "text": "trash Brian'", "box": [0.805, 0.785, 0.87, 0.815] },
+          { "text": "Lucia: Yo. Is Raul around? We got the explosives.", "box": [0.3, 0.9, 0.7, 0.94] }
+        ],
+        "kept": ["Lucia: Yo. Is Raul around? We got the explosives."],
+        "side": [["Felipe, he s", "trash Brian'"]]
+      },
+      {
+        "name": "ortalı kısa altyazı kalır",
+        "lines": [{ "text": "Yes!", "box": [0.48, 0.9, 0.52, 0.94] }],
+        "kept": ["Yes!"],
+        "side": []
+      },
+      {
+        "name": "ortayı geçen uzun satır kalır",
+        "lines": [{ "text": "Well, tell Brian we're gonna torch his shit for DNA.", "box": [0.33, 0.9, 0.67, 0.94] }],
+        "kept": ["Well, tell Brian we're gonna torch his shit for DNA."],
+        "side": []
+      }
+    ]
   }
 }

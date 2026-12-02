@@ -33,6 +33,7 @@ public static class StoreKeys
     public const string GeminiKey = "geminiKey";
     public const string OpenAiKey = "openAIKey";
     public const string ClaudeKey = "claudeKey";
+    public const string DeepSeekKey = "deepSeekKey";
     /// <summary>Yerel model sunucusunun (Ollama, LM Studio) isteğe bağlı anahtarı.</summary>
     public const string LocalAiKey = "localAIKey";
     /// <summary>Kurulum sihirbazı bitti. TV'siz kurulumda (altyazı bilgisayar ekranında) ana ekranı bu açar.</summary>
@@ -241,7 +242,7 @@ public readonly record struct DisplayArea(string Name, ScreenArea Area);
 /// TranslationEngine ile aynı).
 /// </summary>
 [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<TranslationEngine>))]
-public enum TranslationEngine { Free, DeepL, Gemini, OpenAi, Claude, Local }
+public enum TranslationEngine { Free, DeepL, Gemini, OpenAi, Claude, DeepSeek, Local }
 
 /// <summary>Windows'taki ücretsiz OPUS-MT çevirisinin çalışacağı aygıt.</summary>
 [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<TranslationDevice>))]
@@ -266,6 +267,7 @@ public static class TranslationEngines
         TranslationEngine.Gemini => AiProvider.Gemini,
         TranslationEngine.OpenAi => AiProvider.OpenAi,
         TranslationEngine.Claude => AiProvider.Claude,
+        TranslationEngine.DeepSeek => AiProvider.DeepSeek,
         TranslationEngine.Local => AiProvider.Local,
         _ => null,
     };
@@ -274,6 +276,8 @@ public static class TranslationEngines
     {
         AiProvider.Gemini => TranslationEngine.Gemini,
         AiProvider.OpenAi => TranslationEngine.OpenAi,
+        AiProvider.Claude => TranslationEngine.Claude,
+        AiProvider.DeepSeek => TranslationEngine.DeepSeek,
         AiProvider.Local => TranslationEngine.Local,
         _ => TranslationEngine.Claude,
     };
@@ -330,6 +334,7 @@ public static class TranslationEngines
         TranslationEngine.Gemini => StoreKeys.GeminiKey,
         TranslationEngine.OpenAi => StoreKeys.OpenAiKey,
         TranslationEngine.Claude => StoreKeys.ClaudeKey,
+        TranslationEngine.DeepSeek => StoreKeys.DeepSeekKey,
         TranslationEngine.Local => StoreKeys.LocalAiKey,
         _ => null,
     };
@@ -383,7 +388,7 @@ public enum RemotePlayApp { Automatic, Sony, Chiaki }
 /// <summary>
 /// "Ekran yazılarını otomatik çevir" bir kerelik göçü (Mac/iPhone AutoScreenTextMigration, Android aynı kural):
 /// işareti olmayan ayar dosyasında ayar kapatılır ve işaret konur. Ayar açıksa (beta.63 varsayılanı) kullanıcıya bir
-/// kez "kapatıldı; Ayarlar › Gelişmiş › Ekran yazıları'ndan açabilirsiniz" bilgisi gösterilir.
+/// kez "kapatıldı; Ayarlar › Okuma › Ekran Yazıları'ndan açabilirsiniz" bilgisi gösterilir.
 /// </summary>
 public static class AutoScreenTextMigration
 {
@@ -431,6 +436,13 @@ public static class GamePhoneSwitchMerge
 }
 
 /// <summary>"oturum başladı" günlük satırının ekran yazısı kısmı (Mac/iPhone SubtitleLog.areaSummary'nin sonu).</summary>
+/// <summary>"Yalnızca Oyun Paketi" etkili mi (#1431; Mac/iPhone UserSettings.usesPackOnlySubtitles).</summary>
+public static class PackOnlySettings
+{
+    public static bool UsesPackOnlySubtitles(this UserSettings settings) =>
+        PackOnlyMode.Active(settings.GamePacks, settings.SourceLanguage, settings.TargetLanguage, settings.PackOnlySubtitles);
+}
+
 public static class SessionSummary
 {
     public static string ScreenText(UserSettings settings) =>
@@ -608,6 +620,7 @@ public sealed record UserSettings
     public bool GeminiPaidTier { get; init; }
     public string OpenAiModel { get; init; } = AiProvider.OpenAi.DefaultModel().Id;
     public string ClaudeModel { get; init; } = AiProvider.Claude.DefaultModel().Id;
+    public string DeepSeekModel { get; init; } = AiProvider.DeepSeek.DefaultModel().Id;
     /// <summary>
     /// Yerel model sunucusunun adresi (Ollama: http://127.0.0.1:11434/v1, LM Studio: http://localhost:1234/v1) ve
     /// kullanıcının yazdığı model adı.
@@ -623,10 +636,22 @@ public sealed record UserSettings
     public SubtitleOutput Output { get; init; } = SubtitleOutput.Tv;
     /// <summary>Bilgisayar ekranındaki altyazı penceresi tıklamaları alttaki pencereye (oyun, PS Remote Play) geçirir.</summary>
     public bool OverlayClickThrough { get; init; }
+    /// <summary>
+    /// "Yerinde çevirileri oyun penceresinin üstünde göster" (#1479, #1616): görüntü bir pencereden okunurken (chiaki-ng, PS
+    /// Remote Play, seçilen pencere) ve altyazı saydam pencerede gösterilirken telefon balonları, harita kartı ve ek alanlar o
+    /// pencerenin üstünde kendi yerlerinde çizilir (<see cref="GameWindowPlacement"/>). Altyazı satırları ve altyazı penceresi
+    /// değişmez. Öbür kaynak ve çıkışlarda etkisizdir. Eski ayar dosyalarında yoktur, açık gelir.
+    /// </summary>
+    public bool InPlaceOverGameWindow { get; init; } = true;
     /// <summary>Altyazı penceresinin son yeri; null ise ana ekranın altında ortada açılır.</summary>
     public OverlayBounds? Overlay { get; init; }
     /// <summary>Oyun paketlerindeki hazır Türkçe çeviriler kullanılır (yalnız İngilizce→Türkçe).</summary>
     public bool GamePacks { get; init; } = true;
+    /// <summary>
+    /// "Yalnızca Oyun Paketi" (#1431): altyazıda yalnız oyun paketindeki hazır çeviriler gösterilir, pakette eşleşmeyen okuma
+    /// çeviri motoruna gitmez. Varsayılan kapalı; paketler kullanılmıyorsa etkisizdir (<see cref="PackOnlyMode"/>).
+    /// </summary>
+    public bool PackOnlySubtitles { get; init; }
     /// <summary>Pakette bulunmayan İngilizce satırlar ortak havuza gönderilir (anonim; bkz. <see cref="LinePool"/>).</summary>
     public bool SharePool { get; init; } = LinePool.EnabledByDefault;
     /// <summary>Oynanan oyun paketle tanınmazsa çeviri başladıktan iki dakika sonra bir kez sorulur (bkz. <see cref="GameSense"/>).</summary>
@@ -635,6 +660,11 @@ public sealed record UserSettings
     public bool UsageData { get; init; } = UsageStats.EnabledByDefault;
     /// <summary>Kullanım verisi bilgi notu gösterildi (ilk açılışta bir kez). Eski ayar dosyalarında yoktur (false).</summary>
     public bool UsageNoticeSeen { get; init; }
+    /// <summary>
+    /// Sadeleştirilmiş Ayarlar'ın "Ayarlar yenilendi" notu gösterildi (yeni düzenden sonraki ilk açılışta bir kez). Eski ayar
+    /// dosyalarında yoktur (false). Mac/iPhone: settingsLayoutNoticeSeen, Android aynı.
+    /// </summary>
+    public bool SettingsLayoutNoticeSeen { get; init; }
     /// <summary>Altyazıdaki konuşan adı ("ARTHUR: …") çeviride gösterilir; kapalıysa yalnız Türkçe cümle görünür.</summary>
     public bool ShowSpeakerNames { get; init; } = true;
     /// <summary>
@@ -648,6 +678,8 @@ public sealed record UserSettings
     public bool StartupSound { get; init; } = true;
     /// <summary>Ayarlar › Temel › Geçiş Animasyonları: kapalıyken yeni arayüzde yalnız kısa solma. Eski ayar dosyalarında yoktur; açık.</summary>
     public bool TransitionAnimations { get; init; } = true;
+    /// <summary>Ayarlar › Uygulama › Ekran: "Çeviri Başlayınca Ekranı Karart" (#1584). Görüntü ilk geldiğinde ekran bir kez kendiliğinden kararır (ScreenDimmer). Eski ayar dosyalarında yoktur; kapalı.</summary>
+    public bool DimScreenOnStart { get; init; }
     /// <summary>Görüntü PS5 bağlantısından mı, bu bilgisayardaki Remote Play penceresinden mi okunur.</summary>
     public FrameSource FrameSource { get; init; } = FrameSource.Ps5;
     /// <summary>Xbox seçiliyken görüntü Xbox bağlantısından mı, seçilen pencereden mi okunur (bkz. <see cref="Shell.XboxFrameSource"/>).</summary>
@@ -679,16 +711,18 @@ public sealed record UserSettings
     {
         AiProvider.Gemini => GeminiModel,
         AiProvider.OpenAi => OpenAiModel,
-        AiProvider.Local => LocalAiModel,
-        _ => ClaudeModel,
+        AiProvider.Claude => ClaudeModel,
+        AiProvider.DeepSeek => DeepSeekModel,
+        _ => LocalAiModel,
     };
 
     public UserSettings WithModel(AiProvider provider, string id) => provider switch
     {
         AiProvider.Gemini => this with { GeminiModel = id },
         AiProvider.OpenAi => this with { OpenAiModel = id },
-        AiProvider.Local => this with { LocalAiModel = id },
-        _ => this with { ClaudeModel = id },
+        AiProvider.Claude => this with { ClaudeModel = id },
+        AiProvider.DeepSeek => this with { DeepSeekModel = id },
+        _ => this with { LocalAiModel = id },
     };
 
     /// <summary>Yerel model sunucusu; adres geçersizse null.</summary>
@@ -1087,6 +1121,14 @@ public interface IAppServices
     Task<(string Version, bool Installed)> InstallSamsungAppAsync(string host, BundledTvApp app, bool openIfInstalled, bool replaceForeign,
         Action<TvInstallEvent> onEvent) => InstallSamsungAppAsync(host, app, openIfInstalled, onEvent);
     Task<bool> IsAndroidDebugOnAsync(string host);
+    /// <summary>
+    /// Kablosuz hata ayıklamanın bağlantı portu ağda (mDNS, <c>_adb-tls-connect._tcp</c>; TvInstall AdbDiscovery) aranır;
+    /// bulunamazsa null (#1433: formda yalnız IP yazılınca).
+    /// </summary>
+    Task<int?> FindAndroidWirelessPortAsync(string host) => Task.FromResult<int?>(null);
+    /// <summary>Yalnız eşleme (bağlantı portu bilinmiyor; kod boşa gitmesin). Kod yanlışsa DevModeException(PairingFailed).</summary>
+    Task PairAndroidTvAsync(string host, int pairPort, string code) =>
+        throw new DevModeException(DevModeError.PairingFailed, "eşleme bu platformda yok");
     /// <summary>Ağda ADB'si açık cihazlar.</summary>
     Task<IReadOnlyList<string>> ScanAndroidTvsAsync();
     /// <summary>
@@ -1104,6 +1146,13 @@ public interface IAppServices
     /// <summary><paramref name="replaceForeign"/>: bkz. <see cref="InstallTvAppAsync(string, string, bool)"/>.</summary>
     Task<string> InstallAndroidAppAsync(string host, BundledTvApp app, bool openIfInstalled, string? launchParams, bool replaceForeign,
                                         Action<TvInstallEvent> onEvent) => InstallAndroidAppAsync(host, app, openIfInstalled, launchParams, onEvent);
+    /// <summary>
+    /// <paramref name="wireless"/>: Android 11+ kablosuz hata ayıklama (TV'de yazan port, ilk kurulumda eşleme kodu; #1433).
+    /// Null ise 5555 ya da bu TV'nin hatırlanan kablosuz hata ayıklama portu. Desteklemeyen derlemede eski yol.
+    /// </summary>
+    Task<string> InstallAndroidAppAsync(string host, BundledTvApp app, bool openIfInstalled, string? launchParams, bool replaceForeign,
+                                        AndroidWireless? wireless, Action<TvInstallEvent> onEvent) =>
+        InstallAndroidAppAsync(host, app, openIfInstalled, launchParams, replaceForeign, onEvent);
     /// <summary>
     /// Altyazı sunucusunun dinleyeceği port; null ise 8787 (doluysa boş bir port). Linux sunucusunda
     /// COUCHSUBS_SERVER_PORT ile seçilir (#617).

@@ -36,6 +36,14 @@ public class GamePhoneDarkTests
             var frame = GamePhoneFirstSightingTests.Load(item.GetProperty("frame").GetString()!, item.GetProperty("transform").GetString()!);
             Assert.True(GamePhoneGeometry.TryLocate(frame, null, out _, out var probe), $"{name}: {probe}");
             if (item.TryGetProperty("gain", out var gain) && gain.GetBoolean()) Assert.True(probe.Gain > 256, $"{name}: {probe}");
+            Assert.Equal(item.TryGetProperty("screen", out var screen) && screen.GetBoolean(), probe.Screen);
+            if (item.TryGetProperty("pose", out var expected))
+            {
+                GamePhoneGeometry.TryLocate(frame, null, out var pose, out _);
+                double[] got = [pose.TopX, pose.TopY, pose.BottomX, pose.BottomY];
+                var want = expected.EnumerateArray().Select(v => v.GetDouble()).ToArray();
+                for (var i = 0; i < 4; i++) Assert.True(Math.Abs(got[i] - want[i]) <= 0.02, $"{name}: {string.Join(", ", got)}");
+            }
             // İzleyici de iki gözlemde açar.
             var tracker = new GamePhoneTracker();
             tracker.TrySample(frame, 0, out var first);
@@ -43,6 +51,51 @@ public class GamePhoneDarkTests
             tracker.TrySample(frame, 330, out var second);
             Assert.True(second is not null, name);
         }
+    }
+
+    /// <summary>Ekranıyla aramada telefon ekranına benzemeyen aydınlık dikdörtgenler (kapı, pano, kart) telefon sayılmaz.</summary>
+    [Fact]
+    public void ScreenSearchIgnoresOtherBrightRectangles()
+    {
+        foreach (var item in Vectors().GetProperty("screenNoPhone").EnumerateArray())
+        {
+            var name = item.GetProperty("name").GetString();
+            var rect = item.GetProperty("rect").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+            var frame = Panel(rect, item.GetProperty("tone").GetInt32(), item.GetProperty("background").GetInt32(),
+                              item.GetProperty("frame").GetInt32(), item.GetProperty("lines").GetInt32());
+            Assert.True(GamePhoneGeometry.ScreenLocate(frame) is null, name);
+            Assert.False(GamePhoneGeometry.TryLocate(frame, out _), name);
+        }
+    }
+
+    /// <summary>
+    /// <c>screenNoPhone</c> karesi: 1920x1080 düz zemin; dikdörtgenin çevresinde siyah kasa, içinde eşit aralıklı koyu yazı
+    /// satırları (satır yüksekliği 14 piksel, dikdörtgen eninin ortadaki %70'i). Mac/iPhone ve Android ile aynı.
+    /// </summary>
+    internal static Frame Panel(double[] rect, int tone, int background, int frame, int lines)
+    {
+        const int width = 1920, height = 1080;
+        var image = Frame.Blank(width, height);
+        int l = (int)(rect[0] * width), t = (int)(rect[1] * height), r = (int)(rect[2] * width), b = (int)(rect[3] * height);
+        var rows = Enumerable.Range(0, lines).Select(i => t + (b - t) * (i + 1) / (lines + 1)).ToArray();
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                var value = background;
+                if (x >= l - frame && x < r + frame && y >= t - frame && y < b + frame) value = 0;
+                if (x >= l && x < r && y >= t && y < b)
+                {
+                    value = tone;
+                    var inLine = rows.Any(row => y >= row - 7 && y < row + 7);
+                    if (inLine && x >= l + (r - l) * 15 / 100 && x < r - (r - l) * 15 / 100) value = 40;
+                }
+                var p = y * width * 4 + x * 4;
+                image.Pixels[p] = image.Pixels[p + 1] = image.Pixels[p + 2] = (byte)value;
+                image.Pixels[p + 3] = 255;
+            }
+        }
+        return image;
     }
 
     [Fact]
@@ -134,6 +187,24 @@ public class GamePhoneDarkTests
                 var values = pair.EnumerateArray().Select(v => v.GetInt32()).ToArray();
                 Assert.True(map[values[0]] == values[1], $"{name}: {values[0]} → {map[values[0]]}");
             }
+        }
+    }
+
+    /// <summary>Ton eşitleme simsiyaha yakın karede denenmez (<see cref="GamePhoneGeometry.Equalizable"/>): her platformda aynı.</summary>
+    [Fact]
+    public void EqualizationNeedsABrightEnd()
+    {
+        foreach (var item in Vectors().GetProperty("equalizable").EnumerateArray())
+        {
+            var counts = new int[1021];
+            var total = 0;
+            foreach (var pair in item.GetProperty("counts").EnumerateArray())
+            {
+                var values = pair.EnumerateArray().Select(v => v.GetInt32()).ToArray();
+                counts[values[0]] += values[1];
+                total += values[1];
+            }
+            Assert.True(GamePhoneGeometry.Equalizable(counts, total) == item.GetProperty("equalizable").GetBoolean(), item.GetProperty("name").GetString());
         }
     }
 

@@ -38,6 +38,33 @@ class PhoneGlowTest {
         }
     }
 
+    /**
+     * Uygulama değişince ekranın tonu kayıtlıdan çok sapar; iz kısmen tutuyorsa ışıklı ekran telefonu yine tutar (#1443,
+     * beta.113 Windows günlüğü).
+     */
+    @Test
+    fun litScreenWithPartialPrintHoldsThePhone() {
+        val items = vectors.getJSONArray("holdsWithPrint")
+        for (i in 0 until items.length()) {
+            val item = items.getJSONObject(i)
+            val name = item.getString("name")
+            val recorded = glow(item.getJSONArray("recorded"))
+            val current = glow(item.getJSONArray("current"))
+            assertEquals(name, item.getBoolean("holds"), PhoneGlow.holds(recorded, current, item.getDouble("similarity")))
+        }
+    }
+
+    /** Işık kaydının yenilenmesi: ışıklı ölçülmeyen yenileme önceki ışıklı kaydı silmez (#1443, beta.111). */
+    @Test
+    fun glowRefreshKeepsTheLastLitRecord() {
+        val items = vectors.getJSONArray("refreshed")
+        for (i in 0 until items.length()) {
+            val item = items.getJSONObject(i)
+            fun optional(key: String) = item.optJSONArray(key)?.let { glow(it) }
+            assertEquals(item.getString("name"), optional("result"), PhoneGlow.refreshed(optional("recorded"), optional("measured")))
+        }
+    }
+
     /** Sentetik kare: her yer [background], ekran kutusu [screen] tonunda (null: ekran yok). */
     private fun scene(width: Int, height: Int, background: Int, screen: Int?, box: List<Double>): GamePhoneFirstSightingTest.Picture {
         val left = Math.round(box[0] * width).toInt()
@@ -68,8 +95,10 @@ class PhoneGlowTest {
             val background = sequence.getInt("background")
             val screen = sequence.getInt("screen")
             val opener = scene(width, height, background, screen, screenBox)
+            // Gözlem sayılan kareler: açılış karesi ve 'seen' parçalarının kareleri.
+            val sighted = mutableListOf(opener)
             val tracker = GamePhoneTracker({ image, _ ->
-                GamePhoneTracker.Sighting(if (image === opener) pose else null, true, null)
+                GamePhoneTracker.Sighting(if (sighted.any { it === image }) pose else null, true, null)
             }, Unit).apply { glows = true }
             val log = mutableListOf<String>()
             tracker.onLog = { log.add(it) }
@@ -86,6 +115,7 @@ class PhoneGlowTest {
                 val lit = part.getString("frame") == "lit"
                 val image = scene(width, height, part.optInt("background", background),
                     if (lit) part.optInt("screen", screen) else null, screenBox)
+                if (part.optBoolean("seen")) sighted.add(image)
                 for (k in 0 until part.getInt("samples")) {
                     open = tracker.sample(image, t).pose != null
                     t += GamePhoneTracker.INTERVAL_MS

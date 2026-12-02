@@ -253,8 +253,11 @@ final class PhoneRegionSessionTests: XCTestCase {
         }
     }
 
-    /// Telefonun tek karede bulunamaması çevirileri silmez (önceden silinip bir sonraki turda geri geliyordu); art arda
-    /// `PhoneSteady.missTurns` turda bulunamazsa silinir (Windows ve Android ile aynı).
+    /// Telefonun karede bulunamaması çevirileri silmez (önceden silinip bir sonraki turda geri geliyordu). #1443 (beta.111
+    /// Mac, karanlık sahne): izleyici telefonu iziyle ve ekran ışığıyla açık tutarken oturum art arda
+    /// `PhoneSteady.missTurns` turda bulamayınca balonları siliyordu; telefon bulununca geri geliyordu. Artık telefonun
+    /// kalkmasına izleyici karar verir: izleyici açık tuttukça balonlar ne silinir ne yer değiştirir, izleyici kapatınca
+    /// (telefon indirildi) hemen silinir (Windows ve Android ile aynı).
     func testBriefPhoneMissKeepsTheTranslations() async throws {
         let reader = Reader(), translator = Translator(), server = Server()
         var clock = 0
@@ -267,13 +270,23 @@ final class PhoneRegionSessionTests: XCTestCase {
         watcher.offer(a, areas: [], phone: pose)
         try await wait { !watcher.isBusy }
         XCTAssertEqual(server.sent.map(\.text), ["Çevrildi: Where are you man"])
-        for turn in 1...PhoneSteady.missTurns {
+        for turn in 1...(3 * PhoneSteady.missTurns) {
             clock = 450 * turn
             watcher.offer(gone, areas: [], phone: pose)
             try await wait { !watcher.isBusy }
-            XCTAssertEqual(server.sent.last?.text, turn < PhoneSteady.missTurns ? "Çevrildi: Where are you man" : "", "\(turn)")
+            XCTAssertEqual(server.sent.last?.text, "Çevrildi: Where are you man", "\(turn)")
         }
-        XCTAssertEqual(server.sent.count, 2)
+        XCTAssertEqual(server.sent.count, 1)
+        // Telefon yeniden bulununca aynı balon yeniden gönderilmez (silinip geri gelmez).
+        clock += 450
+        watcher.offer(a, areas: [], phone: pose)
+        try await wait { !watcher.isBusy }
+        XCTAssertEqual(server.sent.count, 1)
+        // İzleyici telefonu kapattı (indirildi): balonlar hemen kalkar.
+        clock += 450
+        watcher.offer(gone, areas: [], phone: nil)
+        try await wait { !watcher.isBusy }
+        XCTAssertEqual(server.sent.last?.text, "")
     }
 
     /// GitHub #822 / X (beta.76, GTA 6 telefonu): çeviri motordayken telefon bir karede doğrulanamadı (el titredi, kare
@@ -330,9 +343,13 @@ final class PhoneRegionSessionTests: XCTestCase {
             watcher.offer(b, areas: [], phone: pose)
             try await wait { !watcher.isBusy }
             XCTAssertEqual(server.sent.last?.items.count, 4)
-            clock = 1350
-            watcher.offer(b, areas: [], phone: pose)
-            try await wait { !watcher.isBusy }
+            // Aynı eksik düzen `PhoneSteady.degradedTurns` okuma sürerse geçer (X, 28 Kas, beta.107; Windows ile aynı).
+            for turn in 3...PhoneSteady.degradedTurns {
+                clock = 450 * turn
+                watcher.offer(b, areas: [], phone: pose)
+                try await wait { !watcher.isBusy }
+                if turn < PhoneSteady.degradedTurns { XCTAssertEqual(server.sent.last?.items.count, 4) }
+            }
             XCTAssertEqual(server.sent.last?.items.count, stillMissing ? 3 : 4)
         }
     }

@@ -27,8 +27,9 @@ class PhoneGlowKeeper {
         if (found != null) {
             seenAt = now
             val at = recordedAt
-            if (at == null || now < at || now - at >= GamePhoneTracker.PRINT_REFRESH_MS) {
-                recorded = measure(found)?.takeIf { PhoneGlow.lit(it) }
+            // Süzgeç telefonu tutmuyorsa (yeni telefon) kayıt baştan; tutuyorsa ışıklı ölçülmeyen yenileme kaydı silmez.
+            if (shown == null || at == null || now < at || now - at >= GamePhoneTracker.PRINT_REFRESH_MS) {
+                recorded = PhoneGlow.refreshed(if (shown == null) null else recorded, measure(found))
                 recordedAt = now
             }
             holding = false

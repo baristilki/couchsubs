@@ -55,6 +55,17 @@ public static class TvAppMessages
     public const string LgVerifyFailedMessage =
         "The TV could not verify the TV app package (ipk verified failed). Check that the TV's date and time are right (Settings › General › System › Time & Timer), unplug the TV for 30 seconds, plug it back in and try again. If it fails again, send us the reason below.";
 
+    /// <summary>
+    /// Android 11+ kablosuz hata ayıklama (#1433): TV bu bilgisayarı tanımıyor / eşleme olmadı / 5555 kapalı. Telefonlardaki
+    /// kurulum ekranının metinleriyle aynı anlam; Mac'tekiyle aynı.
+    /// </summary>
+    public const string NotPairedMessage =
+        "The TV does not know this computer. With wireless debugging, pair first: press “Pair device with pairing code” on the TV, type the address and the code from that window and try again.";
+    public const string PairingFailedMessage =
+        "Pairing failed: the code is wrong or the pairing window on the TV closed. Open the window again, type the new code and port and try again.";
+    public const string LegacyPortClosedMessage =
+        "If the TV runs Android 11 or later (for example a Google TV), its USB/network debugging port (5555) may be closed: turn on Developer options › Wireless debugging on the TV and use Connect with a pairing code below.";
+
     /// <summary>Hata iletisinin sonunda günlük dosyasını söyleyen satır.</summary>
     public const string SendLogLine = "If this keeps happening, send us this file: %@";
 
@@ -76,6 +87,8 @@ public static class TvAppMessages
             result += "\n\n" + text.Format(ComputerAddressLine, computerAddress);
         if (samsung && error == DevModeError.Unreachable)
             result += "\n\n" + text.Format(HostPcStepsLine, string.IsNullOrWhiteSpace(computerAddress) ? "?" : computerAddress);
+        // Android TV'ye ulaşılamadı: yeni TV'lerde 5555 kapalıdır, çözüm kablosuz hata ayıklama (#1433; Mac ile aynı).
+        if (brand == TvBrand.AndroidTv && error == DevModeError.Unreachable) result += "\n\n" + text[LegacyPortClosedMessage];
         if (state.Reason is { } reason)
             result += $"\n\n{text[samsung ? "Details:" : "TV says:"]} {reason}";
         if (!samsung) return result + "\n\n" + text.Format(SendLogLine, samsungLog);
@@ -123,6 +136,8 @@ public static class TvAppMessages
             "The TV did not accept this computer. In the TV's Developer Mode window, check that Host PC IP is this computer's address, then restart the TV.",
         DevModeError.HostPcMismatch => HostPcMismatchMessage,
         DevModeError.Unreachable => "The TV did not respond. Make sure it is on and on the same network.",
+        DevModeError.NotPaired => NotPairedMessage,
+        DevModeError.PairingFailed => PairingFailedMessage,
         DevModeError.DevConnectionClosed => DevConnectionClosedMessage,
         DevModeError.TvNotResponding => TvNotRespondingMessage,
         DevModeError.ToolMissing => "Windows' OpenSSH Client is missing. Add it in Settings › System › Optional features and try again.",

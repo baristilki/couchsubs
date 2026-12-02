@@ -37,7 +37,11 @@ jobs:
       - name: Paket temizliği (Python ve sunucu aynı sonuç)
         run: |
           python3 -m unittest tools/packs/test_packclean.py
-          cd server/pool && node --test test/packclean.test.js test/autopack.test.js
+          cd server/pool && node --test test/packclean.test.js test/autopack.test.js test/official-tr.test.js
+      # "Günlüğü gönder" sunucusu (server/logs): yükleme, kod, IP sınırı, yönetici indirmesi, 30 gün temizliği.
+      - name: Günlük sunucusu
+        working-directory: server/logs
+        run: node --test
 
   # Yalnız ilgili klasör değişince pahalı (özellikle macOS) işler çalışsın. Elle çalıştırmada hepsi çalışır.
   changes:
@@ -72,7 +76,8 @@ jobs:
           wf='^\.github/workflows/pr-tests\.yml$'
           res='^core/Sources/CouchSubsCore/Resources/'
           frames='^testdata/frames/|^tools/frame-regression/|^scripts/regression[-_]frames'
-          echo "windows=$(match "^windows/|^testdata/frames/|${res}|${wf}")" >> "$GITHUB_OUTPUT"
+          # design/yeni-arayuz: tasarim.json ve reklamlar.json Windows uygulamasına gömülür.
+          echo "windows=$(match "^windows/|^testdata/frames/|^design/yeni-arayuz/|${res}|${wf}")" >> "$GITHUB_OUTPUT"
           # TVAppPairingLiveTests TV uygulamasının kendisini (tv-webos/app.js) Swift sunucusuyla eşleştirir.
           echo "swift=$(match "^core/|^tv-webos/|^scripts/tv-pair-live\.js$|${frames}|${wf}")" >> "$GITHUB_OUTPUT"
           # design/yeni-arayuz: Perde belirteçleri (tasarim.json) ve reklam listesi derlemede Android uygulamasına girer.
@@ -94,6 +99,13 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      # Uygulama projesi büyük paketler (ONNX Runtime DirectML, WebView2) getirir; NuGet önbelleği her PR'da yeniden indirmesin.
+      - name: NuGet önbelleği
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('windows/**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
       # Paketler depoda değil (özel R2). Sır yoksa (dış katkıcı PR'ı) atlanır, gerçek paket testleri kendini atlar.
       - name: Oyun paketleri (özel R2)
         shell: bash
@@ -102,6 +114,20 @@ jobs:
           PACKS_R2_SECRET_ACCESS_KEY: ${{ secrets.PACKS_R2_SECRET_ACCESS_KEY }}
           PACKS_R2_ENDPOINT: ${{ secrets.PACKS_R2_ENDPOINT }}
         run: python scripts/fetch-packs.py
+      # Test projeleri WPF uygulamasına (CouchSubs.App) bağlı değil; uygulama yalnız sürümde (windows.yml) derleniyordu ve
+      # yalnız orada çıkan hatalar (#1541 → #1549, CS0103, WPF'nin *_wpftmp.csproj geçici derlemesi) PR'da yeşil geçiyordu.
+      # Sürümdeki gibi Release derlenir; imza, yayın, yerel DLL ve TV paketleri yok. Xbox köprüsünün dist/ dosyaları
+      # derlemede yalnız kopyalanır (npm ile sürümde üretilir); burada boş yer tutucu yeterli.
+      - name: Uygulama derlemesi (Release)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force windows/xbox-bridge/dist | Out-Null
+          foreach ($f in 'bridge.cjs', 'player.html', 'player.js') {
+            $p = Join-Path windows/xbox-bridge/dist $f
+            if (-not (Test-Path $p)) { New-Item -ItemType File $p | Out-Null }
+          }
+          dotnet build windows/src/CouchSubs.App/CouchSubs.App.csproj -c Release -nologo
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       # Çözümün tamamı App/native/paketleme bağımlılıklarını getirir; yalnız test projelerini derle.
       # Zamanlama testleri CPU paylaşımından etkilenmesin diye projeler sırayla çalışır.
       - name: .NET testleri
@@ -211,6 +237,17 @@ jobs:
           # preBuild varsayılan olarak Samsung paketi üretir ve APK/IPK indirir.
           # Bunları atla; eksik TV paketi testi JUnit assumption ile açıkça SKIPPED olur.
           gradle :app:testDebugUnitTest \
+            -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=false \
+            -x :app:samsungTvPackage -x :app:tvReleasePackages \
+            --no-daemon --console=plain
+      # Telefon uygulaması sürümde bundleRelease ile çıkar; src/debug yalnız hata ayıklama derlemesine girer (DemoMode vb.).
+      # Ona bağlanan ana kod ya da sürümde kırmızı olan lint (lintVital) PR'da da kırmızı olsun. Paketleme/imza yok.
+      - name: Sürüm derlemesi (Kotlin + lintVital, imzasız)
+        if: ${{ !cancelled() }}
+        working-directory: couchsubs-android
+        shell: bash
+        run: |
+          gradle :app:compileReleaseKotlin :app:lintVitalRelease \
             -Pcouchsubs.skipNative=true -Pcouchsubs.requireTvPackages=false \
             -x :app:samsungTvPackage -x :app:tvReleasePackages \
             --no-daemon --console=plain

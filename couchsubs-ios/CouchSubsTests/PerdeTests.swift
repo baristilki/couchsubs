@@ -18,6 +18,24 @@ private final class SilentAnalytics: AnalyticsLogging {
 /// aynı; `COUCHSUBS_PERDE` (klasör) verilince bileşen kataloğu ve ana ekranın koyu/açık görüntüleri çekilir.
 @MainActor
 final class PerdeTests: XCTestCase {
+    /// iPad: yerel iPad uygulaması (iPhone uyumluluk kipi değil), dört yön ve çoklu görev; geniş pencerede ortada sınırlı
+    /// sütun, iPhone'da ve dar pencerede sınır yok.
+    func testIPadLayout() throws {
+        // Ham Info.plist: `infoDictionary` iPhone'da "~ipad" anahtarlarını ayıklar.
+        let url = try XCTUnwrap(Bundle(for: PhoneModel.self).url(forResource: "Info", withExtension: "plist"))
+        let info = try XCTUnwrap(NSDictionary(contentsOf: url) as? [String: Any])
+        let pad = try XCTUnwrap(info["UISupportedInterfaceOrientations~ipad"] as? [String])
+        XCTAssertEqual(Set(pad), ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationPortraitUpsideDown",
+                                  "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"])
+        XCTAssertEqual(info["UIRequiresFullScreen"] as? Bool, false)
+        let family = try XCTUnwrap(info["UIDeviceFamily"] as? [Int])
+        XCTAssertEqual(Set(family), [1, 2])
+        XCTAssertFalse(Mobile.Layout.padColumn(.compact))
+        XCTAssertFalse(Mobile.Layout.padColumn(nil))
+        XCTAssertEqual(Mobile.Layout.padColumn(.regular), UIDevice.current.userInterfaceIdiom == .pad)
+        XCTAssertEqual(Orientation.standard, UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown)
+    }
+
     func testTokensLoad() {
         XCTAssertEqual(DS.tokens.version, 2)
         XCTAssertEqual(DS.tokens.defaultTheme, "dark")
@@ -78,7 +96,7 @@ final class PerdeTests: XCTestCase {
             let home = AnyView(NavigationStack { HomeScreen(path: .constant([])) }
                 .environmentObject(model).environmentObject(app))
             try await snapshot(home, size: phone, style: style).write(to: folder.appendingPathComponent("iphone-ana-\(theme).png"))
-            let settings = AnyView(NavigationStack { SettingsPageScreen(section: .basics, path: .constant([])) }
+            let settings = AnyView(NavigationStack { SettingsPageScreen(section: .translation, path: .constant([])) }
                 .environmentObject(model).environmentObject(app))
             try await snapshot(settings, size: phone, style: style).write(to: folder.appendingPathComponent("iphone-ayarlar-\(theme).png"))
         }
@@ -113,7 +131,7 @@ final class PerdeTests: XCTestCase {
         let screens: [(String, AnyView)] = [
             ("ana", shell(.home) { HomeScreen(path: .constant([])) }),
             ("ayarlar", shell(.settings) { SettingsScreen(path: .constant([])) }),
-            ("altyazi-gorunumu", shell(.settings) { SettingsPageScreen(section: .appearance, path: .constant([])) }),
+            ("altyazi", shell(.settings) { SettingsPageScreen(section: .subtitles, path: .constant([])) }),
             ("paketler", shell(.settings) { PacksScreen() }),
             ("gecmis", shell(.history) { HistoryScreen() }),
             ("tv-kurulum", AnyView(NavigationStack { TVInstallScreen() }.environmentObject(model).environmentObject(app))),

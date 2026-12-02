@@ -124,6 +124,27 @@ function render(width, height) {
     result.objectiveLimit = obj.top * innerHeight;
     result.englishTop = eng.top * innerHeight;
     fire('objective', {});
+    // Köşe (#1613): "square" gelince altyazı, ek alan ve hazır alan kutuları köşesiz; telefon balonu ve eski ayar yuvarlak.
+    function corners() {
+      var phone = document.querySelector('#regions .phone:not(.auto)');
+      return { line: getComputedStyle(document.getElementById('line')).borderTopLeftRadius,
+        region: getComputedStyle(document.querySelector('#regions .region')).borderTopLeftRadius,
+        preset: getComputedStyle(document.querySelector('#regions .phone.auto')).borderTopLeftRadius,
+        phone: phone ? getComputedStyle(phone).borderTopLeftRadius : 'yok' };
+    }
+    fire('region', {id:'mission', text:'Görev', box:box});
+    fire('region', {id:'game-phone', text:'Yanıt', box:box, blocks:[reply]});
+    fire('region', {id:'preset-help', text:'ADA', box:box, blocks:[{text:'ADA', box:box, line:.025,
+      surface:{background:'#0e1f55',foreground:'#ffffff'}, style:{align:'left'}}]});
+    fire('style', {fontSize:48, placement:'cover', backgroundShape:'box'});
+    result.cornersOld = corners();
+    fire('style', {fontSize:48, placement:'cover', backgroundShape:'box', corners:'square'});
+    result.cornersSquare = corners();
+    fire('style', {fontSize:48, placement:'cover', backgroundShape:'box', corners:'round'});
+    result.cornersRound = corners();
+    fire('region', {id:'mission', text:''});
+    fire('region', {id:'game-phone', text:''});
+    fire('region', {id:'preset-help', text:''});
     result.viewport = { width: innerWidth, height: innerHeight };
     document.getElementById('result').textContent = btoa(unescape(encodeURIComponent(JSON.stringify(result))));
   </script>`;
@@ -202,6 +223,16 @@ for (const [width, height] of [[1920, 1080], [1280, 720]]) {
       assert.equal(r.legacy, 'region Eski olay');
       assert.equal(r.afterPhone, 'Görev');
       assert.equal(r.preset, 'ADA RÜYALARI rgb(14, 31, 85)');
+    });
+    await t.test('Köşe: Köşeli altyazı, ek alan ve hazır alan kutularını düz çizer; telefon balonu ve eski ayar yuvarlak (#1613)', () => {
+      const detail = JSON.stringify({ old: r.cornersOld, square: r.cornersSquare, round: r.cornersRound });
+      for (const key of ['line', 'region', 'preset']) {
+        assert.notEqual(r.cornersOld[key], '0px', key + ' ' + detail);
+        assert.equal(r.cornersSquare[key], '0px', key + ' ' + detail);
+        assert.equal(r.cornersRound[key], r.cornersOld[key], key + ' ' + detail);
+      }
+      assert.notEqual(r.cornersSquare.phone, 'yok', detail);
+      assert.notEqual(r.cornersSquare.phone, '0px', 'telefon balonu oyunun şeklini korumalı: ' + detail);
     });
     await t.test('altyazı görev satırını örtmez; yer kalkınca yerine döner (TV 0.9.120 ile aynı)', () => {
       const detail = JSON.stringify({ old: r.objectiveOld, keep: r.objectiveKeep, gone: r.objectiveGone, event: r.objectiveEvent,

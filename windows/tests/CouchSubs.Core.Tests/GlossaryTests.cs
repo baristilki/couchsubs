@@ -82,6 +82,15 @@ public class GlossaryTests
         Assert.NotEqual(Glossary.Parse("""{ "keep": ["Soul"] }""").Fingerprint, Glossary.Parse("""{ "keepExact": ["Soul"] }""").Fingerprint);
     }
 
+    // RDR2 (#1406, Samsung TV + DeepL): ad cümleye karışınca "Dutch" "Hollandaca" diye çevriliyordu; baş harfi büyük ad korunur.
+    [Fact]
+    public void RedDeadNamesAreKeptOnlyAsWritten()
+    {
+        Assert.Equal(["Dutch"], Glossary.BuiltIn.Find("Dutch You sound suspicious.").Select(m => m.English));
+        Assert.Equal(["Hosea", "Arthur"], Glossary.BuiltIn.Find("Hosea, Arthur is back.").Select(m => m.English));
+        Assert.Empty(Glossary.BuiltIn.Find("The bill is in dutch."));
+    }
+
     [Fact]
     public void LaterGlossaryWinsAndFingerprintFollowsContent()
     {
@@ -138,6 +147,24 @@ public class GlossaryTests
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    private const string EmptyMatch = """
+        { "game": "Probe",
+          "phrases": { "x*": "y", "take point": "lead the way" } }
+        """;
+
+    /// <summary>
+    /// <c>phrases</c> anahtarı düzenli ifade; boş eşleşebilen bir anahtar ("x*") her sözcük sınırında eşleşir ve
+    /// yazacak sözcüğü yoktur: metne dokunulmaz, çökmez. Diğer anahtarların yazımı sürer (Mac: GlossaryTests).
+    /// </summary>
+    [Fact]
+    public void EmptyMatchingPhraseIsIgnored()
+    {
+        var glossary = Glossary.Parse(EmptyMatch);
+        Assert.Equal("Need assistance? Please let a member of staff know.",
+            glossary.Plain("Need assistance? Please let a member of staff know."));
+        Assert.Equal("You Lead the way now.", glossary.Plain("You Take point now."));
     }
 }
 

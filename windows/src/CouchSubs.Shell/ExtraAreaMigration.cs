@@ -28,6 +28,16 @@ public static class ExtraAreaMigration
     public static UserSettings Load(string json)
     {
         if (JsonNode.Parse(json) is not JsonObject root) return new UserSettings();
+        var order = UpgradeAll(root);
+        return Finish(root.Deserialize<UserSettings>() ?? new UserSettings(), order);
+    }
+
+    /// <summary>
+    /// Ayar nesnesindeki bütün eski yuvaları (genel alanlar ve oyun profilleri dahil) yerinde dönüştürür. Dönüş
+    /// <see cref="Finish"/>'e verilir: kısayolların taşınacağı sıra (eski yuva yoksa null).
+    /// </summary>
+    public static int[]? UpgradeAll(JsonObject root)
+    {
         var order = Upgrade(root);
         // Profil açıkken uygulama kapandıysa asıl (genel) alanlar GeneralAreas'tadır; açılışta onlar geri gelir, kısayollar
         // onların sırasına göre taşınır.
@@ -35,9 +45,12 @@ public static class ExtraAreaMigration
         if (root["AreaProfiles"] is JsonArray profiles)
             foreach (var profile in profiles)
                 if (profile?["Areas"] is JsonObject areas) Upgrade(areas);
-        var settings = root.Deserialize<UserSettings>() ?? new UserSettings();
-        return order is null ? settings : settings with { Hotkeys = HotkeyTable.MoveAreaKeys(settings.Hotkeys, order) };
+        return order;
     }
+
+    /// <summary>Dönüşmüş dosyadan okunan ayarlarda kısayollar alanlarla birlikte taşınır.</summary>
+    public static UserSettings Finish(UserSettings settings, int[]? order) =>
+        order is null ? settings : settings with { Hotkeys = HotkeyTable.MoveAreaKeys(settings.Hotkeys, order) };
 
     /// <summary>
     /// Bir alan kümesindeki (ayarların kendisi ya da AreaSet) eski yuvaları ExtraAreas'a çevirir. Eski yuva yoksa null;

@@ -63,11 +63,18 @@ object NativeBridge {
     }
 
     @JvmStatic private external fun init(): Int
-    @JvmStatic external fun discover(targets: Array<String>, timeoutMs: Int): Array<String>?
-    @JvmStatic external fun wake(host: String, credential: Long): Int
-    @JvmStatic external fun register(host: String, accountId: ByteArray, pin: Int, outcome: NativeOutcome)
+    /** [kinds]: aranan türlerin bitleri (1 PS5, 2 PS4; [ConsoleKind.nativeMask]). */
+    @JvmStatic external fun discover(targets: Array<String>, timeoutMs: Int, kinds: Int): Array<String>?
+    /** [ps5] false ise PS4 uyandırılır (PS4'ün kapısı ve protokolü). */
+    @JvmStatic external fun wake(host: String, credential: Long, ps5: Boolean): Int
+    /**
+     * [target]: libchiaki hedefi ([ConsoleTarget]). [broadcast]: kayıt araması bağlanmamış soketten gider, yanıt hangi adresten
+     * gelirse alınır ([RegistSearch]; [host] 255.255.255.255 ise ağın tamamına sorulur).
+     */
+    @JvmStatic external fun register(host: String, accountId: ByteArray, pin: Int, target: Int, broadcast: Boolean, outcome: NativeOutcome)
+    /** [ps5] false ise PS4'e bağlanılır (H.264; düz PS4'te 1080p isteği 720p'ye iner, PS4 Pro 1080p verir). */
     @JvmStatic external fun sessionStart(
-        host: String, registKey: ByteArray, morning: ByteArray, accountId: ByteArray, width: Int, height: Int,
+        host: String, registKey: ByteArray, morning: ByteArray, accountId: ByteArray, width: Int, height: Int, ps5: Boolean,
         frameListener: NativeFrameListener,
         /** Üreticiye göre seçilen çözücü türünün (yazılım/donanım) tersiyle başla (önceki oturumda görüntü gelmedi). */
         swapDecoder: Boolean,

@@ -250,7 +250,7 @@ fun GameProfilesTile() {
     }
 }
 
-/** Ayarlar › Altyazı alanı: Alt alan, Üst alan, Tam ekran, Özel; önizlemede çerçeve sürüklenir. */
+/** Ayarlar › Okuma › Okuma Alanı: Alt alan, Üst alan, Tam ekran, Özel; önizlemede çerçeve sürüklenir (iPhone AreaTile ile aynı). */
 @Composable
 fun AreaTile() {
     val settings = Services.settings
@@ -265,7 +265,8 @@ fun AreaTile() {
         settings.setCustomRegion(value)
     }
     Tile(Modifier.fillMaxWidth()) {
-        TileLabel(stringResource(R.string.area_title))
+        Text(stringResource(R.string.ss_reading_area), style = Tokens.Type.headline, color = Tokens.Color.text)
+        Text(stringResource(R.string.ss_reading_area_note), style = Tokens.Type.caption, color = Tokens.Color.secondary)
         val presets = listOf(AreaPreset.BOTTOM, AreaPreset.TOP, AreaPreset.FULL, AreaPreset.CUSTOM)
         Segmented(listOf(stringResource(R.string.area_bottom), stringResource(R.string.area_top), stringResource(R.string.area_full),
             stringResource(R.string.area_custom)), presets.indexOf(preset)) { index ->

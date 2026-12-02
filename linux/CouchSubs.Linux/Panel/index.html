@@ -157,13 +157,15 @@ function wizard(s) {
       body = '<h1>' + t('PS5\'i eşleyin', 'Pair your PS5') + '</h1>' +
         '<p>' + t('PS5\'te ikinci kullanıcıyla: Ayarlar › Sistem › Uzaktan Oynatma › Cihaz Bağla. Ekrandaki 8 haneli kodu girin.',
                   'On the PS5 as the second user: Settings › System › Remote Play › Link Device. Enter the 8-digit code shown.') + '</p>' +
+        '<p class="muted">' + t('PS4\'te: ikinci hesapla Ayarlar › Uzaktan Oynatma Bağlantısı Ayarları › Cihaz Ekle.',
+                  'On a PS4: Settings › Remote Play Connection Settings › Add Device, with the second account.') + '</p>' +
         '<div class="card">' +
         (s.console ? '<p class="ok">' + t('Eşlendi: ', 'Paired: ') + esc(s.console.name) + ' (' + esc(s.console.host) + ')</p>' : '') +
-        '<div class="row">' + btn('consoles', t('PS5\'leri ara', 'Search for PS5s')) + '</div>' + err('consoles') +
+        '<div class="row">' + btn('consoles', t('PS5 / PS4 ara', 'Search for PS5 / PS4')) + '</div>' + err('consoles') +
         '<div class="list" style="margin-top:12px">' + (lists.consoles || []).map(function (c) {
           return '<button data-pick-console="' + esc(c.host) + '"><span>' + esc(c.name) + '</span><span class="muted">' + esc(c.host) + (c.isAwake ? '' : ' · ' + t('dinlenme modunda', 'in rest mode')) + '</span></button>';
-        }).join('') + (lists.consoles && !lists.consoles.length ? '<p class="warn">' + t('PS5 bulunamadı. Açık olduğundan emin olun ya da adresini elle yazın.', 'No PS5 found. Make sure it is on, or type its address.') + '</p>' : '') + '</div>' +
-        input('consoleHost', t('PS5 adresi', 'PS5 address'), 'placeholder="192.168.1.20" inputmode="decimal" autocomplete="off"') +
+        }).join('') + (lists.consoles && !lists.consoles.length ? '<p class="warn">' + t('PS5 / PS4 bulunamadı. Açık olduğundan emin olun ya da adresini elle yazın.', 'No PS5 / PS4 found. Make sure it is on, or type its address.') + '</p>' : '') + '</div>' +
+        input('consoleHost', t('PS5 / PS4 adresi', 'PS5 / PS4 address'), 'placeholder="192.168.1.20" inputmode="decimal" autocomplete="off"') +
         input('pin', t('8 haneli kod', '8-digit code'), 'class="code" inputmode="numeric" maxlength="9" autocomplete="off"') +
         '<div class="row" style="margin-top:12px">' + btn('register', t('Eşle', 'Pair'), 'primary') + '</div>' + err('register') + '</div>';
       break;

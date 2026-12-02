@@ -55,6 +55,7 @@ object SceneText {
         // Plaka ve tabela altyazının yerinde de atılır (GitHub #1052).
         if (isSign(block)) return SIGN_REASON
         if (isNumber(block.text)) return NUMBER_REASON
+        if (isCounter(block)) return COUNTER_REASON
         // Plaka numarası ("HV85.", "BN25 32."; #1411) altyazının yerinde de atılır.
         if (isPlateNumber(block.text)) return PLATE_NUMBER_REASON
         // Bu oturumda altyazının okunduğu yükseklik: yalnız eğik tabela ve tuş simgeli menü eylemi atılır.
@@ -76,7 +77,12 @@ object SceneText {
         return null
     }
 
-    /** Sözcük yerleri biliniyorsa satır eğik mi (perspektifli tabela, yan duran tişört). Altyazı yatay yazılır. */
+    /**
+     * Sözcük yerleri biliniyorsa satır eğik mi (perspektifli tabela, yan duran tişört). Altyazı yatay yazılır. Eğiklik tek
+     * sözcükten gelmez: kayma en az iki ardışık sözcük çiftinde görülmeli, uzun kutu da en uzun sözcük çıkarılınca uzun
+     * kalmalı. Araçta ya da at üstünde yazı tanıma yatay altyazının ucuna zemin lekesini sözcük diye ekliyor, satır
+     * "eğik satır (tabela)" sayılıp atılıyordu (beta.112, Mafia: The Old Country). Mac ve Windows aynı.
+     */
     internal fun isTilted(line: TextLine): Boolean {
         val words = line.words ?: return false
         val box = line.box ?: return false
@@ -84,14 +90,30 @@ object SceneText {
         val heights = words.map { it.box.bottom - it.box.top }.sorted()
         val median = heights[heights.size / 2]
         if (median <= 0) return false
-        if (box.bottom - box.top > TILTED_LINE_HEIGHT * median) return true
+        if (box.bottom - box.top > TILTED_LINE_HEIGHT * median) {
+            // En uzun sözcük çıkarılınca kalan sözcükler de o boyu kaplıyor mu.
+            val tallest = words.indices.maxBy { words[it].box.bottom - words[it].box.top }
+            val rest = words.filterIndexed { index, _ -> index != tallest }
+            if (rest.maxOf { it.box.bottom } - rest.minOf { it.box.top } > TILTED_LINE_HEIGHT * median) return true
+        }
         val middles = words.sortedBy { it.box.left }.map { (it.box.top + it.box.bottom) / 2 }
         val shift = middles.last() - middles.first()
         if (abs(shift) <= TILT_SHIFT * median) return false
         // Tek yöne kayma: aradaki sözcükler geri dönmez (yazı tanımanın kutu oynaması sözcük boyunun %15'i kadar).
         val direction = if (shift > 0) 1.0 else -1.0
-        return middles.zipWithNext().all { (a, b) -> (b - a) * direction >= -0.15 * median }
+        val steps = middles.zipWithNext().map { (a, b) -> (b - a) * direction }
+        if (!steps.all { it >= -TILT_JITTER * median }) return false
+        return steps.count { it > TILT_JITTER * median } >= 2
     }
+
+    /** Yazı tanımanın aynı satırda sözcük kutusu oynaması (sözcük boyuna oranla). */
+    internal const val TILT_JITTER = 0.15
+
+    /**
+     * Satır sözcük yerleriyle ölçülüp yatay bulundu mu (en az üç sözcük, eğik değil). Az önce eğik sayılan satırın yeniden
+     * okunuşu yatay ölçülürse eğik tabela değildir ([SceneTextMemory]).
+     */
+    internal fun isLevel(line: TextLine): Boolean = (line.words?.size ?: 0) >= 3 && line.box != null && !isTilted(line)
 
     /**
      * Plaka ya da tabela: en az iki satır ve her satır [isSignLine]; noktalama yalnız son satırın sonunda ve o satır tek
@@ -126,6 +148,7 @@ object SceneText {
     internal const val MENU_ITEM_REASON = "menü/mağaza satırı (tuş simgeli eylem ya da rakamlı büyük harfli ad)"
     internal const val SIGN_REASON = "plaka/tabela (kısa büyük harfli satırlar)"
     internal const val NUMBER_REASON = "harfsiz sayı"
+    internal const val COUNTER_REASON = "harfsiz sayılı kısa gösterge"
     internal const val PLATE_NUMBER_REASON = "plaka numarası (harfli rakamlı kısa yazı)"
     internal const val TILTED_REASON = "eğik satır (tabela)"
 
@@ -186,6 +209,26 @@ object SceneText {
 
     /** Plaka numarasının en çok parçası ([isPlateNumber]). */
     internal const val PLATE_TOKENS = 3
+
+    /**
+     * Harfsiz sayı satırı taşıyan kısa blok bir göstergedir (para, sayaç, nitelik çubuğu, telefonun arama ekranı): GTA 6'da
+     * telefon ya da para göstergesi altyazının yerine düşünce kesik ad ve sayı birlikte okunup ("Tyr or. / $118*",
+     * "Yasm / 00•.0€") çevriliyor, TV'de anlamsız satır çıkıyordu (#1443 beta.116; RDR2 "Stren / + 110%", "60 MPH / 40").
+     * Harfli satırlar birlikte en çok [COUNTER_WORDS] sözcükse ve ya konuşma izi taşımıyor ya da sayı satırında rakam ve
+     * noktalamadan başka im ($, %, *, •) varsa atılır. Uzun cümle ("…his destiny, / • 55") ve kısa cevap ("How many? / 19.")
+     * altyazı kalır. Mac/iPhone (SceneText.isCounter) ve Windows (IsCounter) aynı.
+     */
+    internal fun isCounter(block: Reading): Boolean {
+        val numbers = block.lines.filter { isNumber(it.text) }
+        if (block.lines.size < 2 || numbers.isEmpty() || numbers.size == block.lines.size) return false
+        val worded = block.lines.filter { !isNumber(it.text) }.map { it.text }
+        if (worded.sumOf { wordCount(it) } > COUNTER_WORDS) return false
+        val marked = numbers.any { line -> line.text.any { !it.isDigit() && !it.isWhitespace() && it !in ".,:?!" } }
+        return marked || worded.none { looksSpoken(it) }
+    }
+
+    /** Sayı satırının yanındaki harfli satırların en çok sözcüğü ([isCounter]). */
+    internal const val COUNTER_WORDS = 2
 
     internal fun isCentered(box: TextBox) = abs((box.left + box.right) / 2 - 0.5) <= CENTER_TOLERANCE
 

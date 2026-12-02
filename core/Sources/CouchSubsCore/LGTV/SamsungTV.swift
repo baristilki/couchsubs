@@ -575,6 +575,12 @@ public enum SamsungSdbOpen: String, Equatable, Sendable {
 /// sayılır, 8002'ye geçilmez: sayfaya kendisi yeniden bağlanması için `resumeWait` kadar süre tanınır (TV uygulaması
 /// 0.9.104'ten beri öne gelince akışı yeniden kurar), bağlanmazsa uygulama sdb ile kapatılıp yeniden açılır (sayfa temiz
 /// yüklenir). Windows ve Android ile aynı.
+///
+/// TV'nin adresi değişince (modem TV'ye yeni adres verdi; Samsung 55QN70F, 30 Kas): sdb kayıtlı eski adrese gidip
+/// açamıyor, uzaktan kumanda yolu (`connectRemote`, TV'yi ağda yeniden bulur) TV'yi yeni adreste bulup açma komutunu
+/// 8002'den gönderiyordu; Tizen 9.0 bu komutu sessizce yok sayıyor (#412), uygulama açılmıyordu. Mac ve Windows'ta bekçi
+/// sdb'yi çeviri bitene kadar eski adrese yöneltiyordu: kullanıcı TV'yi elle yeniden eklemek zorunda kalıyordu. Artık
+/// `connectRemote` TV'yi yeni adreste bulduysa (`currentHost` değişti) 8002'den önce sdb yeni adreste bir kez daha denenir.
 public final class SamsungLauncher: TVControlling, @unchecked Sendable {
     /// "resumed"dan sonra TV uygulamasının kendiliğinden bağlanması için beklenen süre.
     public static let resumeWait: Duration = .seconds(10)
@@ -586,35 +592,52 @@ public final class SamsungLauncher: TVControlling, @unchecked Sendable {
     private let poll: Duration
     private let log: @Sendable (String) -> Void
     private let connectRemote: () async throws -> TVControlling
+    /// TV'nin şu an bilinen adresi (bekçinin yeniden bulucusundaki kayıt); `openWithSdb` da bu adrese gitmeli.
+    private let currentHost: () -> String
 
     public init(openWithSdb: @escaping (_ restart: Bool) async -> SamsungSdbOpen,
                 appConnected: @escaping @Sendable () -> Bool = { false },
                 resumeWait: Duration = SamsungLauncher.resumeWait, poll: Duration = .milliseconds(500),
                 log: @escaping @Sendable (String) -> Void = { SubtitleLog.write($0) },
+                currentHost: @escaping () -> String = { "" },
                 connectRemote: @escaping () async throws -> TVControlling) {
         self.openWithSdb = openWithSdb
         self.appConnected = appConnected
         self.resumeWait = resumeWait
         self.poll = poll
         self.log = log
+        self.currentHost = currentHost
         self.connectRemote = connectRemote
     }
 
     public func launch(appId: String, params: [String: Any]) async throws {
+        let before = currentHost()
+        if await openWithDeveloperConnection() { return }
+        let remote = try await connectRemote()
+        defer { remote.close() }
+        let now = currentHost()
+        if now != before {
+            log("Samsung: TV yeni adreste bulundu (\(before) → \(now)); geliştirici bağlantısı (sdb) yeni adreste deneniyor")
+            if await openWithDeveloperConnection() { return }
+        }
+        try await remote.launch(appId: appId, params: params)
+    }
+
+    /// sdb ile açar. Açıldıysa ya da uygulama zaten çalışıyorsa ("resumed") true: uzaktan kumanda yolu denenmez.
+    private func openWithDeveloperConnection() async -> Bool {
         switch await openWithSdb(false) {
         case .launched:
-            return
+            return true
         case .resumed:
-            if await waitForConnection() { return }
+            if await waitForConnection() { return true }
             log("Samsung: TV uygulaması çalışıyordu (resumed) ama \(resumeWait.components.seconds) sn'de bağlanmadı; kapatılıp yeniden açılıyor")
             let restarted = await openWithSdb(true)
             if restarted != .launched {
                 log("Samsung: TV uygulaması kapatılıp açılamadı (\(restarted.rawValue)); uzaktan kumanda yolu denenmiyor, bekçi yeniden dener")
             }
+            return true
         case .failed:
-            let remote = try await connectRemote()
-            defer { remote.close() }
-            try await remote.launch(appId: appId, params: params)
+            return false
         }
     }
 

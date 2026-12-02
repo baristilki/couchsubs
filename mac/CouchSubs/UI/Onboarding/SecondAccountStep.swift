@@ -43,7 +43,7 @@ struct SecondAccountStep: View {
                         Button("Select") { model.useCaptureWindow() }
                             .buttonStyle(.secondary)
                     }
-                    HintText(text: "CouchSubs can read only the OBS projector or game window you select in Settings › Picture source. No second PSN account or additional capture app is needed.")
+                    HintText(text: "CouchSubs can read only the OBS projector or game window you select in Settings › Devices › Picture Source. No second PSN account or additional capture app is needed.")
                 }
             }
         }

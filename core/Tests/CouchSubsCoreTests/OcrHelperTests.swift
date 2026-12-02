@@ -236,5 +236,47 @@ final class OcrHelperTests: XCTestCase {
         }
         XCTAssertTrue(text.lowercased().contains("yacht"), text)
     }
+
+    /// #1503: iPhone'un aynı süreçteki yedeği (ayrı Vision oturumu, yalnız işlemci, kopyalanmış kare) gerçek Vision ile okur;
+    /// bırakılınca yeni oturumla okumayı sürdürür.
+    func testIsolatedRescuerReadsTextWithRealVision() throws {
+        let firstRead = Counter()
+        let rescuer = IsolatedVisionRescuer { _, _ in firstRead.add() }
+        let reading = try rescuer.recognize(image("We need to go now"), language: "en")
+        XCTAssertTrue(reading.text.lowercased().contains("need to go"), reading.text)
+        XCTAssertNotNil(reading.lines.first?.box)
+        rescuer.abandon()
+        XCTAssertTrue(try rescuer.recognize(image("Second line here"), language: "en").text.lowercased().contains("second line"))
+        XCTAssertEqual(firstRead.value, 1, "ilk okuma bir kez bildirilir")
+    }
+
+    /// Uçtan uca (#1503): asıl okuyucu kilitlenince (yeniden kurulan okuyucu da takıldı) iPhone yedeği gerçek Vision ile okur.
+    func testQueueRescuesThroughIsolatedRescuerWhenParked() async throws {
+        defer { VisionReader.useFastLevel = false }
+        let queue = ReadQueue(label: "test.isolated", timeoutMs: 3000, abandonStallAfterMs: 3100, abandonRetryMs: 30,
+                              cancelsAbandonedRead: { false })
+        queue.rescuer = IsolatedVisionRescuer()
+        queue.rescuesOnlyWhenParked = true
+        let hang = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<8 { hang.signal() } }
+        _ = try? await queue.run { hang.wait() }
+        for _ in 0..<400 where queue.stalledMs != nil { try await Task.sleep(for: .milliseconds(10)) }
+        _ = try? await queue.run { if ReadQueue.activeRescuer == nil { hang.wait() } }
+        XCTAssertTrue(queue.isPrimaryParked)
+        let reader = VisionReader(language: "en")
+        let frame = image("They invite you on the yacht")
+        var text = ""
+        for _ in 0..<3 where text.isEmpty {
+            text = (try? await queue.run { try reader.readLines(frame, deep: false).text }) ?? ""
+        }
+        XCTAssertTrue(text.lowercased().contains("yacht"), text)
+    }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func add() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
 }
 #endif

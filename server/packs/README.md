@@ -10,7 +10,7 @@ gelen paketlerin üstüne buradaki daha yeni sürümleri koyar.
 | `GET /v1/packs` | `{"packs":[{id,title,version,sha256,size,entries}]}` (R2'deki `index.json`; havuzdan üretilenlerde ayrıca `auto: true`, `titleId`) | `public, max-age=300` |
 | `GET /v1/packs/:id` | `packs/<id>.json.gz`, `x-pack-sha256` ve `etag` başlıklarıyla; `If-None-Match` eşleşirse `304` | `public, no-cache` (ETag ile) |
 
-Kötüye kullanıma karşı IP başına (`CF-Connecting-IP`) saatte 30 paket indirme; aşılırsa `429` ve `retry-after`.
+Kötüye kullanıma karşı IP başına (`CF-Connecting-IP`) saatte 200 paket indirme (yalnız 200 yanıtı; 304 ve 404 sayılmaz); aşılırsa `429` ve `retry-after`.
 Yanıtlarda CORS başlığı yoktur: tarayıcıdaki başka bir site paketleri okuyamaz.
 Sınır Worker örneği başına bellektedir (kaba kesme içindir); daha sıkı gerekirse Cloudflare'in Rate Limiting kuralı
 eklenir. Uygulama indirdiği dosyayı listedeki SHA-256 ile doğrular; açılışta, günde bir ve PS5'te yeni bir oyun
@@ -83,6 +83,8 @@ günceller (bkz. `server/pool/src/autopack.js`). Elle hazırlanmış paketlerin 
 yeni elle paket yüklenince `cd server/pool && node scripts/build-known.mjs > known-keys.bin` ile yeniden üretilip
 `npx wrangler r2 object put couchsubs-packs/auto/known-keys.bin --file known-keys.bin --remote` ile yüklenir.
 Elle paket `index.json`'a eklenirken var olan `pool-*` girdileri korunmalıdır (build-index.mjs yalnız klasördekileri yazar).
+Resmi Türkçe altyazısı olan oyunlara (`server/pool/src/official-tr.js`) otomatik paket üretilmez; listede böyle bir `pool-*`
+girdisi varsa gecenin planında `index.json`'dan çıkarılır (dosya kovada kalır). Elle paketlere dokunulmaz.
 
 ## Kurulum (sahibin hesabıyla; 2026-11-15'te yapıldı)
 

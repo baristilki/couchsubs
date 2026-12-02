@@ -12,7 +12,8 @@ class QueuedRevisionTest {
     private val blocker = "Hold the gate."
     private val full = "Huh? Jumping out of airplanes, flying like birds? Fuck, that is crazy."
     private val short = "Huh? Jumping out of airplanes, flying like birds?"
-    private fun replay(readings: List<String>): List<String> {
+    /** [dropped]: gösterilmeden atılması beklenen çeviri sayısı (geç gelen sonuç ekrandaki satırın üstüne yazılmaz). */
+    private fun replay(readings: List<String>, dropped: Int = 0): List<String> {
         val executor = Executors.newSingleThreadExecutor()
         val release = CountDownLatch(1)
         val started = CountDownLatch(1)
@@ -40,7 +41,7 @@ class QueuedRevisionTest {
                 time += 100
             }
             release.countDown(); executor.submit {}.get(5, TimeUnit.SECONDS)
-            assertEquals(requested.size, sent.size)
+            assertEquals(requested.size - dropped, sent.size)
             return requested.toList()
         } finally { release.countDown(); executor.shutdownNow() }
     }
@@ -68,6 +69,7 @@ class QueuedRevisionTest {
         assertEquals(listOf(blocker, full), replay(listOf(full) + List(18) { short } + full))
     }
     @Test fun confirmedBlankKeepsTheInterveningShortUtterance() {
-        assertEquals(listOf(blocker, full, short), replay(listOf(full, short) + List(12) { "" } + full))
+        // Kısa satırın çevirisi, tam satır geri gelip ekrandayken gelir; tam satırın yerine gösterilmez.
+        assertEquals(listOf(blocker, full, short), replay(listOf(full, short) + List(12) { "" } + full, dropped = 1))
     }
 }

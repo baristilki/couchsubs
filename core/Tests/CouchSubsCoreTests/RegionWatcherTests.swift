@@ -179,6 +179,41 @@ final class RegionWatcherTests: XCTestCase {
         XCTAssertTrue(server.sent.allSatisfy { $0.text.isEmpty })
     }
 
+    /// PS5'in Türkçe menüsü Türkçe harfleri düzleşmiş okunur ("Yeni ayllk oyunlarl kesfedin"): zaten Türkçedir, motora
+    /// gitmez, yanına çizilmez (#1443).
+    func testFoldedTurkishMenuIsNotTranslated() async {
+        let reader = Reader(), translator = Translator(), server = Server()
+        let watcher = RegionWatcher(reader: reader, translator: translator, server: server)
+        reader.lines = [line("Yeni ayllk oyunlarl kesfedin")]
+        for _ in 0..<3 { await watcher.pass(frame(10), areas: [quest]) }
+        XCTAssertEqual(translator.calls, [])
+        XCTAssertTrue(server.sent.allSatisfy { $0.text.isEmpty })
+    }
+
+    /// Motor düzleşmiş Türkçeyi Türkçe harflerle döndürse de ("Bos alan" → "Boş alan") çeviri aslıyla aynıdır (#1443).
+    func testTranslationThatOnlyRestoresTurkishLettersIsNotShown() async {
+        let reader = Reader(), translator = Translator(), server = Server()
+        translator.map = { _ in "Boş alan" }
+        let watcher = RegionWatcher(reader: reader, translator: translator, server: server)
+        watcher.skipsTurkish = false
+        reader.lines = [line("Bos alan")]
+        for _ in 0..<3 { await watcher.pass(frame(10), areas: [quest]) }
+        XCTAssertTrue(server.sent.allSatisfy { $0.text.isEmpty })
+    }
+
+    /// Tek başına okunmuş anlamsız kırıntı ("gund") motora gitmez, çizilmez; kısa İngilizce etiket çevrilir (#1443).
+    func testStrayCrumbIsNotTranslatedButShortWordIs() async {
+        let reader = Reader(), translator = Translator(), server = Server()
+        let watcher = RegionWatcher(reader: reader, translator: translator, server: server)
+        reader.lines = [line("gund")]
+        for _ in 0..<3 { await watcher.pass(frame(10), areas: [quest]) }
+        XCTAssertEqual(translator.calls, [])
+        XCTAssertTrue(server.sent.allSatisfy { $0.text.isEmpty })
+        reader.lines = [line("Ammo")]
+        for _ in 0..<3 { await watcher.pass(frame(60), areas: [quest]) }
+        XCTAssertEqual(translator.calls, ["Ammo"])
+    }
+
     func testEnglishTextWithTurkishNameIsTranslated() async {
         let reader = Reader(), translator = Translator(), server = Server()
         let watcher = RegionWatcher(reader: reader, translator: translator, server: server)
@@ -554,11 +589,14 @@ final class RegionWatcherTests: XCTestCase {
         await watcher.pass(frame(shade), areas: [quest])
     }
 
-    func testCommandGlossaryRespectsLanguagePackPriorityAndCache() async {
-        let scenarios: [(Bool, String?, String, [String])] = [
-            (true, nil, "Aç", []), (true, "Menüyü aç", "Menüyü aç", []), (false, nil, "TR: OPEN", ["OPEN"])
+    /// Tuş çubuğu komutu sözlükten, paketten önce (#1606: GTA 6 paketi "SCRUB"u diyalogdaki "Scrub..." satırından "Ezik..."
+    /// diye çeviriyordu); sözlük kapalıyken paket, o da yoksa motor. Çeviri önbellekten tekrar kullanılır.
+    func testCommandGlossaryPrecedesLanguagePackAndCache() async {
+        let scenarios: [(Bool, String?, String, [String], Int)] = [
+            (true, nil, "Aç", [], 0), (true, "Menüyü aç", "Aç", [], 0), (false, "Menüyü aç", "Menüyü aç", [], 1),
+            (false, nil, "TR: OPEN", ["OPEN"], 1),
         ]
-        for (enabled, packText, expected, calls) in scenarios {
+        for (enabled, packText, expected, calls, expectedLookups) in scenarios {
             let reader = Reader(), translator = Translator(), server = Server()
             let watcher = RegionWatcher(reader: reader, translator: translator, server: server)
             watcher.translatesUiCommands = enabled
@@ -572,8 +610,21 @@ final class RegionWatcherTests: XCTestCase {
             await show(watcher, reader, "OPEN", 10)
             XCTAssertEqual(server.sent.map(\.text), [expected, "", expected])
             XCTAssertEqual(translator.calls, calls)
-            XCTAssertEqual(lookups, 1)
+            XCTAssertEqual(lookups, expectedLookups)
         }
+    }
+
+    /// Kendi ek alan haritanın yazısını okuyunca (#1385) harita sayılır ve bu `mapTextHoldMs` boyunca sürer: aynı ekranın
+    /// öbür kendi alanları da ikiz kutu çizmez. Windows ve Android aynı.
+    func testOwnAreaReadingTheMapHoldsTheMapLayout() {
+        var clock = 0
+        let watcher = RegionWatcher(reader: Reader(), translator: Translator(), server: Server(), clock: { clock })
+        XCTAssertFalse(watcher.mapText(["SCRUB \u{FFFC}", "LEAVE \u{FFFC}"]))
+        XCTAssertTrue(watcher.mapText(["STORY", "Earn Cash", "OPTIONAL"]))
+        clock = RegionWatcher.mapTextHoldMs
+        XCTAssertTrue(watcher.mapText(["Take a Vehicle to Moses"]))
+        clock = RegionWatcher.mapTextHoldMs + 1
+        XCTAssertFalse(watcher.mapText(["Take a Vehicle to Moses"]))
     }
 
     /// Görev yazısı arada kaybolup yeniden çıkınca çevirmene yeniden gidilmez.

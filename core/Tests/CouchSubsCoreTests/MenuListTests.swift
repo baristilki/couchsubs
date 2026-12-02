@@ -173,4 +173,22 @@ final class MenuListTests: XCTestCase {
         XCTAssertEqual(dialogue, 0)
         XCTAssertGreaterThan(listed, 0)
     }
+
+    /// #1240: altyazı alanından okunup çevrilen adsız konuşma satırı ("Yeah." gibi) gönderilirken dedektöre bildirilir
+    /// (`onDialogue`): ara sahnede ekran yazıları menü sanılsa da menü biter, satır bekletilmez. Bildirim gönderimden önce.
+    @MainActor
+    func testSentDialogueLineEndsTheMenu() async throws {
+        let sink = Sink()
+        let read = Reading(lines: [TextLine("Yeah. Alright.", box: TextBox(left: 0.25, top: 0.5, right: 0.75, bottom: 1))])
+        let pipeline = SubtitlePipeline(reader: Fixed(read), translator: Echo(), server: sink)
+        var sentBefore = -1
+        pipeline.onDialogue = { sentBefore = sink.sent.count }
+        let frame = try XCTUnwrap(CGContext(data: nil, width: 64, height: 36, bitsPerComponent: 8, bytesPerRow: 0,
+                                            space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+        await pipeline.process(frame, region: CropRegion(top: 0.6, bottom: 1.0, left: 0.1, right: 0.9))
+        await pipeline.waitForTranslations()
+        XCTAssertEqual(sink.sent, ["TR Yeah. Alright."])
+        XCTAssertEqual(sentBefore, 0)
+    }
 }

@@ -78,4 +78,29 @@ final class SceneTextMemoryTests: XCTestCase {
         XCTAssertEqual(kept.lines.map(\.text), ["ALL GUN SALES ARE FINAL"])
         XCTAssertTrue(memory.removed.isEmpty)
     }
+
+    /// Eğik sayılan satırın yatay ölçülen yeniden okunuşu çıkarılmaz; sözcük yeri bilinmeyen ya da yine eğik okunuşu
+    /// çıkarılır (beta.112, Mafia: The Old Country: "me in San Celeste" ×20 zincirleme atılıyordu).
+    func testLevelRereadOfTiltedLineBreaksTheChain() {
+        func line(_ text: String, middles: [Double]) -> TextLine {
+            let words = text.split(separator: " ").enumerated().map { index, word in
+                TextWord(String(word), box: TextBox(left: 0.3 + Double(index) * 0.1, top: middles[index] - 0.04,
+                                                    right: 0.38 + Double(index) * 0.1, bottom: middles[index] + 0.04))
+            }
+            return TextLine(text, box: TextBox(left: 0.3, top: middles.min()! - 0.04, right: 0.68, bottom: middles.max()! + 0.04),
+                            words: words)
+        }
+        var memory = SceneTextMemory()
+        memory.remember(["me İn San Celeşteh"], reason: SceneText.tiltedReason, at: 0)
+        let level = line("me İn San Celeşte", middles: [0.8, 0.8, 0.8, 0.8])
+        XCTAssertEqual(memory.filter(Reading(lines: [level]), at: 60).lines.map(\.text), ["me İn San Celeşte"])
+        XCTAssertTrue(memory.removed.isEmpty)
+        let tilted = line("me İn San Celeşte", middles: [0.8, 0.76, 0.72, 0.68])
+        XCTAssertTrue(memory.filter(Reading(lines: [tilted]), at: 120).lines.isEmpty)
+        XCTAssertTrue(memory.filter(Reading(lines: [TextLine("me İn San Celeşte")]), at: 180).lines.isEmpty)
+        // Başka nedenle (tabela) hatırlanan satır yatay okunsa da çıkarılır.
+        memory.remember(["ALL GUN SALES ARE FINAL"], reason: SceneText.signReason, at: 200)
+        let sign = line("ALL GUN SALES ARE FINAL", middles: [0.8, 0.8, 0.8, 0.8, 0.8])
+        XCTAssertTrue(memory.filter(Reading(lines: [sign]), at: 260).lines.isEmpty)
+    }
 }

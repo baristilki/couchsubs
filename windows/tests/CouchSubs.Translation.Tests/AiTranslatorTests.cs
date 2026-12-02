@@ -290,7 +290,7 @@ public class AiTranslatorTests
                 }),
             },
             // Yerel model sunucuları (Ollama, LM Studio) OpenAI biçimiyle yanıt verir.
-            "api.openai.com" or "localhost" or "127.0.0.1" or "192.168.1.20" => new JsonObject
+            "api.openai.com" or "api.deepseek.com" or "localhost" or "127.0.0.1" or "192.168.1.20" => new JsonObject
             {
                 ["choices"] = new JsonArray(new JsonObject
                 {
@@ -397,6 +397,31 @@ public class AiTranslatorTests
         Assert.Equal("disabled", json["thinking"]!["type"]!.GetValue<string>());
     }
 
+    /// <summary>DeepSeek OpenAI uyumlu Chat Completions kullanır; düşünme altyazı hızı için kapalı gider.</summary>
+    [Fact]
+    public async Task DeepSeekRequest()
+    {
+        var fake = new FakeAi();
+        await Make(AiProvider.DeepSeek, fake).TranslateAsync("Run!");
+        var (request, body) = fake.Requests[0];
+        Assert.Equal("https://api.deepseek.com/chat/completions", request.RequestUri!.AbsoluteUri);
+        Assert.Equal($"Bearer {Secret}", Assert.Single(request.Headers.GetValues("Authorization")));
+        Assert.False(request.Headers.Contains("x-api-key"));
+        var json = JsonNode.Parse(body)!;
+        Assert.Equal("deepseek-flash", json["model"]!.GetValue<string>());
+        Assert.Equal(AiRequest.MaxOutputTokens, json["max_tokens"]!.GetValue<int>());
+        Assert.False(json["stream"]!.GetValue<bool>());
+        Assert.Equal("disabled", json["thinking"]!["type"]!.GetValue<string>());
+        var messages = json["messages"]!.AsArray();
+        Assert.Equal(["system", "user"], messages.Select(m => m!["role"]!.GetValue<string>()));
+        Assert.Equal(AiRequest.SystemPrompt, messages[0]!["content"]!.GetValue<string>());
+
+        await Make(AiProvider.DeepSeek, fake, model: "deepseek-v4-pro").TranslateAsync("Stay close.");
+        var second = JsonNode.Parse(fake.Requests[1].Body)!;
+        Assert.Equal("deepseek-v4-pro", second["model"]!.GetValue<string>());
+        Assert.Equal("disabled", second["thinking"]!["type"]!.GetValue<string>());
+    }
+
     /// <summary>Effort ve düşünme ayarı listedeki modelden gelir, adından tahmin edilmez.</summary>
     [Fact]
     public async Task PerModelParametersAreSent()
@@ -427,6 +452,7 @@ public class AiTranslatorTests
         Assert.Equal("gpt-6-luna", JsonNode.Parse(fake.Requests[0].Body)!["model"]!.GetValue<string>());
         Assert.Equal("gemini-3.5-flash-lite", AiProvider.Gemini.Model("").Id);
         Assert.Equal("claude-haiku-5-5", AiProvider.Claude.Model(null).Id);
+        Assert.Equal("deepseek-flash", AiProvider.DeepSeek.Model(null).Id);
         Assert.Equal("gemini:gemini-3.5-flash-lite", AiProvider.Gemini.EngineId("gemini-3.5-flash-lite"));
         Assert.Equal("openai:gpt-6-luna", AiProvider.OpenAi.EngineId(AiProvider.OpenAi.DefaultModel().Id));
     }
@@ -440,7 +466,7 @@ public class AiTranslatorTests
     {
         var file = Path.Combine(RepoRoot(), "core", "Sources", "CouchSubsCore", "Resources", "ai-models.json");
         var parsed = AiModel.Parse(File.ReadAllText(file));
-        Assert.Equal(["claude", "gemini", "openai"], parsed.Keys.Order());
+        Assert.Equal(["claude", "deepseek", "gemini", "openai"], parsed.Keys.Order());
         Assert.Equal(parsed.Keys.Order(), AiProviders.Cloud.Select(p => p.Id()).Order());
         // Yerel modelin listesi yoktur; model adını kullanıcı yazar.
         Assert.Empty(AiProvider.Local.Models());
@@ -916,6 +942,47 @@ public class AiTranslatorTests
         Assert.Equal(4, fake.Requests.Count);
     }
 
+    /// <summary>
+    /// #1551: Claude "Sağ ol" yerine "Saƒü ol" döndürdü (UTF-8 baytları Mac Roman okunmuş). Baytlar geri çevrilir,
+    /// yeniden istek gitmez; gerçek Türkçe yanıta dokunulmaz (Mac/iPhone testBrokenEncodingReplyIsRepaired ile aynı).
+    /// </summary>
+    [Fact]
+    public async Task BrokenEncodingReplyIsRepaired()
+    {
+        var fake = new FakeAi((request, _) => Wrap(request, "[\"Sa\u0192\u00fc ol. G\u221a\u2202rd\u221a\u00ban m\u221a\u00ba?\"]"));
+        var translator = new AiTranslator(AiProvider.Claude, Secret, null, new FakeLocal(), new HttpClient(fake), budget: new RequestBudget(1000));
+        Assert.Equal("Sağ ol. Gördün mü?", await translator.TranslateAsync("Thanks, you see that?"));
+        Assert.Equal("Sağ ol. Gördün mü?", await translator.TranslateAsync("Thanks, you see that?"));
+        Assert.Single(fake.Requests);
+
+        var turkish = new FakeAi((request, _) => Wrap(request, "[\"Ağaç, şöyle; İyi öğle! Çünkü Iğdır ıslak, hâlâ…\"]"));
+        var clean = new AiTranslator(AiProvider.Claude, Secret, null, new FakeLocal(), new HttpClient(turkish), budget: new RequestBudget(1000));
+        Assert.Equal("Ağaç, şöyle; İyi öğle! Çünkü Iğdır ıslak, hâlâ…", await clean.TranslateAsync("Tree."));
+        Assert.Single(turkish.Requests);
+    }
+
+    /// <summary>
+    /// Onarılamayan yanıt bağlamsız bir kez yeniden istenir; o da bozuksa cümle ücretsiz motorla çevrilir ve önbelleğe
+    /// yazılmaz (#1551; Mac/iPhone testUnrepairableEncodingIsAskedAgainThenFallsBack ile aynı).
+    /// </summary>
+    [Fact]
+    public async Task UnrepairableEncodingIsAskedAgainThenFallsBack()
+    {
+        var replies = new Queue<string>(["[\"Merhaba.\"]", "[\"Sa\ufffd ol.\"]", "[\"Sağ ol.\"]"]);
+        var fake = new FakeAi((request, _) => Wrap(request, replies.Count > 0 ? replies.Dequeue() : "[\"Sa\ufffd ol.\"]"));
+        var translator = new AiTranslator(AiProvider.Claude, Secret, null, new FakeLocal(), new HttpClient(fake), budget: new RequestBudget(1000));
+        await translator.TranslateAsync("Hello.");
+        Assert.Equal("Sağ ol.", await translator.TranslateAsync("Thanks."));
+        Assert.Equal(3, fake.Requests.Count);
+        Assert.Contains("Previous subtitles", UserText(fake.Requests[1].Request, fake.Requests[1].Body));
+        Assert.DoesNotContain("Previous subtitles", UserText(fake.Requests[2].Request, fake.Requests[2].Body));
+
+        Assert.Equal("yerel: Bye.", await translator.TranslateAsync("Bye."));
+        Assert.Equal(5, fake.Requests.Count);
+        await translator.TranslateAsync("Bye.");
+        Assert.Equal(7, fake.Requests.Count);
+    }
+
     private sealed class BlankLocal : ITextTranslator
     {
         public Task<string> TranslateAsync(string text, CancellationToken cancellationToken = default) => Task.FromResult("");
@@ -953,6 +1020,26 @@ public class AiTranslatorTests
         Assert.Equal(OnlineKeyState.Busy, AiRequest.Failure(HttpStatusCode.GatewayTimeout, ""));
         Assert.Equal(OnlineKeyState.Busy, AiRequest.Failure(HttpStatusCode.RequestTimeout, ""));
         Assert.Equal(OnlineKeyState.Unreachable, AiRequest.Failure(HttpStatusCode.Redirect, ""));
+    }
+
+    /// <summary>
+    /// DeepSeek hata kodları (api-docs.deepseek.com/quick_start/error_codes): 401 anahtar, 402 bakiye, 422 parametre,
+    /// 429 her zaman geçici hız sınırı (gövde biçimi belgelenmemiş). Başka hizmette tanınmayan 429 kota sayılır (Mac ve Android ile aynı).
+    /// </summary>
+    [Fact]
+    public void DeepSeekFailureMapping()
+    {
+        const string unknown = """{"error":{"message":"Rate Limit Reached"}}""";
+        Assert.Equal(OnlineKeyState.Invalid, AiRequest.Failure(HttpStatusCode.Unauthorized, "", AiProvider.DeepSeek));
+        Assert.Equal(OnlineKeyState.QuotaExceeded, AiRequest.Failure(HttpStatusCode.PaymentRequired,
+            """{"error":{"message":"Insufficient Balance"}}""", AiProvider.DeepSeek));
+        Assert.Equal(OnlineKeyState.ModelRejected, AiRequest.Failure(HttpStatusCode.UnprocessableEntity, "", AiProvider.DeepSeek));
+        Assert.Equal(OnlineKeyState.Busy, AiRequest.Failure(HttpStatusCode.TooManyRequests, unknown, AiProvider.DeepSeek));
+        Assert.Equal(OnlineKeyState.Busy, AiRequest.Failure(HttpStatusCode.ServiceUnavailable, "", AiProvider.DeepSeek));
+        Assert.NotNull(AiRequest.RateLimit(HttpStatusCode.TooManyRequests, unknown, AiProvider.DeepSeek));
+        Assert.Null(AiRequest.RateLimit(HttpStatusCode.PaymentRequired, unknown, AiProvider.DeepSeek));
+        Assert.Equal(OnlineKeyState.QuotaExceeded, AiRequest.Failure(HttpStatusCode.TooManyRequests, unknown, AiProvider.OpenAi));
+        Assert.Null(AiRequest.RateLimit(HttpStatusCode.TooManyRequests, unknown, AiProvider.OpenAi));
     }
 
     // --- Hata ve yerel çeviri ---

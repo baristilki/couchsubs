@@ -225,7 +225,11 @@ public sealed class Glossary
     public string Plain(string text)
     {
         foreach (var (pattern, plain) in _phrasePatterns)
-            text = pattern.Replace(text, match => char.IsUpper(match.Value[0]) ? char.ToUpperInvariant(plain[0]) + plain[1..] : plain);
+            // Anahtar düzenli ifade: boş eşleşebilen biri ("x*") her sözcük sınırında eşleşir ve yazacak sözcüğü
+            // yoktur; metne dokunulmaz (eskiden match.Value[0] IndexOutOfRangeException atıyordu).
+            text = pattern.Replace(text, match => match.Value.Length == 0 ? match.Value
+                : char.IsUpper(match.Value[0]) ? char.ToUpperInvariant(plain[0]) + plain[1..]
+                : plain);
         return text;
     }
 

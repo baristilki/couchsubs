@@ -1,0 +1,1 @@
+0.9.132: Altyazı kutusunun köşeleri köşeli olabilir (Ayarlar › Altyazı › Görünüm › Köşe).

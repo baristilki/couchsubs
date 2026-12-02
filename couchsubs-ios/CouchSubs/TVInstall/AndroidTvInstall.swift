@@ -290,6 +290,21 @@ final class AndroidTvInstaller {
         self.log = log
     }
 
+    /// Yalnız eşleme (#1433): formda bağlantı portu yok ve ağda bulunamadı. Kod tek kullanımlık olduğu için eşleme yine de
+    /// yapılır, sonra kullanıcıdan yalnız port istenir. Windows'taki AdbWireless.PairOnlyAsync ve Android'deki pairOnly ile aynı.
+    func pairOnly() throws {
+        guard let pairing else { return }
+        log.write("--- Android TV eşlemesi (iPhone, bağlantı portu bilinmiyor): TV \(host), eşleme portu \(pairing.port)")
+        progress(.pairing)
+        do {
+            try AdbPairing.pair(host: host, port: pairing.port, code: pairing.code, key: try adbKey())
+        } catch {
+            log.write("HATA eşleme: \(error)")
+            throw error
+        }
+        log.write("Eşleme tamam (port \(pairing.port)).")
+    }
+
     /// Yeni adım: bekçinin süresi baştan başlar, arayüz adımı yazar.
     private func progress(_ step: InstallStep) {
         stall?.enter(step)

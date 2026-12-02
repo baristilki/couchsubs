@@ -155,14 +155,98 @@ class ReconnectTest {
         assertEquals(DisconnectKind.CONSOLE_CLOSED_REPEATEDLY, limit.ended(DisconnectKind.CONSOLE_CLOSED, 61_000))
     }
 
-    /** Ağ kopmasında beklemeli deneme sürer ama art arda beşten fazla olmaz; sonra "Yeniden bağlan". */
+    /**
+     * Ağ kopmasında beş hızlı denemeden sonra durulmaz (GitHub #1590, #1592: PS5 Wi-Fi'dan düşünce 3-10 dk sonra dönüyor);
+     * ilk ağ hatasından [ReconnectLimit.NETWORK_GIVE_UP_AFTER_MS] geçene kadar denenir, sonra "Yeniden bağlan".
+     */
     @Test
-    fun networkDropsStopAfterFiveRetries() {
+    fun networkDropsKeepRetryingUntilGiveUpTime() {
         val limit = ReconnectLimit()
+        val giveUp = ReconnectLimit.NETWORK_GIVE_UP_AFTER_MS
         assertEquals(5, ReconnectLimit.MAX_NETWORK_RETRIES)
+        assertTrue(giveUp >= 10 * 60_000L)
         for (kind in listOf(DisconnectKind.NETWORK, DisconnectKind.NOT_FOUND, DisconnectKind.REFUSED, DisconnectKind.OTHER,
                 DisconnectKind.fromNative(NativeBridge.QUIT_NETWORK))) assertNull(limit.ended(kind, 0))
-        assertEquals(DisconnectKind.RECONNECT_GAVE_UP, limit.ended(DisconnectKind.NETWORK, 0))
+        assertFalse(limit.isWaiting)
+        // Altıncı hata: eskiden durulurdu; şimdi uzun bekleme başlar.
+        assertNull(limit.ended(DisconnectKind.NOT_FOUND, 60_000))
+        assertTrue(limit.isWaiting)
+        var at = 90_000L
+        while (at < giveUp) {
+            assertNull(limit.ended(DisconnectKind.NOT_FOUND, at))
+            at += 30_000
+        }
+        assertEquals(DisconnectKind.RECONNECT_GAVE_UP, limit.ended(DisconnectKind.NETWORK, giveUp))
+    }
+
+    /** Uzun beklemede ana ekran "PS5'e ulaşılamıyor" (UNREACHABLE) der, bekleme en çok 30 sn'dir. */
+    @Test
+    fun waitingStepShowsUnreachableAndCapsDelay() {
+        val limit = ReconnectLimit()
+        val policy = ReconnectPolicy()
+        val steps = (0 until 12).map { i ->
+            limit.next(SessionState.Disconnected(DisconnectKind.NOT_FOUND, "192.168.1.188"), true, policy.nextDelaySeconds(), i * 30_000L)
+                as ReconnectLimit.Step.Retry
+        }
+        assertEquals(listOf(2, 4, 8, 16, 30, 30, 30, 30, 30, 30, 30, 30), steps.map { it.delay })
+        assertEquals(steps.indices.map { it >= ReconnectLimit.MAX_NETWORK_RETRIES }, steps.map { it.waiting })
+        assertEquals(SessionState.Disconnected(DisconnectKind.NOT_FOUND, "192.168.1.188"), steps[0].shown)
+        assertEquals(DisconnectKind.UNREACHABLE, steps[5].shown.kind)
+        assertEquals(DisconnectKind.UNREACHABLE, steps[11].shown.kind)
+    }
+
+    /** IN_USE ağ hatası değildir: sayılmaz, "PS5'e ulaşılamıyor" denmez, bekleme 30 sn ile sınırlanmaz (eski davranış). */
+    @Test
+    fun inUseIsNotTreatedAsNetwork() {
+        val limit = ReconnectLimit()
+        repeat(6) { limit.next(SessionState.Disconnected(DisconnectKind.NETWORK), true, 2, 0) }
+        assertTrue(limit.isWaiting)
+        assertEquals(ReconnectLimit.Step.Retry(60, SessionState.Disconnected(DisconnectKind.IN_USE), false),
+            limit.next(SessionState.Disconnected(DisconnectKind.IN_USE), true, 60, 0))
+        assertEquals(ReconnectLimit.Step.Retry(8, SessionState.Disconnected(DisconnectKind.CONSOLE_CLOSED), false),
+            limit.next(SessionState.Disconnected(DisconnectKind.CONSOLE_CLOSED), true, 8, 0))
+        assertEquals(ReconnectLimit.Step.Stop(DisconnectKind.CONSOLE_CLOSED_REPEATEDLY),
+            limit.next(SessionState.Disconnected(DisconnectKind.CONSOLE_CLOSED), true, 8, 0))
+        assertEquals(6, limit.networkFailures)
+        assertFalse(ReconnectLimit.isNetwork(DisconnectKind.IN_USE))
+        assertFalse(ReconnectLimit.isNetwork(DisconnectKind.REGISTRATION_INVALID))
+        assertTrue(ReconnectLimit.isNetwork(DisconnectKind.NOT_FOUND))
+    }
+
+    /** Kullanıcı durdurunca (ya da yeni oturum açılınca) deneme kurulmaz ve hiçbir şey sayılmaz. */
+    @Test
+    fun stoppedCancelsRetries() {
+        val limit = ReconnectLimit()
+        repeat(7) { limit.next(SessionState.Disconnected(DisconnectKind.NOT_FOUND, "x"), true, 30, 0) }
+        assertEquals(ReconnectLimit.Step.Cancelled, limit.next(SessionState.Disconnected(DisconnectKind.NOT_FOUND, "x"), false, 30, 0))
+        assertEquals(7, limit.networkFailures)
+        limit.reset()
+        assertFalse(limit.isWaiting)
+        assertEquals(0, limit.waitedSeconds(0))
+    }
+
+    /** PS5 geri gelince satır yazılır ve bekleme süresi baştan sayılır; bağlan-kop döngüsü sınırsız sürmez. */
+    @Test
+    fun cameBackRestartsWindowButUnstableSessionsStop() {
+        val limit = ReconnectLimit()
+        assertNull(limit.cameBackLine(0))
+        for (i in 0 until 8) assertNull(limit.ended(DisconnectKind.NOT_FOUND, i * 30_000L))
+        assertEquals("PS5 geri geldi, oturum yeniden kuruldu (8 denemeden sonra, 240 sn)", limit.cameBackLine(240_000))
+        // PS5 14. dakikada döndü, oturum kısa sürdü: hemen durulmaz (bekleme yeniden sayılır).
+        var at = 14 * 60_000L
+        repeat(ReconnectLimit.MAX_UNSTABLE_SESSIONS) {
+            limit.connected(at)
+            at += 30_000
+            assertNull(limit.ended(DisconnectKind.NETWORK, at))
+        }
+        limit.connected(at)
+        assertEquals(DisconnectKind.RECONNECT_GAVE_UP, limit.ended(DisconnectKind.NETWORK, at + 30_000))
+    }
+
+    @Test
+    fun waitingLineFormat() {
+        assertEquals("PS5 oturumu: PS5'e ulaşılamıyor (kopma nedeni notFound), yeniden deneme 7, bekleme 30 sn; 95 sn'dir deneniyor, en çok 15 dk",
+            ReconnectLimit.waitingLine("notFound", 7, 30, 95))
     }
 
     /** PS5 kapalıyken açılması, başka cihazda kullanılırken bırakılması beklenir: bunlar sayılmaz. */

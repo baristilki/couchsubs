@@ -94,7 +94,15 @@
       <li>CouchSubs'ta Android TV'ni seç.</li>
       <li>TV'de hata ayıklama izni sorulunca <strong>Her zaman izin ver</strong>'i işaretleyip <strong>İzin ver</strong>'e bas. Uygulama kendiliğinden kurulur.</li>
     </ol>
-    <p>Bilgisayarın yoksa aynı kurulumu iPhone ya da Android telefondan yaparsın: <strong>Ayarlar › TV uygulamasını bu telefondan kur</strong>. Ağda birden çok Android TV varsa CouchSubs hangisine kurulacağını sorar. Elle kurmak istersen APK <a href="https://github.com/yorulmazsinan/couchsubs/releases/latest/download/CouchSubs-androidtv.apk">buradan</a> iner.</p>
+    <h2>Kablosuz hata ayıklama (Android 11 ve sonrası, eşleştirme kodu)</h2>
+    <p>Yeni Android TV ve Google TV'lerde (ör. TCL'nin Google TV'leri) eski hata ayıklama portu kapalıdır; TV'de izin sorusu hiç çıkmıyorsa bu yolu kullan:</p>
+    <ol>
+      <li>TV'de <strong>Geliştirici seçenekleri › Kablosuz hata ayıklama</strong>'yı aç ve içine gir.</li>
+      <li>Bu ekranın üstündeki <strong>IP adresi ve bağlantı noktası</strong>'nı (ör. 192.168.1.13:41234) CouchSubs'ta <strong>Eşleştirme kodu ile bağlan</strong> bölümüne yaz. Port TV'nin Hakkında sayfasında yazmaz; yalnız IP'yi yazarsan CouchSubs portu ağda kendisi arar.</li>
+      <li>İlk kurulumda TV'de <strong>Cihazı eşleme koduyla eşle</strong>'ye bas; açılan penceredeki <strong>IP adresi ve bağlantı noktası</strong>'nı (bu port farklıdır) ve <strong>Kablosuz eşleme kodu</strong>'nu yaz.</li>
+      <li>Pencere açıkken <strong>Eşleştir ve kur</strong>'a bas. Bir kez eşleşen TV bir daha kod istemez; port değişirse yalnız yeni adresi ve portu yaz.</li>
+    </ol>
+    <p>Bilgisayarın yoksa aynı kurulumu iPhone ya da Android telefondan yaparsın: <strong>Ayarlar › Cihazlar › TV uygulamasını kur</strong>. Ağda birden çok Android TV varsa CouchSubs hangisine kurulacağını sorar. Elle kurmak istersen APK <a href="https://github.com/yorulmazsinan/couchsubs/releases/latest/download/CouchSubs-androidtv.apk">buradan</a> iner.</p>
 
     <h2>Sık karşılaşılanlar</h2>
     <ul>

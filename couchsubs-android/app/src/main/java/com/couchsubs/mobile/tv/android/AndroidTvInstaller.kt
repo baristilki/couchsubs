@@ -53,6 +53,23 @@ class AndroidTvInstaller(
     /** Bu çağrıda APK kuruldu (ikinci deneme güncel bulsa da "kuruldu" sayılır). */
     private var installCompleted = false
 
+    /**
+     * Yalnız eşleme (#1433): formda bağlantı portu yok ve ağda bulunamadı. Kod tek kullanımlık olduğu için eşleme yine de
+     * yapılır, sonra kullanıcıdan yalnız port istenir. Windows'taki AdbWireless.PairOnlyAsync ve iPhone'daki pairOnly ile aynı.
+     */
+    fun pairOnly() {
+        val code = pairing ?: return
+        log.write("--- Android TV eşlemesi (Android, bağlantı portu bilinmiyor): TV $host, eşleme portu ${code.port}")
+        step(InstallStep.PAIRING)
+        try {
+            pairer(adbKey(), code)
+        } catch (error: Exception) {
+            log.write("HATA eşleme: ${error.message}")
+            throw error
+        }
+        log.write("Eşleme tamam (port ${code.port}).")
+    }
+
     /** Yeni adım: bekçinin süresi baştan başlar, arayüz adımı yazar. */
     private fun step(step: InstallStep) {
         stall?.enter(step)

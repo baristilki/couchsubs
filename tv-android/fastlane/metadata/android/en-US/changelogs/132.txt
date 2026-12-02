@@ -1,0 +1,1 @@
+0.9.129: Phone chat bubbles are drawn with rounded corners like the game's own bubbles.

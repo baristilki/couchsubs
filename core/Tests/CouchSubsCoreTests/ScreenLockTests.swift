@@ -600,6 +600,25 @@ extension ScreenLockTests {
         XCTAssertEqual(lock.unlocks, 0)
     }
 
+    /// #1443 (beta.116, günlük 10:36:06 ve kullanıcının TV fotoğrafı): GTA 6'nın sağ alttaki mesaj kartını hem bildirim alanı
+    /// hem otomatik ekran yazısı okudu; ikisi de kartın soluna ikiz kutu çizdi, kutular üst üste bindi. Bildirim alanı
+    /// öncelikli yoldur: onunla çakışan ekran yazısı çizilmez, bildirim kalkınca geri gelir.
+    func testNoticeCardHidesTheScreenTextReadingOfTheSameCard() {
+        let lock = ScreenLock()
+        let card = TextBox(left: 0.79, top: 0.81, right: 0.98, bottom: 0.97)
+        let notice = ScreenTranslation.Item(source: "Yago Jason we did it bro!!!! I think the guardias r FINALLY bringin me in!",
+                                            translation: "Yago Jason, başardık dostum!!!!", box: card, lineHeight: 0.03)
+        let body = ScreenLock.Block(key: "e did it bro", box: TextBox(left: 0.8, top: 0.85, right: 0.97, bottom: 0.93))
+        XCTAssertTrue(ScreenLock.blocks("auto-notice-1"))
+        XCTAssertTrue(lock.block(id: "auto-notice-1", payload: Self.payload([notice])).isEmpty)
+        // Otomatik ekran yazısı aynı kartın gövdesini okudu: çizilmez.
+        XCTAssertTrue(lock.offer(id: "auto-7", payload: Self.payload([Self.item("e did it bro", body)])).isEmpty)
+        XCTAssertNil(lock.displayed["auto-7"])
+        // Bildirim kalktı: ekran yazısının kutusu çizilir.
+        XCTAssertEqual(lock.block(id: "auto-notice-1", payload: nil).map(\.id), ["auto-7"])
+        XCTAssertNotNil(lock.displayed["auto-7"])
+    }
+
     func testDetectorDroppingAnAreaForAMomentDoesNotUnlock() {
         let lock = ScreenLock()
         let list = Self.screen()
@@ -624,6 +643,31 @@ extension ScreenLockTests {
         _ = lock.observe(header, at: 5000, read: [headerArea])
         _ = lock.observe(header, at: 5500, read: [headerArea])
         XCTAssertEqual(lock.unlocks, 1)
+    }
+
+    /// #1391 (beta.115, Windows): GTA 6 haritasında iki otomatik alan aynı kartı okudu; aynı öncelikteki alanlar
+    /// ayıklanmıyordu, kartın açıklaması kartın içinde ve solunda, kartın dışına taşan gri kutuda iki kez çiziliyordu. Aynı
+    /// yer için tek örtü: büyük olan kalır, küçük kopya çizilmez; kilitliyken de. Windows ve Android aynı.
+    func testTwoAutoAreasReadingTheSameCardDrawItOnce() {
+        let body = "when ready pack up and leave the motel to meet dre'quan in vice city"
+        let card = ScreenLock.Block(key: body, box: TextBox(left: 0.44, top: 0.40, right: 0.82, bottom: 0.47))
+        let wide = ScreenLock.Block(key: "km " + body, box: TextBox(left: 0.18, top: 0.40, right: 0.82, bottom: 0.50))
+        let label = ScreenLock.Block(key: "recenter", box: TextBox(left: 0.86, top: 0.78, right: 0.95, bottom: 0.81))
+        let lock = ScreenLock()
+        _ = lock.offer(id: "auto-1", payload: Self.payload([Self.item(body, card)]))
+        _ = lock.offer(id: "auto-2", payload: Self.payload([Self.item("km " + body, wide), Self.item("recenter", label)]))
+        XCTAssertNil(lock.displayed["auto-1"])
+        XCTAssertEqual(lock.displayed["auto-2"]?.blocks?.map(\.box), [wide.box, label.box])
+        _ = lock.offer(id: "auto-2", payload: Self.payload([Self.item("recenter", label)]))
+        XCTAssertEqual(lock.displayed["auto-1"]?.blocks?.map(\.box), [card.box])
+
+        let locked = ScreenLock()
+        _ = locked.offer(id: "auto-1", payload: Self.payload([Self.item(body, card)]))
+        _ = locked.observe([card], at: 0)
+        _ = locked.observe([card], at: 500)
+        XCTAssertTrue(locked.locked)
+        _ = locked.offer(id: "auto-2", payload: Self.payload([Self.item("km " + body, wide)]))
+        XCTAssertEqual(locked.displayed.values.flatMap { $0.blocks ?? [] }.count, 1)
     }
 
     private final class RoutesTranslator: TextTranslator {

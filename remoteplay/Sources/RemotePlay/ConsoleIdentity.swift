@@ -24,7 +24,9 @@ public enum ConsoleIdentity {
 
     /// Aramaya yanıt veren PS5 kayıtlı PS5 mi: iki tarafta da kimlik varsa kimlik (ad bakılmaz), yoksa ad (boşluk ve harf
     /// büyüklüğü gözetilmez; kayıtta ad yoksa her yanıt kabul edilir).
+    /// Türü farklı yanıt (kayıtlı PS4 aranırken aynı adlı PS5) kayıtlı konsol sayılmaz.
     public static func isRegistered(_ info: ConsoleInfo, _ console: RegisteredConsole) -> Bool {
+        guard info.kind == console.kind else { return false }
         if let wanted = console.hostId, let found = info.hostId { return wanted == found }
         return matchesName(info, console.name)
     }
@@ -50,17 +52,19 @@ public enum ConsoleIdentity {
         let name = renamed ? info.name.trimmingCharacters(in: .whitespacesAndNewlines) : console.name
         let hostId = console.hostId ?? info.hostId
         guard info.host != console.host || hostId != console.hostId || name != console.name else { return nil }
-        return RegisteredConsole(host: info.host, name: name, registKey: console.registKey, morning: console.morning, hostId: hostId)
+        return RegisteredConsole(host: info.host, name: name, registKey: console.registKey, morning: console.morning, hostId: hostId,
+                                 target: console.target)
     }
 
     /// Kayıt güncellenince günlüğe giden satır (Windows ve Android'de aynı metin).
     public static func changeLine(from old: RegisteredConsole, to new: RegisteredConsole) -> String {
         var parts: [String] = []
+        let kind = new.kind.displayName
         if old.host != new.host {
-            parts.append("PS5 yeni adreste bulundu: \(old.host) → \(new.host) (\(old.hostId != nil ? "host-id ile" : "adıyla"))")
+            parts.append("\(kind) yeni adreste bulundu: \(old.host) → \(new.host) (\(old.hostId != nil ? "host-id ile" : "adıyla"))")
         }
-        if old.hostId == nil, let id = new.hostId { parts.append("PS5 kimliği kayda yazıldı: \(id)") }
-        if old.name != new.name { parts.append("PS5'in adı değişmiş: \(old.name) → \(new.name)") }
+        if old.hostId == nil, let id = new.hostId { parts.append("\(kind) kimliği kayda yazıldı: \(id)") }
+        if old.name != new.name { parts.append("\(new.kind.genitive) adı değişmiş: \(old.name) → \(new.name)") }
         return parts.joined(separator: "; ")
     }
 }
@@ -105,14 +109,16 @@ public final class ConsoleFinder: @unchecked Sendable {
     private let discover: (String?) -> [ConsoleInfo]
     public var onChange: ((RegisteredConsole) -> Void)?
 
-    /// `discover(nil)` tüm ağı, `discover(adres)` yalnız o adresi sorar (bloklar).
-    public init(console: RegisteredConsole, discover: @escaping (String?) -> [ConsoleInfo] = ConsoleFinder.liveDiscover) {
+    /// `discover(nil)` tüm ağı, `discover(adres)` yalnız o adresi sorar (bloklar). Verilmezse ağ kayıtlı konsolun türüyle
+    /// sorulur (PS5 kaydında yalnız PS5 paketi gider).
+    public init(console: RegisteredConsole, discover: ((String?) -> [ConsoleInfo])? = nil) {
         current = console
-        self.discover = discover
+        let kind = console.kind
+        self.discover = discover ?? { ConsoleFinder.liveDiscover($0, kind: kind) }
     }
 
-    public static func liveDiscover(_ host: String?) -> [ConsoleInfo] {
-        Console.search(timeout: .seconds(host == nil ? 3 : 2), host: host)
+    public static func liveDiscover(_ host: String?, kind: ConsoleKind = .ps5) -> [ConsoleInfo] {
+        Console.search(timeout: .seconds(host == nil ? 3 : 2), host: host, kinds: [kind])
     }
 
     public var console: RegisteredConsole {

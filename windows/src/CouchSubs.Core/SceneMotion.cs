@@ -14,6 +14,11 @@ namespace CouchSubs.Core;
 /// <see cref="HoldMs"/> sonrasına dek okumadan çıkarılır. Gerçek altyazıyı düşürmemek için konuşan adlı satır ve küçük
 /// harfli, <see cref="MaxWords"/>'ten uzun satır hiç çıkarılmaz; yalnız yatay kayma ve boy değişimi sayılır (yukarı itilen
 /// altyazı satırı kalır); yalnız birebir aynı okuma, önceki okumalarla karşılaştırılır. Tek karede hiçbir şey çıkarılmaz.
+/// Yatay kayma iki kenarın da aynı yöne en az <see cref="Shift"/> kaymasıdır, boy değişimi de genişliğin aynı yönde
+/// <see cref="WidthScale"/> katı değişmesiyle birliktedir: araçta ya da at üstünde arka plan kayarken yazı tanıma yerinde
+/// duran altyazının yanındaki zemin lekesini kutuya katıyor, <see cref="OcrNoise"/> lekeyi metinden siliyor ama kutu lekeyle
+/// kalıyordu; altyazı "kayan yazı" sayılıp atılıyordu (beta.112, Mafia: The Old Country, "ENZO•. Come on,"). Tek başına
+/// okunan konuşan adı ("LEO:", <see cref="SpeakerPrefix.NameOnly"/>) da çıkarılmaz: ortalanmış altyazıda yeri her cümlede kayar.
 /// Mac/iPhone (SceneMotion.swift) ve Android (SceneMotion.kt) aynı kuralları ve eşikleri uygular; ortak deneme dosyası
 /// core/Tests/CouchSubsCoreTests/Fixtures/scene-motion.json.
 /// </summary>
@@ -25,6 +30,11 @@ public sealed class SceneMotion
     public const double Shift = 0.02;
     /// <summary>Satır boyu en az bu kat değişirse (yaklaşan/uzaklaşan tabela) kayan yazıdır.</summary>
     public const double Scale = 1.4;
+    /// <summary>
+    /// Boy <see cref="Scale"/> katı değişen yazının genişliği de aynı yönde en az bu kat değişmeli (yaklaşan tabela
+    /// bütünüyle büyür; zemin lekesi kutuyu yalnız yukarı ya da aşağı uzatır).
+    /// </summary>
+    public const double WidthScale = 1.18;
     /// <summary>Son kaymadan bu kadar sonra yazı yeniden aday olur.</summary>
     public const long HoldMs = 1000;
     /// <summary>Küçük harfli satır en çok bu kadar sözcükse kayan yazı sayılabilir.</summary>
@@ -35,8 +45,10 @@ public sealed class SceneMotion
     private sealed class Anchor
     {
         public required string Text;
-        public double Center;
+        public double Left;
+        public double Right;
         public double Height;
+        public double Center => (Left + Right) / 2;
         public long Since;
         public long LastSeen;
         public long? MovedAt;
@@ -73,21 +85,21 @@ public sealed class SceneMotion
                 .OrderBy(anchor => Math.Abs(anchor.Center - center)).FirstOrDefault();
             if (match is null)
             {
-                fresh.Add(new Anchor { Text = text, Center = center, Height = height, Since = time, LastSeen = time });
+                fresh.Add(new Anchor { Text = text, Left = box.Left, Right = box.Right, Height = height, Since = time, LastSeen = time });
                 kept.Add(line);
                 continue;
             }
             used.Add(match);
             match.LastSeen = time;
-            if (Moved(match, center, height))
+            if (Moved(match, box))
             {
                 match.MovedAt = time;
-                (match.Center, match.Height, match.Since) = (center, height, time);
+                (match.Left, match.Right, match.Height, match.Since) = (box.Left, box.Right, height, time);
             }
             else if (time - match.Since > WindowMs)
             {
                 // Yerinde duran yazının ölçüsü tazelenir: çok yavaş kayma (pencere başına Shift'ten az) birikmez.
-                (match.Center, match.Height, match.Since) = (center, height, time);
+                (match.Left, match.Right, match.Height, match.Since) = (box.Left, box.Right, height, time);
             }
             if (match.MovedAt is { } moved && time - moved <= HoldMs) removed.Add(line);
             else kept.Add(line);
@@ -104,21 +116,29 @@ public sealed class SceneMotion
     }
 
     /// <summary>
-    /// Satır kayan yazı sayılabilir mi: konuşan adı yok, en az üç harf/rakam; küçük harf taşıyorsa en çok
-    /// <see cref="MaxWords"/> sözcük (konuşma cümlesi hiç çıkarılmaz).
+    /// Satır kayan yazı sayılabilir mi: konuşan adı yok (tek başına ad da), en az üç harf/rakam; küçük harf taşıyorsa en
+    /// çok <see cref="MaxWords"/> sözcük (konuşma cümlesi hiç çıkarılmaz).
     /// </summary>
     internal static bool Eligible(string text)
     {
-        if (SpeakerPrefix.Parse(text) is not null || text.Count(char.IsLetterOrDigit) < 3) return false;
+        if (SpeakerPrefix.Parse(text) is not null || SpeakerPrefix.NameOnly(text) is not null
+            || text.Count(char.IsLetterOrDigit) < 3) return false;
         return !text.Any(char.IsLower) || SceneText.WordCount(text) <= MaxWords;
     }
 
     private static string Key(string text) => text.Trim().ToLowerInvariant();
 
-    private static bool Moved(Anchor anchor, double center, double height)
+    /// <summary>
+    /// Kutu kaydı mı: iki kenar da aynı yöne en az <see cref="Shift"/> kaydıysa ya da boy en az <see cref="Scale"/> katı
+    /// değiştiyse ve genişlik de aynı yönde <see cref="WidthScale"/> katı değiştiyse. Bir kenarı yerinde kalan kutu kaymaz.
+    /// </summary>
+    private static bool Moved(Anchor anchor, TextBox box)
     {
-        if (Math.Abs(center - anchor.Center) >= Shift) return true;
-        if (anchor.Height <= 0 || height <= 0) return false;
-        return Math.Max(height, anchor.Height) >= Scale * Math.Min(height, anchor.Height);
+        double leftShift = box.Left - anchor.Left, rightShift = box.Right - anchor.Right;
+        if (leftShift * rightShift > 0 && Math.Min(Math.Abs(leftShift), Math.Abs(rightShift)) >= Shift) return true;
+        double height = box.Bottom - box.Top, width = box.Right - box.Left, anchorWidth = anchor.Right - anchor.Left;
+        if (anchor.Height <= 0 || height <= 0 || anchorWidth <= 0 || width <= 0) return false;
+        if (Math.Max(height, anchor.Height) < Scale * Math.Min(height, anchor.Height)) return false;
+        return height > anchor.Height ? width >= WidthScale * anchorWidth : anchorWidth >= WidthScale * width;
     }
 }

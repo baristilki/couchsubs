@@ -172,7 +172,7 @@ jobs:
           allowed='^(kernel32|user32|advapi32|shell32|ole32|oleaut32|gdi32|ws2_32|wsock32|iphlpapi|bcrypt|bcryptprimitives|crypt32|secur32|normaliz|msvcrt|ntdll|api-ms-win-.*|ucrtbase)\.dll$'
           bad=$(awk '{print tolower($3)}' deps.txt | grep -Ev "$allowed" || true)
           if [ -n "$bad" ]; then echo "İzin verilmeyen bağımlılık: $bad"; exit 1; fi
-          for fn in cs_init cs_discover cs_discover_ex cs_discover_id cs_wake cs_register cs_session_start cs_session_start_ex cs_session_stop cs_crash_install; do
+          for fn in cs_init cs_discover cs_discover_ex cs_discover_id cs_wake cs_register cs_register_search cs_session_start cs_session_start_ex cs_session_start_ex2 cs_session_start_ex3 cs_session_start_console cs_session_stop cs_crash_install; do
             objdump -p "$DLL" | grep -qw "$fn" || { echo "Dışa aktarılmamış: $fn"; exit 1; }
           done
           ls -l "$DLL"
@@ -415,7 +415,34 @@ jobs:
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "ekran görüntüsü aracı zamanında bitmedi" }
           if (Test-Path screens/errors.txt) { Get-Content screens/errors.txt; throw "ekranlardan biri hata verdi" }
           $count = (Get-ChildItem screens -Filter *.png).Count
-          if ($count -lt 86) { throw "beklenen 86 ekran görüntüsü (ScreenRenderer.ExpectedCount), bulunan: $count" }
+          if ($count -lt 94) { throw "beklenen 94 ekran görüntüsü (ScreenRenderer.ExpectedCount), bulunan: $count" }
+
+      # Ekranların önce/sonra karşılaştırması için (ör. Ayarlar değişiklikleri) görüntüler indirilebilir.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: couchsubs-windows-screens
+          path: screens/*.png
+          retention-days: 14
+
+      # Dar pencere (küçük ekran, %125-150 ölçek) Türkçe: üst çubuk hapları sekmelere binmemeli, Ayarlar menüsü kaymalı (#1576).
+      - name: Dar pencere ekran görüntüleri
+        shell: pwsh
+        run: |
+          $env:COUCHSUBS_RENDER_SET = 'dar'
+          $env:COUCHSUBS_RENDER_LANG = 'tr-TR'
+          $p = Start-Process publish/CouchSubs/CouchSubs.exe -ArgumentList "--render-screens", "$PWD/screens-dar" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "dar pencere görüntüleri zamanında bitmedi" }
+          if (Test-Path screens-dar/errors.txt) { Get-Content screens-dar/errors.txt; throw "dar pencere ekranlarından biri hata verdi" }
+          $count = (Get-ChildItem screens-dar -Filter *.png).Count
+          if ($count -lt 24) { throw "beklenen 24 dar pencere görüntüsü, bulunan: $count" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: couchsubs-windows-screens-dar
+          path: screens-dar/*.png
+          retention-days: 14
 
       # Perde: boşta işlemci (hedef ≤ %2). Sanal makinede ekran kartı yok (WPF yazılımla çizer), değer gerçek bilgisayardakinden
       # yüksek çıkar; bilgi amaçlıdır, adımı düşürmez. Aynı komut bir Windows bilgisayarda gerçek değeri verir.

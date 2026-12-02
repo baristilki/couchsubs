@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Text.Json;
+
 namespace CouchSubs.Core.Tests;
 
 /// <summary>Ekranda zaten Türkçe olan satır çevrilmez (#289; Mac: TurkishTextTests.swift, Android: TurkishTextTest.kt).</summary>
@@ -22,6 +24,30 @@ public class TurkishTextTests
     [InlineData("Play Grand Theft Auto V's Story Mode.")]
     [InlineData("Kurulum sirasmda PS5 sisteminizi kapatmayn.")] // Türkçe harf yok: temkinli, çeviriye gider.
     public void OtherLinesAreNotSure(string text) => Assert.False(TurkishText.IsSure(text));
+
+    /// <summary>
+    /// PS5'in Türkçe menüsü (#1443): ortak deneme dosyası turkish-menu.json (Mac/iPhone TurkishTextTests.swift, Android
+    /// TurkishTextTest.kt). Harfleri düzleşmiş Türkçe satır Türkçe sayılır, İngilizce satır sayılmaz; çeviri Türkçe harfler
+    /// düzleştirilerek aslıyla karşılaştırılır; tek başına okunmuş kısa kırıntı çizilmez.
+    /// </summary>
+    [Fact]
+    public void SharedTurkishMenuCases()
+    {
+        using var fixture = JsonDocument.Parse(File.ReadAllText(PackFixtures.Path("turkish-menu.json")));
+        var root = fixture.RootElement;
+        foreach (var text in root.GetProperty("turkish").EnumerateArray().Select(e => e.GetString()!))
+            Assert.True(TurkishText.LooksTurkish(text), text);
+        foreach (var text in root.GetProperty("english").EnumerateArray().Select(e => e.GetString()!))
+            Assert.False(TurkishText.LooksTurkish(text), text);
+        foreach (var pair in root.GetProperty("unchanged").EnumerateArray())
+            Assert.True(TurkishText.IsUnchanged(pair[0].GetString()!, pair[1].GetString()!), pair[0].GetString());
+        foreach (var pair in root.GetProperty("changed").EnumerateArray())
+            Assert.False(TurkishText.IsUnchanged(pair[0].GetString()!, pair[1].GetString()!), pair[0].GetString());
+        foreach (var text in root.GetProperty("stray").EnumerateArray().Select(e => e.GetString()!))
+            Assert.True(StrayWord.IsStray(text), text);
+        foreach (var text in root.GetProperty("notStray").EnumerateArray().Select(e => e.GetString()!))
+            Assert.False(StrayWord.IsStray(text), text);
+    }
 
     private static async Task Run(SubtitlePipeline pipeline, int frames)
     {

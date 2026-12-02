@@ -87,6 +87,44 @@ public partial class RegionWatcherTests
     }
 
     private static readonly WatchedArea Quest = new("q", "Quest", ExtraAreaPreset.Quest.Region());
+
+    /// <summary>
+    /// Kendi ek alandaki tuş çubuğu komutu (#1606) arayüz sözlüğünden, paketten ve motordan önce çevrilir: GTA 6 paketi
+    /// "SCRUB"u diyalogdan "Ezik..." diye, motor "LEAVE"i "Defolun." diye çeviriyordu. Mac/iPhone ve Android aynı.
+    /// </summary>
+    [Fact]
+    public async Task OwnAreaButtonCommandsComeFromTheGlossaryBeforeThePack()
+    {
+        var reader = new Reader { Lines = [Line("LEAVE")] };
+        var translator = new Translator { Map = _ => "Defolun." };
+        var server = new Server();
+        var watcher = new RegionWatcher(reader, translator, server)
+        {
+            TranslatesUiCommands = true,
+            PackLookup = text => string.Equals(text, "leave", StringComparison.OrdinalIgnoreCase) ? new PackMatch("Ezik...", []) : null,
+        };
+        await watcher.PassAsync(Shade(32), [Quest]);
+        await watcher.PassAsync(Shade(32), [Quest]);
+        Assert.Equal("Çık", Assert.Single(server.Sent).Text);
+        Assert.Empty(translator.Calls);
+    }
+
+    /// <summary>
+    /// Kendi ek alan haritanın yazısını okuyunca (#1385) harita sayılır ve bu <see cref="RegionWatcher.MapTextHoldMs"/>
+    /// boyunca sürer: aynı ekranın öbür kendi alanları da ikiz kutu çizmez. Mac/iPhone ve Android aynı.
+    /// </summary>
+    [Fact]
+    public void OwnAreaReadingTheMapHoldsTheMapLayout()
+    {
+        long clock = 0;
+        var watcher = new RegionWatcher(new Reader(), new Translator(), new Server(), clock: () => clock);
+        Assert.False(watcher.MapText(["SCRUB \uFFFC", "LEAVE \uFFFC"]));
+        Assert.True(watcher.MapText(["STORY", "Earn Cash", "OPTIONAL"]));
+        clock = RegionWatcher.MapTextHoldMs;
+        Assert.True(watcher.MapText(["Take a Vehicle to Moses"]));
+        clock = RegionWatcher.MapTextHoldMs + 1;
+        Assert.False(watcher.MapText(["Take a Vehicle to Moses"]));
+    }
     private static readonly WatchedArea Phone = new("p", "Phone", ExtraAreaPreset.Phone.Region());
 
     private static TextLine Line(string text, double top = 0.2, double height = 0.1) => new(text, new TextBox(0.1, top, 0.9, top + height));
@@ -147,10 +185,8 @@ public partial class RegionWatcherTests
         Assert.Equal("Gidip bakarım.", server.Sent[^1].Text);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task OmittingOneBubbleBetweenUnchangedNeighborsRequiresASecondRead(bool stillMissing)
+    [Fact]
+    public async Task OmittingOneBubbleBetweenUnchangedNeighborsRequiresConfirmation()
     {
         using var lifetime = new CancellationTokenSource();
         var phone = Phone with { PanelLifetime = lifetime.Token, Region = new CropRegion(0, 1, 0, 1) };
@@ -166,14 +202,10 @@ public partial class RegionWatcherTests
         reader.Lines = [full[0], full[1], full[3]];
         await watcher.PassAsync(Shade(170), [phone]);
         Assert.Equal(sends, server.Sent.Count);
-        if (!stillMissing) reader.Lines = full;
-
-        await watcher.PassAsync(Shade(170), [phone]);
-        // Düşen balon PhoneSteady.HoldTurns tur bekletilir; sonra da yoksa silinir.
         Assert.Equal(3, server.Blocks[^1]?.Count);
-        await watcher.PassAsync(Shade(170), [phone]);
-        Assert.Equal(stillMissing ? 2 : 3, server.Blocks[^1]?.Count);
-        Assert.DoesNotContain(server.Blocks, blocks => blocks?.Count == 2 && !stillMissing);
+        for (var i = 0; i < PhoneSteady.DegradedTurns - 1; i++)
+            await watcher.PassAsync(Shade(170), [phone]);
+        Assert.Equal(2, server.Blocks[^1]?.Count);
     }
 
     [Fact]
@@ -1143,6 +1175,51 @@ public partial class RegionWatcherTests
         Assert.All(server.Sent, sent => Assert.Equal("", sent.Text));
     }
 
+    /// <summary>
+    /// PS5'in Türkçe menüsü Türkçe harfleri düzleşmiş okunur ("Yeni ayllk oyunlarl kesfedin"): zaten Türkçedir, motora
+    /// gitmez, yanına çizilmez (#1443).
+    /// </summary>
+    [Fact]
+    public async Task FoldedTurkishMenuIsNotTranslated()
+    {
+        var reader = new Reader { Lines = [Line("Yeni ayllk oyunlarl kesfedin")] };
+        var translator = new Translator();
+        var server = new Server();
+        var watcher = new RegionWatcher(reader, translator, server);
+        for (var i = 0; i < 3; i++) await watcher.PassAsync(Shade(10), [Quest]);
+        Assert.Empty(translator.Calls);
+        Assert.All(server.Sent, sent => Assert.Equal("", sent.Text));
+    }
+
+    /// <summary>Motor düzleşmiş Türkçeyi Türkçe harflerle döndürse de ("Bos alan" → "Boş alan") çeviri aslıyla aynıdır (#1443).</summary>
+    [Fact]
+    public async Task TranslationThatOnlyRestoresTurkishLettersIsNotShown()
+    {
+        var reader = new Reader { Lines = [Line("Bos alan")] };
+        var translator = new Translator { Map = _ => "Boş alan" };
+        var server = new Server();
+        var watcher = new RegionWatcher(reader, translator, server) { SkipsTurkish = false };
+        for (var i = 0; i < 3; i++) await watcher.PassAsync(Shade(10), [Quest]);
+        Assert.All(server.Sent, sent => Assert.Equal("", sent.Text));
+    }
+
+    /// <summary>Tek başına okunmuş anlamsız kırıntı ("gund") motora gitmez, çizilmez; kısa İngilizce etiket çevrilir (#1443).</summary>
+    [Fact]
+    public async Task StrayCrumbIsNotTranslatedButShortWordIs()
+    {
+        var reader = new Reader { Lines = [Line("gund")] };
+        var translator = new Translator();
+        var server = new Server();
+        var watcher = new RegionWatcher(reader, translator, server);
+        for (var i = 0; i < 3; i++) await watcher.PassAsync(Shade(10), [Quest]);
+        Assert.Empty(translator.Calls);
+        Assert.All(server.Sent, sent => Assert.Equal("", sent.Text));
+
+        reader.Lines = [Line("Ammo")];
+        for (var i = 0; i < 3; i++) await watcher.PassAsync(Shade(60), [Quest]);
+        Assert.Equal(["Ammo"], translator.Calls);
+    }
+
     [Fact]
     public async Task EnglishTextWithTurkishNameIsTranslated()
     {
@@ -1252,11 +1329,16 @@ public partial class RegionWatcherTests
         Assert.Equal(["Call me when you get this."], translator.Calls);
     }
 
+    /// <summary>
+    /// Tuş çubuğu komutu sözlükten, paketten önce (#1606: GTA 6 paketi "SCRUB"u diyalogdaki "Scrub..." satırından "Ezik..."
+    /// diye çeviriyordu); sözlük kapalıyken (dil çifti en → tr değil) paket, o da yoksa motor.
+    /// </summary>
     [Theory]
     [InlineData(true, null, "Aç", false)]
-    [InlineData(true, "Menüyü aç", "Menüyü aç", false)]
+    [InlineData(true, "Menüyü aç", "Aç", false)]
+    [InlineData(false, "Menüyü aç", "Menüyü aç", false)]
     [InlineData(false, null, "TR: OPEN", true)]
-    public async Task CommandGlossaryRespectsPackAndLanguagePair(bool enabled, string? packText, string expected, bool usesEngine)
+    public async Task CommandGlossaryPrecedesPackAndRespectsLanguagePair(bool enabled, string? packText, string expected, bool usesEngine)
     {
         var reader = new Reader { Lines = [Line("OPEN")] };
         var translator = new Translator();

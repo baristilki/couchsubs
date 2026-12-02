@@ -1,0 +1,26 @@
+{
+ "lastLine": {
+  "before": "2026-11-30 11:55:00",
+  "lines": [
+   "[2026-11-30 11:42:03.741] oturum başladı: en→tr",
+   "[2026-11-30 11:42:07.519] ilk kare: oturum başından 3781 ms sonra",
+   "[2026-11-30 11:42:07] [chiaki info] Switched to profile 0, resolution: 1920x1080",
+   "   devam satırı (zamansız)",
+   "[2026-11-30 11:55:18.823] oturum başladı: en→tr"
+  ],
+  "expectedAt": "2026-11-30 11:42:07",
+  "expectedLine": "[2026-11-30 11:42:07] [chiaki info] Switched to profile 0, resolution: 1920x1080"
+ },
+ "lines": [
+  {"started": "2026-11-30 11:42:01", "lastAt": "2026-11-30 11:42:07", "lastLine": "[2026-11-30 11:42:07] [chiaki info] Switched to profile 0, resolution: 1920x1080",
+   "expected": "önceki oturum beklenmedik bitti: başlangıç 2026-11-30 11:42:01, süre 6 sn, son satır: [2026-11-30 11:42:07] [chiaki info] Switched to profile 0, resolution: 1920x1080"},
+  {"started": "2026-11-30 11:00:00", "lastAt": "2026-11-30 11:42:07", "lastLine": "x",
+   "expected": "önceki oturum beklenmedik bitti: başlangıç 2026-11-30 11:00:00, süre 42 dk 7 sn, son satır: x"},
+  {"started": "2026-11-30 11:00:00", "lastAt": null, "lastLine": null,
+   "expected": "önceki oturum beklenmedik bitti: başlangıç 2026-11-30 11:00:00, süre bilinmiyor, son satır yok"},
+  {"started": "2026-11-30 11:00:00", "lastAt": "2026-11-30 10:59:00", "lastLine": "eski",
+   "expected": "önceki oturum beklenmedik bitti: başlangıç 2026-11-30 11:00:00, süre bilinmiyor, son satır (oturumdan önce): eski"},
+  {"started": "2026-11-30 11:00:00", "lastAt": "2026-11-30 11:00:59", "lastLine": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "expected": "önceki oturum beklenmedik bitti: başlangıç 2026-11-30 11:00:00, süre 59 sn, son satır: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…"}
+ ]
+}

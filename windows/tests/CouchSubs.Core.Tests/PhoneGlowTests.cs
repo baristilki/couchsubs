@@ -38,6 +38,36 @@ public class PhoneGlowTests
         }
     }
 
+    /// <summary>
+    /// Uygulama değişince ekranın tonu kayıtlıdan çok sapar; iz kısmen tutuyorsa ışıklı ekran telefonu yine tutar (#1443,
+    /// beta.113 Windows günlüğü).
+    /// </summary>
+    [Fact]
+    public void LitScreenWithPartialPrintHoldsThePhone()
+    {
+        foreach (var item in Vectors().GetProperty("holdsWithPrint").EnumerateArray())
+        {
+            var name = item.GetProperty("name").GetString();
+            var recorded = Glow(item.GetProperty("recorded"));
+            var current = Glow(item.GetProperty("current"));
+            var similarity = item.GetProperty("similarity").GetDouble();
+            Assert.True(PhoneGlow.Holds(recorded, current, similarity) == item.GetProperty("holds").GetBoolean(), name);
+        }
+    }
+
+    /// <summary>Işık kaydının yenilenmesi: ışıklı ölçülmeyen yenileme önceki ışıklı kaydı silmez (#1443, beta.111).</summary>
+    [Fact]
+    public void GlowRefreshKeepsTheLastLitRecord()
+    {
+        static PhoneGlow.Glow? Optional(JsonElement value) => value.ValueKind == JsonValueKind.Null ? null : Glow(value);
+        foreach (var item in Vectors().GetProperty("refreshed").EnumerateArray())
+        {
+            var name = item.GetProperty("name").GetString();
+            Assert.True(PhoneGlow.Refreshed(Optional(item.GetProperty("recorded")), Optional(item.GetProperty("measured")))
+                        == Optional(item.GetProperty("result")), name);
+        }
+    }
+
     /// <summary>Sentetik kare: her yer <paramref name="background"/>, ekran kutusu <paramref name="screen"/> tonunda (null: ekran yok).</summary>
     private static Frame Scene(int width, int height, int background, int? screen, double[] box)
     {
@@ -68,7 +98,9 @@ public class PhoneGlowTests
             var name = sequence.GetProperty("name").GetString();
             int background = sequence.GetProperty("background").GetInt32(), screen = sequence.GetProperty("screen").GetInt32();
             var opener = Scene(width, height, background, screen, screenBox);
-            var tracker = new GamePhoneTracker(frame => ReferenceEquals(frame, opener) ? (pose, true) : null, glows: true);
+            // Gözlem sayılan kareler: açılış karesi ve 'seen' parçalarının kareleri.
+            var sighted = new List<Frame> { opener };
+            var tracker = new GamePhoneTracker(frame => sighted.Any(seen => ReferenceEquals(seen, frame)) ? (pose, true) : null, glows: true);
             var log = new List<string>();
             tracker.Log = log.Add;
             long t = 0;
@@ -82,6 +114,7 @@ public class PhoneGlowTests
                 var image = Scene(width, height,
                     part.TryGetProperty("background", out var b) ? b.GetInt32() : background,
                     lit ? part.TryGetProperty("screen", out var s) ? s.GetInt32() : screen : null, screenBox);
+                if (part.TryGetProperty("seen", out var seenPart) && seenPart.GetBoolean()) sighted.Add(image);
                 var openAll = part.TryGetProperty("openAll", out var all) && all.GetBoolean();
                 for (var i = 0; i < part.GetProperty("samples").GetInt32(); i++, t += GamePhoneTracker.IntervalMs)
                 {

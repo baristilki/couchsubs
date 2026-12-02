@@ -145,6 +145,8 @@ targets:
         UIBackgroundModes: [audio]
         UILaunchScreen: {}
         UIApplicationSupportsIndirectInputEvents: true
+        # iPad'de çoklu görev açık (oyun rehberi, mesajlaşma yanında). Tam ekran zorunlu değil: altyazı ekranı yatay ister,
+        # bölünmüş pencerede iOS bu isteği yok sayar ve ekran pencerenin boyuna göre çizilir (Orientation).
         UIRequiresFullScreen: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -187,8 +189,11 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.couchsubs.ios
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # Yalnız iPhone: iPad'de iPhone uyumluluk kipinde açılır (App Store iPad ekran görüntüsü istemez).
-        TARGETED_DEVICE_FAMILY: "1"
+        # iPhone ve iPad (yerel iPad uygulaması; eskiden iPad'de iPhone uyumluluk kipinde ortada küçük pencere gibi açılıyor,
+        # yatayda sıkışıyordu). iPad'de geniş pencerede ekranlar ortada sınırlı sütunda (Mobile.Layout), dört yön ve çoklu
+        # görev (Split View, Slide Over, Stage Manager) açık: UIRequiresFullScreen false. App Store iPad ekran görüntüsü
+        # ister (13 inç, 2064x2752).
+        TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_EMIT_LOC_STRINGS: YES
         DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
         # Crashlytics betiği Info.plist'i okur.

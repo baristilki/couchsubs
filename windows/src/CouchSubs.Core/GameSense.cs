@@ -49,6 +49,25 @@ public sealed class GameSense
     private bool asked;
     /// <summary>Bu oturumda "telefon aranmıyor" satırı yazıldı (<see cref="ShouldLogPhoneIdle"/>).</summary>
     private bool phoneIdleLogged;
+    /// <summary>Paketten tanınan oyunun son satırının (ya da tanınmasının) zamanı (ms; <see cref="StaleMs"/>).</summary>
+    private long ownAt;
+    /// <summary>Paketten tanınan oyunun son satırından beri başka oyunların paketlerine düşen satırlar (oyun anahtarıyla).</summary>
+    private readonly Dictionary<string, int> othersSince = [];
+    private string? changeLine;
+
+    /// <summary>
+    /// Paketten tanınan oyun bu kadar süredir kendi paketinden satır almıyorsa ve bu arada başka bir oyunun paketine
+    /// <see cref="OtherVotes"/> satır düştüyse bırakılır (#1576: GTA 6'dan Lies of P'ye geçilince GTA 6'nın alanları ve
+    /// telefon araması Lies of P'de de çalışıyordu). Başka oyun <see cref="Threshold"/> satıra ulaşınca ona geçilir.
+    /// </summary>
+    public const long StaleMs = 60_000;
+    public const int OtherVotes = 3;
+
+    /// <summary>
+    /// Son değişikliğin günlük satırı (<see cref="NoteLine(string?, string?, long)"/> ya da <see cref="NoteScreenText"/>
+    /// true döndürünce): ilk tanınmada <see cref="RecognizedLog"/>, sonra <see cref="ChangedLog"/>.
+    /// </summary>
+    public string? ChangeLine { get { lock (gate) return changeLine; } }
 
     /// <summary>Havuza giden oyun: PS5'in bildirdiği, yoksa kullanıcının seçtiği, yoksa paketten tanınan.</summary>
     public RunningGame? Current { get { lock (gate) return console ?? chosen ?? pack; } }
@@ -73,9 +92,12 @@ public sealed class GameSense
     /// <summary>
     /// Bir satır gösterildi. <paramref name="id"/>/<paramref name="title"/>: satır yalnız tek bir pakette bulunan
     /// anahtarla geldiyse o paket (<see cref="GamePackLibrary.TakeDistinctiveHit"/>); motorla çevrildiyse ya da birkaç
-    /// pakette ortaksa null. Oyun bu satırla yeni tanındıysa true.
+    /// pakette ortaksa null. Oyun bu satırla tanındıysa, başka oyuna geçildiyse ya da bırakıldıysa true (günlük satırı
+    /// <see cref="ChangeLine"/>). Bir oyunun asıl paketi ile "(ek satırlar)" paketi aynı oyundur.
     /// </summary>
-    public bool NoteLine(string? id, string? title)
+    public bool NoteLine(string? id, string? title) => NoteLine(id, title, Environment.TickCount64);
+
+    public bool NoteLine(string? id, string? title, long nowMs)
     {
         lock (gate)
         {
@@ -85,11 +107,33 @@ public sealed class GameSense
             while (recent.Count > Window) recent.Dequeue();
             if (current is null) return false;
             if (title is not null) titles[current] = title;
-            if (current == packId || recent.Count(x => x == current) < Threshold) return false;
-            if (RunningGame.Named(titles.GetValueOrDefault(current) ?? current, TitleIdFromPack(current)) is not { } game) return false;
-            pack = game;
-            packId = current;
-            return true;
+            if (GameOf(current) is not { } game) return false;
+            var key = GameName.Key(game.Name);
+            if (pack is not null && key == GameName.Key(pack.Name))
+            {
+                ownAt = nowMs;
+                othersSince.Clear();
+                return false;
+            }
+            var before = console ?? chosen ?? pack;
+            if (recent.Count(x => x is not null && GameName.Key(GameOf(x)?.Name) == key) >= Threshold)
+            {
+                var old = pack;
+                pack = game;
+                packId = current;
+                ownAt = nowMs;
+                othersSince.Clear();
+                changeLine = old is null ? RecognizedLog(game.Name!) : ChangedLog(old.Name, game.Name, $"okunan satırlar {game.Name} paketinde");
+                return before != (console ?? chosen ?? pack);
+            }
+            if (pack is null) return false;
+            var votes = othersSince[key] = othersSince.GetValueOrDefault(key) + 1;
+            if (nowMs - ownAt < StaleMs || votes < OtherVotes) return false;
+            var dropped = pack;
+            Drop(everything: false);
+            changeLine = ChangedLog(dropped.Name, null,
+                $"{StaleMs / 1000} sn'dir {dropped.Name} satırı yok, {votes} satır {game.Name} paketinde");
+            return before != (console ?? chosen ?? pack);
         }
     }
 
@@ -106,6 +150,66 @@ public sealed class GameSense
             pack = game;
         }
     }
+
+    /// Ekranda okunan yazı (ek alanlar, otomatik ekran yazısı). PS5 ya da Xbox ana ekranı görülünce (<see cref="IsConsoleHome"/>)
+    /// paketten tanınan oyun bırakılır: kullanıcı oyundan çıkmıştır, başka oyuna geçebilir (#1576). PS5'in bildirdiği ve
+    /// kullanıcının elle seçtiği oyun değişmez. Oynanan oyun değiştiyse true (günlük satırı <see cref="ChangeLine"/>).
+    /// </summary>
+    public bool NoteScreenText(string? text)
+    {
+        lock (gate)
+        {
+            if (pack is null || !IsConsoleHome(text)) return false;
+            var before = console ?? chosen ?? pack;
+            var dropped = pack;
+            Drop(everything: true);
+            changeLine = ChangedLog(dropped.Name, null, "konsolun ana ekranı görüldü");
+            return before != (console ?? chosen ?? pack);
+        }
+    }
+
+    // gate altında: paketten tanınan oyun bırakılır; eski oyunun oyları onu yeniden tanımasın diye pencereden silinir (ana
+    // ekranda bütün pencere: önceki oyunun satırları yeni oyuna sayılmasın).
+    private void Drop(bool everything)
+    {
+        var key = GameName.Key(pack?.Name);
+        pack = null;
+        packId = null;
+        othersSince.Clear();
+        var kept = recent.Select(x => everything || x is null || GameName.Key(GameOf(x)?.Name) == key ? null : x).ToList();
+        recent.Clear();
+        if (!everything) foreach (var id in kept) recent.Enqueue(id);
+    }
+
+    // gate altında: paketin oyunu; "(ek satırlar)" paketi asıl oyunun adını alır ("Grand Theft Auto VI (ek satırlar)" GTA 6'dır;
+    // önceden ek paketle tanınan GTA 6'da telefon hiç aranmıyordu, #1576 günlüğü 12:34–12:51).
+    private RunningGame? GameOf(string id)
+    {
+        var name = titles.GetValueOrDefault(id) ?? id;
+        if (name.EndsWith(GameCatalog.ExtraSuffix, StringComparison.Ordinal)) name = name[..^GameCatalog.ExtraSuffix.Length];
+        return RunningGame.Named(name, TitleIdFromPack(id));
+    }
+
+    /// <summary>
+    /// PS5 ya da Xbox ana ekranının sekmeleri: "Oyunlar Medya" / "Games Media" (PS5), "Oyunlarım ve uygulamalarım" / "My
+    /// games &amp; apps" (Xbox). Yazı tanımanın düzleştirdiği Türkçe harfler de tutar ("Oyunlar Medya iqerikleri"). Oyun içi
+    /// menüler ("Map Game Store Help") tutmaz. Mac, iPhone ve Android ile aynı.
+    /// </summary>
+    public static bool IsConsoleHome(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var words = new StringBuilder(text.Length);
+        foreach (var c in text.ToLowerInvariant())
+        {
+            if (c == '̇') continue; // "İ" küçülünce i + nokta
+            var folded = c switch { 'ı' => 'i', 'ş' => 's', 'ğ' => 'g', 'ü' => 'u', 'ö' => 'o', 'ç' => 'c', _ => c };
+            words.Append(folded is >= 'a' and <= 'z' or >= '0' and <= '9' ? folded : ' ');
+        }
+        var joined = " " + string.Join(' ', words.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries)) + " ";
+        return ConsoleHomeMarks.Any(mark => joined.Contains($" {mark} ", StringComparison.Ordinal));
+    }
+
+    private static readonly string[] ConsoleHomeMarks = ["oyunlar medya", "games media", "oyunlarim ve uygulamalarim", "my games apps"];
 
     /// <summary>PS5'in bildirdiği oyun (keşif yanıtı; bilinmiyorsa null).</summary>
     public void SetConsole(RunningGame? game)
@@ -147,6 +251,8 @@ public sealed class GameSense
             console = null;
             asked = false;
             phoneIdleLogged = false;
+            othersSince.Clear();
+            changeLine = null;
             carried = chosen is not null && chosenWhileRunning;
             running = true;
         }
@@ -220,6 +326,8 @@ public sealed class GameSense
     }
     /// <summary>Oyun okunan satırlardan tanındı (paketler kapalıyken de, #1443).</summary>
     public static string RecognizedLog(string name) => $"oyun okunan satırlardan tanındı: {name}";
+    /// <summary>Paketten tanınan oyun değişti ya da bırakıldı (#1576); <paramref name="to"/> null: oyun artık bilinmiyor.</summary>
+    public static string ChangedLog(string? from, string? to, string reason) => $"oyun değişti: {from} → {to ?? "bilinmiyor"} ({reason})";
 
     /// <summary>Xbox'ta son seçilen oyunun saklandığı ad (<c>lastGames</c> kaydında; Xbox'un adından bağımsız, Xbox'a özel).</summary>
     public const string XboxConsole = "Xbox";

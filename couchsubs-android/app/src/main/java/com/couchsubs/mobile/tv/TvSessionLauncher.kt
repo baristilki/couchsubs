@@ -407,10 +407,30 @@ object TvSessionLauncher {
         }
     }
 
-    /** [onOpenResult]: açma denemesinin sonucu (ana ekrandaki satır); TV izni alındıysa ya da açıldıysa null. */
+    /** Samsung'da çeviri başlarken geliştirici bağlantısıyla (sdb) açmanın sonucu ([openSamsungFirst]). */
+    internal enum class SamsungFirstOpen { OPENED, MOVED, NOT_OPENED }
+
+    /**
+     * sdb açamadıysa kayıtlı adres sessiz mi diye bakılır ([relocate]: TV ağda aranır, aynı TV yeni adreste bulunursa kayıt
+     * taşınır, true döner). Taşındıysa [SamsungFirstOpen.MOVED]: açma yeni adresle baştan denenmeli.
+     *
+     * Samsung 55QN70F (30 Kas, "TV'yi her seferinde elle eklemem gerekiyor"): modem TV'ye yeni adres verince sdb eski
+     * adrese gidip açamıyor, uzaktan kumanda komutu da eski adrese gidiyordu; Tizen 9.0 8002'den açmayı zaten yok sayıyor
+     * (#412). Windows, Mac ve iPhone'daki SamsungLauncher'ın `currentHost` kuralıyla aynı.
+     */
+    internal fun openSamsungFirst(sdb: () -> Boolean, relocate: () -> Boolean): SamsungFirstOpen = when {
+        sdb() -> SamsungFirstOpen.OPENED
+        relocate() -> SamsungFirstOpen.MOVED
+        else -> SamsungFirstOpen.NOT_OPENED
+    }
+
+    /**
+     * [onOpenResult]: açma denemesinin sonucu (ana ekrandaki satır); TV izni alındıysa ya da açıldıysa null. [relocate]:
+     * Samsung'da sdb açamayınca TV ağda aranır (bkz. [openSamsungFirst]).
+     */
     fun launch(settings: AppSettings, port: Int, key: String, adbKeyFile: java.io.File? = null, connected: () -> Boolean = { false },
                log: (String) -> Unit = {}, onOpenResult: (TvOpenProblem?) -> Unit = {}, openWithSdb: ((Boolean) -> com.couchsubs.mobile.tv.samsung.SdbOpen)? = null,
-               installLog: (String) -> Unit = {}, active: () -> Boolean) {
+               installLog: (String) -> Unit = {}, relocate: () -> Boolean = { false }, active: () -> Boolean) {
         val tv = settings.installedTv ?: return
         if (!active()) return
         val remote = InetAddress.getByName(tv.host)
@@ -435,13 +455,31 @@ object TvSessionLauncher {
             onOpenResult(null)
             return
         }
-        if (tv.brand == TvBrand.SAMSUNG && openWithSdb != null && openSamsungWithSdb(openWithSdb, connected, log = { line ->
-                log(line)
-                installLog(line)
-            })) {
-            log("Samsung (${tv.host}) TV uygulaması geliştirici bağlantısıyla açıldı")
-            onOpenResult(null)
-            return
+        if (tv.brand == TvBrand.SAMSUNG && openWithSdb != null) {
+            val first = openSamsungFirst(sdb = {
+                openSamsungWithSdb(openWithSdb, connected, log = { line ->
+                    log(line)
+                    installLog(line)
+                })
+            }, relocate = relocate)
+            when (first) {
+                SamsungFirstOpen.OPENED -> {
+                    log("Samsung (${tv.host}) TV uygulaması geliştirici bağlantısıyla açıldı")
+                    onOpenResult(null)
+                    return
+                }
+                SamsungFirstOpen.MOVED -> {
+                    // Kayıt yeni adrese taşındı: açma (sdb, olmazsa uzaktan kumanda) yeni adresle baştan denenir.
+                    val moved = settings.installedTv?.host
+                    "Samsung: TV yeni adreste bulundu (${tv.host} → $moved); geliştirici bağlantısı (sdb) yeni adreste deneniyor".let {
+                        log(it)
+                        installLog(it)
+                    }
+                    return launch(settings, port, key, adbKeyFile, connected, log, onOpenResult, openWithSdb, installLog,
+                        relocate = { false }, active = active)
+                }
+                SamsungFirstOpen.NOT_OPENED -> Unit
+            }
         }
         val tokenKey = "tv.control.${tv.brand}.${tv.host}"
         val pinKey = "$tokenKey.certificate"

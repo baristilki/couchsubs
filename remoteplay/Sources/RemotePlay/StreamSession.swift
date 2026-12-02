@@ -122,49 +122,127 @@ struct CrashRetryLimit {
     }
 }
 
-/// Yeniden bağlanma kaç kez denenir (Windows ve Android'deki ReconnectLimit ile aynı kural; GitHub #353).
+/// Yeniden bağlanma ne kadar sürer (Windows ve Android'deki ReconnectLimit ile aynı kural; GitHub #353, #1590, #1592).
 ///
 /// PS5 akışı kendisi kapattıysa (`.consoleClosed`: kullanıcı PS5'te kolu açıp CouchSubs'ın giriş yaptığı ikinci hesabı
 /// seçti ya da PS5 başka bir uzaktan oynatmayı tercih etti) en çok `maxConsoleClosedRetries` kez yeniden denenir.
 /// Eskiden 8 sn'den 60 sn'ye büyüyen beklemeyle sınırsız deneniyordu: PS5'te durmadan "uzaktan oynatma bağlandı/koptu"
-/// bildirimi çıkıyor, kullanıcının oyunu bölünüyordu. Ağ kopmasında (ağ, bulunamadı, TCP reddi, görüntü yok, diğer)
-/// art arda en çok `maxNetworkRetries` kez denenir. Sonra durulur; kullanıcıya nedeni ve "Yeniden bağlan" düğmesi
-/// gösterilir. Sayaçlar çeviri başlayınca, ağ değişince ("Yeniden bağlan" dahil) ve `ReconnectPolicy.stableAfter` kadar
-/// süren oturumdan sonra sıfırlanır; kısa süren bağlantı sıfırlamaz (bağlan-kop döngüsü sayılsın diye).
+/// bildirimi çıkıyor, kullanıcının oyunu bölünüyordu.
+///
+/// Ağ kopmasında (ağ, bulunamadı, TCP reddi, görüntü yok, diğer) önce `maxNetworkRetries` hızlı deneme yapılır (2, 4, 8,
+/// 16, 30 sn). PS5 yine yanıt vermezse uzun bekleme başlar: en çok `maxNetworkDelay` sn arayla, ilk ağ hatasından
+/// `networkGiveUpAfter` geçene kadar denenir; ana ekran ve TV "PS5'e ulaşılamıyor, ağa dönünce kendiliğinden bağlanacak"
+/// der (`.unreachable`). Eskiden beş denemeden (~1 dk) sonra duruluyordu; PS5 Wi-Fi'dan düşünce 3-10 dk sonra ağa
+/// dönüyor, kullanıcı çeviriyi elle yeniden başlatmak zorunda kalıyordu (GitHub #1590, #1592). Her denemede yalnız kayıtlı
+/// adres sorulur ve tek oturum isteği gönderilir; ağ taraması `RelocateSchedule` ile seyrek kalır.
+///
+/// Bağlanıp kısa sürede (`ReconnectPolicy.stableAfter`'dan önce) kopan oturumlar ayrıca sayılır: art arda
+/// `maxUnstableSessions` kez olursa durulur (bağlan-kop döngüsü PS5'te ikinci hesabı durmadan girip çıkarmasın). Sayaçlar
+/// çeviri başlayınca, ağ değişince ("Yeniden bağlan" dahil) ve kararlı oturumdan sonra sıfırlanır.
 struct ReconnectLimit {
     static let maxConsoleClosedRetries = 1
+    /// Uzun beklemeden önceki hızlı ağ denemeleri.
     static let maxNetworkRetries = 5
+    /// Ağ hatasında denemeler ilk hatadan bu kadar süre sürer (PS5 ağa 3-10 dk sonra dönüyor).
+    static let networkGiveUpAfter: TimeInterval = 15 * 60
+    /// Ağ hatasında iki deneme arasındaki en uzun bekleme (sn).
+    static let maxNetworkDelay = 30
+    /// Art arda bağlanıp kısa sürede kopan oturum sınırı.
+    static let maxUnstableSessions = 5
     /// Art arda PS5'in kendisinin kapattığı oturum sayısı.
     private(set) var consoleClosed = 0
     /// Art arda ağ kaynaklı kopma ya da açılamayan oturum sayısı.
     private(set) var networkFailures = 0
+    /// Art arda bağlanıp kısa sürede ağ hatasıyla kopan oturum sayısı.
+    private(set) var unstableSessions = 0
+    /// Bu ağ hatası dizisinin (son bağlanmadan beri) ilk hatası.
+    private var networkSince: Date?
     private var connectedAt: Date?
+
+    /// Kopma nedeni ağ kaynaklı mı (PS5'e ulaşılamıyor). InUse, PS5'in kapatması, uyku, kayıt/şifre sorunları değildir.
+    static func isNetwork(_ reason: DisconnectReason) -> Bool {
+        switch reason {
+        case .network, .notFound, .refused, .other: return true
+        default: return false
+        }
+    }
+
+    /// Hızlı denemeler bitti, uzun beklemede miyiz.
+    var isWaiting: Bool { networkFailures > Self.maxNetworkRetries }
 
     mutating func reset() {
         consoleClosed = 0
         networkFailures = 0
+        unstableSessions = 0
+        networkSince = nil
         connectedAt = nil
     }
 
-    mutating func connected(at now: Date = Date()) { connectedAt = now }
+    /// Oturum bağlandı: PS5 yanıt verdi, bekleme süresi baştan sayılır (sayaçlar kararlı oturumdan sonra sıfırlanır).
+    mutating func connected(at now: Date = Date()) {
+        connectedAt = now
+        networkSince = nil
+    }
+
+    /// İlk ağ hatasından beri geçen süre (sn).
+    func waitedSeconds(at now: Date = Date()) -> Int {
+        networkSince.map { max(0, Int(now.timeIntervalSince($0))) } ?? 0
+    }
 
     /// Oturum kapandı ya da açılamadı: yeniden denenecekse nil, durulacaksa kullanıcıya gösterilecek neden.
     mutating func ended(_ reason: DisconnectReason, at now: Date = Date()) -> DisconnectReason? {
+        let wasConnected = connectedAt != nil
         if let connectedAt, now.timeIntervalSince(connectedAt) >= ReconnectPolicy.stableAfter {
-            consoleClosed = 0
-            networkFailures = 0
+            reset()
         }
+        let unstable = wasConnected && connectedAt != nil
         connectedAt = nil
         switch reason {
         case .consoleClosed:
             consoleClosed += 1
             return consoleClosed > Self.maxConsoleClosedRetries ? .consoleClosedRepeatedly : nil
-        case .network, .notFound, .refused, .other:
+        case _ where Self.isNetwork(reason):
             networkFailures += 1
-            return networkFailures > Self.maxNetworkRetries ? .reconnectGaveUp : nil
+            if networkSince == nil { networkSince = now }
+            if unstable { unstableSessions += 1 }
+            if unstableSessions > Self.maxUnstableSessions { return .reconnectGaveUp }
+            let waited = now.timeIntervalSince(networkSince ?? now)
+            return isWaiting && waited >= Self.networkGiveUpAfter ? .reconnectGaveUp : nil
         default:
             return nil
         }
+    }
+
+    /// Kopma sonrası ne yapılacak (StreamSession.scheduleReconnect bunu uygular).
+    enum Step: Equatable {
+        /// Çeviri durduruldu ya da yeni oturum açıldı: deneme kesilir.
+        case cancelled
+        /// Yeniden denenmez; kullanıcıya bu neden ve "Yeniden bağlan" gösterilir.
+        case stop(DisconnectReason)
+        /// `delay` sn sonra yeniden denenir; ana ekranda `shown` görünür. `waiting`: uzun bekleme (PS5'e ulaşılamıyor).
+        case retry(delay: Int, shown: DisconnectReason, waiting: Bool)
+    }
+
+    /// Kopmadan sonraki adım. `running`: çeviri hâlâ bu oturum için sürüyor mu (durdurulduysa hiçbir şey sayılmaz).
+    /// `baseDelay`: `ReconnectPolicy.nextDelay` beklemesi; ağ hatasında `maxNetworkDelay` ile sınırlanır.
+    mutating func next(after reason: DisconnectReason, running: Bool, baseDelay: Int, at now: Date = Date()) -> Step {
+        guard running else { return .cancelled }
+        if let stop = ended(reason, at: now) { return .stop(stop) }
+        guard Self.isNetwork(reason) else { return .retry(delay: baseDelay, shown: reason, waiting: false) }
+        let delay = min(baseDelay, Self.maxNetworkDelay)
+        return isWaiting ? .retry(delay: delay, shown: .unreachable, waiting: true) : .retry(delay: delay, shown: reason, waiting: false)
+    }
+
+    /// Uzun beklemedeki deneme satırı (Windows ve Android'de aynı biçim).
+    static func waitingLine(reason: String, attempt: Int, delay: Int, waited: Int) -> String {
+        "PS5 oturumu: PS5'e ulaşılamıyor (kopma nedeni \(reason)), yeniden deneme \(attempt), bekleme \(delay) sn; "
+            + "\(waited) sn'dir deneniyor, en çok \(Int(networkGiveUpAfter / 60)) dk"
+    }
+
+    /// Ağ hatalarından sonra oturum yeniden kurulduysa yazılan satır; ağ hatası yoksa nil.
+    func cameBackLine(at now: Date = Date()) -> String? {
+        guard networkFailures > 0 else { return nil }
+        return "PS5 geri geldi, oturum yeniden kuruldu (\(networkFailures) denemeden sonra, \(waitedSeconds(at: now)) sn)"
     }
 }
 
@@ -378,6 +456,9 @@ public enum DisconnectReason: Equatable, Sendable {
     case consoleClosedRepeatedly
     /// Ağ kopmasından sonra art arda `ReconnectLimit.maxNetworkRetries` deneme tutmadı; yeniden bağlanma durduruldu.
     case reconnectGaveUp
+    /// Hızlı ağ denemeleri tutmadı; PS5 ağa dönene kadar seyrek denenir (en çok `ReconnectLimit.networkGiveUpAfter`).
+    /// Ana ekran ve TV "PS5'e ulaşılamıyor, ağa dönünce kendiliğinden bağlanacak" der (GitHub #1590, #1592).
+    case unreachable
     case other(String)
 
     /// Altyazı günlüğüne (altyazi.log) yazılan kısa neden: adres ve ayrıntı olmadan, yalnız türü. Kullanıcılar çoğu zaman
@@ -399,6 +480,7 @@ public enum DisconnectReason: Equatable, Sendable {
         case .consoleClosed(let text): text.isEmpty ? "consoleClosed" : "consoleClosed: \(text)"
         case .consoleClosedRepeatedly: "consoleClosedRepeatedly"
         case .reconnectGaveUp: "reconnectGaveUp"
+        case .unreachable: "unreachable"
         case .other(let text): text.isEmpty ? "other" : "other: \(text)"
         }
     }
@@ -546,16 +628,19 @@ final class ChiakiSessionBox {
     }
 
     /// `chiaki_session_init`; başarısızsa kutu kullanılmamış sayılır (kapatılacak iş parçacığı yok).
-    /// `lowQuality`: bağlantı sık koptu, 720p (~10 Mbit/sn) istenir; yoksa 1080p (~15 Mbit/sn).
+    /// `lowQuality`: bağlantı sık koptu, 720p (~10 Mbit/sn) istenir; yoksa 1080p (~15 Mbit/sn). Görüntü her zaman H.264
+    /// (PS4 HEVC vermez).
     func initialize(console: RegisteredConsole, accountId: Data, lowQuality: Bool = false) -> ChiakiErrorCode {
         var info = ChiakiConnectInfo()
-        info.ps5 = true
+        info.ps5 = console.kind == .ps5
         copy(console.registKey, into: &info.regist_key)
         copy(console.morning, into: &info.morning)
         chiaki_connect_video_profile_preset(&info.video_profile,
                                             lowQuality ? CHIAKI_VIDEO_RESOLUTION_PRESET_720p : CHIAKI_VIDEO_RESOLUTION_PRESET_1080p,
                                             CHIAKI_VIDEO_FPS_PRESET_30)
         info.video_profile.codec = CHIAKI_CODEC_H264
+        // PS4'te libchiaki sunucu türünü (0 PS4, 1 PS4 Pro) bağlanırken öğrenir: düz PS4 1080p veremez, istek 720p'ye iner;
+        // PS4 Pro 1080p verir. PS5'te bir şey değişmez.
         info.video_profile_auto_downgrade = true
         info.enable_keyboard = false
         info.enable_dualsense = false
@@ -642,7 +727,7 @@ public final class StreamSession: @unchecked Sendable {
     private let watchLock = NSLock()
     /// PS5'teki Uzaktan Oynatma çöktüyse en çok iki kez yeniden denenir (yalnız `queue`).
     private var crashLimit = CrashRetryLimit()
-    /// PS5 akışı kendisi kapattıysa en çok bir, ağ kopmasında art arda en çok beş kez yeniden denenir (yalnız `queue`).
+    /// PS5 akışı kendisi kapattıysa en çok bir kez; ağ kopmasında PS5 ağa dönene kadar (en çok 15 dk) yeniden denenir (yalnız `queue`).
     private var retryLimit = ReconnectLimit()
 
     /// Durdurma isteği ve kuşak numarası; her başlat/durdur yeni bir kuşak açar ve eski
@@ -788,7 +873,7 @@ public final class StreamSession: @unchecked Sendable {
     private func waitForWake(_ current: Int, deadline: Date) {
         queue.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self, self.isCurrent(current) else { return }
-            let atHost = Console.blockingDiscover(timeout: 2, host: self.console.host)
+            let atHost = Console.blockingDiscover(timeout: 2, host: self.console.host, kind: self.console.kind)
             if atHost.contains(where: \.isAwake) {
                 self.setStep(.opening)
                 self.openSession(current)
@@ -875,6 +960,7 @@ public final class StreamSession: @unchecked Sendable {
                 self.policy.connected()
                 self.wakePolicy.streamed()
                 self.crashLimit.reset()
+                if let line = self.retryLimit.cameBackLine() { RemotePlayLog.write(line) }
                 self.retryLimit.connected()
                 self.search.connected()
                 self.streaming = true
@@ -985,21 +1071,29 @@ public final class StreamSession: @unchecked Sendable {
         if let failed, !initialized { failed.markUnused() }
         NetworkLoad.shared.retry()
         let classified = search.classify(reason, host: console.host)
-        // PS5 kapattı ya da ağ denemeleri bitti: sınırsız döngü yerine dur, nedeni ve "Yeniden bağlan"ı göster (GitHub #353).
-        if isCurrent(current), let stop = retryLimit.ended(classified) {
+        let step = retryLimit.next(after: classified, running: isCurrent(current),
+                                   baseDelay: policy.nextDelay(inUse: reason == .inUse))
+        switch step {
+        case .cancelled:
+            // Çeviri durduruldu ya da yeni oturum açıldı: deneme kurulmaz.
+            emit(.disconnected(classified))
+        case .stop(let stop):
+            // PS5 kapattı ya da ağ denemeleri bitti: sınırsız döngü yerine dur, nedeni ve "Yeniden bağlan"ı göster (GitHub #353).
             RemotePlayLog.write("PS5 oturumu: yeniden bağlanma durduruldu (\(stop.logName); PS5 kapattı \(retryLimit.consoleClosed), "
-                + "ağ \(retryLimit.networkFailures) kez)")
+                + "ağ \(retryLimit.networkFailures) kez, \(retryLimit.waitedSeconds()) sn)")
             giveUp()
-            return emit(.disconnected(stop))
+            emit(.disconnected(stop))
+        case .retry(let delay, let shown, let waiting):
+            emit(.disconnected(shown))
+            // Kopmanın nedeni ve kaçıncı sessiz deneme olduğu tek satırda (Windows ve Android'de aynı biçim).
+            RemotePlayLog.write(waiting
+                ? ReconnectLimit.waitingLine(reason: classified.logName, attempt: retryLimit.networkFailures, delay: delay,
+                                             waited: retryLimit.waitedSeconds())
+                : "PS5 oturumu: kopma nedeni \(classified.logName); sessiz yeniden bağlanma (ağ \(retryLimit.networkFailures)/"
+                    + "\(ReconnectLimit.maxNetworkRetries), PS5 kapattı \(retryLimit.consoleClosed)/\(ReconnectLimit.maxConsoleClosedRetries)): "
+                    + "\(delay) sn sonra yeniden denenecek")
+            queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self] in self?.connect(current) }
         }
-        emit(.disconnected(classified))
-        guard isCurrent(current) else { return }
-        let delay = policy.nextDelay(inUse: reason == .inUse)
-        // Kopmanın nedeni ve kaçıncı sessiz deneme olduğu tek satırda (Windows ve Android'de aynı biçim).
-        RemotePlayLog.write("PS5 oturumu: kopma nedeni \(classified.logName); sessiz yeniden bağlanma (ağ \(retryLimit.networkFailures)/"
-            + "\(ReconnectLimit.maxNetworkRetries), PS5 kapattı \(retryLimit.consoleClosed)/\(ReconnectLimit.maxConsoleClosedRetries)): "
-            + "\(delay) sn sonra yeniden denenecek")
-        queue.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self] in self?.connect(current) }
     }
 
     /// Bir H.264 karesinin en büyük kabul edilen boyu; 1080p anahtar kare birkaç MB'ı geçmez.
@@ -1032,7 +1126,7 @@ public final class StreamSession: @unchecked Sendable {
 
 extension Console {
     /// Senkron arama (yalnız oturum kuyruğunda kullanılır).
-    static func blockingDiscover(timeout: Double, host: String) -> [ConsoleInfo] {
-        search(timeout: .seconds(timeout), host: host)
+    static func blockingDiscover(timeout: Double, host: String, kind: ConsoleKind) -> [ConsoleInfo] {
+        search(timeout: .seconds(timeout), host: host, kinds: [kind])
     }
 }

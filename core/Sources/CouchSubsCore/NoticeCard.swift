@@ -170,6 +170,31 @@ public enum NoticeCard {
         })
     }
 
+    /// Bloğun sol kenarı (karede) en az bu kadar sağdaysa blok kartın yerindedir: GTA 6'nın altyazısı ortalıdır, sol kenarı
+    /// karenin ortasını geçmez; kartlar 0,68–0,81'den başlar.
+    public static let sideLeft = 0.6
+
+    /// Kart bulunamayan sağ kenar bloğunun günlükteki nedeni.
+    public static let sideReason = "sağ kenardaki bildirim kartının yeri, kart henüz bulunamadı"
+
+    /// GTA 6'da (kart araması açıkken) kartı bulunamayan sağ kenar blokları (`sideLeft`) altyazı değildir. #1443 (beta.116,
+    /// günlük 09:28:35 ve 11:03:20): uzun mesaj kartın içinde kayarken (ya da karanlık sahnede) kart 6–10 sn bulunamadı;
+    /// alanın kestiği parçalar ("Hey, hope y, / of", "off the stuff / Felipe, he se", "Felipe, he s / trash Brian'")
+    /// altyazı diye art arda çevrilip birer saniye gösterildi ("telefon mesajları gelip kaçıyor, okunmuyor"). Kart bulununca
+    /// kart kendi yerinde çevrilir; o zamana dek parçalar altyazıya girmez. Kalan satırlar okumadaki sırasıyla; atılan
+    /// bloklar alana oranlı (Windows ve Android aynı).
+    public static func withoutSide(_ reading: Reading, in area: TextBox) -> (kept: Reading, side: [Reading]) {
+        guard !reading.lines.isEmpty, reading.lines.allSatisfy({ $0.box != nil }) else { return (reading, []) }
+        let side = Reading.blocks(reading.lines, in: area).filter { block in
+            let box = block.map { reading.lines[$0].box!.placed(in: area) }.reduce(nil as TextBox?) { $0?.union($1) ?? $1 }
+            return (box?.left ?? 0) >= sideLeft
+        }
+        guard !side.isEmpty else { return (reading, []) }
+        let taken = Set(side.joined())
+        let kept = Reading(lines: reading.lines.indices.filter { !taken.contains($0) }.map { reading.lines[$0] })
+        return (kept, side.map { block in Reading(lines: block.sorted().map { reading.lines[$0] }) })
+    }
+
     /// Kutu kartın içinde mi (yazı tanımanın kutu payıyla).
     static func contains(_ card: TextBox, _ box: TextBox) -> Bool {
         let pad = 0.005
@@ -185,25 +210,65 @@ public enum NoticeCard {
     }
 
     /// Bütün kare için kart araması (`bounds`). Karenin sağ kısmı (`cardLeft`'ten biraz solundan sağ kenara) yalnız ilk
-    /// soruda, karenin kendi çözünürlüğünde bir kez çözülür (küçültülerek çizilen kare makineden makineye farklı noktaları
-    /// örnekliyordu; Windows ve Android karenin kendi noktalarına bakar); sağda aday blok yoksa hiç çözülmez.
+    /// soruda bir kez çözülür; sağda aday blok yoksa hiç çözülmez. Yalnız örnek ağının noktaları çizilir (`grid`): `bounds`
+    /// karenin `(g + 0,5) × kare / ağ` noktalarına bakar, ağ boyunda en yakın nokta çizimi aynı noktaları verir (Windows ve
+    /// Android karenin kendi noktalarına bakar). iPhone 1.0.14 (#1488, #1490, #1492, #1494): kartın sağ kısmı karenin kendi
+    /// çözünürlüğünde (1152×1080, ~5 MB) her okumada çiziliyordu; menü ve haritada (sağda yazı) bellek her okumada ~2 MB
+    /// artıp birkaç dakikada iOS'un sınırına çıkıyordu (simülatörde 150 karede 10 → 451 MB; kart araması kapalıyken 74 MB, ağ boyunda çizimle 61 MB).
     public static func sampler(_ frame: CGImage) -> (TextBox) -> TextBox? {
         var loaded = false
-        var pixels: GamePhonePixels?
+        var luma: ((Int, Int) -> Int)?
         return { box in
             guard isCandidate(box) else { return nil }
             if !loaded {
                 loaded = true
-                let x0 = Int(Double(frame.width) * (cardLeft - 0.05))
-                pixels = GamePhonePixels(frame, in: CGRect(x: x0, y: 0, width: frame.width - x0, height: frame.height))
+                luma = grid(frame)
             }
-            guard let part = pixels else { return nil }
-            return bounds(around: box, width: frame.width, height: frame.height) { x, y in
-                let px = x - part.x, py = y - part.y
-                guard px >= 0, px < part.width, py >= 0, py < part.height else { return 0 }
-                let i = (py * part.width + px) * 4
+            guard let luma else { return nil }
+            return bounds(around: box, width: frame.width, height: frame.height, luma: luma)
+        }
+    }
+
+    /// Kartın aranabileceği sağ kısmın örnek ağı noktalarındaki parlaklık (karenin noktası → 0…255). Kare ağın en az iki
+    /// katıysa yalnız ağ boyunda çizilir (en yakın nokta: ağ noktası `g`'nin karedeki yeri `(g + 0,5) × ölçek`); küçük karede
+    /// kendi çözünürlüğünde.
+    static func grid(_ frame: CGImage) -> ((Int, Int) -> Int)? {
+        let width = frame.width, height = frame.height
+        guard width > 0, height > 0 else { return nil }
+        let first = max(0, Int(Double(gridWidth) * (cardLeft - 0.05)))
+        let scaleX = Double(width) / Double(gridWidth), scaleY = Double(height) / Double(gridHeight)
+        let exactX = Double(first) * scaleX
+        if scaleX >= 2, scaleY >= 2, exactX == exactX.rounded(), scaleY == scaleY.rounded(), scaleX == scaleX.rounded() {
+            let columns = gridWidth - first
+            guard let part = GamePhonePixels(frame, in: CGRect(x: exactX, y: 0, width: Double(width) - exactX, height: Double(height)),
+                                             width: columns, height: gridHeight) else { return nil }
+            return { x, y in
+                let gx = Int(Double(x) / scaleX) - first, gy = Int(Double(y) / scaleY)
+                guard gx >= 0, gx < part.width, gy >= 0, gy < part.height else { return 0 }
+                let i = (gy * part.width + gx) * 4
                 return (299 * Int(part.bytes[i]) + 587 * Int(part.bytes[i + 1]) + 114 * Int(part.bytes[i + 2])) / 1000
             }
+        }
+        // Ölçek tam sayı değilse (Xbox 2560×1440: 5,33; 1280×720: 2,67) kare bütünüyle ağ boyunda çizilir. En yakın nokta
+        // çizimi ağ noktası `g`'ye karenin `(g + 0,5) × ölçek` noktasını koyar; `bounds` de aynı noktaya bakar. iPhone 1.0.15
+        // (#1568, Xbox): bu karelerde kartın sağ kısmı karenin kendi çözünürlüğünde (1024×1440, ~6 MB) her okumada
+        // çiziliyordu; #1498'deki birikim Xbox'ta sürüyor, uygulama 3-5 dakikada kapanıyordu.
+        if scaleX >= 2, scaleY >= 2 {
+            guard let whole = GamePhonePixels(frame, width: gridWidth, height: gridHeight) else { return nil }
+            return { x, y in
+                let gx = Int(Double(x) / scaleX), gy = Int(Double(y) / scaleY)
+                guard gx >= first, gx < whole.width, gy >= 0, gy < whole.height else { return 0 }
+                let i = (gy * whole.width + gx) * 4
+                return (299 * Int(whole.bytes[i]) + 587 * Int(whole.bytes[i + 1]) + 114 * Int(whole.bytes[i + 2])) / 1000
+            }
+        }
+        let x0 = Int(Double(width) * (cardLeft - 0.05))
+        guard let part = GamePhonePixels(frame, in: CGRect(x: x0, y: 0, width: width - x0, height: height)) else { return nil }
+        return { x, y in
+            let px = x - part.x, py = y - part.y
+            guard px >= 0, px < part.width, py >= 0, py < part.height else { return 0 }
+            let i = (py * part.width + px) * 4
+            return (299 * Int(part.bytes[i]) + 587 * Int(part.bytes[i + 1]) + 114 * Int(part.bytes[i + 2])) / 1000
         }
     }
 }

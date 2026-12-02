@@ -527,6 +527,7 @@ public sealed class RemotePlayWindowStream : IStreamSession
                 CheckBlack(frame.Pixels);
                 if (watch.FrameDelivered()) SubtitleLog.Write($"pencereden ilk kare (PrintWindow): {frame.Width}x{frame.Height}");
                 counts.Fallback();
+                CapturedWindow.Delivered(window, frame.Width, frame.Height);
                 owner.Deliver(frame);
             }
             catch (Exception error)
@@ -697,6 +698,7 @@ public sealed class RemotePlayWindowStream : IStreamSession
                 CheckBlack(captured.Pixels);
                 if (watch.FrameDelivered()) SubtitleLog.Write($"pencereden ilk kare: {captured.Width}x{captured.Height}");
                 counts.Delivered();
+                CapturedWindow.Delivered(window, captured.Width, captured.Height);
                 owner.Deliver(captured);
             }
             catch (Exception error)
@@ -743,6 +745,7 @@ public sealed class RemotePlayWindowStream : IStreamSession
         {
             if (disposed) return;
             disposed = true;
+            CapturedWindow.Ended(window);
             TakeProbe()?.Dispose();
             try { watchTimer.Dispose(); } catch (Exception) { }
             try { minuteTimer.Dispose(); } catch (Exception) { }

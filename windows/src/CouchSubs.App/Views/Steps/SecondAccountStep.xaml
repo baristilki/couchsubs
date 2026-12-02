@@ -58,7 +58,7 @@
                     <DockPanel>
                         <TextBlock DockPanel.Dock="Right" Text="&#xE76C;" Style="{StaticResource GlyphText}" FontSize="12" Foreground="{DynamicResource faintBrush}" />
                         <c:SectionTitle Title="{t:T 'Have OBS or a game window on this PC?'}" Margin="{t:Sp '0,0,s,0'}"
-                                        Text="{t:T 'CouchSubs can read only the OBS projector or game window you select in Settings › Picture source. No second PSN account or additional capture app is needed.'}" />
+                                        Text="{t:T 'CouchSubs can read only the OBS projector or game window you select in Settings › Devices › Picture Source. No second PSN account or additional capture app is needed.'}" />
                     </DockPanel>
                 </Button>
                 <!-- PS5 bağlıyken "Uzaktan Oynama bağlandı" yazısı kalıcıdır; bildirim ayarı değil, bu ayar gizler (GitHub #177). -->

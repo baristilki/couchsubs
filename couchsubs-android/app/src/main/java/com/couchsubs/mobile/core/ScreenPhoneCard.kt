@@ -74,6 +74,8 @@ object ScreenPhoneCard {
     val CARD = TextSurface("#141518", "#F3EEE4")
     val INCOMING = TextSurface("#F3EEE4", "#17181B")
     val OUTGOING = TextSurface("#F5B83D", "#17181B")
+    /** Balon sınırı ölçülemiyorsa köşe yarıçapı, satır yüksekliğine oranla (Windows ve Mac ile aynı). */
+    const val BUBBLE_RADIUS = 0.6
     val NOTE = TextSurface("#141518", "#A9A59C")
     /** Panelin köşe yarıçapı (1080 satırlık ekranda piksel) ve zemin örtüsü. */
     const val PANEL_RADIUS = 18.0
@@ -156,6 +158,8 @@ object ScreenPhoneCard {
 
         /** Çevirmene gitmez, aslıyla gösterilir (ad). */
         val keepsText: Boolean get() = this == HEADER || this == CONTACT
+        /** Sohbet balonu ya da oyuncunun cevap seçeneği. */
+        val isBubble: Boolean get() = this == INCOMING || this == OUTGOING || this == MESSAGE || this == OPTION
         /**
          * Telefonun yanındaki panelde dizilir. Sinan Bey (beta.100, 3422): ana ekran ve hava yazıları da artık telefonun
          * üstüne çizilmez, panelde kart olur.
@@ -441,7 +445,8 @@ object ScreenPhoneCard {
             val longest = (lines.maxOfOrNull { it.length } ?: 0) * line * CHAR_WIDTH / handset.aspect + 2 * pad
             val width = if (bubble) minOf(widest, maxOf(cardWidth * BUBBLE_MIN, longest)) else widest
             val surface = when (kind) {
-                Role.OUTGOING -> bubbleColor(if (role == Role.OPTION) optionStyle else item.surface, OUTGOING)
+                // Örneği eksik seçenekte komşusunun rengi kullanılır; okunan seçeneğin kendi seçim rengi korunur.
+                Role.OUTGOING -> bubbleColor(item.surface, if (role == Role.OPTION) optionStyle ?: OUTGOING else OUTGOING)
                 Role.INCOMING -> bubbleColor(item.surface, INCOMING)
                 // Bölüm başlığı ("Önerilen", "Mesajlar") soluk ve kalın küçük başlık, sola yaslı; not ortalı (iPhone ile aynı).
                 else -> NOTE
@@ -734,8 +739,8 @@ object ScreenPhoneCard {
      * renginde, [bubbleColor]): balonlar alanın telefon tarafındaki kenarında üstten alta, telefondaki sırasıyla ve
      * aralarındaki boşlukla (en çok [STACKED_GAP_MAX] satır) dizilir; gelen sola, giden sağa yaslı, kişi adı üstte küçük
      * başlık. Yazı boyu [font] (piksel, en az [STACKED_MIN_FONT]). Mesajların hepsi alana sığmazsa önce sütun genişler (alanın
-     * en çok [STACKED_WIDE_SHARE]'i), yine sığmazsa yazı [STACKED_MIN_FONT]'a dek küçülür; yalnız hiçbiri yetmezse yazı
-     * verilen boyda kalır ve en eski mesajlar düşer. X (26 Kas, beta.104): saydam pencerede uzun ilk mesaj (dar sütunda 10+
+     * en çok [STACKED_WIDE_SHARE]'i), yine sığmazsa yazı [STACKED_MIN_FONT]'a dek küçülür; hiçbiri yetmezse en çok mesajı
+     * gösteren düzen seçilir ve en eski mesajlar düşer. X (26 Kas, beta.104): saydam pencerede uzun ilk mesaj (dar sütunda 10+
      * satır) sığmadığı için hiç çizilmiyordu, "en üstteki mesaj çevrilmiyor" sanılıyordu. Kutular
      * alana oranla (0–1); [com.couchsubs.mobile.ui.PhonePanelAligned] hizalı paneli çizer gibi çizer. Aynı girdi her zaman
      * birebir aynı çıktı (#1279). Mac: ScreenPhoneCard.stacked, Windows: ScreenPhoneCard.Stacked.
@@ -745,7 +750,9 @@ object ScreenPhoneCard {
         val given = maxOf(STACKED_MIN_FONT, font)
         val narrow = minOf(width * STACKED_SHARE, given * STACKED_CHARS) / width
         val wide = maxOf(narrow, STACKED_WIDE_SHARE)
-        // Sığan ilk düzen: verilen boy dar sütunda, geniş sütunda, sonra küçülen yazıyla; hiçbiri sığmazsa ilk düzen.
+        // Sığan ilk düzen: verilen boy dar sütunda, geniş sütunda, sonra küçülen yazıyla; hiçbiri sığmazsa en çok mesajı
+        // gösteren düzen (eşitlikte öndeki). #1616 (Windows, beta.119, 1200x242 alan): 7–11 mesajlık sohbette dar sütun
+        // seçilip 2–3 mesaj çiziliyordu; aynı sohbetin başlıklı/başlıksız okunuşları dar ve geniş sütun arasında gidip geliyordu.
         val tries = mutableListOf(narrow to given)
         if (wide > narrow + 1e-9) tries += wide to given
         var smaller = given
@@ -753,11 +760,13 @@ object ScreenPhoneCard {
             smaller = maxOf(STACKED_MIN_FONT, smaller * 0.9)
             tries += wide to smaller
         }
+        var best: Panel? = null
         for ((column, size) in tries) {
             val result = stackedPanel(panel, width, height, size, column)
             if (result.messages.size == panel.messages.size) return result
+            if (best == null || result.messages.size > best.messages.size) best = result
         }
-        return stackedPanel(panel, width, height, given, narrow)
+        return best!!
     }
 
     /**
@@ -776,7 +785,7 @@ object ScreenPhoneCard {
             "${stacked.messages.size}/${panel.messages.size} mesaj"
     }
 
-    private fun stackedPanel(panel: Panel, width: Double, height: Double, size: Double, column: Double): Panel {
+    internal fun stackedPanel(panel: Panel, width: Double, height: Double, size: Double, column: Double): Panel {
         // Çiziciler yazı boyunu satır yüksekliğinin 0,85'i alır (PhonePanelAligned).
         val line = size / 0.85 / height
         val aspect = width / height

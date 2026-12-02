@@ -201,6 +201,14 @@ public sealed class SubtitleStabilizer(double similarity = 0.85, int stableFrame
         var index = history.FindLastIndex(h => time - h.LeftAt <= RestoreWithinMs && IsSame(text, h.Rows));
         if (index >= 0)
         {
+            // Geri gelen, ekrandaki satırın kısa okunuşuysa (ekrandakinin başında konuşan adı ya da konuşma işareti var, ya da
+            // yarım okuma) ekrandaki çeviri kalır: iki okunuş her karede birbirinin yerine geçip TV'de aynı replik saniyede
+            // birkaç kez yeniden çiziliyordu (GitHub #1443, GTA 6: "Let's go!" / "Jit Let's go!", "Hello!" / "Ricky: Hello!").
+            if (sent.Length > 0 && IsPartOf(history[index].Rows, sent))
+            {
+                Remember(signature, box);
+                return StabilizerAction.None;
+            }
             var back = history[index];
             history.RemoveAt(index);
             LeaveScreen(time);
@@ -300,6 +308,21 @@ public sealed class SubtitleStabilizer(double similarity = 0.85, int stableFrame
     {
         if (sentRaw.Length == 0 || SpeakerPrefix.Parse(raw) is not null || SpeakerPrefix.Parse(sentRaw) is not { } named) return false;
         return IsSame(TextMatch.Normalize(raw), TextMatch.NormalizeRows(named.Body));
+    }
+
+    /// <summary>
+    /// Geçmişteki satır, ekrandaki satırın kısa okunuşu mu: sözcükleri ekrandakinin içinde art arda geçiyor (ekrandakinin
+    /// başında ad ya da işaret var, ya da geçmişteki yarım okuma). Kısa okunuş ekrandakinin yerine geri konmaz; uzun okunuş
+    /// (tam satır, adlı satır) kısa okunuşun yerine her zamanki gibi geri konur (Mac: isPart, Android: isPart).
+    /// </summary>
+    internal static bool IsPartOf(string rows, string sentRows)
+    {
+        var part = TextMatch.Normalize(rows).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var whole = TextMatch.Normalize(sentRows).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (part.Length >= whole.Length || string.Concat(part).Length < 3) return false;
+        for (var start = 0; start + part.Length <= whole.Length; start++)
+            if (whole.AsSpan(start, part.Length).SequenceEqual(part)) return true;
+        return false;
     }
 
     /// <summary>Okuma, bu satırların (gürültülü) yeniden okuması mı; sonuna sözcük eklenmiş hali yenidir.</summary>

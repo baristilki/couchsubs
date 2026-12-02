@@ -39,7 +39,10 @@ struct GamePhonePixels {
         FrameColor.note(image, target: wanted)
         var space = wanted
         var storage = [UInt8](repeating: 0, count: w * h * 4)
-        let drawn = storage.withUnsafeMutableBytes { buffer -> Bool in
+        // Çizimin (renk dönüşümü, kırpma) Core Graphics'te bıraktığı geçici nesneler hemen bırakılır (#1488, #1490): telefon
+        // araması, ekran yazısının izi ve bildirim kartı bu çizimi ana iş parçacığında ve Swift görevlerinde saniyede
+        // onlarca kez yapar; ana döngü uyumazsa ya da görev iş parçacığı havuzunu boşaltmazsa bu nesneler birikiyordu.
+        let drawn = autoreleasepool { storage.withUnsafeMutableBytes { buffer -> Bool in
             func make(_ space: CGColorSpace) -> CGContext? {
                 CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                           space: space, bitmapInfo: info)
@@ -51,7 +54,7 @@ struct GamePhonePixels {
             surface.interpolationQuality = .none
             surface.draw(source, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
-        }
+        } }
         guard drawn else { return nil }
         width = w
         height = h

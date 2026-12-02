@@ -13,6 +13,13 @@ final class DeepLMarkupTests: XCTestCase {
         XCTAssertEqual(DeepLMarkup.wrap("Open the Skill Tree.", glossary: terms), "Open the <x>yetenek ağacı</x>.")
     }
 
+    // RDR2 (#1406, DeepL): ad cümleye karışınca "Dutch" "Hollandaca" diye çevriliyordu; baş harfi büyük ad korunur.
+    func testRedDeadNamesAreWrappedOnlyAsWritten() {
+        XCTAssertEqual(DeepLMarkup.wrap("Dutch You sound suspicious.", glossary: .builtIn), "<x>Dutch</x> You sound suspicious.")
+        XCTAssertEqual(Glossary.builtIn.find("Hosea, Arthur is back.").map(\.english), ["Hosea", "Arthur"])
+        XCTAssertNil(DeepLMarkup.wrap("The bill is in dutch.", glossary: .builtIn))
+    }
+
     func testUnwrapRestoresPlainText() {
         XCTAssertEqual(DeepLMarkup.unwrap("<x>Soul</x> savaşmaya başladı &amp; &lt;koştu&gt;."), "Soul savaşmaya başladı & <koştu>.")
     }

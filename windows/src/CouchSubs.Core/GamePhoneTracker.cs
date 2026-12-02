@@ -174,7 +174,7 @@ public sealed class GamePhoneTracker
             if (Elapsed(lastSeen, now) < PhoneGlow.HoldMs)
             {
                 lastGlow = GamePhoneGeometry.Glow(frame, lastPose);
-                glowHeld = lastGlow is { } current && PhoneGlow.Holds(recorded, current);
+                glowHeld = lastGlow is { } current && PhoneGlow.Holds(recorded, current, lastSimilarity);
             }
             else glowExpired = true;
         }
@@ -300,13 +300,14 @@ public sealed class GamePhoneTracker
 
     /// <summary>
     /// Açık telefonun ekran ışığını gerçek gözlemden alır (en çok <see cref="PrintRefreshMs"/>'de bir): karanlık sahnede ışıklı
-    /// ekran (<see cref="PhoneGlow.Lit"/>) değilse null.
+    /// ekran (<see cref="PhoneGlow.Lit"/>); yenilemede ışıklı ölçülmezse önceki ışıklı kayıt kalır (<see cref="PhoneGlow.Refreshed"/>).
     /// </summary>
     private void KeepGlow(Frame frame, GamePhoneGeometry.Pose? pose, long now)
     {
         if (!glows || pose is not { } at) return;
         if (glowAt is { } taken && now >= taken && now - taken < PrintRefreshMs) return;
-        glow = GamePhoneGeometry.Glow(frame, at) is { } fresh && PhoneGlow.Lit(fresh) ? fresh : null;
+        // Işıklı ölçülmeyen yenileme önceki ışıklı kaydı silmez (PhoneGlow.Refreshed, #1443).
+        glow = PhoneGlow.Refreshed(glow, GamePhoneGeometry.Glow(frame, at));
         glowAt = now;
     }
 
@@ -586,8 +587,8 @@ internal static class GamePhoneGeometry
             if (dark.Step > probe.Step) probe = probe with { Step = dark.Step, Gain = gain };
             if (dark.Side > probe.Side) probe = probe with { Side = dark.Side, Candidate = dark.Candidate };
         }
-        // Karanlık sahnede kazançlardan sonra ton eşitleme (Equalization).
-        var dim = level < DarkLevel;
+        // Karanlık sahnede kazançlardan sonra ton eşitleme (Equalization); kare simsiyaha yakınsa denenmez (EqualizeFloor).
+        var dim = level < DarkLevel && grid.Equalizable();
         if (dim)
         {
             var even = grid.Equalized();
@@ -599,6 +600,13 @@ internal static class GamePhoneGeometry
             if (equal.Step > probe.Step) probe = probe with { Step = equal.Step, Gain = Equalized };
             if (equal.Side > probe.Side) probe = probe with { Side = equal.Side, Candidate = equal.Candidate };
         }
+        // Sıkı arama bulamazsa telefonun aydınlık ekranı (ScreenPicture; #1616, #1621).
+        if (level < ScreenLevel && ScreenPicture(grid.RawGrid()) is { } lit)
+        {
+            pose = lit;
+            probe = new Probe(Step.Found, -1, null, level, 256, true);
+            return true;
+        }
         if (near is not { } last) return false;
         if (Confirm(grid, last, out pose)) return true;
         foreach (var gain in gains)
@@ -606,11 +614,214 @@ internal static class GamePhoneGeometry
         return dim && Confirm(grid.Equalized(), last, out pose);
     }
 
+    /// <summary>Ekranıyla aranan telefonda denenen parlaklık eşikleri (0–255; küçükten büyüğe). Karanlık sahnede ekran 70–130, aydınlıkta 200'ün üstünde.</summary>
+    internal static readonly int[] ScreenThresholds = [64, 96, 128, 176];
+    /// <summary>Ekranıyla yalnız karanlık ya da loş sahnede aranır: üst şeridin ortanca tonu (<see cref="DarkLevel"/> gibi) bundan az. Aydınlık sahnede kasa zeminden ayrılır, sıkı arama telefonu bulur (#1616, #1621 gece ve araba karelerinde 14–72).</summary>
+    internal const int ScreenLevel = 100;
+    /// <summary>Satırdaki aydınlık parçalar arasında bu kadar (ızgara noktası) koyu boşluk ekranın içi sayılır (yazı, simge, avatar).</summary>
+    internal const int ScreenGap = 14;
+    /// <summary>Ekran satırının eni (ızgara noktası; 400 genişlikte).</summary>
+    internal const int ScreenMinWidth = 50, ScreenMaxWidth = 120;
+    /// <summary>Ekranın yüksekliği (ilk ve son satır arası, ızgara noktası; 225 yükseklikte).</summary>
+    internal const int ScreenMinSpan = 96, ScreenMaxSpan = 160;
+    /// <summary>Zincirin (iki yanı kasada biten aydınlık parçalar) en az satırı.</summary>
+    internal const int ScreenMinRows = 60;
+    /// <summary>Ekranın eninin yüksekliğine oranı (GTA 6 telefonu 0,52–0,57).</summary>
+    internal const double ScreenMinAspect = 0.45, ScreenMaxAspect = 0.70;
+    /// <summary>Hoparlör yarığı ekranın üstünden, alt çentik ekranın altından ekran yüksekliğinin bu kadarı uzakta (#1616 gece karelerinde sıkı aramanın da bulduğu telefonlarla ölçüldü).</summary>
+    internal const double ScreenTopReach = 0.04, ScreenBottomReach = 0.04;
+
+    /// <summary>Yalnız ekranıyla arama (<see cref="ScreenPicture"/>), karenin tamamına göre; sıkı arama denenmez (denemeler için).</summary>
+    internal static Pose? ScreenLocate(Frame frame)
+    {
+        if (PictureArea(frame) is not { } area) return null;
+        return ScreenPicture(RawGrid(frame, area)) is { } pose ? Outside(frame, area, pose) : null;
+    }
+
+    /// <summary>
+    /// Ekranıyla telefon: sıkı arama (hoparlör yarığı, ön kamera, alt çentik) bulamazsa aydınlık ekranın kendisi aranır.
+    /// #1616 ve #1621 (Windows, beta.119, GTA 6; gece sokakta, araba içinde, capture card): siyah kasa karanlık zemine
+    /// karışınca hoparlör yarığı da kamera da görünmüyor, sıkı arama dakikalarca "hoparlör yarığı yok"ta kalıyor, telefon
+    /// hiç açılmıyordu (günlüklerde 30 sn'de 60–80 arama, 0 bulundu; telefonun mesajları sağ kenardaki bildirim kartı sanılıp
+    /// atılıyordu). Ekran ise aydınlıktır: her satırda, içindeki yazı ve simge boşluklarıyla birleşen, iki yanı koyu kasa
+    /// olan aydınlık bir parça; bu parçalar yukarıdan aşağı düz kenarlarla (eğik tutulmuş telefonda da) telefon ekranı
+    /// boyunda ve oranında sürer, üstünde koyu kasa, içinde yazı vardır. Ekrandan hoparlör yarığının ve alt çentiğin yeri
+    /// çıkarılır; boy ve eğiklik kuralları sıkı aramayla aynı. <paramref name="raw"/>: görüntünün 400×225 ızgarasının
+    /// kazançsız ham tonları (<see cref="RawGrid"/>), satır satır. Mac/iPhone ve Android ile birebir aynı.
+    /// </summary>
+    internal static Pose? ScreenPicture(int[] raw)
+    {
+        Pose? best = null;
+        var bestRows = 0;
+        foreach (var bright in ScreenThresholds)
+        {
+            if (ScreenPass(raw, bright, out var rows) is not { } found || rows <= bestRows) continue;
+            best = found;
+            bestRows = rows;
+        }
+        return best;
+    }
+
+    private static Pose? ScreenPass(int[] raw, int bright, out int covered)
+    {
+        covered = 0;
+        int ToneAt(int x, int y) => raw[Math.Clamp(y, 0, 224) * 400 + Math.Clamp(x, 0, 399)] >> 10;
+        var dark = bright / 2;
+        bool DarkSide(int y, int from, int to)
+        {
+            var count = 0;
+            for (var x = from; x <= to; x++)
+                if (ToneAt(x, y) <= dark) count++;
+            return 2 * count >= to - from + 1;
+        }
+        // Her satırda iki yanı kasada biten aydınlık parçalar.
+        var runs = new List<(int L, int R)>[225];
+        for (var y = 0; y < 225; y++) runs[y] = [];
+        for (var y = 8; y < 217; y++)
+        {
+            var x = 6;
+            while (x < 394)
+            {
+                if (ToneAt(x, y) < bright) { x++; continue; }
+                int l = x, r = x, gap = 0;
+                for (var k = x + 1; k < 394; k++)
+                {
+                    if (ToneAt(k, y) >= bright)
+                    {
+                        r = k;
+                        gap = 0;
+                    }
+                    else if (++gap > ScreenGap) break;
+                }
+                x = r + 1;
+                var w = r - l + 1;
+                if (w < ScreenMinWidth || w > ScreenMaxWidth || !DarkSide(y, l - 5, l - 2) || !DarkSide(y, r + 2, r + 5)) continue;
+                runs[y].Add((l, r));
+            }
+        }
+        // En uzun zincir: satırdan satıra kenarları en çok 3 nokta (atlanan satır başına 1 daha) oynayan parçalar; arada en çok
+        // 6 satır eksik olabilir (koyu resim, kalın yazı). Bir zincire giren parçadan başlayan zincir onun kuyruğudur, yeniden
+        // kurulmaz.
+        var used = new HashSet<(int, int)>();
+        var chain = new List<(int Y, int L, int R)>();
+        for (var start = 8; start < 217; start++)
+        {
+            foreach (var run in runs[start])
+            {
+                if (used.Contains((start, run.L))) continue;
+                var rows = new List<(int Y, int L, int R)> { (start, run.L, run.R) };
+                for (var y = start + 1; y < 217 && y - rows[^1].Y <= 7; y++)
+                {
+                    var last = rows[^1];
+                    var reach = 3 + (y - last.Y - 1);
+                    foreach (var next in runs[y])
+                    {
+                        if (Math.Abs(next.L - last.L) > reach || Math.Abs(next.R - last.R) > reach) continue;
+                        rows.Add((y, next.L, next.R));
+                        used.Add((y, next.L));
+                        break;
+                    }
+                }
+                if (rows.Count > chain.Count) chain = rows;
+            }
+        }
+        if (chain.Count < ScreenMinRows) return null;
+        // Kenarlar düz: her kenarın doğrusundan ortalama sapması en çok 1,5 nokta.
+        (double A, double B, double Error) Fit(Func<(int Y, int L, int R), double> value)
+        {
+            double n = chain.Count, my = 0, mv = 0;
+            foreach (var row in chain)
+            {
+                my += row.Y;
+                mv += value(row);
+            }
+            my /= n;
+            mv /= n;
+            double sxy = 0, sxx = 0;
+            foreach (var row in chain)
+            {
+                sxy += (row.Y - my) * (value(row) - mv);
+                sxx += (row.Y - my) * (row.Y - my);
+            }
+            double b = sxx > 0 ? sxy / sxx : 0, a = mv - b * my, error = 0;
+            foreach (var row in chain) error += Math.Abs(value(row) - (a + b * row.Y));
+            return (a, b, error / n);
+        }
+        var left = Fit(row => row.L);
+        var right = Fit(row => row.R);
+        if (left.Error > 1.5 || right.Error > 1.5) return null;
+        static int Round(double value) => (int)Math.Round(value, MidpointRounding.AwayFromZero);
+        // Ekranın üst ve alt ucundaki satırlar (yanındaki zemin de aydınlıksa parça kasada bitmez, zincire girmez): kenar
+        // doğruları arasında içi çoğunlukla aydınlık olan satırlar da ekrandandır.
+        bool Lit(int y)
+        {
+            int l = Round(left.A + left.B * y) + 3, r = Round(right.A + right.B * y) - 3;
+            if (l >= r) return false;
+            int count = 0, total = 0;
+            for (var x = l; x <= r; x += 2)
+            {
+                total++;
+                if (ToneAt(x, y) >= bright) count++;
+            }
+            return 2 * count >= total;
+        }
+        int top = chain[0].Y, bottom = chain[^1].Y;
+        while (top > 8 && Lit(top - 1)) top--;
+        while (bottom < 216 && Lit(bottom + 1)) bottom++;
+        var span = bottom - top;
+        var cover = chain.Count + (chain[0].Y - top) + (bottom - chain[^1].Y);
+        if (span < ScreenMinSpan || span > ScreenMaxSpan || 100 * cover < 85 * (span + 1)) return null;
+        var widths = chain.Select(row => row.R - row.L + 1).Order().ToList();
+        var width = widths[widths.Count / 2];
+        var aspect = (double)width / span;
+        if (aspect < ScreenMinAspect || aspect > ScreenMaxAspect) return null;
+        double ca = (left.A + right.A) / 2, cb = (left.B + right.B) / 2;
+        // Ekranın üstünde koyu kasa: üstündeki beş satırın ortadaki %60'ının en az %60'ı koyu.
+        var inset = width / 5;
+        int above = 0, aboveCount = 0;
+        for (var y = top - 6; y <= top - 2; y++)
+        {
+            var center = Round(ca + cb * y);
+            for (var x = center - width / 2 + inset; x <= center + width / 2 - inset; x += 2)
+            {
+                aboveCount++;
+                if (ToneAt(x, y) <= dark) above++;
+            }
+        }
+        if (aboveCount == 0 || 10 * above < 6 * aboveCount) return null;
+        // İçinde yazı: zincir satırlarının en az dörtte birinde ekranın içinde koyu nokta (düz aydınlık kapı, pencere değil).
+        var written = 0;
+        foreach (var row in chain)
+        {
+            if (row.R - row.L <= 10) continue;
+            for (var x = row.L + 4; x <= row.R - 4; x++)
+            {
+                if (ToneAt(x, row.Y) >= bright) continue;
+                written++;
+                break;
+            }
+        }
+        if (4 * written < chain.Count) return null;
+        double topY = top - ScreenTopReach * span, bottomY = bottom + ScreenBottomReach * span;
+        double topX = ca + cb * topY, bottomX = ca + cb * bottomY, h = bottomY - topY;
+        if (h < 115 || h > 179 || Math.Abs(bottomX - topX) > h * 0.24) return null;
+        covered = cover;
+        return new Pose(topX / 400, topY / 225, bottomX / 400, bottomY / 225);
+    }
+
     /// <summary>Karanlık sahne: üst şeridin ortanca tonu bundan azsa (0–255) sıkı arama kazançla da yapılır (<see cref="DarkGains"/>).</summary>
     internal const int DarkLevel = 56;
     /// <summary>Kazançlı aramada üst şeridin ortanca tonunun en çok taşındığı ton; denenen kazançlar (256 = 1×).</summary>
     internal const int DarkTarget = 96;
-    internal static readonly int[] GainSteps = [384, 640, 1024];
+    /// <summary>
+    /// Denenen kazançlar (×1,5–×12). Önceden en çok ×4'tü (1024): gece sahnesinde (beta-107 günlüğü, üst şerit 2–9/255)
+    /// kasa ile hoparlör yarığı arasındaki fark birkaç tonda kalıyor, ×4'te de yarık eşiğinin (14 ton) altında kalıp sıkı
+    /// arama "hoparlör yarığı yok"ta, "ön kamera yok"ta ve "alt çentik yok"ta takılıyordu; ton eşitleme ise geniş koyu
+    /// alanlardaki tek tonluk kıpırtıyı onlarca tona büyütüp kasayı düz göstermiyordu ("kasa kenarı düz değil"). ×7 yalnız
+    /// üst şerit 13/255, ×12 yalnız 8/255 ya da daha koyuyken denenir (<see cref="DarkTarget"/>); telefonsuz kareler bu
+    /// karanlıkta da telefon açmıyor (Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    internal static readonly int[] GainSteps = [384, 640, 1024, 1792, 3072];
 
     /// <summary>Kazanç yerine ton eşitleme (<see cref="Equalization"/>): <see cref="Probe.Gain"/>'de bu değer.</summary>
     internal const int Equalized = 0;
@@ -634,6 +845,35 @@ internal static class GamePhoneGeometry
             below += counts[tone];
         }
         return map;
+    }
+
+    /// <summary>
+    /// Ton eşitlemenin denendiği en koyu "parlak uç": ızgaranın en parlak %1'i (<see cref="BrightShare"/>) en az bu tonda
+    /// (0–255) olmalı. Karenin tamamı simsiyaha yakınsa (parlak uç 2–7/255; kararan geçiş, gece sahnesinin en koyusu) ton
+    /// eşitleme bir iki tonluk sıkıştırma kıpırtısını 0–255'e yayıp telefonsuz karede telefon kuruyordu (Android'de
+    /// gta6-n4-bildirim × 0,04: telefon açıldı). Ton eşitlemenin bulduğu gerçek telefonlarda (gamayla koyulaşmış, karanlık
+    /// oda) ekran aydınlık kalır, parlak uç 22/255 ve üstü; bundan koyu karede telefonu ×7 ve ×12 kazanç bulur
+    /// (<see cref="GainSteps"/>; Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    internal const int EqualizeFloor = 16;
+
+    /// <summary>Parlak ucun ölçüldüğü pay: ızgara örneklerinin en parlak yüzde biri (<see cref="EqualizeFloor"/>).</summary>
+    internal const int BrightShare = 100;
+
+    /// <summary>
+    /// Ton eşitleme denenir mi (<see cref="EqualizeFloor"/>): ham ton sayılarında (<paramref name="counts"/>, çeyrek ton
+    /// adımıyla, toplam <paramref name="total"/>) en parlak 1/<see cref="BrightShare"/>'ün en koyu tonu taban tonun
+    /// (çeyrek ton adımıyla 4 × <see cref="EqualizeFloor"/>) altında değilse true.
+    /// </summary>
+    internal static bool Equalizable(int[] counts, int total)
+    {
+        var brighter = 0;
+        for (var tone = counts.Length - 1; tone >= 0; tone--)
+        {
+            brighter += counts[tone];
+            if (brighter * BrightShare >= total) return tone >= 4 * EqualizeFloor;
+        }
+        return false;
     }
 
     /// <summary>
@@ -764,7 +1004,8 @@ internal static class GamePhoneGeometry
     /// </summary>
     /// <para><see cref="Level"/>: üst şeridin ortanca tonu (0–255; -1: ölçülmedi); <see cref="Gain"/>: sonucu veren aramanın
     /// kazancı (256 = 1×; <see cref="DarkGains"/>).</para>
-    internal readonly record struct Probe(Step Step, int Side, Pose? Candidate, int Level = -1, int Gain = 256)
+    /// <para><see cref="Screen"/>: telefon ekranıyla bulundu (<see cref="ScreenPicture"/>).</para>
+    internal readonly record struct Probe(Step Step, int Side, Pose? Candidate, int Level = -1, int Gain = 256, bool Screen = false)
     {
         internal static Probe Missed(Step step) => new(step, -1, null);
 
@@ -999,8 +1240,22 @@ internal static class GamePhoneGeometry
         /// <summary>Ton eşitlemeli kopya (<see cref="Equalization"/>).</summary>
         internal Samples Equalized()
         {
+            var counts = ToneCounts(out var total);
+            return new(this, 256, Equalization(counts, total));
+        }
+
+        /// <summary>Ton eşitleme denenir mi (<see cref="GamePhoneGeometry.Equalizable(int[], int)"/>).</summary>
+        internal bool Equalizable()
+        {
+            var counts = ToneCounts(out var total);
+            return GamePhoneGeometry.Equalizable(counts, total);
+        }
+
+        /// <summary>Izgaranın her iki noktasında bir ham ton (çeyrek ton adımıyla, 0–1020) sayıları.</summary>
+        private int[] ToneCounts(out int total)
+        {
             var counts = new int[1021];
-            var total = 0;
+            total = 0;
             for (int y = 0; y < Height; y += 2)
             {
                 (int a, int b) = Rows(y);
@@ -1010,7 +1265,7 @@ internal static class GamePhoneGeometry
                     total++;
                 }
             }
-            return new(this, 256, Equalization(counts, total));
+            return counts;
         }
 
         /// <summary>Üst şeridin (satır 0–89, sütun 95–305) ortanca tonu, kazançsız; her üç noktada bir örnek.</summary>

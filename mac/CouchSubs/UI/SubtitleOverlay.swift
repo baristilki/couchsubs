@@ -248,6 +248,25 @@ struct CoverFrame: Layout {
     }
 }
 
+/// Önerilen alanın tamamını kaplar; içeriğin alt kenarını alanın alt kenarına yaslar. İçerik alandan uzunsa taşan kısım
+/// yukarıda kalır (`.frame(maxHeight: .infinity, alignment: .bottom)` ise içerik kadar uzar, üst görünüm onu ortalar).
+struct BottomPinned: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let child = subviews.first?.sizeThatFits(proposal) ?? .zero
+        return CGSize(width: proposal.width ?? child.width, height: proposal.height ?? child.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: CGPoint(x: bounds.midX, y: bounds.maxY), anchor: .bottom,
+                              proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+extension View {
+    /// Bkz. `BottomPinned`.
+    func pinnedToBottom() -> some View { BottomPinned { self } }
+}
+
 /// Yazı ölçeği ve ekran boyu (pencerenin bulunduğu ekrana göre).
 @MainActor
 final class OverlayGeometry: ObservableObject {
@@ -302,7 +321,7 @@ struct SubtitleOverlayView: View {
 
     var body: some View {
         let adjusting = model.overlayAdjusting
-        let lines = model.overlayLines
+        let lines = model.overlayShownLines
         ZStack(alignment: .bottom) {
             if adjusting {
                 RoundedRectangle(cornerRadius: Theme.radius("card"))
@@ -321,8 +340,9 @@ struct SubtitleOverlayView: View {
                 // altyazı yeridir (beta.63: oyunun her yerindeki yazılar altyazının üstüne yığılıyordu). Yayın penceresinde ve
                 // TV'de kendi yerinde çizilirler.
                 ForEach(model.overlayRegions.filter { $0.items == nil }) { regionBox($0) }
-                // Yerinde Türkçe çizimde telefon oyunun üstünde çizilir (PhoneTwinOverlay), burada gösterilmez.
-                if model.overlayPhoneItems.isEmpty || model.drawsPhoneInPlace {
+                // Yerinde Türkçe çizimde ya da görüntü bir pencereden okunurken (#1479) telefon oyun penceresinin üstünde
+                // çizilir (GameWindowOverlayController), burada gösterilmez.
+                if model.overlayPhoneItems.isEmpty || model.drawsPhoneInPlace || model.drawsOverGameWindow {
                     Spacer(minLength: 0)
                 } else {
                     GamePhoneBlocks(items: model.overlayPhoneItems,
@@ -337,11 +357,15 @@ struct SubtitleOverlayView: View {
                 }
                 ForEach(lines) { line($0) }
             }
-            .animation(.easeOut(duration: 0.25), value: model.overlayPhoneItems.isEmpty || model.drawsPhoneInPlace)
+            .animation(.easeOut(duration: 0.25), value: model.overlayPhoneItems.isEmpty || model.drawsPhoneInPlace || model.drawsOverGameWindow)
             .padding(.horizontal, model.settings.style.backgroundShape == .band ? 0 : 24 * scale)
             .padding(.bottom, 8 * scale)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        // Satırlar pencereden uzun olunca (üç satıra bölünmüş güncel satır, önceki iki satır, ek alanlar) alt kenar yerinde
+        // kalır, taşan kısım üstten kesilir. Eskiden `.frame(maxHeight: .infinity, alignment: .bottom)` içerik kadar uzuyor,
+        // NSHostingView bu uzun içeriği pencerenin ortasına koyuyordu: satırlar biriktikçe altyazı aşağı kayıyor, güncel
+        // satırın alt yarısı pencerenin (ekranın) altında kalıyordu (#1438; Windows'taki VerticalAlignment.Bottom ile aynı).
+        .pinnedToBottom()
     }
 
     private var moveGesture: some Gesture {
@@ -448,7 +472,8 @@ struct SubtitleOverlayView: View {
         let shadowRadius: CGFloat = 2 * scale
         let vertical: CGFloat = (current ? 10 : 6) * scale
         let horizontal: CGFloat = (current ? 26 : 20) * scale
-        let corner: CGFloat = band ? 0 : 10 * scale
+        // "Köşeli" (Ayarlar › Altyazı › Görünüm › Köşe) kutuyu düz dikdörtgen çizer (TV ile aynı, #1613).
+        let corner: CGFloat = band ? 0 : style.corner(10 * scale)
         let shown: Double = line.fading ? 0 : opacity
         let colored = model.settings.speakerColors && !line.paragraphs
         let text = Self.subtitleText(wrapped.text, colored: colored, base: Self.textColor(style), book: model.speakerBook,
@@ -487,7 +512,7 @@ struct SubtitleOverlayView: View {
                     StyledScreenText.label(items[index], size: size)
                         .padding(.vertical, 4 * scale)
                         .padding(.horizontal, 10 * scale)
-                        .background(StyledScreenText.background(items[index]), in: RoundedRectangle(cornerRadius: 4 * scale))
+                        .background(StyledScreenText.background(items[index]), in: RoundedRectangle(cornerRadius: style.corner(4 * scale)))
                 }
             }
             .frame(maxWidth: .infinity, alignment: alignment)
@@ -509,7 +534,7 @@ struct SubtitleOverlayView: View {
             .padding(.horizontal, 14 * scale)
             // "Ekran yazılarını altyazıdan ayır": stili bilinmeyen ek alan kutusu altyazı kutusuna benzemesin; zeminsiz,
             // beyaz ve koyu gölgeli (Windows ile aynı).
-            .background(Color.black.opacity(model.settings.setTextApart ? 0 : 0.85), in: RoundedRectangle(cornerRadius: 8 * scale))
+            .background(Color.black.opacity(model.settings.setTextApart ? 0 : 0.85), in: RoundedRectangle(cornerRadius: style.corner(8 * scale)))
             .shadow(color: .black.opacity(model.settings.setTextApart ? 1 : 0), radius: 3 * scale)
             .frame(maxWidth: .infinity, alignment: alignment)
             .contentShape(Rectangle())

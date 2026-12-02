@@ -25,24 +25,51 @@ object LogShare {
         "passphrase", "api[ _-]?key", "apikey", "client[ _-]?secret", "secret",
     )
 
+    /** Kullanıcı klasörünün öneki: isteğe bağlı sürücü harfi, ayırıcı \, \\, / ya da \/, "Users" ya da "home". */
+    private const val USER_FOLDER = """((?:\b[A-Z]:)?(?:\\{1,2}|\\?/)(?:Users|home)(?:\\{1,2}|\\?/))"""
+
     private val rules: List<Pair<Regex, String>> = run {
         fun rule(pattern: String, template: String) = Regex(pattern, RegexOption.IGNORE_CASE) to template
         val keys = secretKeys.joinToString("|")
         listOf(
             // E-posta adresi.
             rule("""[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}""", "***@***"),
-            // Bearer / XBL3.0 yetki başlığı.
-            rule("""\b(Bearer|XBL3\.0)\s+[^\s"',]+""", "$1 ***"),
+            // Kullanıcı klasöründeki ad (C:\Users\ad\…, /Users/ad/…, /home/ad/…): önce ardından ayırıcı gelen (boşluklu
+            // da olabilen) ad, sonra yolun sonundaki ad.
+            rule(USER_FOLDER + """[^\\/\r\n"'<>|:*?]{1,64}(?=\\|/)""", "$1***"),
+            rule(USER_FOLDER + """[^\\/\s"'<>|:*?]+""", "$1***"),
+            // Bearer / XBL3.0 / DeepL yetki başlığı.
+            rule("""\b(Bearer|XBL3\.0|DeepL-Auth-Key)\s+[^\s"',]+""", "$1 ***"),
+            // Authorization satırının tüm değeri (şema ve jeton; "XBL3.0 x=…;…" gibi boşluklu biçimler de).
+            rule("""(\bauthorization["']?\s*[:=]\s*["']?)[^\r\n"',]+""", "$1***"),
             // "ad: değer", "ad=değer", "\"ad\":\"değer\"".
             rule("""(\b(?:$keys)["']?\s*[:=]\s*["']?)[^\s"',;&}\])]+""", "$1***"),
             // "hesap kimliği değer", "Session Id \"değer\"".
             rule("""(\b(?:hesap kimliği|session ?id)\s+["']?)[^\s"',;&}\])]+""", "$1***"),
             // URL'deki tek kullanımlık kod (?code=…&…).
             rule("""([?&](?:code|state)=)[^\s&"']+""", "$1***"),
+            // Kısa da olsa bilinen çeviri motoru anahtarları (OpenAI/Anthropic "sk-", Gemini "AIza", Groq "gsk_", xAI "xai-").
+            rule("""\b(?:sk-|AIza|gsk_|xai-)[A-Z0-9_-]{12,}""", "***"),
             // Uzun base64/onaltılık dizi (jeton, anahtar): 32 karakter ve üstü. "/" sayılmaz; dosya yolları kalır.
             rule("""(?<![A-Z0-9+_-])[A-Z0-9+_-]{32,}={0,2}""", "***"),
         )
     }
+
+    /**
+     * Yazı tanıma ve cihaz üstü çeviri kitaplıklarının her karede yazdığı satırların etiketleri (ML Kit "PipelineManager",
+     * TensorFlow Lite "tflite", çevirmenin "native" dökümü, kod çözücünün "BufferPoolAccessor2.0").
+     */
+    private val noiseTags = setOf("PipelineManager", "tflite", "native", "BufferPoolAccessor2.0")
+    private val threadtimeLine = Regex("""^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+\d+\s+\d+\s+([VDI])\s+(.+?)\s*:""")
+
+    /**
+     * logcat'ten kitaplık gürültüsü ([noiseTags]; yalnız V/D/I, uyarı ve hata kalır) atılır. CS-QF3P3E (Android beta.113,
+     * 64 dk oturum): [MAX_BYTES_PER_LOG]'un %95'i bu satırlardı, gönderilen günlük oturumun yalnız son 7 dakikasını
+     * kapsıyordu; şikâyet edilen an günlükte yoktu.
+     */
+    fun withoutLibraryNoise(logcat: String): String = logcat.lineSequence().filterNot { line ->
+        threadtimeLine.find(line)?.let { it.groupValues[2] in noiseTags } == true
+    }.joinToString("\n")
 
     /** Metindeki kişisel verileri maskeler; IP adresleri, saatler ve hata kodları kalır. */
     fun redact(text: String): String = rules.fold(text) { acc, (regex, template) -> regex.replace(acc, template) }
@@ -51,12 +78,19 @@ object LogShare {
      * Paylaşılacak metin: başlık (uygulama, sürüm, cihaz) ve her günlük kendi başlığıyla, maskelenmiş. Metni olmayan
      * günlük "(yok)" diye yazılır.
      */
-    fun combined(header: String, logs: List<Pair<String, String?>>): String {
+    fun combined(
+        header: String,
+        logs: List<Pair<String, String?>>,
+        crashes: List<CrashSummary>? = null,
+        now: java.util.Date = java.util.Date(),
+    ): String {
         val parts = mutableListOf(header)
         for ((name, text) in logs) {
             parts += "===== $name ====="
             parts += if (text.isNullOrEmpty()) "(yok)" else redact(if (text.endsWith("\n")) text else text + "\n")
         }
+        // Sonda "=== çökme özetleri ===" (son 7 gün, en yeni 5; bkz. CrashSummaries).
+        if (crashes != null) parts += CrashSummaries.section(crashes, now)
         return parts.joinToString("\n\n") + "\n"
     }
 

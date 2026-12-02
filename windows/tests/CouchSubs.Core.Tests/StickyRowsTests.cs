@@ -22,6 +22,38 @@ public class StickyRowsTests
         Assert.Equal("Get in the sea plane", rows.Filter(Reading.FromText("Get in the sea plane"), 9500).Text);
     }
 
+    /// <summary>
+    /// Lies of P (#1576, beta.117 günlüğü): kenardan kesilen HUD yazısı ("rm of Steel") konuşmanın yanında sabit sayıldıktan
+    /// sonra tek başına yeniden belirince (başka okunuşlarla da) altyazı gibi çevrilip TV'de asılı kalmaz. Görev satırı
+    /// (kırıntı değil) ve konuşma hatırlanmaz; oturum sıfırlanınca hatırlanan yazı unutulur.
+    /// </summary>
+    [Fact]
+    public void RememberedHudLabelIsDroppedWhenAlone()
+    {
+        var rows = new StickyRows();
+        Assert.Equal("rm of Steel", rows.Filter(Reading.FromText("rm of Steel"), 0).Text);
+        Assert.Equal("Gemini will restart soon.", rows.Filter(Reading.FromText("Gemini will restart soon.\nrm of Steel"), 3000).Text);
+        Assert.Equal("Gemini will restart soon.", rows.Filter(Reading.FromText("Gemini will restart soon.\nrm of Steel"), 6000).Text);
+        Assert.Equal(["rm of Steel"], rows.NewlySticky);
+        Assert.Equal("", rows.Filter(Reading.Empty, 9000).Text);
+        Assert.Equal("", rows.Filter(Reading.FromText("rm of Stccl"), 20_000).Text);
+        Assert.Equal(["rm of Stccl"], rows.NewlyHud);
+        Assert.Equal("", rows.Filter(Reading.FromText("Arm of Steel"), 20_500).Text);
+        Assert.Equal("", rows.Filter(Reading.FromText("of Steel"), 21_000).Text);
+        const string line = "Arm yourself with one of the weapons over there.";
+        Assert.Equal(line, rows.Filter(Reading.FromText(line), 22_000).Text);
+        rows.Reset();
+        Assert.Equal("rm of Steel", rows.Filter(Reading.FromText("rm of Steel"), 30_000).Text);
+
+        var mission = new StickyRows();
+        mission.Filter(Reading.FromText(Objective), 0);
+        mission.Filter(Reading.FromText("Yeah!\n" + Objective), 3000);
+        mission.Filter(Reading.FromText("Yeah!\n" + Objective), 6000);
+        Assert.Equal([Objective], mission.NewlySticky);
+        mission.Filter(Reading.Empty, 9000);
+        Assert.Equal(Objective, mission.Filter(Reading.FromText(Objective), 20_000).Text);
+    }
+
     /// <summary>Konuşan adıyla başlayan satır uzun süre ekranda kalsa da görev/HUD sayılmaz (Mac, Android ile aynı).</summary>
     [Fact]
     public void SpeakerLineIsNeverSticky()

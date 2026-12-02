@@ -11,6 +11,25 @@
     "Fit to the game": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Fit to the game"}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyuna uydurma"}}}},
     "Fit to the game (our own look)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Fit to the game (our own look)"}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyuna uydur (kendi görünümümüz)"}}}},
     "The TV and OBS use the same font.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The TV and OBS use the same font."}}, "tr": {"stringUnit": {"state": "translated", "value": "TV ve OBS de aynı yazı tipini kullanır."}}}},
+    "Show in-place translations over the game window": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Show in-place translations over the game window"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yerinde çevirileri oyun penceresinin üstünde göster"}}}},
+    "Show In-Place Translations Over the Game Window": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Show In-Place Translations Over the Game Window"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yerinde Çevirileri Oyun Penceresinin Üstünde Göster"}}}},
+    "When the picture is read from a window, phone messages, map cards and extra areas are drawn over that window in their own place. Subtitles stay in the subtitle window.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "When the picture is read from a window, phone messages, map cards and extra areas are drawn over that window in their own place. Subtitles stay in the subtitle window."}}, "tr": {"stringUnit": {"state": "translated", "value": "Görüntü bir pencereden okunurken telefon mesajları, harita kartları ve ek alanlar o pencerenin üstünde, kendi yerlerinde çizilir. Altyazılar altyazı penceresinde kalır."}}}},
+    "Corners": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Corners"}}, "tr": {"stringUnit": {"state": "translated", "value": "Köşe"}}}},
+    "Rounded": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Rounded"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yuvarlak"}}}},
+    "Square": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Square"}}, "tr": {"stringUnit": {"state": "translated", "value": "Köşeli"}}}},
+    "Square: sharp corners, like the game's own subtitle background.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Square: sharp corners, like the game's own subtitle background."}}, "tr": {"stringUnit": {"state": "translated", "value": "Köşeli: oyunun kendi altyazı zemini gibi sivri köşeler."}}}},
+    "Can't reach the PS5. It will reconnect on its own when the PS5 is back on the network.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Can't reach the PS5. It will reconnect on its own when the PS5 is back on the network."}}, "tr": {"stringUnit": {"state": "translated", "value": "PS5'e ulaşılamıyor. PS5 ağa dönünce kendiliğinden bağlanacak."}}}},
+    "Send Log": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Send Log"}}, "tr": {"stringUnit": {"state": "translated", "value": "Günlüğü Gönder"}}}},
+    "Send log": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Send log"}}, "tr": {"stringUnit": {"state": "translated", "value": "Günlüğü gönder"}}}},
+    "Send the log?": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Send the log?"}}, "tr": {"stringUnit": {"state": "translated", "value": "Günlük gönderilsin mi?"}}}},
+    "The log is sent to the CouchSubs server and deleted after 30 days. It contains device and network details (local addresses, PS5/Xbox name), settings and game text read from the screen. Your account password, PSN/Xbox session keys and translation engine keys are not sent.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The log is sent to the CouchSubs server and deleted after 30 days. It contains device and network details (local addresses, PS5/Xbox name), settings and game text read from the screen. Your account password, PSN/Xbox session keys and translation engine keys are not sent."}}, "tr": {"stringUnit": {"state": "translated", "value": "Günlük CouchSubs sunucusuna gönderilir ve 30 gün sonra silinir. İçinde cihaz ve ağ bilgileri (yerel adresler, PS5/Xbox adı), ayarlar ve ekrandan okunan oyun yazıları var. Hesap şifresi, PSN/Xbox oturum anahtarları ve çeviri motoru anahtarları gönderilmez."}}}},
+    "Send": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Send"}}, "tr": {"stringUnit": {"state": "translated", "value": "Gönder"}}}},
+    "Sent. Your code: %@": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Sent. Your code: %@"}}, "tr": {"stringUnit": {"state": "translated", "value": "Gönderildi. Kodunuz: %@"}}}},
+    "Write this code to @sinanyorulmazz on X or in your GitHub issue.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Write this code to @sinanyorulmazz on X or in your GitHub issue."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu kodu X'te @sinanyorulmazz'a ya da GitHub'daki konunuza yazın."}}}},
+    "You've sent several logs in the last hour. Try again in an hour.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "You've sent several logs in the last hour. Try again in an hour."}}, "tr": {"stringUnit": {"state": "translated", "value": "Son bir saatte birkaç günlük gönderdiniz. Bir saat sonra yeniden deneyin."}}}},
+    "The log is too large to send. Attach the log file to your GitHub issue instead.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The log is too large to send. Attach the log file to your GitHub issue instead."}}, "tr": {"stringUnit": {"state": "translated", "value": "Günlük gönderilemeyecek kadar büyük; günlük dosyasını GitHub'daki konunuza ekleyin."}}}},
+    "The log couldn't be sent. Check your internet connection and try again.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The log couldn't be sent. Check your internet connection and try again."}}, "tr": {"stringUnit": {"state": "translated", "value": "Günlük gönderilemedi. İnternet bağlantınızı kontrol edip yeniden deneyin."}}}},
+    "Sends CouchSubs's logs to us (personal data masked) and gives you a short code to share.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Sends CouchSubs's logs to us (personal data masked) and gives you a short code to share."}}, "tr": {"stringUnit": {"state": "translated", "value": "CouchSubs günlüklerini bize gönderir (kişisel veriler maskelenir) ve paylaşacağınız kısa bir kod verir."}}}},
     "Doesn't work while the subtitle area is Full screen; pick the bottom area in Subtitle Area to turn it on.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Doesn't work while the subtitle area is Full screen; pick the bottom area in Subtitle Area to turn it on."}}, "tr": {"stringUnit": {"state": "translated", "value": "Altyazı alanı Tam ekranken çalışmaz; açmak için Altyazı Alanı'ndan alt bölgeyi seçin."}}}},
     "Write the translation beside menu text": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Write the translation beside menu text"}}, "tr": {"stringUnit": {"state": "translated", "value": "Menülerde Türkçeyi yanına yaz"}}}},
     "The TV's date and time are wrong, so it rejected the TV app package (ipk verified failed). On the TV, open Settings › General › System › Time & Timer › Time, turn off Set Automatically, enter today's date and time, then restart the TV and try again.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The TV's date and time are wrong, so it rejected the TV app package (ipk verified failed). On the TV, open Settings › General › System › Time & Timer › Time, turn off Set Automatically, enter today's date and time, then restart the TV and try again."}}, "tr": {"stringUnit": {"state": "translated", "value": "TV'nin tarihi ve saati yanlış olduğu için TV uygulama paketini reddetti (ipk verified failed). TV'de Ayarlar › Genel › Sistem › Saat ve Zamanlayıcı › Saat'i açın, Otomatik Olarak Ayarla'yı kapatın, bugünün tarihini ve saatini girin, sonra TV'yi yeniden başlatıp tekrar deneyin."}}}},
@@ -7645,6 +7664,22 @@
         }
       }
     },
+    "DeepSeek translates with the game's tone and keeps names as they are. Subtitle text is sent to DeepSeek with your own key, and any cost is billed to your DeepSeek account. When DeepSeek cannot be reached, the free translation takes over.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DeepSeek translates with the game's tone and keeps names as they are. Subtitle text is sent to DeepSeek with your own key, and any cost is billed to your DeepSeek account. When DeepSeek cannot be reached, the free translation takes over."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DeepSeek oyunun havasına uygun çevirir, adları olduğu gibi bırakır. Altyazı metni kendi anahtarınızla DeepSeek'e gönderilir; ücret çıkarsa DeepSeek hesabınıza yansır. DeepSeek'e ulaşılamazsa ücretsiz çeviri devreye girer."
+          }
+        }
+      }
+    },
     "Online engines translate English games only. For other game languages the free translation is used.": {
       "localizations": {
         "en": {
@@ -14610,82 +14645,98 @@
         }
       }
     },
-    "TV's IP address and port (e.g. 192.168.1.20:41235)": {
+    "“IP address & Port” on the TV's Wireless debugging screen (e.g. 192.168.1.13:41234)": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "TV's IP address and port (e.g. 192.168.1.20:41235)"
+            "value": "“IP address & Port” on the TV's Wireless debugging screen (e.g. 192.168.1.13:41234)"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "TV'nin IP adresi ve portu (ör. 192.168.1.20:41235)"
+            "value": "TV'nin Kablosuz hata ayıklama ekranındaki “IP adresi ve bağlantı noktası” (ör. 192.168.1.13:41234)"
           }
         }
       }
     },
-    "IP address and port in the pairing window": {
+    "“IP address & Port” in the “Pair device with pairing code” window (e.g. 192.168.1.13:37099)": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "IP address and port in the pairing window"
+            "value": "“IP address & Port” in the “Pair device with pairing code” window (e.g. 192.168.1.13:37099)"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eşleme penceresindeki IP adresi ve port"
+            "value": "“Cihazı eşleme koduyla eşle” penceresindeki “IP adresi ve bağlantı noktası” (ör. 192.168.1.13:37099)"
           }
         }
       }
     },
-    "Pairing code (6 digits; leave empty if already paired)": {
+    "“Wi-Fi pairing code” (6 digits; leave empty if already paired)": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pairing code (6 digits; leave empty if already paired)"
+            "value": "“Wi-Fi pairing code” (6 digits; leave empty if already paired)"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eşleme kodu (6 hane; daha önce eşlendiyse boş bırakın)"
+            "value": "“Kablosuz eşleme kodu” (6 hane; daha önce eşlendiyse boş bırakın)"
           }
         }
       }
     },
-    "With wireless debugging, type the TV's port too: the “IP address & Port” at the top of the TV's Wireless debugging screen (e.g. 192.168.1.20:41235).": {
+    "Port missing. On the TV, open Settings › Developer options › Wireless debugging and type the “IP address & Port” line at the top of that screen (e.g. 192.168.1.13:41234). The IP address & Port in the “Pair device with pairing code” window is a different one.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "With wireless debugging, type the TV's port too: the “IP address & Port” at the top of the TV's Wireless debugging screen (e.g. 192.168.1.20:41235)."
+            "value": "Port missing. On the TV, open Settings › Developer options › Wireless debugging and type the “IP address & Port” line at the top of that screen (e.g. 192.168.1.13:41234). The IP address & Port in the “Pair device with pairing code” window is a different one."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kablosuz hata ayıklamada TV'nin portunu da yazın: TV'de Kablosuz hata ayıklama ekranının üstündeki “IP adresi ve bağlantı noktası” (ör. 192.168.1.20:41235)."
+            "value": "Bağlantı noktası eksik. TV'de Ayarlar › Geliştirici seçenekleri › Kablosuz hata ayıklama ekranının üstündeki “IP adresi ve bağlantı noktası” satırını (ör. 192.168.1.13:41234) yazın. “Cihazı eşleme koduyla eşle” penceresindeki IP adresi ve bağlantı noktası farklıdır."
           }
         }
       }
     },
-    "Next to the pairing code, type the IP address and port from the pairing window too (e.g. 192.168.1.20:37099).": {
+    "Paired; the code isn't needed again. The port is missing, though: on the TV, open Settings › Developer options › Wireless debugging, type the “IP address & Port” line at the top of that screen (e.g. 192.168.1.13:41234) and try again with the code empty.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Next to the pairing code, type the IP address and port from the pairing window too (e.g. 192.168.1.20:37099)."
+            "value": "Paired; the code isn't needed again. The port is missing, though: on the TV, open Settings › Developer options › Wireless debugging, type the “IP address & Port” line at the top of that screen (e.g. 192.168.1.13:41234) and try again with the code empty."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eşleme kodunun yanında eşleme penceresindeki IP adresi ve portu da yazın (ör. 192.168.1.20:37099)."
+            "value": "Eşleşme tamam; kod bir daha gerekmez. Ama bağlantı noktası eksik: TV'de Ayarlar › Geliştirici seçenekleri › Kablosuz hata ayıklama ekranının üstündeki “IP adresi ve bağlantı noktası” satırını (ör. 192.168.1.13:41234) yazıp kodu boş bırakarak yeniden deneyin."
+          }
+        }
+      }
+    },
+    "Next to the code, type the “IP address & Port” from the “Pair device with pairing code” window too (e.g. 192.168.1.13:37099).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next to the code, type the “IP address & Port” from the “Pair device with pairing code” window too (e.g. 192.168.1.13:37099)."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kodun yanında “Cihazı eşleme koduyla eşle” penceresindeki “IP adresi ve bağlantı noktası”nı da yazın (ör. 192.168.1.13:37099)."
           }
         }
       }
@@ -14754,34 +14805,34 @@
         }
       }
     },
-    "2. Turn on Developer options › Wireless debugging and open it. Type the “IP address & Port” at the top as the TV's address.": {
+    "2. Open Settings › Developer options › Wireless debugging and turn it on. Type the “IP address & Port” at the top of that screen as the TV's address. If you type only the IP address, CouchSubs looks up the port itself.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "2. Turn on Developer options › Wireless debugging and open it. Type the “IP address & Port” at the top as the TV's address."
+            "value": "2. Open Settings › Developer options › Wireless debugging and turn it on. Type the “IP address & Port” at the top of that screen as the TV's address. If you type only the IP address, CouchSubs looks up the port itself."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "2. Geliştirici seçenekleri › Kablosuz hata ayıklama'yı açın, içine girin. Üstteki “IP adresi ve bağlantı noktası”nı TV'nin adresine yazın."
+            "value": "2. Ayarlar › Geliştirici seçenekleri › Kablosuz hata ayıklama'yı açın, içine girin. Ekranın üstündeki “IP adresi ve bağlantı noktası”nı TV'nin adresine yazın. Yalnız IP adresini yazarsanız CouchSubs portu kendisi arar."
           }
         }
       }
     },
-    "3. The first time, press “Pair device with pairing code”; type the IP address and port from that window together with the 6-digit code, and press Install and open while the window is still open.": {
+    "3. The first time, press “Pair device with pairing code”; type the “IP address & Port” and the “Wi-Fi pairing code” from that window (its port is different from the one above), and press Install and open while the window is still open.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "3. The first time, press “Pair device with pairing code”; type the IP address and port from that window together with the 6-digit code, and press Install and open while the window is still open."
+            "value": "3. The first time, press “Pair device with pairing code”; type the “IP address & Port” and the “Wi-Fi pairing code” from that window (its port is different from the one above), and press Install and open while the window is still open."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "3. İlk kurulumda “Cihazı eşleme kodu ile eşle”ye basın; açılan penceredeki IP adresi ve portu, 6 haneli kodla birlikte buraya yazın ve pencere açıkken Kur ve aç'a basın."
+            "value": "3. İlk kurulumda “Cihazı eşleme koduyla eşle”ye basın; açılan penceredeki “IP adresi ve bağlantı noktası”nı ve “Kablosuz eşleme kodu”nu yazın (bu port yukarıdakinden farklıdır) ve pencere açıkken Kur ve aç'a basın."
           }
         }
       }
@@ -14829,7 +14880,7 @@
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "TV bu telefonu tanımıyor. Kablosuz hata ayıklamada önce eşleyin: TV'de “Cihazı eşleme kodu ile eşle”ye basın, penceredeki adresi ve kodu yazıp tekrar deneyin."
+            "value": "TV bu telefonu tanımıyor. Kablosuz hata ayıklamada önce eşleyin: TV'de “Cihazı eşleme koduyla eşle”ye basın, penceredeki adresi ve kodu yazıp tekrar deneyin."
           }
         }
       }
@@ -16897,7 +16948,7 @@
     "Local Model": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Local Model"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yerel Model"}}}},
     "Ollama or LM Studio; no quota.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Ollama or LM Studio; no quota."}}, "tr": {"stringUnit": {"state": "translated", "value": "Ollama ya da LM Studio; kota yok."}}}},
     "Other AI": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Other AI"}}, "tr": {"stringUnit": {"state": "translated", "value": "Diğer Yapay Zekâ"}}}},
-    "OpenAI or Claude with your own key.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "OpenAI or Claude with your own key."}}, "tr": {"stringUnit": {"state": "translated", "value": "Kendi anahtarınızla OpenAI ya da Claude."}}}},
+    "OpenAI, Claude or DeepSeek with your own key.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "OpenAI, Claude or DeepSeek with your own key."}}, "tr": {"stringUnit": {"state": "translated", "value": "Kendi anahtarınızla OpenAI, Claude ya da DeepSeek."}}}},
     "API Key": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "API Key"}}, "tr": {"stringUnit": {"state": "translated", "value": "API Anahtarı"}}}},
     "Stored only on this device.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Stored only on this device."}}, "tr": {"stringUnit": {"state": "translated", "value": "Yalnız bu cihazda saklanır."}}}},
     "EXPERIMENTAL": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "EXPERIMENTAL"}}, "tr": {"stringUnit": {"state": "translated", "value": "DENEYSEL"}}}},
@@ -16934,6 +16985,8 @@
     "GTA 6 phone: the original text is erased and the translation is drawn in its place, right on the phone in the game window, and it moves with the phone. Works when the picture is read from a window on this Mac (Remote Play, chiaki-ng or OBS).": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "GTA 6 phone: the original text is erased and the translation is drawn in its place, right on the phone in the game window, and it moves with the phone. Works when the picture is read from a window on this Mac (Remote Play, chiaki-ng or OBS)."}}, "tr": {"stringUnit": {"state": "translated", "value": "GTA 6 telefonu: özgün yazı silinir, çevirisi oyun penceresinde telefonun üstüne, aynı yere çizilir ve telefonla birlikte hareket eder. Görüntü bu Mac'teki bir pencereden (Remote Play, chiaki-ng ya da OBS) okunurken çalışır."}}}},
     "Keep Centered": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Keep Centered"}}, "tr": {"stringUnit": {"state": "translated", "value": "Ortada Tut"}}}},
     "Use Game Packs": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Use Game Packs"}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyun Paketlerini Kullan"}}}},
+    "Game Pack Only": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Game Pack Only"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yalnızca Oyun Paketi"}}}},
+    "Show only subtitles matched in a game pack. Skip lines without a match.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Show only subtitles matched in a game pack. Skip lines without a match."}}, "tr": {"stringUnit": {"state": "translated", "value": "Yalnızca oyun paketinde eşleşen altyazıları gösterir. Eşleşmeyen satırları atlar."}}}},
     "Ready Turkish translations for some games. A line found in the pack appears instantly without going to the translation engine.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Ready Turkish translations for some games. A line found in the pack appears instantly without going to the translation engine."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bazı oyunlar için hazır Türkçe çeviriler. Pakette bulunan satır çeviri motoruna gitmeden anında görünür."}}}},
     "Send the English Subtitles Read to the Shared Pool": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Send the English Subtitles Read to the Shared Pool"}}, "tr": {"stringUnit": {"state": "translated", "value": "Okunan İngilizce Altyazıları Ortak Havuza Gönder"}}}},
     "Only the game's English text is sent, anonymously. It helps make better Turkish translations for everyone.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Only the game's English text is sent, anonymously. It helps make better Turkish translations for everyone."}}, "tr": {"stringUnit": {"state": "translated", "value": "Yalnız oyunun İngilizce metni, adsız gönderilir. Herkes için daha iyi Türkçe çeviri yapmaya yarar."}}}},
@@ -17017,7 +17070,7 @@
     "Remote Play Window on This Mac": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Remote Play Window on This Mac"}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu Mac'teki Remote Play Penceresi"}}}},
     "OBS Projector or Game Window": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "OBS Projector or Game Window"}}, "tr": {"stringUnit": {"state": "translated", "value": "OBS Projektörü veya Oyun Penceresi"}}}},
     "LANGUAGE": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "LANGUAGE"}}, "tr": {"stringUnit": {"state": "translated", "value": "DİL"}}}},
-    "Game Language": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Game Language"}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyun Dili"}}}},
+    "Game Language": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Game Language"}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyunun Dili"}}}},
     "App Language": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "App Language"}}, "tr": {"stringUnit": {"state": "translated", "value": "Uygulama Dili"}}}},
     "Same as System": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Same as System"}}, "tr": {"stringUnit": {"state": "translated", "value": "Sistemle Aynı"}}}},
     "Online engines only translate English games. Other game languages use the free translation.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Online engines only translate English games. Other game languages use the free translation."}}, "tr": {"stringUnit": {"state": "translated", "value": "Çevrimiçi motorlar yalnız İngilizce oyunları çevirir. Başka oyun dillerinde ücretsiz çeviri kullanılır."}}}},
@@ -17052,7 +17105,180 @@
     "Updating the TV app…": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Updating the TV app…"}}, "tr": {"stringUnit": {"state": "translated", "value": "TV uygulaması güncelleniyor…"}}}},
     "Pairing… Approve the request in the window that opens.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Pairing… Approve the request in the window that opens."}}, "tr": {"stringUnit": {"state": "translated", "value": "Eşleştiriliyor… Açılan pencerede isteği onaylayın."}}}},
     "Connecting to the TV": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Connecting to the TV"}}, "tr": {"stringUnit": {"state": "translated", "value": "TV'ye bağlanılıyor"}}}},
-    "Installing the app": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Installing the app"}}, "tr": {"stringUnit": {"state": "translated", "value": "Uygulama kuruluyor"}}}}
+    "Installing the app": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Installing the app"}}, "tr": {"stringUnit": {"state": "translated", "value": "Uygulama kuruluyor"}}}},
+    "Connect with a pairing code (Android 11 and later)" : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "Connect with a pairing code (Android 11 and later)"}},"tr" : {"stringUnit" : {"state" : "translated","value" : "Eşleştirme kodu ile bağlan (Android 11 ve sonrası)"}}}},
+    "Newer Android TV and Google TV models keep the USB/network debugging port closed and use Wireless debugging instead." : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "Newer Android TV and Google TV models keep the USB/network debugging port closed and use Wireless debugging instead."}},"tr" : {"stringUnit" : {"state" : "translated","value" : "Yeni Android TV ve Google TV'lerde USB/ağ hata ayıklama portu kapalıdır; bu TV'ler Kablosuz hata ayıklama kullanır."}}}},
+    "1. On the TV, open Settings › Developer options › Wireless debugging and turn it on. Type the “IP address & Port” at the top of that screen below. If you type only the IP address, CouchSubs looks up the port itself.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. On the TV, open Settings › Developer options › Wireless debugging and turn it on. Type the “IP address & Port” at the top of that screen below. If you type only the IP address, CouchSubs looks up the port itself."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. TV'de Ayarlar › Geliştirici seçenekleri › Kablosuz hata ayıklama'yı açın ve içine girin. Ekranın üstündeki “IP adresi ve bağlantı noktası”nı aşağıya yazın. Yalnız IP adresini yazarsanız CouchSubs portu kendisi arar."
+          }
+        }
+      }
+    },
+    "2. The first time, press “Pair device with pairing code” on the TV. Type the “IP address & Port” and the “Wi-Fi pairing code” from that window (its port is different from the one above), then press Pair and install while the window is still open.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. The first time, press “Pair device with pairing code” on the TV. Type the “IP address & Port” and the “Wi-Fi pairing code” from that window (its port is different from the one above), then press Pair and install while the window is still open."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. İlk kurulumda TV'de “Cihazı eşleme koduyla eşle”ye basın. Açılan penceredeki “IP adresi ve bağlantı noktası”nı ve “Kablosuz eşleme kodu”nu yazın (bu port yukarıdakinden farklıdır); pencere açıkken Eşleştir ve kur'a basın."
+          }
+        }
+      }
+    },
+    "Pair and install" : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "Pair and install"}},"tr" : {"stringUnit" : {"state" : "translated","value" : "Eşleştir ve kur"}}}},
+    "The pairing code has 6 digits. Type the code shown in the TV's pairing window." : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "The pairing code has 6 digits. Type the code shown in the TV's pairing window."}},"tr" : {"stringUnit" : {"state" : "translated","value" : "Eşleme kodu 6 hanelidir. TV'nin eşleme penceresinde görünen kodu yazın."}}}},
+    "The TV does not know this computer. With wireless debugging, pair first: press “Pair device with pairing code” on the TV, type the address and the code from that window and try again." : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "The TV does not know this computer. With wireless debugging, pair first: press “Pair device with pairing code” on the TV, type the address and the code from that window and try again."}},"tr" : {"stringUnit" : {"state" : "translated","value" : "TV bu bilgisayarı tanımıyor. Kablosuz hata ayıklamada önce eşleyin: TV'de “Cihazı eşleme koduyla eşle”ye basın, penceredeki adresi ve kodu yazıp yeniden deneyin."}}}},
+    "If the TV runs Android 11 or later (for example a Google TV), its USB/network debugging port (5555) may be closed: turn on Developer options › Wireless debugging on the TV and use Connect with a pairing code below." : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "If the TV runs Android 11 or later (for example a Google TV), its USB/network debugging port (5555) may be closed: turn on Developer options › Wireless debugging on the TV and use Connect with a pairing code below."}},"tr" : {"stringUnit" : {"state" : "translated","value" : "TV Android 11 ya da sonrasıysa (ör. Google TV) USB/ağ hata ayıklama portu (5555) kapalı olabilir: TV'de Geliştirici seçenekleri › Kablosuz hata ayıklama'yı açın ve aşağıdaki Eşleştirme kodu ile bağlan bölümünü kullanın."}}}},
+    "The TV Doesn't Know This Computer" : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "The TV Doesn't Know This Computer"}},"tr" : {"stringUnit" : {"state" : "translated","value" : "TV Bu Bilgisayarı Tanımıyor"}}}},
+    "Pairing Didn't Work" : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "Pairing Didn't Work"}},"tr" : {"stringUnit" : {"state" : "translated","value" : "Eşleme Olmadı"}}}},
+    "Reading": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Reading"}}, "tr": {"stringUnit": {"state": "translated", "value": "Okuma"}}}},
+    "App": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "App"}}, "tr": {"stringUnit": {"state": "translated", "value": "Uygulama"}}}},
+    "Engine, Speed, Packs": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Engine, Speed, Packs"}}, "tr": {"stringUnit": {"state": "translated", "value": "Motor, Hız, Paketler"}}}},
+    "Where, Look": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Where, Look"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yer, Görünüm"}}}},
+    "Area, On-Screen Text": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Area, On-Screen Text"}}, "tr": {"stringUnit": {"state": "translated", "value": "Alan, Ekran Yazıları"}}}},
+    "Console, TV, OBS": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Console, TV, OBS"}}, "tr": {"stringUnit": {"state": "translated", "value": "Konsol, TV, OBS"}}}},
+    "Theme, Privacy, Help": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Theme, Privacy, Help"}}, "tr": {"stringUnit": {"state": "translated", "value": "Tema, Gizlilik, Yardım"}}}},
+    "Technical Settings": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Technical Settings"}}, "tr": {"stringUnit": {"state": "translated", "value": "Teknik Ayarlar"}}}},
+    "Settings have a new layout": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Settings have a new layout"}}, "tr": {"stringUnit": {"state": "translated", "value": "Ayarlar yenilendi"}}}},
+    "Everything is now in five sections: Translation, Subtitles, Reading, Devices and App. Technical settings are under App › Advanced.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Everything is now in five sections: Translation, Subtitles, Reading, Devices and App. Technical settings are under App › Advanced."}}, "tr": {"stringUnit": {"state": "translated", "value": "Her şey artık beş bölümde: Çeviri, Altyazı, Okuma, Cihazlar ve Uygulama. Teknik ayarlar Uygulama › Gelişmiş'te."}}}},
+    "Got It": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Got It"}}, "tr": {"stringUnit": {"state": "translated", "value": "Anladım"}}}},
+    "Translation Engine": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Translation Engine"}}, "tr": {"stringUnit": {"state": "translated", "value": "Çeviri Motoru"}}}},
+    "The free engine works without a key; Gemini and DeepL translate better with your own key.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The free engine works without a key; Gemini and DeepL translate better with your own key."}}, "tr": {"stringUnit": {"state": "translated", "value": "Ücretsiz motor anahtarsız çalışır; Gemini ve DeepL kendi anahtarınızla daha iyi çevirir."}}}},
+    "Other Engine": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Other Engine"}}, "tr": {"stringUnit": {"state": "translated", "value": "Diğer Motor"}}}},
+    "OpenAI, Claude, DeepSeek or a model running on this computer.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "OpenAI, Claude, DeepSeek or a model running on this computer."}}, "tr": {"stringUnit": {"state": "translated", "value": "OpenAI, Claude, DeepSeek ya da bu bilgisayarda çalışan bir model."}}}},
+    "Custom (Your Earlier Setting)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Custom (Your Earlier Setting)"}}, "tr": {"stringUnit": {"state": "translated", "value": "Özel (Eski Ayarınız)"}}}},
+    "The wait times were changed by hand in Advanced. Pick one above to use a ready setting.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The wait times were changed by hand in Advanced. Pick one above to use a ready setting."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bekleme süreleri Gelişmiş'te elle değiştirilmiş. Hazır bir ayar için yukarıdan birini seçin."}}}},
+    "Translated into Turkish.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Translated into Turkish."}}, "tr": {"stringUnit": {"state": "translated", "value": "Türkçeye çevrilir."}}}},
+    "Pack Only": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Pack Only"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yalnız Paket"}}}},
+    "Every line is translated live.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Every line is translated live."}}, "tr": {"stringUnit": {"state": "translated", "value": "Her satır canlı çevrilir."}}}},
+    "Known games use their ready translation; other lines are translated live.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Known games use their ready translation; other lines are translated live."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bilinen oyunlarda hazır çeviri kullanılır; öteki satırlar canlı çevrilir."}}}},
+    "Packs": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Packs"}}, "tr": {"stringUnit": {"state": "translated", "value": "Paketler"}}}},
+    "Downloaded games and their translations.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Downloaded games and their translations."}}, "tr": {"stringUnit": {"state": "translated", "value": "İndirilen oyunlar ve çevirileri."}}}},
+    "Voices and characters.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Voices and characters."}}, "tr": {"stringUnit": {"state": "translated", "value": "Sesler ve karakterler."}}}},
+    "Show Subtitles On": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Show Subtitles On"}}, "tr": {"stringUnit": {"state": "translated", "value": "Altyazıyı Göster"}}}},
+    "This Computer": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "This Computer"}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu Bilgisayar"}}}},
+    "This Phone": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "This Phone"}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu Telefon"}}}},
+    "Stream Only (OBS)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Stream Only (OBS)"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yalnız Yayın (OBS)"}}}},
+    "Subtitles are shown in a window on this computer's screen.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Subtitles are shown in a window on this computer's screen."}}, "tr": {"stringUnit": {"state": "translated", "value": "Altyazı bu bilgisayarın ekranında bir pencerede gösterilir."}}}},
+    "Subtitles are shown on the TV and on this computer's screen.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Subtitles are shown on the TV and on this computer's screen."}}, "tr": {"stringUnit": {"state": "translated", "value": "Altyazı TV'de ve bu bilgisayarın ekranında gösterilir."}}}},
+    "Look": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Look"}}, "tr": {"stringUnit": {"state": "translated", "value": "Görünüm"}}}},
+    "Background Darkness": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Background Darkness"}}, "tr": {"stringUnit": {"state": "translated", "value": "Zemin Koyuluğu"}}}},
+    "Low": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Low"}}, "tr": {"stringUnit": {"state": "translated", "value": "Az"}}}},
+    "Full": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Full"}}, "tr": {"stringUnit": {"state": "translated", "value": "Tam"}}}},
+    "Applies the same on the TV, phone and computer screen.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Applies the same on the TV, phone and computer screen."}}, "tr": {"stringUnit": {"state": "translated", "value": "TV'de, telefonda ve bilgisayar ekranında aynı uygulanır."}}}},
+    "The color of the box behind the text.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The color of the box behind the text."}}, "tr": {"stringUnit": {"state": "translated", "value": "Yazının arkasındaki kutunun rengi."}}}},
+    "How much of the game shows through the box.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "How much of the game shows through the box."}}, "tr": {"stringUnit": {"state": "translated", "value": "Kutunun arkasından oyunun ne kadar göründüğü."}}}},
+    "The color of the translated text.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The color of the translated text."}}, "tr": {"stringUnit": {"state": "translated", "value": "Çevrilen yazının rengi."}}}},
+    "Thicker letters are easier to read from afar.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Thicker letters are easier to read from afar."}}, "tr": {"stringUnit": {"state": "translated", "value": "Kalın harfler uzaktan daha kolay okunur."}}}},
+    "Show the Name": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Show the Name"}}, "tr": {"stringUnit": {"state": "translated", "value": "Adı Göster"}}}},
+    "The speaking character's name is written before the line.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The speaking character's name is written before the line."}}, "tr": {"stringUnit": {"state": "translated", "value": "Konuşan karakterin adı satırın başına yazılır."}}}},
+    "Name Color": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Name Color"}}, "tr": {"stringUnit": {"state": "translated", "value": "Ad Rengi"}}}},
+    "Turkish Placement": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Turkish Placement"}}, "tr": {"stringUnit": {"state": "translated", "value": "Türkçenin Yeri"}}}},
+    "On the TV and in OBS: where the Turkish line sits next to the English subtitle.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "On the TV and in OBS: where the Turkish line sits next to the English subtitle."}}, "tr": {"stringUnit": {"state": "translated", "value": "TV'de ve OBS'te Türkçe satırın İngilizce altyazıya göre yeri."}}}},
+    "Subtitle Window": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Subtitle Window"}}, "tr": {"stringUnit": {"state": "translated", "value": "Altyazı Penceresi"}}}},
+    "Move the Window": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Move the Window"}}, "tr": {"stringUnit": {"state": "translated", "value": "Pencereyi Taşı"}}}},
+    "Drag the subtitles to where you want them on the screen.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Drag the subtitles to where you want them on the screen."}}, "tr": {"stringUnit": {"state": "translated", "value": "Altyazıyı ekranda istediğiniz yere sürükleyin."}}}},
+    "Shows a sample line wherever the subtitles go.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Shows a sample line wherever the subtitles go."}}, "tr": {"stringUnit": {"state": "translated", "value": "Altyazının gittiği her yerde örnek bir satır gösterir."}}}},
+    "Reading Area": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Reading Area"}}, "tr": {"stringUnit": {"state": "translated", "value": "Okuma Alanı"}}}},
+    "The part of the picture where the game shows its subtitles.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The part of the picture where the game shows its subtitles."}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyunun altyazıyı gösterdiği görüntü bölümü."}}}},
+    "On-Screen Text": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "On-Screen Text"}}, "tr": {"stringUnit": {"state": "translated", "value": "Ekran Yazıları"}}}},
+    "Objectives and Tips": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Objectives and Tips"}}, "tr": {"stringUnit": {"state": "translated", "value": "Görev ve İpuçları"}}}},
+    "Only the subtitles are translated.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Only the subtitles are translated."}}, "tr": {"stringUnit": {"state": "translated", "value": "Yalnız altyazılar çevrilir."}}}},
+    "Objective and help boxes on the screen are translated too.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Objective and help boxes on the screen are translated too."}}, "tr": {"stringUnit": {"state": "translated", "value": "Ekrandaki görev ve yardım kutuları da çevrilir."}}}},
+    "Menus and every other text on the screen are translated too.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Menus and every other text on the screen are translated too."}}, "tr": {"stringUnit": {"state": "translated", "value": "Menüler ve ekrandaki öteki bütün yazılar da çevrilir."}}}},
+    "Your earlier choice of text types is kept. Pick one above to change it.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Your earlier choice of text types is kept. Pick one above to change it."}}, "tr": {"stringUnit": {"state": "translated", "value": "Eski yazı türü seçiminiz korunuyor. Değiştirmek için yukarıdan birini seçin."}}}},
+    "Doesn't work while the reading area is Full Screen; pick Bottom above to turn it on.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Doesn't work while the reading area is Full Screen; pick Bottom above to turn it on."}}, "tr": {"stringUnit": {"state": "translated", "value": "Okuma alanı Tam Ekran'ken çalışmaz; açmak için yukarıdan Alt'ı seçin."}}}},
+    "GTA 6 Phone": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "GTA 6 Phone"}}, "tr": {"stringUnit": {"state": "translated", "value": "GTA 6 Telefonu"}}}},
+    "Draw in Place": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Draw in Place"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yerinde Çiz"}}}},
+    "Phone messages are not translated.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Phone messages are not translated."}}, "tr": {"stringUnit": {"state": "translated", "value": "Telefon mesajları çevrilmez."}}}},
+    "The chat is shown next to the phone: the other person on the left, you on the right.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The chat is shown next to the phone: the other person on the left, you on the right."}}, "tr": {"stringUnit": {"state": "translated", "value": "Sohbet telefonun yanında gösterilir: karşı taraf solda, siz sağda."}}}},
+    "The original text is erased and the Turkish is drawn on the phone in the game window. Works when the picture is read from a window on this Mac.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The original text is erased and the Turkish is drawn on the phone in the game window. Works when the picture is read from a window on this Mac."}}, "tr": {"stringUnit": {"state": "translated", "value": "Özgün yazı silinir, Türkçesi oyun penceresindeki telefonun üstüne çizilir. Görüntü bu Mac'teki bir pencereden okunurken çalışır."}}}},
+    "Other parts of the screen you want translated.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Other parts of the screen you want translated."}}, "tr": {"stringUnit": {"state": "translated", "value": "Ekranda çevrilmesini istediğiniz başka bölümler."}}}},
+    "Areas saved separately for each game.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Areas saved separately for each game."}}, "tr": {"stringUnit": {"state": "translated", "value": "Her oyun için ayrı kaydedilen alanlar."}}}},
+    "Keys for translating the screen or a free area.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Keys for translating the screen or a free area."}}, "tr": {"stringUnit": {"state": "translated", "value": "Ekranı ya da serbest bir alanı çevirme tuşları."}}}},
+    "The PS5, PS4 or Xbox the picture comes from.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The PS5, PS4 or Xbox the picture comes from."}}, "tr": {"stringUnit": {"state": "translated", "value": "Görüntünün geldiği PS5, PS4 ya da Xbox."}}}},
+    "Picture Source": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Picture Source"}}, "tr": {"stringUnit": {"state": "translated", "value": "Görüntü Kaynağı"}}}},
+    "Where this computer reads the game picture from.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Where this computer reads the game picture from."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bilgisayarın oyun görüntüsünü okuduğu yer."}}}},
+    "Stream (OBS)": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Stream (OBS)"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yayın (OBS)"}}}},
+    "Add the subtitles to your stream as a browser source.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Add the subtitles to your stream as a browser source."}}, "tr": {"stringUnit": {"state": "translated", "value": "Altyazıyı tarayıcı kaynağı olarak yayınınıza ekleyin."}}}},
+    "In OBS add a Browser source.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "In OBS add a Browser source."}}, "tr": {"stringUnit": {"state": "translated", "value": "OBS'de bir Tarayıcı kaynağı ekleyin."}}}},
+    "Paste this address into it and set the width to 1920 and the height to 1080.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Paste this address into it and set the width to 1920 and the height to 1080."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu adresi içine yapıştırın; genişliği 1920, yüksekliği 1080 yapın."}}}},
+    "Start the translation: the Turkish subtitles appear over the game on your screen and on the stream.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Start the translation: the Turkish subtitles appear over the game on your screen and on the stream."}}, "tr": {"stringUnit": {"state": "translated", "value": "Çeviriyi başlatın: Türkçe altyazı hem sizin ekranınızda hem yayında oyunun üstünde görünür."}}}},
+    "Other Address": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Other Address"}}, "tr": {"stringUnit": {"state": "translated", "value": "Diğer Adres"}}}},
+    "If OBS runs on another computer or your streaming app does not accept localhost (TikTok LIVE Studio, for example), use this address with the computer's network address.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "If OBS runs on another computer or your streaming app does not accept localhost (TikTok LIVE Studio, for example), use this address with the computer's network address."}}, "tr": {"stringUnit": {"state": "translated", "value": "OBS başka bir bilgisayarda çalışıyorsa ya da yayın programınız localhost'u kabul etmiyorsa (örneğin TikTok LIVE Studio), bilgisayarın ağ adresiyle bu adresi kullanın."}}}},
+    "Show on Another Device": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Show on Another Device"}}, "tr": {"stringUnit": {"state": "translated", "value": "Başka Cihazda Göster"}}}},
+    "Scan the QR code to open the subtitles on a tablet or phone.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Scan the QR code to open the subtitles on a tablet or phone."}}, "tr": {"stringUnit": {"state": "translated", "value": "QR kodu okutup altyazıyı tablet ya da telefonda açın."}}}},
+    "Theme": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Theme"}}, "tr": {"stringUnit": {"state": "translated", "value": "Tema"}}}},
+    "System": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "System"}}, "tr": {"stringUnit": {"state": "translated", "value": "Sistem"}}}},
+    "The colors of the app's screens.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The colors of the app's screens."}}, "tr": {"stringUnit": {"state": "translated", "value": "Uygulama ekranlarının renkleri."}}}},
+    "Privacy": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Privacy"}}, "tr": {"stringUnit": {"state": "translated", "value": "Gizlilik"}}}},
+    "Data and Privacy": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Data and Privacy"}}, "tr": {"stringUnit": {"state": "translated", "value": "Veri ve Gizlilik"}}}},
+    "Set Up Again": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Set Up Again"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yeniden Kur"}}}},
+    "Go through the setup steps again; your settings are kept.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Go through the setup steps again; your settings are kept."}}, "tr": {"stringUnit": {"state": "translated", "value": "Kurulum adımlarından yeniden geçin; ayarlarınız korunur."}}}},
+    "Wait times, reading and technical settings.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Wait times, reading and technical settings."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bekleme süreleri, okuma ve teknik ayarlar."}}}},
+    "Restore Advanced Defaults": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Restore Advanced Defaults"}}, "tr": {"stringUnit": {"state": "translated", "value": "Gelişmiş Ayarları Varsayılana Döndür"}}}},
+    "Only the settings on this page go back to their defaults.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Only the settings on this page go back to their defaults."}}, "tr": {"stringUnit": {"state": "translated", "value": "Yalnız bu sayfadaki ayarlar varsayılana döner."}}}},
+    "Automatic on-screen text translation was turned off; you can turn it on in Settings › Reading › On-Screen Text.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Automatic on-screen text translation was turned off; you can turn it on in Settings › Reading › On-Screen Text."}}, "tr": {"stringUnit": {"state": "translated", "value": "Ekran yazılarını otomatik çevirme kapatıldı; Ayarlar › Okuma › Ekran Yazıları'ndan açabilirsiniz."}}}},
+    "Extra Areas": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Extra Areas"}}, "tr": {"stringUnit": {"state": "translated", "value": "Ek Alanlar"}}}},
+    "Game Profiles": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Game Profiles"}}, "tr": {"stringUnit": {"state": "translated", "value": "Oyun Profilleri"}}}},
+    "Set Up Again?": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Set Up Again?"}}, "tr": {"stringUnit": {"state": "translated", "value": "Yeniden Kurulsun mu?"}}}},
+    "The PSN account, console and TV pairings are removed from this phone and setup starts again. Your settings are kept.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The PSN account, console and TV pairings are removed from this phone and setup starts again. Your settings are kept."}}, "tr": {"stringUnit": {"state": "translated", "value": "PSN hesabı, konsol ve TV eşleşmeleri bu telefondan silinir, kurulum baştan başlar. Ayarlarınız korunur."}}}},
+    "Pack Settings": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Pack Settings"}}, "tr": {"stringUnit": {"state": "translated", "value": "Paket Ayarları"}}}},
+    "Packs on or off, Pack Only and the game question are in Settings › Translation.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Packs on or off, Pack Only and the game question are in Settings › Translation."}}, "tr": {"stringUnit": {"state": "translated", "value": "Paketleri açıp kapatma, Yalnız Paket ve oyun sorusu Ayarlar › Çeviri'de."}}}},
+    "Menu text stays where it is and the Turkish is written next to it.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Menu text stays where it is and the Turkish is written next to it."}}, "tr": {"stringUnit": {"state": "translated", "value": "Menü yazısı yerinde kalır, Türkçesi yanına yazılır."}}}},
+    "The old OBS and other-device addresses stop working; add the new address again.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The old OBS and other-device addresses stop working; add the new address again."}}, "tr": {"stringUnit": {"state": "translated", "value": "Eski OBS ve başka cihaz adresleri çalışmaz olur; yeni adresi yeniden ekleyin."}}}},
+    "The TV input the console is plugged into; the TV app opens it.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The TV input the console is plugged into; the TV app opens it."}}, "tr": {"stringUnit": {"state": "translated", "value": "Konsolun takılı olduğu TV girişi; TV uygulaması bu girişi açar."}}}},
+    "The choice is remembered. You can change it later in Settings › Devices.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The choice is remembered. You can change it later in Settings › Devices."}}, "tr": {"stringUnit": {"state": "translated", "value": "Seçim hatırlanır. Daha sonra Ayarlar › Cihazlar'dan değiştirebilirsiniz."}}}},
+    "The Turkish line covers the English subtitle.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The Turkish line covers the English subtitle."}}, "tr": {"stringUnit": {"state": "translated", "value": "Türkçe satır İngilizce altyazının üstünü örter."}}}},
+    "The Turkish line sits just above the English subtitle.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The Turkish line sits just above the English subtitle."}}, "tr": {"stringUnit": {"state": "translated", "value": "Türkçe satır İngilizce altyazının hemen üstünde durur."}}}},
+    "The Turkish line sits just below the English subtitle.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The Turkish line sits just below the English subtitle."}}, "tr": {"stringUnit": {"state": "translated", "value": "Türkçe satır İngilizce altyazının hemen altında durur."}}}},
+    "The Turkish line always stays at the height you choose.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The Turkish line always stays at the height you choose."}}, "tr": {"stringUnit": {"state": "translated", "value": "Türkçe satır hep seçtiğiniz yükseklikte durur."}}}},
+    "Sends this session's log so a problem can be looked into; you get a code to share.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Sends this session's log so a problem can be looked into; you get a code to share."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bir sorunun incelenebilmesi için bu oturumun günlüğünü gönderir; paylaşacağınız bir kod alırsınız."}}}},
+    "Answers to common questions on the CouchSubs site.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Answers to common questions on the CouchSubs site."}}, "tr": {"stringUnit": {"state": "translated", "value": "Sık sorulan soruların cevapları CouchSubs sitesinde."}}}},
+    "How CouchSubs uses your data.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "How CouchSubs uses your data."}}, "tr": {"stringUnit": {"state": "translated", "value": "CouchSubs'ın verilerinizi nasıl kullandığı."}}}},
+    "Menus keep their English text and the Turkish is written next to it.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Menus keep their English text and the Turkish is written next to it."}}, "tr": {"stringUnit": {"state": "translated", "value": "Menüler İngilizce kalır, Türkçesi yanına yazılır."}}}},
+    "Resizing the reading area moves both edges, so it stays centered.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Resizing the reading area moves both edges, so it stays centered."}}, "tr": {"stringUnit": {"state": "translated", "value": "Okuma alanı boyutlanırken iki kenar birlikte oynar, alan ortada kalır."}}}},
+    "Free area result": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Free area result"}}, "tr": {"stringUnit": {"state": "translated", "value": "Serbest Alanın Sonucu"}}}},
+    "Where the translation of a free area you select is shown.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Where the translation of a free area you select is shown."}}, "tr": {"stringUnit": {"state": "translated", "value": "Seçtiğiniz serbest alanın çevirisinin gösterildiği yer."}}}},
+    "Makes new OBS and second-screen addresses; the old addresses stop working.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Makes new OBS and second-screen addresses; the old addresses stop working."}}, "tr": {"stringUnit": {"state": "translated", "value": "OBS ve başka cihaz adreslerini yeniler; eski adresler çalışmaz."}}}},
+    "CouchSubs measures how the app is used without linking it to you; no subtitle text, picture or account data is sent. You can turn this off in Settings › App › Privacy.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "CouchSubs measures how the app is used without linking it to you; no subtitle text, picture or account data is sent. You can turn this off in Settings › App › Privacy."}}, "tr": {"stringUnit": {"state": "translated", "value": "CouchSubs, uygulamanın nasıl kullanıldığını kimliğinize bağlamadan ölçer; altyazı metni, görüntü ya da hesap bilgisi gönderilmez. Ayarlar › Uygulama › Gizlilik'ten kapatabilirsiniz."}}}},
+    "Choose an OBS or game window in Settings › Devices › Picture Source.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Choose an OBS or game window in Settings › Devices › Picture Source."}}, "tr": {"stringUnit": {"state": "translated", "value": "Ayarlar › Cihazlar › Görüntü Kaynağı bölümünden bir OBS veya oyun penceresi seçin."}}}},
+    "The Remote Play app isn't installed on this PC. Download it in Settings › Devices › Picture Source.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The Remote Play app isn't installed on this PC. Download it in Settings › Devices › Picture Source."}}, "tr": {"stringUnit": {"state": "translated", "value": "Remote Play uygulaması bu bilgisayarda kurulu değil. Ayarlar › Cihazlar › Görüntü Kaynağı'ndan indirin."}}}},
+    "CouchSubs can read only the OBS projector or game window you select in Settings › Devices › Picture Source. No second PSN account or additional capture app is needed.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "CouchSubs can read only the OBS projector or game window you select in Settings › Devices › Picture Source. No second PSN account or additional capture app is needed."}}, "tr": {"stringUnit": {"state": "translated", "value": "CouchSubs, Ayarlar › Cihazlar › Görüntü Kaynağı bölümünde seçtiğiniz OBS projektörünü veya oyun penceresini okuyabilir. İkinci PSN hesabı ya da ek yakalama uygulaması gerekmez."}}}},
+    "If the TV cannot connect: Windows Firewall may be blocking CouchSubs. Allow it in Settings › App › Advanced › Windows Firewall, and set this network to Private in Windows.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "If the TV cannot connect: Windows Firewall may be blocking CouchSubs. Allow it in Settings › App › Advanced › Windows Firewall, and set this network to Private in Windows."}}, "tr": {"stringUnit": {"state": "translated", "value": "TV bağlanamıyorsa: Windows Güvenlik Duvarı CouchSubs'ı engelliyor olabilir. Ayarlar › Uygulama › Gelişmiş › Windows Güvenlik Duvarı'ndan izin verin ve bu ağı Windows'ta \"Özel\" yapın."}}}},
+    "On This Computer": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "On This Computer"}}, "tr": {"stringUnit": {"state": "translated", "value": "Bu Bilgisayarda"}}}},
+    "The Remote Play app isn't installed on this Mac. Download it in Settings › Devices › Picture Source.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The Remote Play app isn't installed on this Mac. Download it in Settings › Devices › Picture Source."}}, "tr": {"stringUnit": {"state": "translated", "value": "Remote Play uygulaması bu Mac'te kurulu değil. Ayarlar › Cihazlar › Görüntü Kaynağı'ndan indirin."}}}},
+    "Your Microsoft sign-in expired. Sign in again in Settings › Devices › Console.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Your Microsoft sign-in expired. Sign in again in Settings › Devices › Console."}}, "tr": {"stringUnit": {"state": "translated", "value": "Microsoft girişinin süresi doldu. Ayarlar › Cihazlar › Konsol'dan yeniden giriş yapın."}}}},
+    "No shortcut is set for this. You can set one in Settings › Reading › Keyboard Shortcuts.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "No shortcut is set for this. You can set one in Settings › Reading › Keyboard Shortcuts."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bunun için kısayol atanmamış. Ayarlar › Okuma › Klavye Kısayolları'ndan atayabilirsiniz."}}}},
+    "The wait times and reading settings go back to their defaults; everything else stays as it is.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "The wait times and reading settings go back to their defaults; everything else stays as it is."}}, "tr": {"stringUnit": {"state": "translated", "value": "Bekleme süreleri ve okuma ayarları varsayılana döner; öteki ayarlar olduğu gibi kalır."}}}},
+    "Searching for the PS5 / PS4" : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "Searching for the PS5 / PS4"}},"tr" : {"stringUnit" : {"state" : "translated","value" : "PS5 / PS4 Aranıyor"}}}},
+    "Console Found" : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "Console Found"}},"tr" : {"stringUnit" : {"state" : "translated","value" : "Konsol Bulundu"}}}},
+    "Looking for the PS5 / PS4…" : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "Looking for the PS5 / PS4…"}},"tr" : {"stringUnit" : {"state" : "translated","value" : "PS5 / PS4 aranıyor…"}}}},
+    "No PS5 / PS4 found" : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "No PS5 / PS4 found"}},"tr" : {"stringUnit" : {"state" : "translated","value" : "PS5 / PS4 bulunamadı"}}}},
+    "A PS5 or PS4 on the same Wi-Fi network as this Mac" : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "A PS5 or PS4 on the same Wi-Fi network as this Mac"}},"tr" : {"stringUnit" : {"state" : "translated","value" : "Bu Mac ile aynı Wi-Fi ağında bir PS5 ya da PS4"}}}},
+    "A PS5 or PS4 on the same network as this computer" : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "A PS5 or PS4 on the same network as this computer"}},"tr" : {"stringUnit" : {"state" : "translated","value" : "Bu bilgisayarla aynı ağda bir PS5 ya da PS4"}}}},
+    "On a PS4: Settings › Remote Play Connection Settings › Add Device, with the second account." : {"localizations" : {"en" : {"stringUnit" : {"state" : "translated","value" : "On a PS4: Settings › Remote Play Connection Settings › Add Device, with the second account."}},"tr" : {"stringUnit" : {"state" : "translated","value" : "PS4'te: ikinci hesapla Ayarlar › Uzaktan Oynatma Bağlantısı Ayarları › Cihaz Ekle."}}}},
+    "Dim Screen": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Dim Screen"}}, "tr": {"stringUnit": {"state": "translated", "value": "Ekranı Karart"}}}},
+    "Tap to wake": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Tap to wake"}}, "tr": {"stringUnit": {"state": "translated", "value": "Dokununca açılır"}}}},
+    "Click or press a key to wake": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Click or press a key to wake"}}, "tr": {"stringUnit": {"state": "translated", "value": "Tıklayınca ya da bir tuşa basınca açılır"}}}},
+    "Dim the Screen When Translation Starts": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Dim the Screen When Translation Starts"}}, "tr": {"stringUnit": {"state": "translated", "value": "Çeviri Başlayınca Ekranı Karart"}}}},
+    "Translation keeps running on a black screen: it saves battery and doesn't light up a dark room. Touch the screen, click or press a key to bring it back.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Translation keeps running on a black screen: it saves battery and doesn't light up a dark room. Touch the screen, click or press a key to bring it back."}}, "tr": {"stringUnit": {"state": "translated", "value": "Çeviri siyah ekranda sürer: pil tasarrufu sağlar, karanlık odada ışık yapmaz. Ekranı geri getirmek için dokunun, tıklayın ya da bir tuşa basın."}}}},
+    "Turns the screen black while translation keeps running.": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "Turns the screen black while translation keeps running."}}, "tr": {"stringUnit": {"state": "translated", "value": "Çeviri sürerken ekranı siyaha döndürür."}}}}
   },
   "version": "1.0"
 }

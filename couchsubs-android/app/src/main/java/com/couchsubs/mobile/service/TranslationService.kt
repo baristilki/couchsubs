@@ -80,6 +80,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class TranslationService : Service() {
     companion object {
         private const val TAG = "CouchSubsService"
+        /** PS5'e ulaşılamıyor notunun TV'de kalma süresi (Mac, iPhone, Windows ile aynı). */
+        private const val UNREACHABLE_NOTE_MS = 8000
         private val WHOLE_FRAME = CropRegion(0.0, 1.0, 0.0, 1.0)
         /** Değişmeyen bölgenin son okuması kaç kare yeniden kullanılır (Mac/iPhone/Windows ReadScheduler ile aynı). */
         private const val DEFAULT_MAX_REUSE = 20
@@ -410,7 +412,8 @@ class TranslationService : Service() {
         Thread({ runCatching {
             com.couchsubs.mobile.tv.TvSessionLauncher.launch(settings, subtitlePort, key,
                 adbKeyFile = java.io.File(noBackupFilesDir, "adb/adbkey"), connected = connected,
-                log = { Log.i(TAG, it) }, onOpenResult = report, openWithSdb = openWithSdb, installLog = tvInstallLog::write, active = active)
+                log = { Log.i(TAG, it) }, onOpenResult = report, openWithSdb = openWithSdb, installLog = tvInstallLog::write,
+                relocate = relocate, active = active)
             // LG: PS tuşu TV'yi PS5'in girişine geçirince uygulama geri getirilir (Windows/Mac/iPhone bekçisiyle aynı).
             // Açık ve bağlı uygulamaya açma komutu gitmez (#1055; Mac, iPhone ve Windows ile aynı).
             com.couchsubs.mobile.tv.TvSessionLauncher.keepLgOpen(settings, subtitlePort, key, consolePort = { server?.consolePort },
@@ -767,20 +770,25 @@ class TranslationService : Service() {
         }
         acquireLocks()
         settings.lastHealth = null
+        settings.translatingSince = System.currentTimeMillis()
         settings.translating = true
         Backend.breadcrumb("çeviri: başlıyor (${settings.target.name}, ${settings.engine.name}, paketler ${settings.packsEnabled})")
         // Oturum başı ayar özeti: telefon okuyucusunun açık mı kapalı mı olduğu günlükte görünsün (#1202).
-        Log.i(TAG, "oturum başladı: " + com.couchsubs.mobile.settings.SessionLogSummary.of(settings))
+        Log.i(TAG, "oturum başladı: " + com.couchsubs.mobile.settings.SessionLogSummary.of(settings)
+            + ", yalnızca oyun paketi: ${if (!demo && settings.usesPackOnlySubtitles) "açık" else "kapalı"}")
         synchronized(gamePhoneHint) { gamePhoneHint.reset() }
         // Çevrimiçi motor satırı ücretsiz çeviriye bıraktığında nedeni günlüğe gider (Mac/Windows ile aynı).
         com.couchsubs.mobile.translation.SentenceTranslator.fallbackLog = Backend::breadcrumb
         // Hizmetin sınır/kota/red yanıtının özeti kalıcı ceviri.log'a da gider; logcat tamponu bunu tutmuyordu (#1461).
         com.couchsubs.mobile.translation.TranslationLog.file = File(filesDir, com.couchsubs.mobile.translation.TranslationLog.FILE_NAME)
+        // Süreç ölürse sonraki açılıştaki "önceki oturum beklenmedik bitti" satırının son satırı en az bu olur.
+        com.couchsubs.mobile.translation.TranslationLog.write("oturum başladı")
         com.couchsubs.mobile.translation.SentenceTranslator.responseLog = { line ->
             Backend.breadcrumb(line)
             com.couchsubs.mobile.translation.TranslationLog.write(line)
         }
         startedAt = System.currentTimeMillis()
+        memoryGuard.reset()
         LiveState.update { LiveStatus(running = true, demo = demo, phase = getString(R.string.phase_preparing), startedAt = startedAt, engineLabel = engineLabel()) }
         TvAwayAlert.reset(this)
         Telemetry.event(Telemetry.SESSION_START, "target" to settings.target.name.lowercase(), "engine" to settings.engine.name.lowercase(),
@@ -949,6 +957,8 @@ class TranslationService : Service() {
             echoPaused = { detector.menu }
             // Yarım ya da bozuk okuma hemen çevrilmez; aynı satırın en iyi okuması çevrilir (Windows ve iPhone ile aynı).
             holdReadings = true
+            // "Yalnızca Oyun Paketi" (#1431): paketler bu oturumda açıksa ve ayar açıksa; deneme modunda kapalı (Mac ile aynı).
+            packOnly = { packTitles != null && settings.usesPackOnlySubtitles }
             applyWaits(settings.misreadWaitMs, settings.partialWaitMs)
             echo = com.couchsubs.mobile.core.SubtitleEcho.shared
             packLookup = { text ->
@@ -986,8 +996,9 @@ class TranslationService : Service() {
             onTiming = { Log.i(TAG, it) }
             onPairShown = { pair ->
                 LiveState.shown(pair, pair.packId?.let { packTitles?.get(it) ?: it })
-                // Türkçe dublaj (iPhone ve masaüstüyle aynı): yeni altyazının cümleleri telefonun Türkçe sesiyle okunur.
-                if (settings.dubbingEnabled) Services.dubber.apply {
+                // Türkçe dublaj (iPhone ve masaüstüyle aynı): yeni altyazının cümleleri telefonun Türkçe sesiyle okunur. Aslıyla
+                // gösterilen ünlem ("Hey!", #1576) seslendirilmez (iPhone ve masaüstünde de konuşma gitmez).
+                if (settings.dubbingEnabled && pair.origin != com.couchsubs.mobile.core.SubtitlePipeline.ORIGINAL) Services.dubber.apply {
                     server = this@TranslationService.server
                     onCastChanged = { json -> settings.dubbingCast = json }
                 }.speak(com.couchsubs.mobile.core.SpokenLine.of(pair.source, pair.translation), settings.dubbingCast, settings.dubbingOutput)
@@ -1025,6 +1036,8 @@ class TranslationService : Service() {
             prefetchTranslator = earlyTranslator ?: areaTranslator,
             readPhone = { flat -> areaReader.read(RegionPixels(flat.nv21, flat.width, flat.height, 0L)) }).apply {
             prefetchesTranslations = earlyTranslator != null
+            // Kendi ek alandaki tuş çubuğu da arayüz sözlüğünden (#1606; Mac/iPhone ve Windows gibi, hedef dil Türkçe).
+            translatesUiCommands = settings.sourceLanguage == "en" && settings.targetLanguage == "tr"
             subtitleEcho = com.couchsubs.mobile.core.SubtitleEcho.shared
             // Aşama süreleri (okuma, çizim, telefon izleme, bütün kare kopyası) 30 sn'de bir (beta.103 yavaşlık bildirimi).
             onTiming = { Log.i(TAG, it) }
@@ -1050,6 +1063,8 @@ class TranslationService : Service() {
             }
             // Menüde okunan tuş ipucu ya da görev/HUD yazısı menü bileşeni sayılmaz (#1240).
             onAutoHud = { id -> detector.markHud(id) }
+            // Konsolun ana ekranı görülünce paketten tanınan oyun bırakılır (#1576; Windows, Mac ve iPhone aynı).
+            onTextRead = { text -> if (!demo) PlayedGame.noteScreenText(text) }
             packLookup = { text ->
                 if (packTitles != null && settings.packsEnabled) {
                     library.setDisabled(settings.disabledPacks)
@@ -1078,8 +1093,14 @@ class TranslationService : Service() {
             }
         }
 
-        val onFrame: (com.couchsubs.mobile.remoteplay.VideoFrame) -> Unit = { frame ->
+        val onFrame: (com.couchsubs.mobile.remoteplay.VideoFrame) -> Unit = onFrame@{ frame ->
             val now = System.currentTimeMillis()
+            // Bellek sınırdaysa (MemoryGuard) önbellekler boşaltılır, telefon araması ve kare işleme birkaç saniye seyrekleşir
+            // (iPhone ile aynı; #1488, #1490, #1492, #1494). Çeviri kesilmez.
+            val memory = memoryGuard.frame(now) { memoryNow() }
+            memory.flush?.let { trimMemory(it) }
+            phoneTracker.slowdown = memoryGuard.phoneFactor(now)
+            if (!memory.takes) return@onFrame
             if (screenRequested.compareAndSet(true, false)) startScreen(frame)
             else if (screenRefreshRequested.compareAndSet(true, false)) startScreen(frame, refresh = true)
             else followTick(frame, now)
@@ -1116,7 +1137,8 @@ class TranslationService : Service() {
                     subtitlePhoneMisses = 0
                     subtitlePhoneGlow.reset()
                     subtitlePhoneCandidate = null
-                } else if (now - subtitlePhoneAt >= com.couchsubs.mobile.core.GamePhoneTracker.INTERVAL_MS || now < subtitlePhoneAt) {
+                } else if (now - subtitlePhoneAt >= com.couchsubs.mobile.core.GamePhoneTracker.INTERVAL_MS * memoryGuard.phoneFactor(now) ||
+                    now < subtitlePhoneAt) {
                     subtitlePhoneAt = now
                     // Doğrulanmamış adayın yerinde de gevşek doğrulama denenir (#1251).
                     val near = subtitlePhone ?: subtitlePhoneCandidate
@@ -1205,6 +1227,7 @@ class TranslationService : Service() {
             })
             FramePreview.offer(frame, now)
         }
+        var wasUnreachable = false
         val onState: (SessionState) -> Unit = { state ->
             val wasStreaming = streaming
             streaming = state == SessionState.Streaming
@@ -1223,6 +1246,10 @@ class TranslationService : Service() {
                 pipeline?.reset()
                 server?.clear()
             }
+            // PS5'e uzun süre ulaşılamıyor: TV'de de kısa not (bu duruma girerken bir kez; iPhone, Mac, Windows ile aynı).
+            val unreachable = (state as? SessionState.Disconnected)?.kind == DisconnectKind.UNREACHABLE
+            if (unreachable && !wasUnreachable) server?.sendSubtitle(getString(R.string.phase_unreachable), UNREACHABLE_NOTE_MS)
+            wasUnreachable = unreachable
             val now = System.currentTimeMillis()
             val gaveUp = synchronized(reconnectOffer) {
                 reconnectOffer.update(state == SessionState.Streaming, now)
@@ -1314,6 +1341,10 @@ class TranslationService : Service() {
             session?.let { s -> LiveState.update { it.withFrames(s.framesReceived, System.currentTimeMillis()) } }
         }, 2, 2, TimeUnit.SECONDS)
         background.scheduleWithFixedDelay({ writeHealth() }, SessionHealth.INTERVAL_MS, SessionHealth.INTERVAL_MS, TimeUnit.MILLISECONDS)
+        // Bellek hızla artarsa on dakikayı beklemeden ara satır (#1488, #1490, #1492; iPhone ile aynı).
+        healthMemoryMb = android.os.Debug.getPss() / 1024
+        background.scheduleWithFixedDelay({ writeMemoryRise() }, SessionHealth.RISE_INTERVAL_MS, SessionHealth.RISE_INTERVAL_MS,
+            TimeUnit.MILLISECONDS)
         watchThermal()
     }
 
@@ -1348,8 +1379,49 @@ class TranslationService : Service() {
 
     // --- Uzun oturum tanısı ---
 
+    /** Son ara bellek satırındaki bellek (MB; [writeMemoryRise]). */
+    @Volatile private var healthMemoryMb = 0L
+
+    private fun writeMemoryRise() {
+        if (startedAt <= 0 || destroyed) return
+        try {
+            val memory = android.os.Debug.getPss() / 1024
+            val line = SessionHealth.riseLine(memory, healthMemoryMb) ?: return
+            healthMemoryMb = memory
+            Log.i(TAG, "sağlık: $line")
+            Backend.breadcrumb("sağlık: $line")
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "memory rise", error)
+        }
+    }
+
     /** Bu oturumda sistemin gönderdiği bellek uyarıları (onTrimMemory/onLowMemory). */
     @Volatile private var memoryWarnings = 0
+
+    /** Bellek koruması (#1488, #1490, #1492, #1494; iPhone ile aynı kural, [MemoryGuard]). */
+    private val memoryGuard = com.couchsubs.mobile.core.MemoryGuard()
+
+    /** Ayak izi (Java + yerel yığın) ve sistemin daha verebileceği bellek, MB; saniyede bir, ucuz ölçüm. */
+    private fun memoryNow(): Pair<Long, Long?> = try {
+        val runtime = Runtime.getRuntime()
+        val used = (runtime.totalMemory() - runtime.freeMemory() + android.os.Debug.getNativeHeapAllocatedSize()) / 1_048_576
+        val info = android.app.ActivityManager.MemoryInfo()
+        getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(info)
+        used to (info.availMem - info.threshold).coerceAtLeast(0) / 1_048_576
+    } catch (error: RuntimeException) {
+        0L to null
+    }
+
+    /**
+     * Bellek koruması ([MemoryGuard]): ekran kilidinin kayıtlı ekranları bırakılır; günlüğe "bellek koruması: X MB, önbellek
+     * boşaltıldı". Gösterilen çeviriler, telefon izi ve oturum kalır.
+     */
+    private fun trimMemory(memoryMb: Long) {
+        regionWatcher?.trimMemory()
+        val line = com.couchsubs.mobile.core.MemoryGuard.line(memoryMb)
+        Log.i(TAG, "sağlık: $line")
+        Backend.breadcrumb("sağlık: $line")
+    }
 
     /**
      * Telefon uygulaması uzun oyunda (40-45 dk) kendiliğinden kapanıyordu, iz kalmıyordu. On dakikada bir (ve bellek
@@ -1384,6 +1456,7 @@ class TranslationService : Service() {
             memoryWarnings++
             // Hizmet kapanırken zamanlayıcı durmuş olabilir.
             runCatching { background.execute { writeHealth("Android bellek uyarısı ($level)") } }
+            if (memoryGuard.warned(System.currentTimeMillis())) trimMemory(memoryNow().first)
         }
     }
 
@@ -1391,6 +1464,7 @@ class TranslationService : Service() {
         super.onLowMemory()
         memoryWarnings++
         runCatching { background.execute { writeHealth("Android bellek az") } }
+        if (memoryGuard.warned(System.currentTimeMillis())) trimMemory(memoryNow().first)
     }
 
     // --- Ekranı çevir ---
@@ -1707,6 +1781,7 @@ class TranslationService : Service() {
                 val provider = when (engine) {
                     EngineChoice.GEMINI -> AiProvider.GEMINI
                     EngineChoice.OPENAI -> AiProvider.OPENAI
+                    EngineChoice.DEEPSEEK -> AiProvider.DEEPSEEK
                     else -> AiProvider.CLAUDE
                 }
                 // Seçilen model (Ayarlar); dakikalık hakkı da modelin kendi sınırıdır (RequestBudget.shared).
@@ -1806,6 +1881,8 @@ class TranslationService : Service() {
             // PS5 yeniden bağlanmadan sonra da kapattı: durulur (eskiden sınırsız deneniyor, oyun bölünüyordu; GitHub #353).
             DisconnectKind.CONSOLE_CLOSED_REPEATEDLY -> getString(R.string.phase_console_closed_repeatedly)
             DisconnectKind.RECONNECT_GAVE_UP -> getString(R.string.phase_reconnect_gave_up)
+            // Hızlı denemeler tutmadı; PS5 ağa dönene kadar seyrek denenir (GitHub #1590, #1592; eskiden ~1 dk sonra durulurdu).
+            DisconnectKind.UNREACHABLE -> getString(R.string.phase_unreachable)
             DisconnectKind.CONSOLE_ASLEEP -> getString(R.string.phase_asleep)
             DisconnectKind.LOGIN_PASSCODE -> getString(R.string.phase_passcode)
             DisconnectKind.LOGIN_PASSCODE_INCORRECT -> getString(R.string.phase_passcode_incorrect)
@@ -1840,6 +1917,7 @@ class TranslationService : Service() {
         EngineChoice.GEMINI -> "Gemini"
         EngineChoice.OPENAI -> "OpenAI"
         EngineChoice.CLAUDE -> "Claude"
+        EngineChoice.DEEPSEEK -> "DeepSeek"
         EngineChoice.LOCAL -> getString(R.string.engine_local)
     }
 

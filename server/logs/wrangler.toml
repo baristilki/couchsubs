@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# "Günlüğü gönder": kullanıcının kendi gönderdiği günlük (gzip'li, maskelenmiş düz metin) kısa bir kodla saklanır.
+# Kurulum ve deploy: README.md. Havuz (server/pool) ve paket (server/packs) Worker'larından ayrıdır; onlara dokunmaz.
+name = "couchsubs-logs"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+
+# Günlükler logs/<kod>.gz, saatlik IP sayaçları rate/<saat>/<özet>. Kova: `npx wrangler r2 bucket create couchsubs-logs`.
+# 30 gün sonra silme R2 yaşam döngüsü kuralıyla (README) ve ayrıca aşağıdaki günlük temizlikle.
+[[r2_buckets]]
+binding = "LOGS"
+bucket_name = "couchsubs-logs"
+
+# LOGS_ADMIN_TOKEN (secret): günlüğü kodla indirmek için. `npx wrangler secret put LOGS_ADMIN_TOKEN`; depoya konmaz.
+
+# Her gün 04:41 UTC: 30 günden eski günlükler ve eski IP sayaçları silinir (yaşam döngüsü kuralı olmasa da).
+[triggers]
+crons = ["41 4 * * *"]
+
+[observability]
+enabled = true

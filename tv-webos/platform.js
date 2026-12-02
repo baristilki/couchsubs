@@ -146,6 +146,35 @@
     return out;
   }
 
+  // getAllInputStatus'u sorar; callback(sıralı liste) ya da yanıt gelmez/bozuksa callback(null). En çok 3 sn.
+  function readInputs(callback) {
+    var done = false;
+    var bridge = null;
+    function finish(ranked) {
+      if (done) return;
+      done = true;
+      var kept = window.__eimBridges || [];
+      for (var i = kept.length - 1; i >= 0; i--) if (kept[i] === bridge) kept.splice(i, 1);
+      callback(ranked);
+    }
+    try {
+      bridge = new PalmServiceBridge();
+      bridge.onservicecallback = function (msg) {
+        var devices;
+        try { devices = JSON.parse(msg).devices || []; } catch (e) { return finish(null); }
+        var ranked = rankInputs(devices);
+        knownInputs = ranked;
+        finish(ranked);
+      };
+      // Köprü nesnesi çöpe gitmesin diye geri çağrı gelene kadar tutulur (aynı anda iki soru olabilir).
+      (window.__eimBridges = window.__eimBridges || []).push(bridge);
+      bridge.call('luna://com.webos.service.eim/getAllInputStatus', '{}');
+      setTimeout(function () { finish(null); }, 3000);
+    } catch (e) {
+      finish(null);
+    }
+  }
+
   // --- HDMI görüntüsünün gözcüsü ---
   // HDMI girişi <video> ile (ext://hdmi) gösterilir. Görüntü oyunun ortasında kesilirse (ekran siyah, altyazı geliyor,
   // oyun arkada sürüyor) ya da uygulama arka plandan dönünce <video> kendiliğinden toparlanmıyordu; görüntü oynamayınca TV
@@ -1433,31 +1462,24 @@
     // callback(port, label, connected, candidates): candidates görüntü gelmezse sırayla denenecek girişlerdir
     // (app.js). Bulamazsa callback'i null ile çağırır.
     findConsolePort: function (callback) {
-      var done = false;
-      function finish(port, label, candidates) {
-        if (done) return;
-        done = true;
-        callback(port, label, undefined, candidates || []);
-      }
-      try {
-        var bridge = new PalmServiceBridge();
-        bridge.onservicecallback = function (msg) {
-          var devices;
-          try { devices = JSON.parse(msg).devices || []; } catch (e) { return finish(null); }
-          var ranked = rankInputs(devices);
-          knownInputs = ranked;
-          var pick = ranked[0] && ranked[0].rank < RANK_NONE ? ranked[0] : null;
-          var candidates = ranked.filter(function (d) { return d.rank < RANK_NONE; })
-            .map(function (d) { return d.port; });
-          finish(pick ? pick.port : null, pick ? pick.label : null, candidates);
-        };
-        bridge.call('luna://com.webos.service.eim/getAllInputStatus', '{}');
-        // Köprü nesnesi çöpe gitmesin diye geri çağrı gelene kadar tutulur.
-        window.__eimBridge = bridge;
-        setTimeout(function () { finish(null); }, 3000);
-      } catch (e) {
-        finish(null);
-      }
+      readInputs(function (ranked) {
+        if (!ranked) return callback(null, null, undefined, []);
+        var pick = ranked[0] && ranked[0].rank < RANK_NONE ? ranked[0] : null;
+        var candidates = ranked.filter(function (d) { return d.rank < RANK_NONE; })
+          .map(function (d) { return d.port; });
+        callback(pick ? pick.port : null, pick ? pick.label : null, undefined, candidates);
+      });
+    },
+
+    // Girişlerin anlık durumu (#1598): [{port, label, signal, console}] rankInputs sırasıyla; okunamazsa null.
+    // app.js kayıtlı girişte sinyal yoksa ya da konsol başka girişte görünüyorsa oraya geçer.
+    inputStatus: function (callback) {
+      readInputs(function (ranked) {
+        if (!ranked) return callback(null);
+        callback(ranked.map(function (d) {
+          return { port: d.port, label: d.label, signal: d.rank === 0 || d.rank === 2 || d.rank === 3, console: d.rank <= 1 };
+        }));
+      });
     },
 
     // TV'nin yerel ağdaki IPv4 adresi (kablolu öncelikli); bilinemezse null. Uygulama altyazı kaynağını bu ağda arar.

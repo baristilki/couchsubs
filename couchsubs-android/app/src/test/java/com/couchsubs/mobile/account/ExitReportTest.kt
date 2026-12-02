@@ -63,6 +63,11 @@ class ExitReportTest {
         assertEquals("oturum 40 dk; bellek 812 MB (boş 310 MB); bellek uyarısı 2; ısı yüksek",
             SessionHealth.line(40, 812, 310, 2, thermal = 2))
         assertEquals("oturum 0 dk; bellek 300 MB; bellek uyarısı 0; ısı normal", SessionHealth.line(-1, 300, null, 0, 0))
+        // Bellek hızla artınca ara satır (iPhone SessionHealthTests.testRiseLineOnlyAfterStep ile aynı).
+        assertEquals(null, SessionHealth.riseLine(700, 600))
+        assertEquals("bellek 950 MB (son satırdan +250 MB); kare teslimi ara vermeden en çok 3 kare, atlanan 40",
+            SessionHealth.riseLine(950, 700, "kare teslimi ara vermeden en çok 3 kare, atlanan 40"))
+        assertEquals(null, SessionHealth.riseLine(500, 900))
         // PowerManager.THERMAL_STATUS_*: 0 yok, 1-2 hafif/orta, 3 ciddi, 4+ kritik.
         assertEquals(listOf(0, 1, 1, 2, 3, 3, 3), (0..6).map(SessionHealth::thermalLevel))
     }

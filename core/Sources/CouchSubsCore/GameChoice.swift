@@ -97,8 +97,17 @@ public final class GameChoice: ObservableObject {
             if let identify, packs.match(identify) != nil { hit = packs.takeDistinctiveHit() }
         }
         guard sense.noteLine(pack: hit) else { return }
-        if let name = sense.current?.name { onLog(GameSense.recognizedLog(name)) }
+        // Oyun tanındı, başka oyuna geçildi ya da bırakıldı (#1576): günlükte "oyun değişti: X → Y (neden)".
+        if let line = sense.changeLine { onLog(line) }
         asking = false
+        publish()
+    }
+
+    /// Ek alanlarda okunan ekran yazısı: konsolun ana ekranı görülünce paketten tanınan oyun bırakılır (#1576: GTA 6'dan
+    /// Lies of P'ye geçilince GTA 6'nın alanları ve telefon araması sürüyordu). Windows ve Android ile aynı.
+    public func noteScreenText(_ text: String) {
+        guard sense.noteScreenText(text) else { return }
+        if let line = sense.changeLine { onLog(line) }
         publish()
     }
 

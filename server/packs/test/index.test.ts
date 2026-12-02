@@ -172,9 +172,22 @@ it("only charges successful pack downloads against the hourly limit", async () =
   expect((await call(get("/v1/packs/gta-v"), env(), rate, now)).status).toBe(429);
 });
 
+it("lets a household with several devices download every pack in the same hour", async () => {
+  const rate = new RateLimiter();
+  const now = 1_000_000;
+  // 4 cihaz × 40 paket (sunucuda 36 var), aynı IP; ardından değişmeyenler için 304 ile yeniden kontrol (sayılmaz).
+  for (let device = 0; device < 4; device++) {
+    for (let pack = 0; pack < 40; pack++) expect((await call(get("/v1/packs/gta-v"), env(), rate, now)).status).toBe(200);
+  }
+  for (let i = 0; i < 300; i++) {
+    expect((await call(get("/v1/packs/gta-v", { "if-none-match": '"etag-1"' }), env(), rate, now)).status).toBe(304);
+  }
+  expect((await call(get("/v1/packs/gta-v"), env(), rate, now)).status).toBe(200);
+});
+
 describe("RateLimiter", () => {
-  it("defaults to 30 downloads an hour", () => {
-    expect(RATE_LIMIT).toBe(30);
+  it("defaults to 200 downloads an hour", () => {
+    expect(RATE_LIMIT).toBe(200);
     const rate = new RateLimiter();
     for (let i = 0; i < RATE_LIMIT; i++) expect(rate.take("ip", 0)).toBeNull();
     expect(rate.take("ip", 0)).toBe(3600);

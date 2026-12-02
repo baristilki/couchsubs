@@ -115,6 +115,39 @@ class AreasTest {
      * Alanda birbirinden ayrı duran yazılar alt alta tek kutuda değil, her biri kendi yeriyle gider; eski TV'ler için
      * birleşik metin de kalır (Windows ve Mac/iPhone ile aynı).
      */
+    /**
+     * Kendi ek alandaki tuş çubuğu komutu (#1606) arayüz sözlüğünden, paketten ve motordan önce çevrilir: GTA 6 paketi
+     * "SCRUB"u diyalogdan "Ezik..." diye, motor "LEAVE"i "Defolun." diye çeviriyordu. Mac/iPhone ve Windows aynı.
+     */
+    @Test
+    fun ownAreaButtonCommandsComeFromTheGlossaryBeforeThePack() {
+        val recorder = Recorder()
+        val calls = mutableListOf<String>()
+        val lines = listOf(at("LEAVE", 0.5, 0.1, 0.95, 0.2))
+        val watcher = RegionWatcher({ Reading(lines) }, { calls.add(it); "Defolun." }, recorder)
+        watcher.translatesUiCommands = true
+        watcher.packLookup = { if (it.equals("leave", ignoreCase = true)) PackMatch("Ezik...") else null }
+        repeat(2) { watcher.pass(setOf(quest.id), listOf(quest to RegionWatcher.Crop(Unit, signature(10)))) }
+        assertEquals(listOf("q" to "Çık"), recorder.sent)
+        assertTrue(calls.isEmpty())
+    }
+
+    /**
+     * Kendi ek alan haritanın yazısını okuyunca (#1385) harita sayılır ve bu [RegionWatcher.MAP_TEXT_HOLD_MS] boyunca sürer:
+     * aynı ekranın öbür kendi alanları da ikiz kutu çizmez. Mac/iPhone ve Windows aynı.
+     */
+    @Test
+    fun ownAreaReadingTheMapHoldsTheMapLayout() {
+        var clock = 0L
+        val watcher = RegionWatcher({ Reading(emptyList()) }, { it }, Recorder(), clock = { clock })
+        assertFalse(watcher.mapText(listOf("SCRUB \uFFFC", "LEAVE \uFFFC")))
+        assertTrue(watcher.mapText(listOf("STORY", "Earn Cash", "OPTIONAL")))
+        clock = RegionWatcher.MAP_TEXT_HOLD_MS
+        assertTrue(watcher.mapText(listOf("Take a Vehicle to Moses")))
+        clock = RegionWatcher.MAP_TEXT_HOLD_MS + 1
+        assertFalse(watcher.mapText(listOf("Take a Vehicle to Moses")))
+    }
+
     @Test
     fun separateGroupsInAnAreaAreSentAsBlocksAtTheirOwnPlaces() {
         val recorder = Recorder()

@@ -8,7 +8,21 @@ PRICE_IN, PRICE_OUT = 0.10 / 1e6, 0.50 / 1e6   # USD per token, prompts <= 100K 
 LEDGER = Path(__file__).resolve().parent.parent / "ledger.jsonl"
 _lock = threading.Lock()
 
-_key = Path(os.path.expanduser("~/.config/couchsubs/anthropic-key")).read_text().strip()
+
+def _read_key():
+    """Ortamdaki ANTHROPIC_API_KEY, ~/.config/couchsubs/anthropic.env (ANTHROPIC_API_KEY=…) ya da anthropic-key."""
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        return os.environ["ANTHROPIC_API_KEY"].strip()
+    env = Path(os.path.expanduser("~/.config/couchsubs/anthropic.env"))
+    if env.exists():
+        for line in env.read_text().splitlines():
+            name, _, value = line.partition("=")
+            if name.strip() == "ANTHROPIC_API_KEY" and value.strip():
+                return value.strip().strip("'\"")
+    return Path(os.path.expanduser("~/.config/couchsubs/anthropic-key")).read_text().strip()
+
+
+_key = _read_key()
 client = anthropic.Anthropic(api_key=_key, max_retries=5, timeout=600)
 
 

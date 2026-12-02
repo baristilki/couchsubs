@@ -38,6 +38,12 @@ public static class ScreenRenderer
             File.AppendAllText(log, $"[dispatcher] {e.Exception}\n\n");
             e.Handled = true;
         };
+        if (Environment.GetEnvironmentVariable("COUCHSUBS_RENDER_SET") == "dar")
+        {
+            RunNarrow(app, folder);
+            app.Shutdown();
+            return;
+        }
         foreach (var dark in new[] { false, true })
         {
             ThemeManager.Apply(app.Resources, dark);
@@ -97,15 +103,15 @@ public static class ScreenRenderer
                 controller.AskGame();
                 return Detach(window);
             }, Width, Height, Path.Combine(folder, $"pencere-oyun-sor-{suffix}.png"));
-            foreach (var (index, name) in SettingsPages)
-                Save(() => Detach(Shell(Demo(OnboardingStep.Done), ShellTab.Settings, index)), Width, Height, Path.Combine(folder, $"pencere-ayarlar-{name}-{suffix}.png"));
+            foreach (var (page, name) in SettingsPages)
+                Save(() => Detach(Shell(Demo(OnboardingStep.Done), ShellTab.Settings, page)), Width, Height, Path.Combine(folder, $"pencere-ayarlar-{name}-{suffix}.png"));
             Save(() => new SettingsView(Demo(OnboardingStep.Done)), Width, Height, Path.Combine(folder, $"ayarlar-{suffix}.png"));
             // Ayarların diğer sayfaları (Mac ayarlar-*.png ile aynı adlar).
-            foreach (var (index, name) in SettingsPages.Skip(1))
+            foreach (var (destination, name) in SettingsPages.Skip(1))
                 Save(() =>
                 {
                     var page = new SettingsView(Demo(OnboardingStep.Done));
-                    page.ShowPage(index);
+                    page.ShowPage(destination);
                     return page;
                 }, Width, Height, Path.Combine(folder, $"ayarlar-{name}-{suffix}.png"));
             Save(() => Detach(new AboutWindow()), 460, 640, Path.Combine(folder, $"hakkinda-{suffix}.png"));
@@ -113,15 +119,46 @@ public static class ScreenRenderer
         app.Shutdown();
     }
 
-    /// <summary>Ayarlar'ın sayfaları (sıra numarası ve Mac ayarlar-*.png adı).</summary>
-    private static readonly (int Index, string Name)[] SettingsPages =
-        [(0, "basics"), (1, "appearance"), (2, "advanced"), (3, "area"), (4, "packs"), (5, "dubbing"), (6, "outputs"), (7, "shortcuts"), (8, "console")];
+    /// <summary>
+    /// Dar pencere seti (windows.yml ikinci çizim, COUCHSUBS_RENDER_SET=dar; dil COUCHSUBS_RENDER_LANG): küçük ekran ve yüksek
+    /// ölçekte pencerenin alabildiği boylar. Pencere en küçük boyu ekranın çalışma alanına iner (ShellWindow.ApplyMinimumSize),
+    /// o yüzden 1366 × 768 %125'te ~1093 × 582, 1920 × 1080 %150'de ~1280 × 688 olur (#1576: üst haplar sekmelere biniyordu).
+    /// </summary>
+    private static void RunNarrow(Application app, string folder)
+    {
+        var sizes = new (int Width, int Height, string Name)[]
+        {
+            (1093, 582, "1366x768-125"), (1180, 700, "1180x700"), (1280, 688, "1920x1080-150"), (1536, 816, "1920x1080-125"),
+        };
+        foreach (var dark in new[] { true, false })
+        {
+            ThemeManager.Apply(app.Resources, dark);
+            var suffix = dark ? "koyu" : "acik";
+            foreach (var (width, height, name) in sizes)
+            {
+                Save(() => Detach(Shell(Running(), ShellTab.Home)), width, height, Path.Combine(folder, $"dar-{name}-ana-{suffix}.png"));
+                Save(() => Detach(Shell(Demo(OnboardingStep.Done), ShellTab.Settings, SettingsDestination.Translation)), width, height,
+                    Path.Combine(folder, $"dar-{name}-ayarlar-{suffix}.png"));
+                Save(() => Detach(Shell(Demo(OnboardingStep.Done), ShellTab.Settings, SettingsDestination.Devices)), width, height,
+                    Path.Combine(folder, $"dar-{name}-cihazlar-{suffix}.png"));
+            }
+        }
+    }
 
-    /// <summary>Bir ekran görüntüsünde çizilen PNG sayısı (iki tema): sürekli tümleştirme bu sayıyı bekler.</summary>
-    public const int ExpectedCount = 86;
+    /// <summary>Ayarlar'ın sayfaları (beş bölüm ve alt sayfalar; Mac ayarlar-*.png ile aynı adlar).</summary>
+    private static readonly (SettingsDestination Page, string Name)[] SettingsPages =
+    [
+        (SettingsDestination.Translation, "translation"), (SettingsDestination.Subtitles, "subtitles"), (SettingsDestination.Reading, "reading"),
+        (SettingsDestination.Devices, "devices"), (SettingsDestination.App, "app"), (SettingsDestination.Advanced, "advanced"),
+        (SettingsDestination.Packs, "packs"), (SettingsDestination.Dubbing, "dubbing"), (SettingsDestination.ExtraAreas, "extra-areas"),
+        (SettingsDestination.GameProfiles, "game-profiles"), (SettingsDestination.Shortcuts, "shortcuts"),
+    ];
+
+    /// <summary>Bir ekran görüntüsünde çizilen PNG sayısı (iki tema): sürekli tümleştirme en az bu sayıyı bekler.</summary>
+    public const int ExpectedCount = 94;
 
     /// <summary>Uygulama penceresi, istenen sekme (ve Ayarlar sayfası) açık.</summary>
-    private static ShellWindow Shell(AppController controller, ShellTab tab, int? settingsPage = null)
+    private static ShellWindow Shell(AppController controller, ShellTab tab, SettingsDestination? settingsPage = null)
     {
         var window = new ShellWindow(controller);
         window.ShowForRender(tab, settingsPage);

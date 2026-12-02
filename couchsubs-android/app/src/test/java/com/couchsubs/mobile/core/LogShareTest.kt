@@ -33,6 +33,26 @@ class LogShareTest {
         assertTrue(text.endsWith("===== tvinstall.log =====\n\n(yok)\n"))
     }
 
+    @Test fun dropsLibraryNoiseKeepsAppLinesAndWarnings() {
+        // CS-QF3P3E biçiminde (sentetik satırlar): ML Kit, TensorFlow Lite ve çevirmen dökümü atılır.
+        val logcat = listOf(
+            "11-30 13:32:33.097 10222 17265 D PipelineManager: Start process NV21",
+            "11-30 13:32:33.102 10222 17677 I tflite  : Replacing 44 out of 46 node(s) with delegate",
+            "11-30 13:33:13.635 10222 17452 I native  : Query (raw): Later yeah?",
+            "11-30 13:32:34.185 10222 17396 D BufferPoolAccessor2.0: bufferpool2 9 total buffers",
+            "11-30 13:33:09.486 10222 17674 I CouchSubsService: düşen satır [PhoneTrace] telefon açıldı: \"\"",
+            "11-30 13:33:13.700 10222 17452 E native  : model yüklenemedi",
+            "11-30 13:33:14.000 10222 17452 W tflite  : delegate kullanılamadı",
+            "devam satırı",
+        ).joinToString("\n")
+        assertEquals(listOf(
+            "11-30 13:33:09.486 10222 17674 I CouchSubsService: düşen satır [PhoneTrace] telefon açıldı: \"\"",
+            "11-30 13:33:13.700 10222 17452 E native  : model yüklenemedi",
+            "11-30 13:33:14.000 10222 17452 W tflite  : delegate kullanılamadı",
+            "devam satırı",
+        ).joinToString("\n"), LogShare.withoutLibraryNoise(logcat))
+    }
+
     @Test fun tailKeepsWholeLines() {
         val file = File.createTempFile("log-share", ".log")
         try {

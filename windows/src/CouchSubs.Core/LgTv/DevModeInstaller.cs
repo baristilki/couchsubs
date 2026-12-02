@@ -52,6 +52,12 @@ public enum DevModeError
     /// <summary>Kayıtlı adreste TV hiç yanıt vermiyor (kapılar zaman aşımında) ve TV ağda yeniden aranınca da bulunamadı
     /// (TvReach). "Geliştirici modu kapalı" ya da "Key Server kapalı" denmez: TV'de ikisi açık olabilir. Mac tvNotResponding.</summary>
     TvNotResponding,
+    /// <summary>Android 11+ kablosuz hata ayıklama: TV bu bilgisayarı tanımıyor, önce eşleme kodu ile eşlenmeli (#1433). Mac
+    /// notPaired, telefonlardaki NOT_PAIRED.</summary>
+    NotPaired,
+    /// <summary>Android 11+ kablosuz hata ayıklama: eşleme kodu yanlış ya da TV'deki eşleme penceresi kapandı. Mac pairingFailed,
+    /// telefonlardaki PAIRING_FAILED.</summary>
+    PairingFailed,
 }
 
 /// <param name="detail">Sorunu bulmak için ayrıntı (komut çıktısı gibi); hata günlüğüne yazılır, kullanıcıya gösterilmez.</param>

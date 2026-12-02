@@ -17,8 +17,12 @@ public static partial class SpeakerPrefix
 
     public const int MaxNameLength = 24;
 
-    /// <summary>En çok üç sözcük, her sözcük büyük harfle başlar (BÜYÜK HARF ya da Baş Harf Büyük), rakam yok; ardından ":" ya da "：".</summary>
-    [GeneratedRegex(@"^(\p{Lu}[\p{L}'’.\-]*(?: \p{Lu}[\p{L}'’.\-]*){0,2}) ?[:：]\s*")]
+    /// <summary>
+    /// En çok üç sözcük, her sözcük büyük harfle başlar (BÜYÜK HARF ya da Baş Harf Büyük), rakam yok; ardından ":" ya da "：".
+    /// Renkli adın iki noktası yazı tanımada önüne ")" alabiliyor ("Karin): Yeah, so, look…", GitHub #1443 beta.113): ")"
+    /// ad sayılmaz, TV'de cümlenin başında ")" görünmez.
+    /// </summary>
+    [GeneratedRegex(@"^(\p{Lu}[\p{L}'’.\-]*(?: \p{Lu}[\p{L}'’.\-]*){0,2}) ?\)?[:：]\s*")]
     private static partial Regex Pattern();
 
     /// <summary>Büyük harfle başlayıp iki noktayla biten ama ad olmayan oyun başlıkları (SubtitleSegmenter ile aynı).</summary>
@@ -57,6 +61,29 @@ public static partial class SpeakerPrefix
         if (!match.Success || match.Length != trimmed.Length) return null;
         var name = match.Groups[1].Value;
         return IsName(name) ? name : null;
+    }
+
+    /// <summary>
+    /// Altyazı değişirken yazı tanımanın iki kez okuduğu konuşan adı teke iner: "Dunk: You Dunk: You gotta…" →
+    /// "Dunk: You gotta…" (ikinci adın önünde en çok iki sözcük), "Cop: Cop: Hands up!" → "Cop: Hands up!", yarım okunan
+    /// ad "Kyl Kyle: …" → "Kyle: …" (yarım ad tam adın en az %60'ı; "Al Alvarez", "Dan Daniels" gerçek addır). Tekrar
+    /// yoksa metin olduğu gibi döner. Mac (SpeakerPrefix.collapsingRepeatedName) ve Android (SpeakerPrefix.collapsingRepeatedName) ile aynı.
+    /// </summary>
+    public static string CollapsingRepeatedName(string text)
+    {
+        if (Parse(text) is not { } first) return text;
+        var parts = first.Name.Split(' ');
+        var last = parts[^1];
+        if (parts.Length >= 2 && parts[..^1].All(part => part != last && last.StartsWith(part, StringComparison.Ordinal)
+                                                        && part.Length * 5 >= last.Length * 3))
+            return $"{last}: {first.Body}";
+        var words = first.Body.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        for (var skip = 0; skip <= Math.Min(2, words.Length - 1); skip++)
+        {
+            var rest = string.Join(' ', words.Skip(skip));
+            if (Parse(rest)?.Name == first.Name) return rest;
+        }
+        return text;
     }
 
     /// <summary>Ad uzunluğu aşılmamış ve tek sözcükse oyun başlığı ("Note", "Objective") değil.</summary>

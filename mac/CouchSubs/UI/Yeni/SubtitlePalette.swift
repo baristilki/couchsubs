@@ -8,21 +8,7 @@ import SwiftUI
 
 /// Hızlı / Dengeli / Doğru: bozuk ve yarım okunan satır beklemelerinin hazır değerleri (Gelişmiş'teki kaydırıcılarla aynı
 /// iki ayar; Windows aynı değerleri kullanır, METINLER.md).
-enum TranslationPace: Hashable, CaseIterable {
-    case fast, balanced, accurate
-
-    var waits: (misread: Int, partial: Int) {
-        switch self {
-        case .fast: (400, 0)
-        case .balanced: (SubtitlePipeline.packWaitMs, SubtitlePipeline.cleanWaitMs)
-        case .accurate: (1000, 800)
-        }
-    }
-
-    static func of(_ settings: UserSettings) -> TranslationPace? {
-        allCases.first { $0.waits.misread == settings.misreadWaitMs && $0.waits.partial == settings.partialWaitMs }
-    }
-
+extension TranslationPace {
     var explanation: LocalizedStringKey {
         switch self {
         case .fast: "Subtitles arrive as fast as possible; you may rarely see half a sentence."

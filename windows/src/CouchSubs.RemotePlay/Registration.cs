@@ -6,6 +6,18 @@ using System.Text;
 
 namespace CouchSubs.RemotePlay;
 
+/// <summary>Kayıt aramasının (SRC2/SRC3, UDP 9295) gidiş yolu. Mac/iPhone <c>RegistSearch</c>, Android <c>RegistSearch</c> ile aynı.</summary>
+public enum RegistSearch
+{
+    /// <summary>Konsolun adresine bağlı soketten (chiaki-ng arayüzünün varsayılanı): yanıt yalnız o adres ve kapıdan alınır.</summary>
+    Direct,
+    /// <summary>Konsolun adresine bağlanmamış soketten: yanıt hangi adresten gelirse alınır.</summary>
+    Open,
+    /// <summary>255.255.255.255'e yayın (chiaki-ng'nin elle kayıttaki yayın adresi): konsol doğrudan aramaya yanıt
+    /// vermiyorsa. Kayıt isteği yanıt veren adrese gider.</summary>
+    Broadcast,
+}
+
 public static class Registration
 {
     /// <summary>libchiaki'nin CHIAKI_RP_APPLICATION_REASON_INVALID_PSN_ID değeri.</summary>
@@ -18,15 +30,18 @@ public static class Registration
 
     /// <summary>Kod PS5'e gitmeden biten aşama: arama tek UDP paketiyle yapılır, paket kaybında yeniden denemek güvenlidir.</summary>
     private const int SearchAttempts = 3;
+    internal const string BroadcastHost = "255.255.255.255";
     private const string ReasonPrefix = "Reported Application Reason: ";
 
     /// <summary>PS5'in "Cihazı Bağla" ekranındaki 8 haneli kodla kayıt olur. Başarısızlıkta
     /// <see cref="RegistrationException"/>; iptal beklemeyi bırakır (OperationCanceledException), PS5'le
-    /// konuşma kendi zaman aşımında (en çok ~30 sn) biter.</summary>
-    public static Task<RegisteredConsole> RegisterAsync(string host, byte[] accountId, uint pin, CancellationToken ct = default)
+    /// konuşma kendi zaman aşımında (en çok ~30 sn) biter. <paramref name="target"/>: konsolun hedefi (<see cref="ConsoleTarget"/>,
+    /// aramada bulunan <see cref="ConsoleInfo.Target"/>); verilmezse adres PS5 ve PS4 aramasıyla bir kez sorulur, yanıt yoksa
+    /// PS5 sayılır.</summary>
+    public static Task<RegisteredConsole> RegisterAsync(string host, byte[] accountId, uint pin, CancellationToken ct = default, int? target = null)
     {
         if (accountId.Length != 8) throw new ArgumentException("PSN account id must be 8 bytes", nameof(accountId));
-        return Task.Factory.StartNew(() => Register(host, accountId, pin), CancellationToken.None,
+        return Task.Factory.StartNew(() => Register(host, accountId, pin, target ?? ProbeTarget(host)), CancellationToken.None,
                                      TaskCreationOptions.LongRunning, TaskScheduler.Default).WaitAsync(ct);
     }
 
@@ -82,6 +97,36 @@ public static class Registration
     internal static bool ShouldRetry(RegistrationFailure failure, int attempt) =>
         failure == RegistrationFailure.NoAnswer && attempt < SearchAttempts;
 
+    /// <summary>Kaçıncı denemede aramanın hangi yoldan gideceği. PS5: hep <see cref="RegistSearch.Direct"/> (değişmedi).
+    /// PS4: önce doğrudan, yanıt yoksa bağlanmamış soketten, o da yanıtsızsa yayınla (IPv6 adreste yayın yok). İlk gerçek
+    /// PS4 denemesinde (#1576, Windows beta.117) PS4 aramada bulundu ama doğrudan kayıt aramasına üç kez yanıt vermedi.</summary>
+    internal static RegistSearch SearchMode(ConsoleKind kind, int attempt, string host) =>
+        kind == ConsoleKind.PS5 || attempt <= 1 ? RegistSearch.Direct
+        : attempt == 2 || host.Contains(':') ? RegistSearch.Open
+        : RegistSearch.Broadcast;
+
+    /// <summary>Aramanın gönderileceği adres: yayında 255.255.255.255, yoksa konsolun adresi.</summary>
+    internal static string SearchHost(string host, RegistSearch mode) => mode == RegistSearch.Broadcast ? BroadcastHost : host;
+
+    /// <summary>Konsol aramaya yanıt verdikten sonra mı düştü (kod, hesap, bağlantı ya da yanıt hatası).</summary>
+    internal static bool ConsoleAnswered(RegistrationFailure failure) => failure is RegistrationFailure.WrongAccount
+        or RegistrationFailure.WrongCode or RegistrationFailure.InUse or RegistrationFailure.VersionMismatch
+        or RegistrationFailure.ConsoleCrashed or RegistrationFailure.PairingClosed or RegistrationFailure.ConnectFailed
+        or RegistrationFailure.NoReply;
+
+    /// <summary>Önceki denemenin hatası mı gösterilsin: yedek yol (bağlanmamış soket, yayın) konsola hiç ulaşmadan düştüyse
+    /// (ör. yayın bu ağda gönderilemedi) asıl hata önceki denemenin "yanıt vermedi"sidir.</summary>
+    internal static bool KeepPrevious(RegistrationFailure previous, RegistrationFailure current, RegistSearch mode) =>
+        mode != RegistSearch.Direct && previous == RegistrationFailure.NoAnswer && !ConsoleAnswered(current);
+
+    /// <summary>Yedek yolla yapılan denemenin günlük satırı.</summary>
+    internal static string SearchNote(ConsoleKind kind, RegistSearch mode, int attempt) => mode switch
+    {
+        RegistSearch.Open => $"{kind.Name()} kayıt araması bağlanmamış soketle (deneme {attempt})",
+        RegistSearch.Broadcast => $"{kind.Name()} kayıt araması ağa yayınla, {BroadcastHost} (deneme {attempt})",
+        _ => $"{kind.Name()} kayıt araması doğrudan (deneme {attempt})",
+    };
+
     private static bool Any(IReadOnlyList<string>? errors, params string[] needles) =>
         errors?.Any(line => needles.Any(needle => line.Contains(needle, StringComparison.Ordinal))) == true;
 
@@ -93,12 +138,21 @@ public static class Registration
         return errors.Count > 0 ? errors[0] : null;
     }
 
-    private static unsafe RegisteredConsole Register(string host, byte[] accountId, uint pin)
+    /// <summary>Adresteki konsolun hedefi: adres PS5 ve PS4 aramasıyla bir kez sorulur; yanıt yoksa PS5.</summary>
+    internal static int ProbeTarget(string host) =>
+        ConsoleDiscovery.Discover(host, TimeSpan.FromMilliseconds(1500), ConsoleTarget.All).FirstOrDefault()?.Target ?? ConsoleTarget.Ps5V1;
+
+    private static unsafe RegisteredConsole Register(string host, byte[] accountId, uint pin, int target)
     {
         NativeMethods.EnsureInitialized();
-        RemotePlayLog.Note($"PS5 kaydı başlıyor: {host}, hesap kimliği {Convert.ToBase64String(accountId)}");
+        var kind = ConsoleTarget.KindOf(target).Name();
+        RemotePlayLog.Note($"{kind} kaydı başlıyor: {host}, hesap kimliği {Convert.ToBase64String(accountId)}"
+                           + (kind == "PS5" ? "" : $" (hedef {target})"));
+        RegistrationException? previous = null;
         for (var attempt = 1; ; attempt++)
         {
+            var mode = SearchMode(ConsoleTarget.KindOf(target), attempt, host);
+            if (mode != RegistSearch.Direct) RemotePlayLog.Note(SearchNote(ConsoleTarget.KindOf(target), mode, attempt));
             var errors = new List<string>();
             var handle = GCHandle.Alloc(errors);
             NativeMethods.RegisteredConsoleNative output;
@@ -108,7 +162,9 @@ public static class Registration
             {
                 delegate* unmanaged[Cdecl]<int, byte*, nint, void> log = &OnLog;
                 fixed (byte* account = accountId)
-                    result = NativeMethods.cs_register(host, account, pin, &output, &reason, (nint)log, GCHandle.ToIntPtr(handle));
+                    result = NativeMethods.cs_register_search(SearchHost(host, mode), account, pin, target,
+                                                              mode == RegistSearch.Direct ? 0 : 1, &output, &reason, (nint)log,
+                                                              GCHandle.ToIntPtr(handle));
             }
             finally
             {
@@ -120,8 +176,8 @@ public static class Registration
                 var registered = new RegisteredConsole(host, NativeMethods.FixedString(output.Nickname, 0x20),
                                                        new ReadOnlySpan<byte>(output.RegistKey, 0x10).ToArray(),
                                                        new ReadOnlySpan<byte>(output.Morning, 0x10).ToArray(),
-                                                       ConsoleIdentity.FromMac(new ReadOnlySpan<byte>(output.ServerMac, 6)));
-                RemotePlayLog.Note($"PS5 kaydı tamam ({host}): {registered.Name}");
+                                                       ConsoleIdentity.FromMac(new ReadOnlySpan<byte>(output.ServerMac, 6)), target);
+                RemotePlayLog.Note($"{kind} kaydı tamam ({host}): {registered.Name}");
                 return registered;
             }
 
@@ -141,9 +197,13 @@ public static class Registration
                 2 => "no answer within 30 s",
                 _ => $"native error {result}",
             };
-            RemotePlayLog.Write(0, $"PS5 kaydı başarısız ({host}, deneme {attempt}): {failure} {detail}");
+            RemotePlayLog.Write(0, $"{kind} kaydı başarısız ({host}, deneme {attempt}): {failure} {detail}");
             if (!ShouldRetry(failure, attempt))
+            {
+                if (previous is not null && KeepPrevious(previous.Failure, failure, mode)) throw previous;
                 throw new RegistrationException(failure, reported, detail);
+            }
+            previous = new RegistrationException(failure, reported, detail);
             Thread.Sleep(500);
         }
     }

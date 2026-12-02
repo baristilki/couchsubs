@@ -39,6 +39,9 @@ enum LogArchive {
             guard let text = tail(file) else { continue }
             try Data(LogShare.redact(text).utf8).write(to: content.appendingPathComponent(file.lastPathComponent))
         }
+        // Günlüğü Gönder'deki "=== çökme özetleri ===" bölümünün aynısı.
+        try Data((CrashSummaries.section(crashSummaries(now: now), now: now) + "\n").utf8)
+            .write(to: content.appendingPathComponent("cokme-ozetleri.txt"))
         let target = folder.appendingPathComponent(fileName(now))
         try? manager.removeItem(at: target)
         let ditto = Process()
@@ -50,6 +53,23 @@ enum LogArchive {
             throw CocoaError(.fileWriteUnknown)
         }
         return target
+    }
+
+    /// "Günlüğü Gönder"in metni: zip'teki günlükler tek metinde (telefonlardaki LogShare.combined biçimi; `.1` yedeği
+    /// kendi günlüğünün önüne eklenir), maskelenmiş.
+    /// Sonunda "=== çökme özetleri ===": macOS'un son 7 günde yazdığı CouchSubs çökme raporları (CrashReports; .ips/.crash
+    /// metni, en yeni 5, her biri en çok 64 KB, maskelenmiş).
+    static func text(from source: URL = logsFolder, header: String, now: Date = Date(),
+                     crashFolder: URL = CrashReports.directory) -> String {
+        let current = logs(in: source, now: now).filter { $0.pathExtension == "log" }
+        return LogShare.combined(header: header, logs: current.map { ($0.lastPathComponent, $0) },
+                                 crashes: crashSummaries(in: crashFolder, now: now), now: now)
+    }
+
+    /// Son 7 günün CouchSubs çökme raporları (Windows'taki %LOCALAPPDATA%\CouchSubs\cokme özetlerinin karşılığı). Mac App
+    /// Store sürümü (sandbox) klasörü okuyamaz; bölüm "yok" der.
+    static func crashSummaries(in folder: URL = CrashReports.directory, now: Date = Date()) -> [CrashSummary] {
+        CrashSummaries.load(from: folder, now: now) { CrashReports.isCrashReport($0) }
     }
 
     /// Güncel günlük dosyaları (.log ve .log.1), ada göre sıralı.

@@ -56,8 +56,16 @@ enum class DisconnectKind {
      * CouchSubs'ın ikinci hesabıyla oynuyordur; eskiden sınırsız denenip PS5'te durmadan bildirim çıkıyordu.
      */
     CONSOLE_CLOSED_REPEATEDLY,
-    /** Ağ kopmasından sonra art arda [ReconnectLimit.MAX_NETWORK_RETRIES] deneme tutmadı; yeniden bağlanma durduruldu. */
+    /**
+     * Ağ kopmasından sonra PS5 [ReconnectLimit.NETWORK_GIVE_UP_AFTER_MS] boyunca dönmedi (ya da bağlan-kop döngüsü sürdü);
+     * yeniden bağlanma durduruldu.
+     */
     RECONNECT_GAVE_UP,
+    /**
+     * Hızlı ağ denemeleri tutmadı; PS5 ağa dönene kadar seyrek denenir (en çok [ReconnectLimit.NETWORK_GIVE_UP_AFTER_MS]).
+     * Ana ekran ve TV "PS5'e ulaşılamıyor, ağa dönünce kendiliğinden bağlanacak" der (GitHub #1590, #1592).
+     */
+    UNREACHABLE,
     OTHER;
 
     companion object {
@@ -257,20 +265,46 @@ class CrashRetryLimit {
 }
 
 /**
- * Yeniden bağlanma kaç kez denenir (Mac/iPhone ve Windows'taki ReconnectLimit ile aynı kural; GitHub #353).
+ * Yeniden bağlanma ne kadar sürer (Mac/iPhone ve Windows'taki ReconnectLimit ile aynı kural; GitHub #353, #1590, #1592).
  * PS5 akışı kendisi kapattıysa ([DisconnectKind.CONSOLE_CLOSED]: kullanıcı PS5'te kolu açıp CouchSubs'ın giriş yaptığı
  * ikinci hesabı seçti ya da PS5 başka bir uzaktan oynatmayı tercih etti) en çok [MAX_CONSOLE_CLOSED_RETRIES] kez yeniden
  * denenir. Eskiden 8 sn'den 60 sn'ye büyüyen beklemeyle sınırsız deneniyordu: PS5'te durmadan "uzaktan oynatma
- * bağlandı/koptu" bildirimi çıkıyor, kullanıcının oyunu bölünüyordu. Ağ kopmasında (ağ, bulunamadı, TCP reddi, görüntü
- * yok, diğer) art arda en çok [MAX_NETWORK_RETRIES] kez denenir. Sonra durulur; kullanıcıya nedeni ve "Yeniden bağlan"
- * düğmesi gösterilir. Sayaçlar çeviri başlayınca, ağ değişince ("Yeniden bağlan" dahil) ve
- * [ReconnectPolicy.STABLE_AFTER_MS] kadar süren oturumdan sonra sıfırlanır; kısa süren bağlantı sıfırlamaz (bağlan-kop
- * döngüsü sayılsın diye).
+ * bağlandı/koptu" bildirimi çıkıyor, kullanıcının oyunu bölünüyordu.
+ *
+ * Ağ kopmasında (ağ, bulunamadı, TCP reddi, görüntü yok, diğer) önce [MAX_NETWORK_RETRIES] hızlı deneme yapılır (2, 4, 8,
+ * 16, 30 sn). PS5 yine yanıt vermezse uzun bekleme başlar: en çok [MAX_NETWORK_DELAY_SECONDS] sn arayla, ilk ağ hatasından
+ * [NETWORK_GIVE_UP_AFTER_MS] geçene kadar denenir; ana ekran ve TV "PS5'e ulaşılamıyor, ağa dönünce kendiliğinden
+ * bağlanacak" der ([DisconnectKind.UNREACHABLE]). Eskiden beş denemeden (~1 dk) sonra duruluyordu; PS5 Wi-Fi'dan düşünce
+ * 3-10 dk sonra ağa dönüyor, kullanıcı çeviriyi elle yeniden başlatmak zorunda kalıyordu (GitHub #1590, #1592). Her
+ * denemede yalnız kayıtlı adres sorulur ve tek oturum isteği gönderilir; ağ taraması [RelocateSchedule] ile seyrek kalır.
+ * Ekran kapalıyken de pil yükü küçüktür (30 sn'de bir birkaç paket); süre dolunca durulur.
+ *
+ * Bağlanıp kısa sürede ([ReconnectPolicy.STABLE_AFTER_MS]'den önce) kopan oturumlar ayrıca sayılır: art arda
+ * [MAX_UNSTABLE_SESSIONS] kez olursa durulur. Sayaçlar çeviri başlayınca, ağ değişince ("Yeniden bağlan" dahil) ve kararlı
+ * oturumdan sonra sıfırlanır.
  */
 class ReconnectLimit {
     companion object {
         const val MAX_CONSOLE_CLOSED_RETRIES = 1
+        /** Uzun beklemeden önceki hızlı ağ denemeleri. */
         const val MAX_NETWORK_RETRIES = 5
+        /** Ağ hatasında denemeler ilk hatadan bu kadar süre sürer (PS5 ağa 3-10 dk sonra dönüyor). */
+        const val NETWORK_GIVE_UP_AFTER_MS = 15 * 60_000L
+        /** Ağ hatasında iki deneme arasındaki en uzun bekleme (sn). */
+        const val MAX_NETWORK_DELAY_SECONDS = 30
+        /** Art arda bağlanıp kısa sürede kopan oturum sınırı. */
+        const val MAX_UNSTABLE_SESSIONS = 5
+
+        /** Kopma nedeni ağ kaynaklı mı (PS5'e ulaşılamıyor). IN_USE, PS5'in kapatması, uyku, kayıt/şifre sorunları değildir. */
+        fun isNetwork(kind: DisconnectKind): Boolean = when (kind) {
+            DisconnectKind.NETWORK, DisconnectKind.NOT_FOUND, DisconnectKind.REFUSED, DisconnectKind.OTHER -> true
+            else -> false
+        }
+
+        /** Uzun beklemedeki deneme satırı (Mac/iPhone ve Windows'ta aynı biçim). */
+        fun waitingLine(reason: String, attempt: Int, delay: Int, waited: Int): String =
+            "PS5 oturumu: PS5'e ulaşılamıyor (kopma nedeni $reason), yeniden deneme $attempt, bekleme $delay sn; " +
+                "$waited sn'dir deneniyor, en çok ${NETWORK_GIVE_UP_AFTER_MS / 60_000} dk"
     }
 
     /** Art arda PS5'in kendisinin kapattığı oturum sayısı. */
@@ -279,34 +313,77 @@ class ReconnectLimit {
     /** Art arda ağ kaynaklı kopma ya da açılamayan oturum sayısı. */
     var networkFailures = 0
         private set
+    /** Art arda bağlanıp kısa sürede ağ hatasıyla kopan oturum sayısı. */
+    var unstableSessions = 0
+        private set
     private var connectedAt: Long? = null
+    /** Bu ağ hatası dizisinin (son bağlanmadan beri) ilk hatası. */
+    private var networkSince: Long? = null
+
+    /** Hızlı denemeler bitti, uzun beklemede miyiz. */
+    val isWaiting: Boolean get() = networkFailures > MAX_NETWORK_RETRIES
 
     fun reset() {
         consoleClosed = 0
         networkFailures = 0
+        unstableSessions = 0
+        networkSince = null
         connectedAt = null
     }
 
+    /** Oturum bağlandı: PS5 yanıt verdi, bekleme süresi baştan sayılır (sayaçlar kararlı oturumdan sonra sıfırlanır). */
     fun connected(nowMs: Long) {
         connectedAt = nowMs
+        networkSince = null
     }
+
+    /** İlk ağ hatasından beri geçen süre (sn). */
+    fun waitedSeconds(nowMs: Long): Int = networkSince?.let { maxOf(0L, (nowMs - it) / 1000).toInt() } ?: 0
 
     /** Oturum kapandı ya da açılamadı: yeniden denenecekse null, durulacaksa kullanıcıya gösterilecek neden. */
     fun ended(kind: DisconnectKind, nowMs: Long): DisconnectKind? {
+        val wasConnected = connectedAt != null
         val at = connectedAt
-        if (at != null && nowMs - at >= ReconnectPolicy.STABLE_AFTER_MS) {
-            consoleClosed = 0
-            networkFailures = 0
-        }
+        if (at != null && nowMs - at >= ReconnectPolicy.STABLE_AFTER_MS) reset()
+        val unstable = wasConnected && connectedAt != null
         connectedAt = null
-        return when (kind) {
-            DisconnectKind.CONSOLE_CLOSED ->
-                if (++consoleClosed > MAX_CONSOLE_CLOSED_RETRIES) DisconnectKind.CONSOLE_CLOSED_REPEATEDLY else null
-            DisconnectKind.NETWORK, DisconnectKind.NOT_FOUND, DisconnectKind.REFUSED, DisconnectKind.OTHER ->
-                if (++networkFailures > MAX_NETWORK_RETRIES) DisconnectKind.RECONNECT_GAVE_UP else null
-            else -> null
+        if (kind == DisconnectKind.CONSOLE_CLOSED) {
+            return if (++consoleClosed > MAX_CONSOLE_CLOSED_RETRIES) DisconnectKind.CONSOLE_CLOSED_REPEATEDLY else null
         }
+        if (!isNetwork(kind)) return null
+        networkFailures++
+        val since = networkSince ?: nowMs.also { networkSince = it }
+        if (unstable) unstableSessions++
+        if (unstableSessions > MAX_UNSTABLE_SESSIONS) return DisconnectKind.RECONNECT_GAVE_UP
+        return if (isWaiting && nowMs - since >= NETWORK_GIVE_UP_AFTER_MS) DisconnectKind.RECONNECT_GAVE_UP else null
     }
+
+    /** Kopma sonrası ne yapılacak (StreamSession.scheduleReconnect bunu uygular). */
+    sealed class Step {
+        /** Çeviri durduruldu ya da yeni oturum açıldı: deneme kesilir. */
+        data object Cancelled : Step()
+        /** Yeniden denenmez; kullanıcıya bu neden ve "Yeniden bağlan" gösterilir. */
+        data class Stop(val kind: DisconnectKind) : Step()
+        /** [delay] sn sonra yeniden denenir; ana ekranda [shown] görünür. [waiting]: uzun bekleme (PS5'e ulaşılamıyor). */
+        data class Retry(val delay: Int, val shown: SessionState.Disconnected, val waiting: Boolean) : Step()
+    }
+
+    /**
+     * Kopmadan sonraki adım. [running]: çeviri hâlâ bu oturum için sürüyor mu (durdurulduysa hiçbir şey sayılmaz).
+     * [baseDelay]: [ReconnectPolicy.nextDelaySeconds] beklemesi; ağ hatasında [MAX_NETWORK_DELAY_SECONDS] ile sınırlanır.
+     */
+    fun next(state: SessionState.Disconnected, running: Boolean, baseDelay: Int, nowMs: Long): Step {
+        if (!running) return Step.Cancelled
+        ended(state.kind, nowMs)?.let { return Step.Stop(it) }
+        if (!isNetwork(state.kind)) return Step.Retry(baseDelay, state, false)
+        val delay = minOf(baseDelay, MAX_NETWORK_DELAY_SECONDS)
+        return if (isWaiting) Step.Retry(delay, SessionState.Disconnected(DisconnectKind.UNREACHABLE), true)
+        else Step.Retry(delay, state, false)
+    }
+
+    /** Ağ hatalarından sonra oturum yeniden kurulduysa yazılan satır; ağ hatası yoksa null. */
+    fun cameBackLine(nowMs: Long): String? =
+        if (networkFailures > 0) "PS5 geri geldi, oturum yeniden kuruldu ($networkFailures denemeden sonra, ${waitedSeconds(nowMs)} sn)" else null
 }
 
 /**
@@ -586,7 +663,7 @@ class StreamSession(
     private val watchdog = PictureWatchdog()
     /** PS5'teki Uzaktan Oynatma çöktüyse en çok iki kez yeniden denenir (yalnız kuyrukta). */
     private val crashLimit = CrashRetryLimit()
-    /** PS5 akışı kendisi kapattıysa en çok bir, ağ kopmasında art arda en çok beş kez yeniden denenir (yalnız kuyrukta). */
+    /** PS5 akışı kendisi kapattıysa en çok bir kez; ağ kopmasında PS5 ağa dönene kadar (en çok 15 dk) yeniden denenir (yalnız kuyrukta). */
     private val retryLimit = ReconnectLimit()
     private val stateLock = Any()
     private var running = false
@@ -712,7 +789,7 @@ class StreamSession(
     private fun waitForWake(current: Int, deadline: Long) {
         queue.schedule({
             if (!isCurrent(current)) return@schedule
-            val atHost = ConsoleDiscovery.discover(console.host, 2000)
+            val atHost = ConsoleDiscovery.discover(console.host, 2000, listOf(console.kind))
             when {
                 atHost.any { it.isAwake } -> {
                     step = com.couchsubs.mobile.core.ConnectStep.OPENING
@@ -759,7 +836,7 @@ class StreamSession(
         // Bağlantı sık koptuysa 720p (yerel taraf yüksekliğe göre 720p ön ayarını seçer).
         val low = quality.lowered && height > 720
         val ptr = NativeBridge.sessionStart(c.host, c.registKey, c.morning, accountId, if (low) 1280 else width,
-            if (low) 720 else height, frames,
+            if (low) 720 else height, c.kind == ConsoleKind.PS5, frames,
             swapDecoder, listener, outcome)
         if (ptr == 0L) {
             Log.w(TAG, "PS5 oturumu başlatılamadı (${c.host}): ${outcome.errors}")
@@ -797,6 +874,10 @@ class StreamSession(
                 policy.connected(SystemClock.elapsedRealtime())
                 wakePolicy.streamed()
                 crashLimit.reset()
+                retryLimit.cameBackLine(SystemClock.elapsedRealtime())?.let { line ->
+                    Log.i(TAG, line)
+                    Backend.breadcrumb(line)
+                }
                 retryLimit.connected(SystemClock.elapsedRealtime())
                 search.connected()
                 streaming = true
@@ -934,27 +1015,34 @@ class StreamSession(
         NetworkLoad.shared.retry()
         // Ağ hatasıyla düştüyse ve PS5 aramaya da yanıt vermediyse neden "bulunamadı"dır.
         val classified = search.classify(state, console.host)
-        // PS5 kapattı ya da ağ denemeleri bitti: sınırsız döngü yerine dur, nedeni ve "Yeniden bağlan"ı göster (GitHub #353).
-        val stop = if (isCurrent(current)) retryLimit.ended(classified.kind, SystemClock.elapsedRealtime()) else null
-        if (stop != null) {
-            val text = "PS5 oturumu: yeniden bağlanma durduruldu ($stop; PS5 kapattı ${retryLimit.consoleClosed}, " +
-                "ağ ${retryLimit.networkFailures} kez)"
-            Log.w(TAG, text)
-            Backend.breadcrumb(text)
-            giveUp()
-            emit(SessionState.Disconnected(stop))
-            return
+        val now = SystemClock.elapsedRealtime()
+        when (val step = retryLimit.next(classified, isCurrent(current), policy.nextDelaySeconds(inUse = state.kind == DisconnectKind.IN_USE), now)) {
+            // Çeviri durduruldu ya da yeni oturum açıldı: deneme kurulmaz.
+            ReconnectLimit.Step.Cancelled -> emit(classified)
+            is ReconnectLimit.Step.Stop -> {
+                // PS5 kapattı ya da ağ denemeleri bitti: sınırsız döngü yerine dur, nedeni ve "Yeniden bağlan"ı göster (GitHub #353).
+                val text = "PS5 oturumu: yeniden bağlanma durduruldu (${step.kind}; PS5 kapattı ${retryLimit.consoleClosed}, " +
+                    "ağ ${retryLimit.networkFailures} kez, ${retryLimit.waitedSeconds(now)} sn)"
+                Log.w(TAG, text)
+                Backend.breadcrumb(text)
+                giveUp()
+                emit(SessionState.Disconnected(step.kind))
+            }
+            is ReconnectLimit.Step.Retry -> {
+                emit(step.shown)
+                // Kopmanın nedeni ve kaçıncı sessiz deneme olduğu tek satırda (Mac/iPhone ve Windows'ta aynı biçim).
+                val text = if (step.waiting) {
+                    ReconnectLimit.waitingLine(classified.kind.toString(), retryLimit.networkFailures, step.delay, retryLimit.waitedSeconds(now))
+                } else {
+                    "PS5 oturumu: kopma nedeni ${classified.kind}; sessiz yeniden bağlanma (ağ ${retryLimit.networkFailures}/" +
+                        "${ReconnectLimit.MAX_NETWORK_RETRIES}, PS5 kapattı ${retryLimit.consoleClosed}/${ReconnectLimit.MAX_CONSOLE_CLOSED_RETRIES}): " +
+                        "${step.delay} sn sonra yeniden denenecek"
+                }
+                Log.i(TAG, text)
+                Backend.breadcrumb(text)
+                queue.schedule({ connect(current) }, step.delay.toLong(), TimeUnit.SECONDS)
+            }
         }
-        emit(classified)
-        if (!isCurrent(current)) return
-        val delay = policy.nextDelaySeconds(inUse = state.kind == DisconnectKind.IN_USE)
-        // Kopmanın nedeni ve kaçıncı sessiz deneme olduğu tek satırda (Mac/iPhone ve Windows'ta aynı biçim).
-        val text = "PS5 oturumu: kopma nedeni ${classified.kind}; sessiz yeniden bağlanma (ağ ${retryLimit.networkFailures}/" +
-            "${ReconnectLimit.MAX_NETWORK_RETRIES}, PS5 kapattı ${retryLimit.consoleClosed}/${ReconnectLimit.MAX_CONSOLE_CLOSED_RETRIES}): " +
-            "$delay sn sonra yeniden denenecek"
-        Log.i(TAG, text)
-        Backend.breadcrumb(text)
-        queue.schedule({ connect(current) }, delay.toLong(), TimeUnit.SECONDS)
     }
 
     private fun emit(state: SessionState) {

@@ -38,6 +38,7 @@ import com.couchsubs.mobile.tv.TvDiscovery
 import com.couchsubs.mobile.tv.TvPackages
 import com.couchsubs.mobile.tv.TvRelocation
 import com.couchsubs.mobile.tv.android.AdbConnection
+import com.couchsubs.mobile.tv.android.AdbDiscovery
 import com.couchsubs.mobile.tv.android.AdbMode
 import com.couchsubs.mobile.tv.android.AndroidInstallError
 import com.couchsubs.mobile.tv.android.AndroidInstallException
@@ -63,7 +64,9 @@ private sealed interface AndroidState {
     data object Idle : AndroidState
     data class Working(val step: InstallStep) : AndroidState
     data class Done(val version: String, val installed: Boolean) : AndroidState
-    data class Failed(val error: AndroidInstallError?, val detail: String?, val fromPlay: Boolean = false, val notResponding: Boolean = false) : AndroidState
+    /** [message]: formun kendi uyarısı (port eksik vb.); verilirse olduğu gibi gösterilir. */
+    data class Failed(val error: AndroidInstallError?, val detail: String?, val fromPlay: Boolean = false, val notResponding: Boolean = false,
+                      val message: String? = null) : AndroidState
 }
 
 @Composable
@@ -123,9 +126,10 @@ internal fun AndroidTvInstallScreen(onBack: () -> Unit, onDone: () -> Unit, bran
 
     fun install(allowReplace: Boolean = false) {
         val defaultPort = if (wireless) 0 else AdbConnection.DEFAULT_PORT
-        val target = AndroidTvInstaller.parseAddress(address, defaultPort)?.takeIf { it.second > 0 }
-        if (target == null) {
-            state = AndroidState.Failed(AndroidInstallError.UNREACHABLE, context.getString(R.string.tvinstall_android_need_port))
+        // Kablosuz hata ayıklamada port yazılmazsa (0) ağda aranır (#1433; aşağıda AdbMode.resolvePort).
+        val typed = AndroidTvInstaller.parseAddress(address, defaultPort)?.takeIf { wireless || it.second > 0 }
+        if (typed == null) {
+            state = AndroidState.Failed(null, null, message = context.getString(R.string.tvinstall_android_need_port))
             return
         }
         val code = pairCode.filter { it.isDigit() }
@@ -133,14 +137,58 @@ internal fun AndroidTvInstallScreen(onBack: () -> Unit, onDone: () -> Unit, bran
             // Eşleme penceresindeki adres yazılmadıysa bağlantı adresiyle aynı TV varsayılır.
             val pair = AndroidTvInstaller.parseAddress(pairAddress, 0)?.takeIf { it.second > 0 }
             if (pair == null) {
-                state = AndroidState.Failed(AndroidInstallError.PAIRING_FAILED, context.getString(R.string.tvinstall_android_need_pair_port))
+                state = AndroidState.Failed(null, null, message = context.getString(R.string.tvinstall_android_need_pair_port))
                 return
             }
             AndroidTvInstaller.Pairing(pair.second, code)
         } else null
         state = AndroidState.Working(if (pairing != null) InstallStep.PAIRING else InstallStep.CONNECTING)
         val main = Handler(Looper.getMainLooper())
+        val adbKey = { AdbKey.loadOrCreate(File(context.noBackupFilesDir, "adb/adbkey")) }
         scope.launch {
+            // Formda bağlantı portu yok: ağda (mDNS) aranır; bulunamazsa kod varsa yalnız eşlenir (kod boşa gitmesin) ve port
+            // istenir. Windows, Mac ve iPhone'la aynı sıra (AdbMode.resolvePort).
+            var target: Pair<String, Int> = typed
+            var installPairing = pairing
+            if (wireless && typed.second == 0) {
+                val host = typed.first
+                val resolution = try {
+                    withContext(Dispatchers.IO) {
+                        AdbMode.resolvePort(0, pairing != null, discover = {
+                            AdbDiscovery.findConnectPort(host).also { found ->
+                                InstallLog(logFile).write("TV kurulumu (Android TV): formda port yok; ağda (mDNS) " +
+                                    (found?.let { "bulundu: $host:$it" } ?: "bulunamadı"))
+                            }
+                        }, pair = {
+                            AndroidTvInstaller(host = host, port = 0, adbKey = adbKey, pairing = pairing, log = InstallLog(logFile)).pairOnly()
+                        })
+                    }
+                } catch (error: AndroidInstallException) {
+                    state = AndroidState.Failed(error.error, error.detail)
+                    return@launch
+                } catch (error: Exception) {
+                    state = AndroidState.Failed(AndroidInstallError.PAIRING_FAILED, error.message)
+                    return@launch
+                }
+                when (resolution) {
+                    AdbMode.PortResolution.NeedPort -> {
+                        state = AndroidState.Failed(null, null, message = context.getString(R.string.tvinstall_android_need_port))
+                        return@launch
+                    }
+                    AdbMode.PortResolution.PairedNeedPort -> {
+                        pairCode = ""
+                        state = AndroidState.Failed(null, null, message = context.getString(R.string.tvinstall_android_paired_need_port))
+                        return@launch
+                    }
+                    is AdbMode.PortResolution.Port -> {
+                        target = host to resolution.port
+                        installPairing = if (resolution.pairs) pairing else null
+                        if (!resolution.pairs) pairCode = ""
+                        address = "$host:${resolution.port}"
+                    }
+                }
+            }
+            val chosenPairing = installPairing
             state = try {
                 val (installedAt, result) = withContext(Dispatchers.IO) {
                     val (apk, version) = TvPackages.androidTv(context)
@@ -148,8 +196,8 @@ internal fun AndroidTvInstallScreen(onBack: () -> Unit, onDone: () -> Unit, bran
                     fun runAt(at: String) = AndroidTvInstaller(
                         host = at,
                         port = target.second,
-                        adbKey = { AdbKey.loadOrCreate(File(context.noBackupFilesDir, "adb/adbkey")) },
-                        pairing = pairing,
+                        adbKey = adbKey,
+                        pairing = chosenPairing,
                         progress = { step -> main.post { if (state is AndroidState.Working) state = AndroidState.Working(step) } },
                         log = InstallLog(logFile),
                         // Play'de herkese açıksa ve TV'de Play Store varsa TV'de Play sayfası açılır.
@@ -264,6 +312,7 @@ internal fun AndroidTvInstallScreen(onBack: () -> Unit, onDone: () -> Unit, bran
 private fun androidFailureText(failure: AndroidState.Failed): String {
     val context = LocalContext.current
     if (failure.notResponding) return context.getString(R.string.tv_not_responding)
+    failure.message?.let { return it }
     val advice = when (failure.error) {
         AndroidInstallError.UNREACHABLE -> context.getString(R.string.tvinstall_android_err_unreachable)
         AndroidInstallError.NOT_APPROVED -> context.getString(R.string.tvinstall_android_err_not_approved)

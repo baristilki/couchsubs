@@ -424,6 +424,9 @@ struct PS5PairScreen: View {
         } content: {
             ScreenTitle(caption: "Setup · Step 2/3", title: "Pair the PS5",
                         message: "On the PS5, with the second account, choose Settings › System › Remote Play › Pair Device and type the code on the screen.")
+            // PS4'te eşleştirme menüsü başka yerde.
+            Text("On a PS4: Settings › Remote Play Connection Settings › Add Device, with the second account.")
+                .font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
             Tile {
                 HStack(spacing: Mobile.Space.gap) {
                     MobileTileIcon(symbol: "gamecontroller.fill")
@@ -435,7 +438,7 @@ struct PS5PairScreen: View {
                             Text(verbatim: "PS5").font(Mobile.TypeScale.headline)
                             Text(verbatim: manualHost).font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
                         } else {
-                            Text(searching ? "Looking for the PS5…" : "No PS5 found").font(Mobile.TypeScale.headline)
+                            Text(searching ? "Looking for the PS5 / PS4…" : "No PS5 / PS4 found").font(Mobile.TypeScale.headline)
                             Text("Turn on the PS5 and keep it on the same Wi-Fi").font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
                         }
                     }

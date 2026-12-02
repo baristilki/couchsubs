@@ -31,6 +31,9 @@ public static class LogShare
         "passphrase", "api[ _-]?key", "apikey", "client[ _-]?secret", "secret",
     ];
 
+    /// <summary>Kullanıcı klasörünün öneki: isteğe bağlı sürücü harfi, ayırıcı \, \\, / ya da \/, "Users" ya da "home".</summary>
+    private const string UserFolder = @"((?:\b[A-Z]:)?(?:\\{1,2}|\\?/)(?:Users|home)(?:\\{1,2}|\\?/))";
+
     private static readonly (Regex Pattern, string Template)[] Rules = BuildRules();
 
     private static (Regex, string)[] BuildRules()
@@ -41,10 +44,16 @@ public static class LogShare
         return
         [
             Rule(@"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", "***@***"),
-            Rule(@"\b(Bearer|XBL3\.0)\s+[^\s""',]+", "$1 ***"),
+            // Kullanıcı klasöründeki ad (C:\Users\ad\…, /Users/ad/…, /home/ad/…): önce ardından ayırıcı gelen (boşluklu
+            // da olabilen) ad, sonra yolun sonundaki ad.
+            Rule(UserFolder + @"[^\\/\r\n""'<>|:*?]{1,64}(?=\\|/)", "$1***"),
+            Rule(UserFolder + @"[^\\/\s""'<>|:*?]+", "$1***"),
+            Rule(@"\b(Bearer|XBL3\.0|DeepL-Auth-Key)\s+[^\s""',]+", "$1 ***"),
+            Rule(@"(\bauthorization[""']?\s*[:=]\s*[""']?)[^\r\n""',]+", "$1***"),
             Rule(@"(\b(?:" + keys + @")[""']?\s*[:=]\s*[""']?)[^\s""',;&}\])]+", "$1***"),
             Rule(@"(\b(?:hesap kimliği|session ?id)\s+[""']?)[^\s""',;&}\])]+", "$1***"),
             Rule(@"([?&](?:code|state)=)[^\s&""']+", "$1***"),
+            Rule(@"\b(?:sk-|AIza|gsk_|xai-)[A-Z0-9_-]{12,}", "***"),
             Rule(@"(?<![A-Z0-9+_-])[A-Z0-9+_-]{32,}={0,2}", "***"),
         ];
     }
@@ -73,7 +82,8 @@ public static class LogShare
     }
 
     /// <summary>Günlükleri maskeleyip <paramref name="targetFolder"/> içine zip olarak yazar; zip'in yolunu döner.</summary>
-    public static string MakeZip(string sourceFolder, string targetFolder, string header, DateTime now)
+    /// <param name="crashFolder">Verilirse zip'e cokme-ozetleri.txt de girer (<see cref="CrashSummaries"/>).</param>
+    public static string MakeZip(string sourceFolder, string targetFolder, string header, DateTime now, string? crashFolder = null)
     {
         Directory.CreateDirectory(targetFolder);
         var target = Path.Combine(targetFolder, ZipName(now));
@@ -82,7 +92,27 @@ public static class LogShare
         Write(zip, "CouchSubs-gunluk/bilgi.txt", header + "\n");
         foreach (var file in Logs(sourceFolder, now))
             if (Tail(file) is { } text) Write(zip, $"CouchSubs-gunluk/{Path.GetFileName(file)}", Redact(text));
+        if (crashFolder is not null)
+            Write(zip, "CouchSubs-gunluk/cokme-ozetleri.txt", CrashSummaries.Section(CrashSummaries.Load(crashFolder, now), now) + "\n");
         return target;
+    }
+
+    /// <summary>
+    /// "Günlüğü gönder"in metni: zip'teki dosyaların aynısı tek metinde (Mac ve telefonlardaki LogShare.combined biçimi):
+    /// başlık, sonra her günlük "===== ad =====" başlığıyla, maskelenmiş. <paramref name="crashFolder"/> verilirse sona
+    /// "=== çökme özetleri ===" bölümü eklenir (son 7 günün en yeni 5 özeti; dökümler hariç).
+    /// </summary>
+    public static string Combined(string sourceFolder, string header, DateTime now, string? crashFolder = null)
+    {
+        var parts = new List<string> { header };
+        foreach (var file in Logs(sourceFolder, now))
+        {
+            if (Tail(file) is not { } text) continue;
+            parts.Add($"===== {Path.GetFileName(file)} =====");
+            parts.Add(Redact(text.EndsWith('\n') ? text : text + "\n"));
+        }
+        if (crashFolder is not null) parts.Add(CrashSummaries.Section(CrashSummaries.Load(crashFolder, now), now));
+        return string.Join("\n\n", parts) + "\n";
     }
 
     private static void Write(ZipArchive zip, string name, string text)

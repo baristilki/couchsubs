@@ -145,27 +145,39 @@ JNIEXPORT jint JNICALL JNI_FCN(init)(JNIEnv *env, jclass cls)
 	return cs_init_result;
 }
 
-/* --- PS5 arama ve uyandırma --- */
+/* --- PS5/PS4 arama ve uyandırma --- */
+
+/* Aranan türlerin bitleri (Kotlin ConsoleKind.nativeBit). */
+#define CS_KIND_PS5 1
+#define CS_KIND_PS4 2
 
 typedef struct {
 	ChiakiMutex mutex;
 	char *found[MAX_CONSOLES];
 	int count;
+	int kinds;
 } cs_discover_ctx;
 
 static void cs_discovery_cb(ChiakiDiscoveryHost *host, void *user)
 {
 	cs_discover_ctx *ctx = user;
-	if(!host || !host->host_addr || !chiaki_discovery_host_is_ps5(host))
+	if(!host || !host->host_addr)
 		return;
-	/* Sona PS5'te çalışan uygulamanın kimliği ve adı (ortak havuz satırı oyunla gider) ve PS5'in değişmeyen kimliği
-	 * (host-id, yani MAC; adresi değişen PS5 bununla tanınır) eklenir; yoksa boş. */
-	char line[512];
-	snprintf(line, sizeof(line), "%s\t%s\t%d\t%s\t%s\t%s", host->host_addr, host->host_name ? host->host_name : "PS5",
+	bool ps5 = chiaki_discovery_host_is_ps5(host);
+	if(!(ctx->kinds & (ps5 ? CS_KIND_PS5 : CS_KIND_PS4)))
+		return;
+	/* Sona konsolda çalışan uygulamanın kimliği ve adı (ortak havuz satırı oyunla gider), konsolun değişmeyen kimliği
+	 * (host-id, yani MAC; adresi değişen konsol bununla tanınır), türü (5 PS5, 4 PS4) ve sistem yazılımı sürümü (PS4'ün
+	 * kayıt hedefi bununla seçilir) eklenir; yoksa boş. */
+	char line[1024];
+	snprintf(line, sizeof(line), "%s\t%s\t%d\t%s\t%s\t%s\t%d\t%s", host->host_addr,
+			host->host_name ? host->host_name : (ps5 ? "PS5" : "PS4"),
 			host->state == CHIAKI_DISCOVERY_HOST_STATE_READY ? 1 : 0,
 			host->running_app_titleid ? host->running_app_titleid : "",
 			host->running_app_name ? host->running_app_name : "",
-			host->host_id ? host->host_id : "");
+			host->host_id ? host->host_id : "",
+			ps5 ? 5 : 4,
+			host->system_version ? host->system_version : "");
 	for(char *c = line; *c; c++)
 		if(*c == '\n' || *c == '\r') *c = ' ';
 	for(char *c = line; *c; c++)
@@ -196,8 +208,9 @@ static void cs_sleep_ms(unsigned int ms)
 	nanosleep(&ts, NULL);
 }
 
-/* Verilen adreslere PS5 araması gönderir; yanıtlar "adres\tad\tuyanık(0/1)" dizeleri. Süre dolana kadar bloklar. */
-JNIEXPORT jobjectArray JNICALL JNI_FCN(discover)(JNIEnv *env, jclass cls, jobjectArray targets, jint timeout_ms)
+/* Verilen adreslere PS5 ve/veya PS4 araması gönderir (kinds: 1 PS5, 2 PS4); yanıtlar "adres\tad\tuyanık(0/1)..."
+ * dizeleri. Süre dolana kadar bloklar. */
+JNIEXPORT jobjectArray JNICALL JNI_FCN(discover)(JNIEnv *env, jclass cls, jobjectArray targets, jint timeout_ms, jint kinds)
 {
 	(void)cls;
 	jclass string_class = (*env)->FindClass(env, "java/lang/String");
@@ -213,6 +226,7 @@ JNIEXPORT jobjectArray JNICALL JNI_FCN(discover)(JNIEnv *env, jclass cls, jobjec
 
 	cs_discover_ctx ctx;
 	memset(&ctx, 0, sizeof(ctx));
+	ctx.kinds = (kinds & (CS_KIND_PS5 | CS_KIND_PS4)) ? (kinds & (CS_KIND_PS5 | CS_KIND_PS4)) : CS_KIND_PS5;
 	chiaki_mutex_init(&ctx.mutex, false);
 	ChiakiDiscoveryThread thread;
 	if(chiaki_discovery_thread_start(&thread, &discovery, cs_discovery_cb, &ctx) != CHIAKI_ERR_SUCCESS)
@@ -232,18 +246,31 @@ JNIEXPORT jobjectArray JNICALL JNI_FCN(discover)(JNIEnv *env, jclass cls, jobjec
 		const char *text = (*env)->GetStringUTFChars(env, target, NULL);
 		struct sockaddr_in *address = &addresses[address_count];
 		address->sin_family = AF_INET;
-		address->sin_port = htons(CHIAKI_DISCOVERY_PORT_PS5);
 		if(inet_pton(AF_INET, text, &address->sin_addr) == 1)
 			address_count++;
 		(*env)->ReleaseStringUTFChars(env, target, text);
 		(*env)->DeleteLocalRef(env, target);
 	}
 
-	char version[] = CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5;
+	/* Her tür için ayrı paket: kapı ve protokol sürümü farklı (PS5 9302/00030010, PS4 987/00020020). Kayıtlı PS5
+	 * aranırken yalnız PS5 paketi gider. */
+	char version_ps5[] = CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5;
+	char version_ps4[] = CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS4;
+	struct { uint16_t port; char *version; } probes[2];
+	int probe_count = 0;
+	if(ctx.kinds & CS_KIND_PS5)
+	{
+		probes[probe_count].port = CHIAKI_DISCOVERY_PORT_PS5;
+		probes[probe_count++].version = version_ps5;
+	}
+	if(ctx.kinds & CS_KIND_PS4)
+	{
+		probes[probe_count].port = CHIAKI_DISCOVERY_PORT_PS4;
+		probes[probe_count++].version = version_ps4;
+	}
 	ChiakiDiscoveryPacket packet;
 	memset(&packet, 0, sizeof(packet));
 	packet.cmd = CHIAKI_DISCOVERY_CMD_SRCH;
-	packet.protocol_version = version;
 	/* Yanıt kaçmasın diye arama süre dolana kadar yinelenir. Ağ taraması (8'den çok adres) yalnız iki tur gönderir ve
 	 * paketler arasında 4 ms beklenir (en çok ~250 paket/sn; #1366: her turda 254 paket ve ARP genel yayını birkaç
 	 * milisaniyede gidiyor, zayıf modemlerde evin Wi-Fi'ı kopuyordu). Kural SweepPacing'de (Kotlin, Swift, C#) aynı. */
@@ -258,7 +285,12 @@ JNIEXPORT jobjectArray JNICALL JNI_FCN(discover)(JNIEnv *env, jclass cls, jobjec
 			{
 				if(sweep && chiaki_time_now_monotonic_ms() >= end)
 					break;
-				chiaki_discovery_send(&discovery, &packet, (struct sockaddr *)&addresses[i], sizeof(struct sockaddr_in));
+				for(int p = 0; p < probe_count; p++)
+				{
+					packet.protocol_version = probes[p].version;
+					addresses[i].sin_port = htons(probes[p].port);
+					chiaki_discovery_send(&discovery, &packet, (struct sockaddr *)&addresses[i], sizeof(struct sockaddr_in));
+				}
 				if(sweep)
 					cs_sleep_ms(CS_SWEEP_PACE_MS);
 			}
@@ -283,13 +315,13 @@ JNIEXPORT jobjectArray JNICALL JNI_FCN(discover)(JNIEnv *env, jclass cls, jobjec
 	return result;
 }
 
-JNIEXPORT jint JNICALL JNI_FCN(wake)(JNIEnv *env, jclass cls, jstring host_string, jlong credential)
+JNIEXPORT jint JNICALL JNI_FCN(wake)(JNIEnv *env, jclass cls, jstring host_string, jlong credential, jboolean ps5)
 {
 	(void)cls;
 	ChiakiLog log;
 	chiaki_log_init(&log, CHIAKI_LOG_ERROR, cs_sink_cb, NULL);
 	const char *host = (*env)->GetStringUTFChars(env, host_string, NULL);
-	ChiakiErrorCode err = chiaki_discovery_wakeup(&log, NULL, host, (uint64_t)credential, true);
+	ChiakiErrorCode err = chiaki_discovery_wakeup(&log, NULL, host, (uint64_t)credential, ps5 == JNI_TRUE);
 	(*env)->ReleaseStringUTFChars(env, host_string, host);
 	return err == CHIAKI_ERR_SUCCESS ? 0 : (int)err;
 }
@@ -347,10 +379,11 @@ static jbyteArray byte_array(JNIEnv *env, const void *data, size_t size)
 	return array;
 }
 
-/* PS5'in "Cihazı Bağla" kodu ile kayıt (bloklar, en çok ~30 sn). Sonuç outcome'a yazılır:
- * code 0 başarı, 1 PS5 reddetti ya da hata (reason, errors), 2 yanıt yok (zaman aşımı), -1 başlatılamadı. */
+/* PS5'in (ya da PS4'ün) "Cihazı Bağla" kodu ile kayıt (bloklar, en çok ~30 sn). target: libchiaki hedefi (PS5 1000100;
+ * PS4 8.0+ 1000, 7.x 900). broadcast: aramanın yolu (Kotlin RegistSearch; Windows cs_register_search ile aynı). Sonuç outcome'a yazılır:
+ * code 0 başarı, 1 konsol reddetti ya da hata (reason, errors), 2 yanıt yok (zaman aşımı), -1 başlatılamadı. */
 JNIEXPORT void JNICALL JNI_FCN(register)(JNIEnv *env, jclass cls, jstring host_string, jbyteArray account_array,
-		jint pin, jobject outcome)
+		jint pin, jint target, jboolean broadcast, jobject outcome)
 {
 	(void)cls;
 	int result = -1;
@@ -372,9 +405,11 @@ JNIEXPORT void JNICALL JNI_FCN(register)(JNIEnv *env, jclass cls, jstring host_s
 	const char *host = (*env)->GetStringUTFChars(env, host_string, NULL);
 	ChiakiRegistInfo info;
 	memset(&info, 0, sizeof(info));
-	info.target = CHIAKI_TARGET_PS5_1;
+	info.target = (ChiakiTarget)target;
 	info.host = host;
-	info.broadcast = false;
+	/* chiaki-ng arayüzündeki gibi: yayın açıkken arama bağlanmamış soketten gider ve yanıt hangi adresten gelirse
+	 * gelsin alınır (adres 255.255.255.255 ise ağın tamamına sorulur); kayıt isteği yanıt veren adrese gider. */
+	info.broadcast = broadcast ? true : false;
 	info.psn_online_id = NULL;
 	(*env)->GetByteArrayRegion(env, account_array, 0, CHIAKI_PSN_ACCOUNT_ID_SIZE, (jbyte *)info.psn_account_id);
 	info.pin = (uint32_t)pin;
@@ -549,8 +584,8 @@ static void cs_session_free(JNIEnv *env, cs_session *session)
  * parçacığından çağrılır. Kareler frameListener.onFrame(buffer, width, height, rowStride, colorFormat) ile çözücünün
  * çıkış iş parçacığından verilir (arabellek yalnız çağrı süresince geçerlidir). */
 JNIEXPORT jlong JNICALL JNI_FCN(sessionStart)(JNIEnv *env, jclass cls, jstring host_string, jbyteArray regist_key_array,
-		jbyteArray morning_array, jbyteArray account_array, jint width, jint height, jobject frame_listener, jboolean swap_decoder,
-		jobject listener, jobject outcome)
+		jbyteArray morning_array, jbyteArray account_array, jint width, jint height, jboolean ps5, jobject frame_listener,
+		jboolean swap_decoder, jobject listener, jobject outcome)
 {
 	(void)cls;
 	cs_session *session = calloc(1, sizeof(cs_session));
@@ -571,7 +606,9 @@ JNIEXPORT jlong JNICALL JNI_FCN(sessionStart)(JNIEnv *env, jclass cls, jstring h
 
 	ChiakiConnectInfo info;
 	memset(&info, 0, sizeof(info));
-	info.ps5 = true;
+	/* PS4'te libchiaki oturum sürümünü PS4'le kendisi uzlaşır ve sunucu türünü (0 PS4, 1 PS4 Pro) öğrenir: düz PS4 1080p
+	 * veremez, istek 720p'ye iner (video_profile_auto_downgrade); PS4 Pro 1080p verir. Görüntü hep H.264. */
+	info.ps5 = ps5 == JNI_TRUE;
 	const char *host = (*env)->GetStringUTFChars(env, host_string, NULL);
 	info.host = host; /* libchiaki adresi oturum açılırken kopyalar */
 	jsize key_size = (*env)->GetArrayLength(env, regist_key_array);

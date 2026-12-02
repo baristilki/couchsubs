@@ -69,6 +69,9 @@
   /* Yerinde birebir çizim (TV ile aynı): opak, köşesiz, gölgesiz; satırlar kendi yerinde, kesilmez. */
   .phone-blocks .phone.exact { padding: 0; border-radius: 0; box-shadow: none; text-shadow: none; white-space: nowrap; overflow: visible; }
   .phone-blocks .phone.exact .exact-line { position: absolute; left: 0; right: 0; white-space: nowrap; }
+  /* "Köşe: Köşeli" (style.corners, #1613; TV style.css body.square ile aynı): altyazı, ek alan ve kendiliğinden bulunan ekran
+     yazısı kutuları düz dikdörtgen. GTA 6 telefonunun balonları ve paneli oyunun kendi şeklini taklit eder, değişmez. */
+  body.square #line, body.square .region, body.square .phone-blocks .phone.auto { border-radius: 0; }
 </style>
 </head>
 <body>
@@ -340,6 +343,7 @@
   function apply(style) {
     style = style || {};
     lastStyle = style;
+    document.body.classList.toggle('square', style.corners === 'square');
     // "Ekran yazılarını altyazıdan ayır" (alanı göndermeyen eski uygulamada açık).
     setApart = style.setApart !== false;
     var size = Number(fixed.size || style.fontSize || 48);

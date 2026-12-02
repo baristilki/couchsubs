@@ -75,5 +75,19 @@ final class TurkishTextTests: XCTestCase {
         let (translator, _) = await run("Daha Sonra Güncelle", skipsTurkish: false)
         XCTAssertEqual(translator.requested, ["Daha Sonra Güncelle"])
     }
+
+    /// PS5'in Türkçe menüsü (#1443): ortak deneme dosyası turkish-menu.json (Windows TurkishTextTests.cs, Android
+    /// TurkishTextTest.kt). Harfleri düzleşmiş Türkçe satır Türkçe sayılır, İngilizce satır sayılmaz; çeviri Türkçe harfler
+    /// düzleştirilerek aslıyla karşılaştırılır; tek başına okunmuş kısa kırıntı çizilmez.
+    func testSharedTurkishMenuCases() throws {
+        let url = Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent("turkish-menu.json")
+        let root = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        for text in root["turkish"] as! [String] { XCTAssertTrue(TurkishText.looksTurkish(text), text) }
+        for text in root["english"] as! [String] { XCTAssertFalse(TurkishText.looksTurkish(text), text) }
+        for pair in root["unchanged"] as! [[String]] { XCTAssertTrue(TurkishText.isUnchanged(pair[0], pair[1]), pair[0]) }
+        for pair in root["changed"] as! [[String]] { XCTAssertFalse(TurkishText.isUnchanged(pair[0], pair[1]), pair[0]) }
+        for text in root["stray"] as! [String] { XCTAssertTrue(StrayWord.isStray(text), text) }
+        for text in root["notStray"] as! [String] { XCTAssertFalse(StrayWord.isStray(text), text) }
+    }
 }
 #endif

@@ -43,7 +43,7 @@ public partial class ConsoleStep : UserControl
         var any = found.Count > 0 || Controller.Console is not null;
         Done.Text = Controller.Console is not null ? (string.IsNullOrEmpty(name) ? "PS5" : name) : "";
         Done.Visibility = Done.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        SearchTitle.Text = text[!searching && any ? "PS5 Found" : "Searching for the PS5"];
+        SearchTitle.Text = text[!searching && any ? "Console Found" : "Searching for the PS5 / PS4"];
         Rings.Visibility = searching ? Visibility.Visible : Visibility.Collapsed;
         ResultMark.Visibility = searching ? Visibility.Collapsed : Visibility.Visible;
         ResultDisc.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, any ? "successSoftBrush" : "amberSoftBrush");
@@ -66,7 +66,7 @@ public partial class ConsoleStep : UserControl
         Timeline.Steps =
         [
             new(text["PlayStation Account"], text["Signed in with the second account."], StepTimeline.Phase(account, true)),
-            new(text[isFound ? "PS5 Found" : "Searching for the PS5"], chosen, StepTimeline.Phase(isFound, account)),
+            new(text[isFound ? "Console Found" : "Searching for the PS5 / PS4"], chosen, StepTimeline.Phase(isFound, account)),
             new(text["Pairing and First Picture"], text["Setting up an encrypted connection with the PS5."], StepTimeline.Phase(linked, isFound)),
         ];
     }

@@ -19,6 +19,12 @@ import kotlin.math.min
  * kayma ve boy değişimi sayılır (yukarı itilen altyazı satırı kalır); yalnız birebir aynı okuma, önceki okumalarla
  * karşılaştırılır. Tek karede hiçbir şey çıkarılmaz. Mac/iPhone (SceneMotion.swift) ve Windows (SceneMotion.cs) aynı
  * kuralları ve eşikleri uygular; ortak deneme dosyası fixtures/scene-motion.json.
+ *
+ * Yatay kayma iki kenarın da aynı yöne en az [SHIFT] kaymasıdır, boy değişimi de genişliğin aynı yönde [WIDTH_SCALE] katı
+ * değişmesiyle birliktedir: araçta ya da at üstünde arka plan kayarken yazı tanıma yerinde duran altyazının yanındaki
+ * zemin lekesini kutuya katıyor, [OcrNoise] lekeyi metinden siliyor ama kutu lekeyle kalıyordu; altyazı "kayan yazı"
+ * sayılıp atılıyordu (beta.112, Mafia: The Old Country, "ENZO•. Come on,"). Tek başına okunan konuşan adı ("LEO:",
+ * [SpeakerPrefix.nameOnly]) da çıkarılmaz: ortalanmış altyazıda yeri her cümlede kayar.
  */
 class SceneMotion {
     companion object {
@@ -28,6 +34,11 @@ class SceneMotion {
         const val SHIFT = 0.02
         /** Satır boyu en az bu kat değişirse (yaklaşan/uzaklaşan tabela) kayan yazıdır. */
         const val SCALE = 1.4
+        /**
+         * Boy [SCALE] katı değişen yazının genişliği de aynı yönde en az bu kat değişmeli (yaklaşan tabela bütünüyle büyür;
+         * zemin lekesi kutuyu yalnız yukarı ya da aşağı uzatır).
+         */
+        const val WIDTH_SCALE = 1.18
         /** Son kaymadan bu kadar sonra yazı yeniden aday olur. */
         const val HOLD_MS = 1000L
         /** Küçük harfli satır en çok bu kadar sözcükse kayan yazı sayılabilir. */
@@ -36,11 +47,13 @@ class SceneMotion {
         const val REASON = "kayan yazı (kamerayla kayan tabela/plaka)"
 
         /**
-         * Satır kayan yazı sayılabilir mi: konuşan adı yok, en az üç harf/rakam; küçük harf taşıyorsa en çok [MAX_WORDS]
-         * sözcük (konuşma cümlesi hiç çıkarılmaz).
+         * Satır kayan yazı sayılabilir mi: konuşan adı yok (tek başına ad da), en az üç harf/rakam; küçük harf taşıyorsa en
+         * çok [MAX_WORDS] sözcük (konuşma cümlesi hiç çıkarılmaz).
          */
         internal fun eligible(text: String): Boolean {
-            if (SpeakerPrefix.split(text) != null || text.count { it.isLetterOrDigit() } < 3) return false
+            if (SpeakerPrefix.split(text) != null || SpeakerPrefix.nameOnly(text) != null ||
+                text.count { it.isLetterOrDigit() } < 3
+            ) return false
             return text.none { it.isLowerCase() } || SceneText.wordCount(text) <= MAX_WORDS
         }
 
@@ -49,16 +62,29 @@ class SceneMotion {
 
     private class Anchor(
         val text: String,
-        var center: Double,
+        var left: Double,
+        var right: Double,
         var height: Double,
         var since: Long,
         var lastSeen: Long,
         var movedAt: Long? = null,
     ) {
-        fun moved(center: Double, height: Double): Boolean {
-            if (abs(center - this.center) >= SHIFT) return true
-            if (this.height <= 0 || height <= 0) return false
-            return max(height, this.height) >= SCALE * min(height, this.height)
+        val center: Double get() = (left + right) / 2
+
+        /**
+         * Kutu kaydı mı: iki kenar da aynı yöne en az [SHIFT] kaydıysa ya da boy en az [SCALE] katı değiştiyse ve genişlik
+         * de aynı yönde [WIDTH_SCALE] katı değiştiyse. Bir kenarı yerinde kalan kutu kaymaz.
+         */
+        fun moved(box: TextBox): Boolean {
+            val leftShift = box.left - left
+            val rightShift = box.right - right
+            if (leftShift * rightShift > 0 && min(abs(leftShift), abs(rightShift)) >= SHIFT) return true
+            val height = box.bottom - box.top
+            val width = box.right - box.left
+            val anchorWidth = right - left
+            if (this.height <= 0 || height <= 0 || anchorWidth <= 0 || width <= 0) return false
+            if (max(height, this.height) < SCALE * min(height, this.height)) return false
+            return if (height > this.height) width >= WIDTH_SCALE * anchorWidth else anchorWidth >= WIDTH_SCALE * width
         }
     }
 
@@ -91,20 +117,22 @@ class SceneMotion {
             val height = box.bottom - box.top
             val match = previous.filter { it !in used && it.text == text }.minByOrNull { abs(it.center - center) }
             if (match == null) {
-                fresh += Anchor(text, center, height, time, time)
+                fresh += Anchor(text, box.left, box.right, height, time, time)
                 kept += line
                 continue
             }
             used += match
             match.lastSeen = time
-            if (match.moved(center, height)) {
+            if (match.moved(box)) {
                 match.movedAt = time
-                match.center = center
+                match.left = box.left
+                match.right = box.right
                 match.height = height
                 match.since = time
             } else if (time - match.since > WINDOW_MS) {
                 // Yerinde duran yazının ölçüsü tazelenir: çok yavaş kayma (pencere başına SHIFT'ten az) birikmez.
-                match.center = center
+                match.left = box.left
+                match.right = box.right
                 match.height = height
                 match.since = time
             }

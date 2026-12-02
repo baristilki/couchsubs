@@ -113,17 +113,18 @@ enum TVText {
     static var androidModeNetwork: String { String(localized: "USB/network debugging") }
     static var androidModeWireless: String { String(localized: "Wireless debugging") }
     static var androidAddress: String { String(localized: "TV's IP address (on the TV under Settings › Network)") }
-    static var androidAddressWireless: String { String(localized: "TV's IP address and port (e.g. 192.168.1.20:41235)") }
-    static var androidPairAddress: String { String(localized: "IP address and port in the pairing window") }
-    static var androidPairCode: String { String(localized: "Pairing code (6 digits; leave empty if already paired)") }
-    static var androidNeedPort: String { String(localized: "With wireless debugging, type the TV's port too: the “IP address & Port” at the top of the TV's Wireless debugging screen (e.g. 192.168.1.20:41235).") }
-    static var androidNeedPairPort: String { String(localized: "Next to the pairing code, type the IP address and port from the pairing window too (e.g. 192.168.1.20:37099).") }
+    static var androidAddressWireless: String { String(localized: "“IP address & Port” on the TV's Wireless debugging screen (e.g. 192.168.1.13:41234)") }
+    static var androidPairAddress: String { String(localized: "“IP address & Port” in the “Pair device with pairing code” window (e.g. 192.168.1.13:37099)") }
+    static var androidPairCode: String { String(localized: "“Wi-Fi pairing code” (6 digits; leave empty if already paired)") }
+    static var androidNeedPort: String { String(localized: "Port missing. On the TV, open Settings › Developer options › Wireless debugging and type the “IP address & Port” line at the top of that screen (e.g. 192.168.1.13:41234). The IP address & Port in the “Pair device with pairing code” window is a different one.") }
+    static var androidPairedNeedPort: String { String(localized: "Paired; the code isn't needed again. The port is missing, though: on the TV, open Settings › Developer options › Wireless debugging, type the “IP address & Port” line at the top of that screen (e.g. 192.168.1.13:41234) and try again with the code empty.") }
+    static var androidNeedPairPort: String { String(localized: "Next to the code, type the “IP address & Port” from the “Pair device with pairing code” window too (e.g. 192.168.1.13:37099).") }
     static var androidStepsTitle: String { String(localized: "Turn on debugging on the TV") }
     static var androidStep1: String { String(localized: "1. Turn on developer options: on the TV, open Settings › System (or Device Preferences) › About and press the Android TV OS build row 7 times.") }
     static var androidStep2: String { String(localized: "2. In Settings › System › Developer options, turn on USB debugging. Some TVs also have “Network debugging” or “ADB over network”; turn that on too.") }
     static var androidStep3: String { String(localized: "3. Press Install and open. When the TV asks “Allow USB debugging?”, tick “Always allow from this device” and choose Allow. If it cannot connect, try the Wireless debugging option (Android 11 and later, Google TV).") }
-    static var androidWirelessStep2: String { String(localized: "2. Turn on Developer options › Wireless debugging and open it. Type the “IP address & Port” at the top as the TV's address.") }
-    static var androidWirelessStep3: String { String(localized: "3. The first time, press “Pair device with pairing code”; type the IP address and port from that window together with the 6-digit code, and press Install and open while the window is still open.") }
+    static var androidWirelessStep2: String { String(localized: "2. Open Settings › Developer options › Wireless debugging and turn it on. Type the “IP address & Port” at the top of that screen as the TV's address. If you type only the IP address, CouchSubs looks up the port itself.") }
+    static var androidWirelessStep3: String { String(localized: "3. The first time, press “Pair device with pairing code”; type the “IP address & Port” and the “Wi-Fi pairing code” from that window (its port is different from the one above), and press Install and open while the window is still open.") }
     static var androidReplace: String { String(localized: "Remove the TV's copy and install") }
     static var androidErrUnreachable: String { String(localized: "The TV did not respond. Make sure the TV is on and on the same Wi-Fi as this phone, and that debugging is on in its developer options. With wireless debugging the port changes every time; type the one on the screen.") }
     static var androidTryWireless: String { String(localized: "Try with wireless debugging") }

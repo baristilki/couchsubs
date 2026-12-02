@@ -19,6 +19,9 @@ import Foundation
 /// - kısa satır (`minLetters` harften az: "Yeah.", "BOB") ne hatırlanır ne çıkarılır; `exactLetters` harften kısa satır
 ///   yalnız harfleri birebir aynıysa çıkarılır ("BOB RU" plakası "Bob, run!" konuşmasını götürmez);
 /// - konuşan adlı satır hiç çıkarılmaz;
+/// - eğik satır (tabela) diye hatırlanan satırın sözcük yerleriyle yatay ölçülen okunuşu çıkarılmaz: arka plan kayarken
+///   altyazı bir karede eğik ölçülünce aynı altyazının sonraki okunuşları da zincirleme atılıyordu (Windows beta.112,
+///   Mafia: The Old Country, "me in San Celeste" ×20);
 /// - süre her atılışta tazelenir, çıkarılan satır süreyi uzatmaz.
 /// Windows (SceneTextMemory.cs) ve Android (SceneTextMemory.kt) aynı kuralları ve eşikleri uygular; ortak deneme dosyası
 /// Tests/CouchSubsCoreTests/Fixtures/scene-text-memory.json.
@@ -93,7 +96,8 @@ public struct SceneTextMemory {
         let lines = reading.lines
         var reasons: [Int: String] = [:]
         for (index, line) in lines.enumerated() {
-            if let entry = match(line.text) {
+            // Eğik sayılan satırın yatay ölçülen yeniden okunuşu tabela değildir: eğiklik her karede ölçülür (zincir kırılır).
+            if let entry = match(line.text), !(entry.reason == SceneText.tiltedReason && SceneText.isLevel(line)) {
                 removed.append((line, entry.reason))
                 reasons[index] = entry.reason
             }

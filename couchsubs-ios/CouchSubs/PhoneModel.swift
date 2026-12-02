@@ -18,7 +18,13 @@ final class PhoneModel: ObservableObject {
     }
 
     @Published var step: Step {
-        didSet { if step == .done, oldValue != .done { store.save(true, for: StoreKey.setupComplete) } }
+        didSet {
+            if step == .done, oldValue != .done {
+                store.save(true, for: StoreKey.setupComplete)
+                // Yeni kurulumda Ayarlar zaten yeni düzende: "Ayarlar yenilendi" notu gösterilmez.
+                if !settings.settingsLayoutNoticeSeen { settings.settingsLayoutNoticeSeen = true }
+            }
+        }
     }
     @Published var accountId: Data?
     /// Okunan konsol: PlayStation (varsayılan) ya da Xbox (Beta). `platformChosen` false ise kurulumda sorulur.
@@ -75,6 +81,7 @@ final class PhoneModel: ObservableObject {
             let translationChanged = settings.onlineTranslation != oldValue.onlineTranslation
                 || settings.onlineEngine != oldValue.onlineEngine || settings.geminiModel != oldValue.geminiModel
                 || settings.openAIModel != oldValue.openAIModel || settings.claudeModel != oldValue.claudeModel
+                || settings.deepSeekModel != oldValue.deepSeekModel
                 || settings.localAIBaseURL != oldValue.localAIBaseURL || settings.localAIModel != oldValue.localAIModel
                 || settings.aiInstruction != oldValue.aiInstruction || settings.geminiPaidTier != oldValue.geminiPaidTier
             if translationChanged { Task { await refreshTranslatorStatus() } }
@@ -86,8 +93,13 @@ final class PhoneModel: ObservableObject {
             if settings.misreadWaitMs != oldValue.misreadWaitMs || settings.partialWaitMs != oldValue.partialWaitMs {
                 pipeline?.applyWaits(from: settings)
             }
-            if isRunning, translationChanged || settings.fastSubtitleDetection != oldValue.fastSubtitleDetection {
+            // "Yalnızca Oyun Paketi" değişti: hat yeniden kurulur (Mac ile aynı).
+            let packOnlyChanged = settings.usesPackOnlySubtitles != oldValue.usesPackOnlySubtitles
+            if isRunning, translationChanged || packOnlyChanged || settings.fastSubtitleDetection != oldValue.fastSubtitleDetection {
                 makePipeline()
+                if packOnlyChanged {
+                    SubtitleLog.write("yalnızca oyun paketi: \(settings.usesPackOnlySubtitles ? "açık" : "kapalı")")
+                }
             }
         }
     }
@@ -158,7 +170,8 @@ final class PhoneModel: ObservableObject {
     private let historyQueue = DispatchQueue(label: "history.json", qos: .utility)
     @Published private(set) var translatorStatus: TranslatorStatus = .ready
     /// Yazı tanıma (Vision) takıldı (#679); takılan okuma bitince kendiliğinden düzelir. iPhone'da ayrı süreçte yedek
-    /// okuyucu açılamaz; takılıyken yeni okuma verilmez, ana ekranda not görünür. Takılma
+    /// okuyucu açılamaz; takılıyken yeni okuma verilmez, ana ekranda not görünür (asıl okuyucu kilitlenip okumalar aynı
+    /// süreçteki yedekte isabetli sürerken görünmez, #1503). Takılma
     /// `ReadQueue.defaultAbandonStallAfterMs`'i aşarsa ya da çeviri yeniden başlatılırsa takılan okuma bırakılır (`abandonStalledRead`).
     @Published private(set) var readingStuck = false
     @Published private(set) var onlineIssue: OnlineKeyState?
@@ -234,6 +247,16 @@ final class PhoneModel: ObservableObject {
 
     /// Çeviri sürerken ekran kararmasın (iOS uygulamayı askıya alınca bağlantı da durur). Uygulama UIKit'e bağlar.
     var keepScreenAwake: (Bool) -> Void = { _ in }
+    /// "Ekranı Karart" (#1584): ekranın parlaklığını okur ve yazar. Uygulama UIScreen'e bağlar; testlerde kayıt.
+    var readBrightness: () -> Double? = { nil }
+    var setBrightness: (Double) -> Void = { _ in }
+    /// Ekran karartıldı: tam ekran siyah katman açık, parlaklık en düşükte (bkz. `ScreenDimmer`).
+    @Published private(set) var screenDimmed = false
+    /// "Dokununca açılır" yazısının bu karartmadaki yeri (ekranın payı).
+    @Published private(set) var dimHintSpot = ScreenDimmer.hintSpots[0]
+    private var dimmer = ScreenDimmer()
+    /// Uygulama etkin mi (arka planda ya da Denetim Merkezi açıkken parlaklık değiştirilmez).
+    private var appActive = true
     /// Ölçüm olayları (Firebase Analytics, Meta); uygulama `AppModel.analytics`'e bağlar.
     var onAnalytics: (AnalyticsEvent) -> Void = { _ in }
     /// PS5 bağlantısı kendiliğinden koptu (kullanıcı durdurmadı). Uygulama, etkin değilken yerel bildirim gösterir;
@@ -256,6 +279,9 @@ final class PhoneModel: ObservableObject {
     private var healthTask: Task<Void, Never>?
     /// Bu oturumda iOS'un gönderdiği bellek uyarıları.
     private var memoryWarnings = 0
+    /// Bellek koruması (#1488, #1490, #1492, #1494): uyarıda ya da sınırın %60'ı geçilince önbellekler boşaltılır, telefon
+    /// araması ve kare işleme birkaç saniye seyrekleşir (`MemoryGuard`; Android aynı). Çeviri kesilmez.
+    private var memoryGuard = MemoryGuard()
     /// Isı değişimi gözlemcisi (ProcessInfo.thermalStateDidChangeNotification); çeviri sürerken var.
     private var thermalObserver: NSObjectProtocol?
     /// Son günlüğe yazılan ısı basamağı (`ReadPace.thermalLine`).
@@ -359,7 +385,8 @@ final class PhoneModel: ObservableObject {
         let tokenSink = XboxTokenSink()
         self.tokenSink = tokenSink
         xboxAuth = XboxAuth(userToken: xboxToken, onUserToken: { token in tokenSink.handler?(token) })
-        let loaded = defaults.data(forKey: StoreKey.settings).flatMap { try? JSONDecoder().decode(UserSettings.self, from: $0) }
+        // Çözülemeyen kayıt silinmez, "settings.bozuk" altında saklanır (#1598).
+        let loaded = UserSettings.loadSaved(from: defaults, key: StoreKey.settings)
         // Uygulama oturum sürerken kapandıysa oyunun profili açık kalmış olabilir: genel alanlar geri gelir.
         var curated = GameAreas.restored((loaded ?? UserSettings()).withCuratedModels())
         // beta.63'te varsayılan açık gelen otomatik ekran yazısı bir kez kapatılır; açık olanlara bir kez söylenir.
@@ -801,6 +828,7 @@ final class PhoneModel: ObservableObject {
         SubtitleLog.write("oturum başladı: CouchSubs iOS \(AppIdentity.version), \(settings.sourceLanguage)→\(settings.targetLanguage), "
             + "motor: \(onlineTranslationActive ? settings.onlineEngine.rawValue : "ücretsiz"), "
             + "seçilen motor: \(settings.translationEngine.rawValue), paketler: \(settings.gamePacks ? "açık" : "kapalı"), "
+            + "yalnızca oyun paketi: \(!demoMode && settings.usesPackOnlySubtitles ? "açık" : "kapalı"), "
             + "görüntü: \(demoMode ? "deneme modu" : xbox != nil ? "Xbox (Beta)" : "PS5"), " + SubtitleLog.settingsSummary(settings))
         guard let (session, consoleName) = makeSession(xbox: xbox) else { return }
         // "Durdur / Başlat" takılı okumayı da bırakır: eskiden iPhone'da takılan okuma bitmezse yalnız uygulamayı kapatıp
@@ -839,6 +867,8 @@ final class PhoneModel: ObservableObject {
         sessionPackLines = 0
         packInUse = nil
         keepScreenAwake(true)
+        // Görüntü çeviri "açık" sayılmadan geldiyse (deneme modu hemen bağlanır) kendiliğinden karartma şimdi.
+        if sessionState == .streaming { autoDimIfWanted() }
         startHealth()
         watchTVConnection()
         if notifiesDisconnect { requestNotificationPermission() }
@@ -881,7 +911,10 @@ final class PhoneModel: ObservableObject {
             guard mailbox.put((frame, SubtitleStabilizer.uptimeMs())) else { return }
             Task { @MainActor in
                 while let next = mailbox.take() {
-                    self?.handle(next.frame, capturedAt: next.capturedAt)
+                    // Her kare kendi havuzunda (#1488, #1490): ana iş parçacığı kareye yetişemeyince bu iş hiç bitmiyor,
+                    // ana döngü hiç uyumuyor, UIKit'in havuzu da hiç boşalmıyordu. Karenin çiziminde ve telefon aramasında
+                    // bırakılan geçici nesneler (kare kopyaları) birikip bellek birkaç dakikada 1,7 GB'a çıkıyordu.
+                    autoreleasepool { self?.handle(next.frame, capturedAt: next.capturedAt) }
                     await Task.yield()
                 }
             }
@@ -988,7 +1021,50 @@ final class PhoneModel: ObservableObject {
         subtitleOffTip.reset()
         updateSubtitleOffTip()
         phoneHide()
+        wakeScreen(.translationStopped)
         keepScreenAwake(false)
+    }
+
+    // MARK: Ekranı karart (#1584)
+
+    /// "Ekranı Karart" düğmesi görünür mü: çeviri sürüyor ve altyazı bu telefonun ekranında değil (yoksa altyazı da kararır).
+    var canDimScreen: Bool {
+        isRunning && ScreenDimmer.allowedOnPhone(showsSubtitlesOnPhone: settings.output.showsOnComputer)
+    }
+
+    /// Ekran siyaha döner, parlaklık en aza iner (önceki değer saklanır). Çeviri, TV'ye gönderim, ses ve Resim içinde resim
+    /// aynen sürer; ısıya göre yavaşlama (#1480) ve bellek koruması kendi kurallarıyla çalışır. Ekran zaten açık tutuluyor.
+    func dimScreen() {
+        guard canDimScreen, appActive, dimmer.dim(brightness: readBrightness(), translating: isRunning) else { return }
+        applyDim(automatic: false)
+    }
+
+    /// Ekran açılır, parlaklık eski değerine döner (dokunma, çeviri durdu, uygulama arka plana geçti).
+    func wakeScreen(_ reason: ScreenDimmer.WakeReason) {
+        guard let wake = dimmer.wake(reason) else { return }
+        if let brightness = wake.brightness { setBrightness(brightness) }
+        screenDimmed = false
+        SubtitleLog.write(wake.logLine)
+    }
+
+    /// Uygulama etkin olmaktan çıktı (Denetim Merkezi, arama, ana ekran, kilit): ekran açılır, parlaklık geri gelir.
+    func resignedActive() {
+        appActive = false
+        wakeScreen(.background)
+    }
+
+    private func applyDim(automatic: Bool) {
+        setBrightness(ScreenDimmer.dimmedBrightness)
+        dimHintSpot = dimmer.hintSpot
+        screenDimmed = true
+        SubtitleLog.write(ScreenDimmer.dimmedLine(automatic: automatic))
+    }
+
+    /// "Çeviri Başlayınca Ekranı Karart": görüntü ilk geldiğinde (oturumda bir kez) ekran kendiliğinden kararır.
+    private func autoDimIfWanted() {
+        guard canDimScreen, appActive,
+              dimmer.streamingStarted(autoDim: settings.dimScreenOnStart, brightness: readBrightness()) else { return }
+        applyDim(automatic: true)
     }
 
     /// Çeviri sürerken telefonun ev ağı adresini izler (bkz. `senderAddressChanged`).
@@ -1011,6 +1087,7 @@ final class PhoneModel: ObservableObject {
     /// Arka plana gitmeden yalnız etkin olmaktan çıkıp dönünce (Denetim Merkezi, bildirim, izin penceresi) çalışan PS5
     /// oturumu kapatılıp açılmaz: eskiden her dönüşte kapatılıyor, PS5'te ikinci hesap girip çıkıyordu.
     func becameActive(afterBackground: Bool = true) {
+        appActive = true
         if afterBackground { onResumedFromBackground() }
         // #1303: TV giderken bağlıydı, dönüşte bağlı değil (iPhone askıdayken kopma olayı gelmez).
         if tvAway.away, tvAway.returned(at: Date().timeIntervalSinceReferenceDate, linked: tvClients > 0) {
@@ -1044,6 +1121,7 @@ final class PhoneModel: ObservableObject {
     /// gecikmeli uyarı kurulur: Resim içinde resim penceresi açılmazsa iOS yerel ağ bağlantısını ve görüntü okumayı durdurur
     /// (pencere açılınca uyarı kalkar). Deneme modunda PS5 yok, uyarı da yok.
     func enteredBackground() {
+        resignedActive()
         if isRunning {
             markBackground(true)
             if backgroundSince == nil { backgroundSince = Date() }
@@ -1061,13 +1139,31 @@ final class PhoneModel: ObservableObject {
     private func startHealth() {
         guard let startedAt else { return }
         memoryWarnings = 0
+        memoryGuard.reset()
         SessionHealth.saveMark(SessionHealth.Mark(startedAt: startedAt), defaults)
         healthTask?.cancel()
         healthTask = Task { [weak self] in
+            // Bellek hızla artarsa (#1488, #1490, #1492) on dakikayı beklemeden ara satır: bellek ve kare teslimi.
+            var lastMB = SessionHealth.footprintMB()
+            var elapsed: TimeInterval = 0
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: UInt64(SessionHealth.interval * 1_000_000_000))
-                guard !Task.isCancelled else { return }
-                self?.writeHealth()
+                try? await Task.sleep(nanoseconds: UInt64(SessionHealth.riseInterval * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                elapsed += SessionHealth.riseInterval
+                if elapsed >= SessionHealth.interval {
+                    elapsed = 0
+                    lastMB = SessionHealth.footprintMB()
+                    self.writeHealth()
+                    continue
+                }
+                let memory = SessionHealth.footprintMB()
+                let frames = self.frameMailbox.map {
+                    SessionHealth.frameDelivery(longestRun: $0.takeLongestRun(), dropped: $0.takeDropped())
+                }
+                if let line = SessionHealth.riseLine(memoryMB: memory, last: lastMB, extra: frames) {
+                    lastMB = memory
+                    RemotePlayLog.write("Sağlık: \(line)")
+                }
             }
         }
         // Telefon ısınınca okuma seyrekleşir (`ReadPace`); her ısı değişimi arka plan süresiyle günlüğe yazılır (X: "telefon
@@ -1101,7 +1197,10 @@ final class PhoneModel: ObservableObject {
         let line = SessionHealth.line(minutes: Int(Date().timeIntervalSince(startedAt) / 60), memoryMB: SessionHealth.footprintMB(),
                                       availableMB: SessionHealth.availableMB(), memoryWarnings: memoryWarnings,
                                       thermal: ProcessInfo.processInfo.thermalState.rawValue)
-        let text = note.map { "\($0); \(line)" } ?? line
+        // Ana iş parçacığının kareye yetişip yetişmediği (#1488, #1490): teslim işinin ara vermeden aldığı en çok kare ve
+        // atlanan kare (`FrameMailbox`).
+        let frames = frameMailbox.map { SessionHealth.frameDelivery(longestRun: $0.takeLongestRun(), dropped: $0.takeDropped()) }
+        let text = [note, line, frames].compactMap { $0 }.joined(separator: "; ")
         RemotePlayLog.write("Sağlık: \(text)")
         onDiagnostic(text)
         var mark = SessionHealth.loadMark(defaults) ?? SessionHealth.Mark(startedAt: startedAt)
@@ -1138,13 +1237,37 @@ final class PhoneModel: ObservableObject {
         guard isRunning else { return }
         memoryWarnings += 1
         writeHealth(note: "iOS bellek uyarısı")
+        if memoryGuard.warned(now: SubtitleStabilizer.uptimeMs()) { trimMemory(memoryMB: SessionHealth.footprintMB()) }
+    }
+
+    /// Bellek koruması (`MemoryGuard`): ekran kilidinin kayıtlı ekranları, ağ önbelleği ve bekleyen kare bırakılır; günlüğe
+    /// "bellek koruması: X MB, önbellek boşaltıldı". Gösterilen çeviriler, telefon izi ve oturum kalır.
+    private func trimMemory(memoryMB: Int) {
+        regionWatcher?.trimMemory()
+        frameMailbox?.clear()
+        URLCache.shared.removeAllCachedResponses()
+        let line = MemoryGuard.line(memoryMB: memoryMB)
+        RemotePlayLog.write("Sağlık: \(line)")
+        SubtitleLog.write(line)
+        onDiagnostic(line)
     }
 
     /// Açılışta: önceki oturum durdurulmadan bittiyse rapor satırı (bir kez; iz silinir).
     func takeUnexpectedEnd() -> String? {
-        let message = SessionHealth.unexpectedEnd(SessionHealth.loadMark(defaults))
+        let mark = SessionHealth.loadMark(defaults)
+        let message = SessionHealth.unexpectedEnd(mark)
         SessionHealth.saveMark(nil, defaults)
+        // Günlükteki son satır, bu açılışın satırları yazılmadan önce okunur.
+        let last = mark.flatMap { _ in
+            CrashSummaries.lastLogLine(in: [SubtitleLog.defaultFile, RemotePlayLog.defaultFile], before: Date())
+        }
         if let message { RemotePlayLog.write(message) }
+        // Dört platformda aynı satır (CrashSummaries.unexpectedEndLine): başlangıç, süre ve günlükteki son satır.
+        if let mark {
+            let line = CrashSummaries.unexpectedEndLine(started: mark.startedAt, lastAt: last?.at, lastLine: last?.line)
+            RemotePlayLog.write(line)
+            SubtitleLog.write(line)
+        }
         return message
     }
 
@@ -1460,6 +1583,7 @@ final class PhoneModel: ObservableObject {
 
     private func sessionStateChanged(_ state: SessionState) {
         let wasStreaming = sessionState == .streaming
+        let wasUnreachable = sessionState == .disconnected(.unreachable)
         // Altyazı günlüğünde durumun türü ve kopmanın nedeni (Mac ile aynı satırlar).
         if state != sessionState {
             switch state {
@@ -1473,6 +1597,7 @@ final class PhoneModel: ObservableObject {
             SubtitleLog.write("PS5: Uzaktan Oynatma PS5'te çöktü (Remote Play on Console has crashed); PS5 tamamen kapatılıp açılmalı")
         }
         sessionState = state
+        if state == .streaming, !wasStreaming { autoDimIfWanted() }
         reconnectOffer.update(live: state == .streaming)
         subtitleOffTip.connectionChanged(streaming: state == .streaming)
         updateSubtitleOffTip()
@@ -1488,6 +1613,10 @@ final class PhoneModel: ObservableObject {
             screenTextDetector?.reset()
             server.clear()
         }
+        // PS5'e uzun süre ulaşılamıyor: TV'de de kısa not (bu duruma girerken bir kez; Mac, Windows, Android ile aynı).
+        if state == .disconnected(.unreachable), !wasUnreachable {
+            server.sendSubtitle(String(localized: "Can't reach the PS5. It will reconnect on its own when the PS5 is back on the network."), durationMs: 8000)
+        }
     }
 
     private func makePipeline() {
@@ -1500,8 +1629,10 @@ final class PhoneModel: ObservableObject {
         // Ekranda menü varken altyazı bekletilir; menü kapanınca bekletilen konuşma satırı gönderilir (#1240).
         let sender = MenuHeldSender(server, inMenu: { [weak self] in self?.screenTextDetector?.inMenu == true })
         menuSender = sender
+        // "Yalnızca Oyun Paketi" (#1431): deneme modunda kapalı (Mac ile aynı).
         let pipeline = SubtitlePipeline(reader: VisionReader(language: settings.sourceLanguage), translator: makeTranslator(),
-                                        server: sender, scheduler: scheduler)
+                                        server: sender, scheduler: scheduler,
+                                        packOnly: !demoMode && settings.usesPackOnlySubtitles)
         // Altyazı alanında konuşan adıyla satır okundu: ekranda menü yok (#1240).
         pipeline.onDialogue = { [weak self] in self?.screenTextDetector?.noteDialogue(now: SubtitleStabilizer.uptimeMs()) }
         // Altyazı alanında menünün geçmiş listesi okundu: menü sürer, listeden bekletilen satır gönderilmez.
@@ -1560,22 +1691,27 @@ final class PhoneModel: ObservableObject {
         pipeline.onReadResult = { [weak self] error in
             // Takılıyken her kare beklemeden `stuck` alır; takılma uzarsa (`ReadQueue.defaultAbandonStallAfterMs`) okuma
             // kendiliğinden bırakılır, altyazı yeni kuyrukta sürer (Mac ile aynı).
-            let stuck = ReadQueue.shared.stalledMs != nil
+            let stuck = Self.readingLooksStuck
             if self?.readingStuck != stuck { self?.readingStuck = stuck }
         }
+        // Asıl okuyucu kilitlenince (iptal edilen Vision isteği de dönmedi) okumalar aynı süreçteki bağımsız yedekte sürer
+        // (#1503). Eskiden iPhone'da yedek yoktu: okumalar uygulama kapatılana dek `stuck` alıyor, çeviri duruyordu.
+        Self.installParkedRescuer()
         ReadQueue.shared.onEvent = { [weak self] event in
             switch event {
-            case .stalled(let stall, _): SubtitleLog.write("okuma takıldı: \(stall.logText); takılan okuma bekleniyor")
+            case .stalled(let stall, let rescued):
+                SubtitleLog.write("okuma takıldı: \(stall.logText); \(rescued ? "okumalar yedek okuyucuda (ayrı Vision oturumu, işlemci) sürüyor" : "takılan okuma bekleniyor")")
             case .recovered(let ms): SubtitleLog.write("okuma düzeldi: takılan okuma \(ms) ms sonra bitti")
-            case .rescueFailed: break
+            case .rescueFailed(let stall, let failures):
+                SubtitleLog.write("yedek okuyucu da takıldı (\(failures). kez): \(stall.logText); \(failures >= ReadQueue.defaultMaxRescueFailures ? "yedek bırakıldı, okuma kilit çözülene ya da uygulama yeniden açılana dek duruyor" : "yedek, yeni oturumla yeniden açıldı")")
             case .abandonedFinished(let still):
                 SubtitleLog.write("bırakılan takılı okuma sonunda bitti (bitmeyen bırakılmış okuma: \(still))")
             case .abandoned(let ms, _, let cancelled):
                 SubtitleLog.write("takılan okuma bırakıldı, okuyucu yeniden kuruldu: okuma \(ms) ms'dir dönmüyordu\(cancelled ? " (istek iptal edildi)" : ""); okuma yeni okuyucuda hızlı düzeyde sürüyor")
             case .recoveredAfterRebuild(let reads):
                 SubtitleLog.write("okuma düzeldi (yeniden kurulumdan sonra): yeni okuyucu art arda \(reads) okumayı süresinde bitirdi")
-            case .parked(let still, _):
-                SubtitleLog.write("yeni okuyucu da tek okuma bitiremeden takıldı: yazı tanıma kilidi bırakılan okumada (bitmeyen: \(still)); yeniden kurma durdu, kilit serbest kalınca okuma sürecek")
+            case .parked(let still, let rescued):
+                SubtitleLog.write("yeni okuyucu da tek okuma bitiremeden takıldı: yazı tanıma kilidi bırakılan okumada (bitmeyen: \(still)); yeniden kurma durdu, \(rescued ? "okumalar yedek okuyucuda sürüyor; kilit serbest kalınca asıl okuyucuya dönülecek" : "kilit serbest kalınca okuma sürecek")")
             case .degraded(let stalls):
                 SubtitleLog.write("okuma \(stalls) kez takıldı; \(ReadQueue.shared.fastLevelHoldMs / 1000) sn hızlı düzeyde okunacak (Neural Engine yolu bırakıldı), sonra isabetli düzey yeniden denenecek")
             case .restored(let ms):
@@ -1584,7 +1720,7 @@ final class PhoneModel: ObservableObject {
                 SubtitleLog.write("altyazı arka plan okumasını bekledi (takılma sayılmadı): \(stall.logText); sıradaki \(dropped) arka plan okuması düşürüldü")
             }
             Task { @MainActor in
-                let stuck = ReadQueue.shared.stalledMs != nil
+                let stuck = Self.readingLooksStuck
                 if self?.readingStuck != stuck { self?.readingStuck = stuck }
             }
         }
@@ -1605,8 +1741,24 @@ final class PhoneModel: ObservableObject {
         configureGamePhone()
     }
 
-    /// iPhone'da bağımsız yedek okuyucu yok: takılan okuma bırakılır, sonraki okumalar yeni kuyrukta hızlı düzeyde verilir
-    /// (Android'de takılan tanıyıcı da bırakılıp yenisi kuruluyor).
+    /// Ana ekrandaki "yazı okuması takıldı" notu: asıl okuyucu takılı ve okumalar yedekte isabetli düzeyde sürmüyor.
+    nonisolated private static var readingLooksStuck: Bool {
+        let queue = ReadQueue.shared
+        return queue.stalledMs != nil && (!queue.isRescuing || queue.showsRescueNotice)
+    }
+
+    /// Kilitlenmede devreye giren yedek okuyucu bir kez kurulur (`ReadQueue.shared` süreç geneli).
+    private static func installParkedRescuer() {
+        let queue = ReadQueue.shared
+        guard queue.rescuer == nil else { return }
+        queue.rescuesOnlyWhenParked = true
+        queue.rescuer = IsolatedVisionRescuer { ms, fast in
+            SubtitleLog.write("yedek okuyucu okudu: \(ms) ms, \(fast ? "hızlı" : "isabetli") düzey; altyazı yedekten sürüyor")
+        }
+    }
+
+    /// Takılan okuma bırakılır, sonraki okumalar yeni kuyrukta hızlı düzeyde verilir (Android'de takılan tanıyıcı da
+    /// bırakılıp yenisi kuruluyor). Yeni okuyucu da takılırsa asıl okuyucu kilitli sayılır, okumalar yedekte sürer (#1503).
     private func abandonStalledRead(olderThanMs: Int) {
         // Günlük satırı `ReadQueue.Event.abandoned` ile yazılır.
         guard ReadQueue.shared.abandonStall(olderThanMs: olderThanMs) != nil else { return }
@@ -1670,6 +1822,15 @@ final class PhoneModel: ObservableObject {
         watcher.onAutoRejected = { [weak self] id in self?.screenTextDetector?.reject(id) }
         // Menüde okunan tuş ipucu ya da görev/HUD yazısı menü bileşeni sayılmaz (#1240).
         watcher.onAutoHud = { [weak self] id in self?.screenTextDetector?.markHud(id) }
+        // Konsolun ana ekranı görülünce paketten tanınan oyun bırakılır (#1576: GTA 6'dan Lies of P'ye geçilince GTA 6'nın
+        // alanları ve telefon araması sürüyordu). Windows ve Android aynı.
+        watcher.onTextRead = { [weak self] text in
+            guard GameSense.isConsoleHome(text) else { return }
+            Task { @MainActor in
+                guard let self, !self.demoMode else { return }
+                self.gameChoice.noteScreenText(text)
+            }
+        }
         return watcher
     }
 
@@ -1694,7 +1855,7 @@ final class PhoneModel: ObservableObject {
             let excluded = [settings.region] + watched.filter { !GameAreaPresets.isPreset($0.id) }.map(\.region)
             let blocked = phone.map { [ScreenTextDetector.paddedPhone($0)] } ?? []
             Task.detached(priority: .utility) { [weak self] in
-                detector.sample(frame, now: capturedAt, excluded: excluded, blocked: blocked)
+                autoreleasepool { _ = detector.sample(frame, now: capturedAt, excluded: excluded, blocked: blocked) }
                 await MainActor.run { self?.screenTextBusy = false }
             }
         }
@@ -1718,6 +1879,13 @@ final class PhoneModel: ObservableObject {
     /// işinde beklenir. Eskiden kare işi okumayı bekliyordu; sonraki kareler de ayrı işlerde birikiyordu.
     private func handle(_ frame: CGImage, capturedAt: Int) {
         framePreview.image = frame
+        // Bellek sınırdaysa (`MemoryGuard`) önbellekler boşaltılır, telefon araması ve kare işleme birkaç saniye seyrekleşir.
+        let memory = memoryGuard.frame(now: capturedAt) { (SessionHealth.footprintMB(), SessionHealth.availableMB()) }
+        if let memoryMB = memory.flush { trimMemory(memoryMB: memoryMB) }
+        let slowdown = memoryGuard.phoneFactor(now: capturedAt)
+        gamePhoneTracker?.slowdown = slowdown
+        pipeline?.phoneSlowdown = slowdown
+        guard memory.takes else { return }
         // Çevirisi gösterilen ekran yazıları hâlâ yerinde mi: özgün yazı kalkınca çevirisi de bu karede kalkar
         // (`ScreenPresence`; Mac/Windows/Android aynı).
         server.observe(frame)
@@ -1729,7 +1897,7 @@ final class PhoneModel: ObservableObject {
         // Oyun telefonu açıkken ekranı ayrıca okunur; hazır alanlardaki telefon mesajı ve otomatik ekran yazısı o sırada okunmaz.
         // Telefon görünüyorsa (`seen`) ekran yazısı ve kenar bildirimi telefona çizilmez; telefonun okunması ayarla (`pose`).
         let tracking = DispatchTime.now().uptimeNanoseconds
-        let tracked = gamePhoneTracker?.sample(frame, now: capturedAt)
+        let tracked = autoreleasepool { gamePhoneTracker?.sample(frame, now: capturedAt) }
         // Telefon izlemenin süresi ek alanların aşama süreleri satırına (StageTiming; Android ve Windows aynı).
         if tracked?.sampled == true {
             regionWatcher?.timing.add(RegionWatcher.stageTrack, nanoseconds: Int64(DispatchTime.now().uptimeNanoseconds - tracking))
@@ -2424,6 +2592,8 @@ final class PhoneModel: ObservableObject {
             // PS5 yeniden bağlanmadan sonra da kapattı: durulur (eskiden sınırsız deneniyor, oyun bölünüyordu; GitHub #353).
             case .consoleClosedRepeatedly: return String(localized: "The PS5 ended Remote Play. While playing, choose your own main account on the PS5; don't play with the second account CouchSubs uses.")
             case .reconnectGaveUp: return String(localized: "The connection to the PS5 kept dropping, so reconnecting stopped. Make sure the PS5 is on and on the same network, then press Reconnect.")
+            // Hızlı denemeler tutmadı; PS5 ağa dönene kadar seyrek denenir (GitHub #1590, #1592; eskiden ~1 dk sonra durulurdu).
+            case .unreachable: return String(localized: "Can't reach the PS5. It will reconnect on its own when the PS5 is back on the network.")
             case .consoleRemotePlayCrashed: return String(localized: "Remote Play on the PS5 has crashed. Turn the PS5 off completely (not rest mode) and back on, then connect again.")
             case .other(let detail) where isXbox: return detail
             case .other, .stopped: return String(localized: "Reconnecting…")

@@ -402,8 +402,8 @@ object ScreenTranslation {
             val translation = translations.getOrElse(i) { "" }.trim()
             val text = if (translation.isEmpty()) IconText.indexed(paragraph, slots.size)
             else IconText.restore(translation, prepared[i].names, slots.size)
-            changed = changed ||
-                !TextMatch.isSimilar(TextMatch.normalize(IconText.plain(paragraph)), TextMatch.normalize(IconText.plain(text)), 0.90)
+            // Türkçe harfler düzleştirilerek karşılaştırılır ("Bos alan" = "Boş alan", #1443).
+            changed = changed || !TurkishText.isUnchanged(IconText.plain(paragraph), IconText.plain(text))
             texts.add(text)
             group.icons?.getOrNull(i)?.let { slots.addAll(it) }
         }
@@ -514,7 +514,7 @@ object ScreenTranslation {
 
     /** Saat ya da sayaç ("12:00 pm", "x3"): harfi yok ya da harflerinden çok rakamı var, fiyat değil. Çevrilmez. */
     fun isClock(text: String): Boolean {
-        val plain = IconText.plain(text)
+        val plain = ScreenTextNoise.withoutCounter(IconText.plain(text))
         val letters = plain.count { it.isLetter() }
         val digits = plain.count { it.isDigit() }
         if (letters != 0 && digits * 2 <= letters) return false
@@ -786,10 +786,18 @@ object ScreenTranslation {
             words.size in 1..most && words.all { word ->
                 word.count { it.isLetter() } >= 2 && word.all { it.isLetter() || it in "'’-." } &&
                     word.first().isUpperCase() &&
-                    word.lowercase() !in com.couchsubs.mobile.translation.SpeakerNameGuard.NOT_NAMES
+                    word.lowercase() !in com.couchsubs.mobile.translation.SpeakerNameGuard.NOT_NAMES &&
+                    word.lowercase() !in menuWords
             }
         }
     }
+
+    /** "&" ile bağlanan menü başlığı sözcükleri ad değildir ("SUBTITLES & CAPTIONS", "Audio & Video"): başlık çevrilir (Mac ve Windows aynı). */
+    internal val menuWords = setOf(
+        "subtitles", "captions", "audio", "video", "sound", "music", "controls", "controller", "settings", "options",
+        "graphics", "display", "camera", "gameplay", "accessibility", "language", "weapons", "items", "gear", "map",
+        "missions", "stats", "skills", "inventory", "help", "tips", "brightness", "contrast", "privacy", "terms",
+    )
 
     /**
      * "&" okunmamış karakter adı çifti ("JASON LUCIA", #1372): yazı tanıma sekme şeridindeki "&"yi çoğu karede okumuyor,

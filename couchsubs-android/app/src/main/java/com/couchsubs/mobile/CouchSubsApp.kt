@@ -114,6 +114,8 @@ object Services {
         }
         settings = AppSettings(app)
         Backend.init(app)
+        // Yakalanmamış Java hatasının yığını files/cokme'ye ("Günlüğü gönder"in çökme bölümü); Crashlytics'e de gider.
+        com.couchsubs.mobile.core.CrashSummaries.installJavaCrashLog(crashFolder(app))
         Meta.init(app)
         applyMeasurement()
         packStore = PackStore(File(app.filesDir, "packs-remote"), packServer, bundledHashes = { bundledPackHashes(app) })
@@ -137,11 +139,26 @@ object Services {
     private fun reportPreviousExits(app: Application) {
         val duringTranslation = settings.translating
         val lastHealth = settings.lastHealth
+        val since = settings.translatingSince
         settings.translating = false
         scope.launch(Dispatchers.IO) {
+            // Dört platformda aynı satır: "önceki oturum beklenmedik bitti: başlangıç …, süre …, son satır …" (ceviri.log'a;
+            // logcat süreçle birlikte silinir).
+            if (duringTranslation && since > 0) runCatching {
+                val log = File(app.filesDir, com.couchsubs.mobile.translation.TranslationLog.FILE_NAME)
+                val lines = com.couchsubs.mobile.core.LogShare.tail(log)?.split("\n").orEmpty()
+                val last = com.couchsubs.mobile.core.CrashSummaries.lastLogLine(lines, java.util.Date())
+                val line = com.couchsubs.mobile.core.CrashSummaries.unexpectedEndLine(java.util.Date(since), last?.first, last?.second)
+                Log.w(TAG, line)
+                if (com.couchsubs.mobile.translation.TranslationLog.file == null) com.couchsubs.mobile.translation.TranslationLog.file = log
+                com.couchsubs.mobile.translation.TranslationLog.write(line)
+            }
             settings.lastExitReportAt = Backend.reportPreviousExits(app, settings.lastExitReportAt, duringTranslation, lastHealth)
         }
     }
+
+    /** Uygulamanın kendi çökme özetleri (yakalanmamış Java hatası). */
+    fun crashFolder(context: Context): File = File(context.filesDir, "cokme")
 
     @Volatile private var bundledHashes: Map<String, String>? = null
 

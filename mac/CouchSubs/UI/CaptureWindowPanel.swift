@@ -99,7 +99,7 @@ struct GameWindowPicker: View {
                     .disabled(selected == nil)
                     Button("Set the Subtitle Area") {
                         dismiss()
-                        model.openSettings(.area)
+                        model.openSettings(.reading)
                     }
                     .buttonStyle(.dsSecondary)
                     Spacer()

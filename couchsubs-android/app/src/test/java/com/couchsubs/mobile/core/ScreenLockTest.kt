@@ -8,6 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -506,6 +507,28 @@ class ScreenLockTest {
         assertEquals(listOf(line), merged)
     }
 
+    /**
+     * #1443 (beta.116, günlük 10:36:06 ve kullanıcının TV fotoğrafı): GTA 6'nın sağ alttaki mesaj kartını hem bildirim alanı
+     * hem otomatik ekran yazısı okudu; ikisi de kartın soluna ikiz kutu çizdi, kutular üst üste bindi. Bildirim alanı
+     * öncelikli yoldur: onunla çakışan ekran yazısı çizilmez, bildirim kalkınca geri gelir.
+     */
+    @Test
+    fun noticeCardHidesTheScreenTextReadingOfTheSameCard() {
+        val lock = ScreenLock()
+        val card = TextBox(0.79, 0.81, 0.98, 0.97)
+        val notice = ScreenTranslation.Item("Yago Jason we did it bro!!!! I think the guardias r FINALLY bringin me in!",
+            "Yago Jason, başardık dostum!!!!", card, 0.03)
+        val body = ScreenLock.Block("e did it bro", TextBox(0.8, 0.85, 0.97, 0.93))
+        assertTrue(ScreenLock.blocks("auto-notice-1"))
+        assertTrue(lock.block("auto-notice-1", payload(listOf(notice))).isEmpty())
+        // Otomatik ekran yazısı aynı kartın gövdesini okudu: çizilmez.
+        assertTrue(lock.offer("auto-7", payload(listOf(item("e did it bro", body)))).isEmpty())
+        assertNull(lock.displayed("auto-7"))
+        // Bildirim kalktı: ekran yazısının kutusu çizilir.
+        assertEquals(listOf("auto-7"), lock.block("auto-notice-1", null).map { it.id })
+        assertNotNull(lock.displayed("auto-7"))
+    }
+
     @Test
     fun missionBoxHidesOverlappingScreenTextEvenWhileLocked() {
         val lock = ScreenLock()
@@ -550,5 +573,33 @@ class ScreenLockTest {
         lock.observe(header, 5000, listOf(headerArea))
         lock.observe(header, 5500, listOf(headerArea))
         assertEquals(1, lock.unlocks)
+    }
+
+    /**
+     * #1391 (beta.115, Windows): GTA 6 haritasında iki otomatik alan aynı kartı okudu; aynı öncelikteki alanlar
+     * ayıklanmıyordu, kartın açıklaması kartın içinde ve solunda, kartın dışına taşan gri kutuda iki kez çiziliyordu. Aynı
+     * yer için tek örtü: büyük olan kalır, küçük kopya çizilmez; kilitliyken de. Mac/iPhone ve Windows aynı.
+     */
+    @Test
+    fun twoAutoAreasReadingTheSameCardDrawItOnce() {
+        val body = "when ready pack up and leave the motel to meet dre'quan in vice city"
+        val card = ScreenLock.Block(body, TextBox(0.44, 0.40, 0.82, 0.47))
+        val wide = ScreenLock.Block("km $body", TextBox(0.18, 0.40, 0.82, 0.50))
+        val label = ScreenLock.Block("recenter", TextBox(0.86, 0.78, 0.95, 0.81))
+        val lock = ScreenLock()
+        lock.offer("auto-1", payload(listOf(item(body, card))))
+        lock.offer("auto-2", payload(listOf(item("km $body", wide), item("recenter", label))))
+        assertNull(lock.displayed("auto-1"))
+        assertEquals(listOf(wide.box, label.box), lock.displayed("auto-2")!!.blocks!!.map { it.box })
+        lock.offer("auto-2", payload(listOf(item("recenter", label))))
+        assertEquals(listOf(card.box), lock.displayed("auto-1")!!.blocks!!.map { it.box })
+
+        val locked = ScreenLock()
+        locked.offer("auto-1", payload(listOf(item(body, card))))
+        locked.observe(listOf(card), 0)
+        locked.observe(listOf(card), 500)
+        assertTrue(locked.isLocked)
+        locked.offer("auto-2", payload(listOf(item("km $body", wide))))
+        assertEquals(1, locked.displayedIds.sumOf { locked.displayed(it)!!.blocks!!.size })
     }
 }

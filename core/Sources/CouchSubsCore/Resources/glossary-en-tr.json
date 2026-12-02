@@ -29,7 +29,7 @@
     "ammo crate": "cephane sandığı"
   },
   "keep": [],
-  "keepExact": ["Soul"],
+  "keepExact": ["Soul", "Arthur", "Dutch", "Hosea", "Micah", "Sadie", "Javier", "Lenny", "Abigail", "Kieran", "Tilly", "Strauss", "Pearson", "Swanson", "Grimshaw", "Trelawny", "Bill", "Charles", "Marston", "Van der Linde"],
   "phrases": {
     "(?:toss|throw|pop|drop|chuck) (?:a |some |the |your )?smokes?(?! grenade| bomb)": "throw a smoke grenade",
     "(?:toss|throw|chuck) (?:a |the |your )?flash(?:bang)?(?! grenade)": "throw a flashbang",

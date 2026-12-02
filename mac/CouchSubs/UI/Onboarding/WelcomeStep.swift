@@ -22,13 +22,13 @@ struct WelcomeStep: View {
                     }
                 } else {
                     Card(title: "You will need:") {
-                        Label("A PS5 on the same Wi-Fi network as this Mac", systemImage: "gamecontroller")
+                        Label("A PS5 or PS4 on the same Wi-Fi network as this Mac", systemImage: "gamecontroller")
                         Label("An LG TV with the CouchSubs TV app", systemImage: "tv")
                         Label("A free second PlayStation Network account", systemImage: "person.2")
                     }
                 }
                 // Kullanım verisi ilk açılışta bir kez söylenir (telefonlardaki karşılama ekranıyla aynı anlam).
-                if model.showsUsageNotice { HintText(text: "CouchSubs measures how the app is used without linking it to you; no subtitle text, picture or account data is sent. You can turn this off in Settings › Game packs › Usage data.") }
+                if model.showsUsageNotice { HintText(text: "CouchSubs measures how the app is used without linking it to you; no subtitle text, picture or account data is sent. You can turn this off in Settings › App › Privacy.") }
             }
         }
     }

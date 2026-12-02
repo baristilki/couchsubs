@@ -243,7 +243,8 @@ fun MainScreen(
                         { if (xbox) StatusTile(CouchIcons.Gamepad, "Xbox · Beta", settings.xboxConsole?.name ?: stringResource(R.string.perde_choose_xbox), it,
                             status = stringResource(if (paired) R.string.main_ready else R.string.perde_not_set_up), statusOk = paired,
                             iconTone = if (paired) IconTone.TEAL else IconTone.GRAY, onClick = onPairing)
-                          else StatusTile(CouchIcons.Gamepad, "PS5", settings.console?.name ?: stringResource(R.string.perde_pair_ps5), it,
+                          else StatusTile(CouchIcons.Gamepad, settings.console?.kind?.displayName ?: "PS5",
+                            settings.console?.name ?: stringResource(R.string.perde_pair_ps5), it,
                             status = stringResource(if (settings.console != null) R.string.perde_paired else R.string.perde_not_set_up),
                             statusOk = settings.console != null, iconTone = if (settings.console != null) IconTone.TEAL else IconTone.GRAY,
                             onClick = onPairing) },
@@ -322,6 +323,7 @@ fun engineName(context: Context): String = when (Services.settings.engine) {
     com.couchsubs.mobile.settings.EngineChoice.GEMINI -> "Gemini"
     com.couchsubs.mobile.settings.EngineChoice.OPENAI -> "OpenAI"
     com.couchsubs.mobile.settings.EngineChoice.CLAUDE -> "Claude"
+    com.couchsubs.mobile.settings.EngineChoice.DEEPSEEK -> "DeepSeek"
     com.couchsubs.mobile.settings.EngineChoice.LOCAL -> context.getString(R.string.engine_local)
 }
 
@@ -372,6 +374,10 @@ private fun RunningScreen(status: LiveStatus, topBar: @Composable () -> Unit, on
                 }
                 if (status.streaming) ScreenTranslateButton(status, Modifier.weight(1f))
             }
+        // "Ekranı Karart" (#1584): çeviri sürer, ekran siyaha döner; dokununca açılır (iPhone ile aynı yer).
+        val activity = context.findActivity()
+        if (activity != null && ScreenDim.allowed(status))
+            SecondaryButton(stringResource(R.string.dim_screen), Modifier.fillMaxWidth()) { ScreenDim.dim(activity, status) }
         // Perde: kırmızı yumuşak hap + nabız noktası; deneme modundan çıkış kare simgeli.
         if (status.demo) StopButton(stringResource(R.string.demo_mode_exit), onClick = onStop)
         else LiveButton(stringResource(R.string.stop), onClick = onStop)
@@ -559,7 +565,7 @@ private fun TourOverlay(step: TourStep, target: Rect?, xbox: Boolean, onSkip: ()
 
 /** Oyun paketleri (ücretsiz): anahtarla toptan, karoya dokunarak paket başına açılıp kapatılır. */
 @Composable
-fun PacksScreen(onBack: () -> Unit, packInUse: String?) {
+fun PacksScreen(onBack: () -> Unit, packInUse: String?, onSettings: () -> Unit = {}) {
     val context = LocalContext.current
     val settings = Services.settings
     val version by Services.packsVersion.collectAsState()
@@ -613,10 +619,15 @@ fun PacksScreen(onBack: () -> Unit, packInUse: String?) {
                     enabled = !busy) { updateNow() }
             }) {
                 Text(stringResource(R.string.packs_auto), style = Tokens.Type.body, color = Tokens.Color.secondary)
-                Tile(Modifier.fillMaxWidth()) {
-                    SwitchRow(stringResource(R.string.settings_packs), stringResource(R.string.packs_switch_note), packsOn) {
-                        packsOn = it; settings.packsEnabled = it
-                    }
+                // Paketleri açıp kapatma, Yalnız Paket ve oyun sorusu Ayarlar › Çeviri'de (iPhone ile aynı; eskiden burada da
+                // "Oyun paketlerini kullan" anahtarı vardı).
+                Tile(Modifier.fillMaxWidth(), spacing = 0.dp) {
+                    SettingsLinkRow(stringResource(R.string.ss_pack_settings), stringResource(R.string.ss_pack_settings_note),
+                        detail = stringResource(when (settings.gamePacksChoice) {
+                            com.couchsubs.mobile.core.GamePacksChoice.OFF -> R.string.ss_off
+                            com.couchsubs.mobile.core.GamePacksChoice.ON -> R.string.ss_on
+                            com.couchsubs.mobile.core.GamePacksChoice.PACK_ONLY -> R.string.ss_pack_only
+                        }), onClick = onSettings)
                 }
                 // Güncelleme hatası sessizce yutulmaz (iPhone'daki gibi): ulaşılamazsa telefondaki paketlerin kullanıldığı yazar.
                 when (status) {
@@ -782,4 +793,16 @@ internal fun onlineIssueReason(issue: com.couchsubs.mobile.translation.OnlineKey
     com.couchsubs.mobile.translation.OnlineKeyState.UNREACHABLE -> R.string.online_issue_unreachable
     com.couchsubs.mobile.translation.OnlineKeyState.BUSY -> R.string.online_issue_busy
     else -> null
+}
+
+/** Altyazı hedefinin adı: TV'nin adı, "Bu telefon" ya da ikisi birden (iPhone ile aynı). */
+@Composable
+fun targetName(settings: com.couchsubs.mobile.settings.AppSettings): String {
+    val tv = settings.tvName ?: stringResource(R.string.main_target_tv)
+    return when (settings.target) {
+        SubtitleTarget.TV -> tv
+        SubtitleTarget.PHONE -> stringResource(R.string.main_target_phone)
+        SubtitleTarget.BOTH -> stringResource(R.string.main_target_both, tv)
+        SubtitleTarget.OBS -> stringResource(R.string.target_obs)
+    }
 }

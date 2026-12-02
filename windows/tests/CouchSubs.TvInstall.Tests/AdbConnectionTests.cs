@@ -170,6 +170,21 @@ public class AdbConnectionTests
         Assert.Equal(AndroidInstallError.Unreachable, error.Error);
     }
 
+    /// <summary>
+    /// Çağıranın iptali <see cref="AndroidInstallException"/>'a sarılmaz, olduğu gibi yukarı çıkar; bağlanamayan soket de
+    /// bırakılır. Bağlantı filtresi iki anlamı birden taşıyordu (sarma + soketi bırakma); iptal edilen yolda filtre
+    /// tutmayınca soket çöp toplayıcıya kalıyordu.
+    /// </summary>
+    [Fact]
+    public async Task CanceledConnectIsNotAnInstallError()
+    {
+        using var key = RSA.Create(2048);
+        using var canceled = new CancellationTokenSource();
+        await canceled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            AdbConnection.ConnectAsync("127.0.0.1", 9, key, cancellationToken: canceled.Token));
+    }
+
     [Fact]
     public async Task InputIsStreamedInChunks()
     {

@@ -114,6 +114,16 @@ jobs:
             CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/mac.log" 2>&1 || { grep -E "error:" "$RUNNER_TEMP/mac.log" | sort -u; tail -40 "$RUNNER_TEMP/mac.log"; exit 1; }
           grep -E "BUILD SUCCEEDED" "$RUNNER_TEMP/mac.log"
 
+      # Mac App Store hedefi (APP_STORE bayrağı: Sparkle yok, sandbox, ölçüm kapalı) yalnız mağaza sürümünde elle
+      # derleniyordu; `#if APP_STORE` dallarındaki hata PR'da görünmüyordu. Aynı derleme klasörü: ortak modüller yeniden derlenmez.
+      - name: Mac App Store uygulaması
+        if: ${{ !cancelled() }}
+        working-directory: mac
+        run: |
+          xcodebuild -scheme CouchSubsAppStore -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd-mac" \
+            CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/mac-appstore.log" 2>&1 || { grep -E "error:" "$RUNNER_TEMP/mac-appstore.log" | sort -u; tail -40 "$RUNNER_TEMP/mac-appstore.log"; exit 1; }
+          grep -E "BUILD SUCCEEDED" "$RUNNER_TEMP/mac-appstore.log"
+
       - name: iPhone uygulaması
         if: ${{ !cancelled() }}
         working-directory: couchsubs-ios

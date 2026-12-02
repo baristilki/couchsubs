@@ -126,23 +126,31 @@ CS_API int cs_init(void)
 	return cs_init_result;
 }
 
-/* --- PS5 arama ve uyandırma --- */
+/* --- PS5/PS4 arama ve uyandırma --- */
 
 typedef struct {
 	cs_console_cb cb;
 	cs_console_ex_cb ex_cb;
 	void *user;
 	cs_console_id_cb id_cb;
+	cs_console_kind_cb kind_cb;
+	int kinds; /* CS_KIND_PS5 | CS_KIND_PS4; eski işlevler yalnız PS5 arar */
 } cs_discover_ctx;
 
 static void cs_discovery_cb(ChiakiDiscoveryHost *host, void *user)
 {
 	cs_discover_ctx *ctx = user;
-	if(!host || !host->host_addr || !chiaki_discovery_host_is_ps5(host))
+	if(!host || !host->host_addr)
 		return;
-	const char *name = host->host_name ? host->host_name : "PS5";
+	bool ps5 = chiaki_discovery_host_is_ps5(host);
+	if(!(ctx->kinds & (ps5 ? CS_KIND_PS5 : CS_KIND_PS4)))
+		return;
+	const char *name = host->host_name ? host->host_name : (ps5 ? "PS5" : "PS4");
 	int awake = host->state == CHIAKI_DISCOVERY_HOST_STATE_READY ? 1 : 0;
-	if(ctx->id_cb)
+	if(ctx->kind_cb)
+		ctx->kind_cb(host->host_addr, name, awake, host->running_app_titleid, host->running_app_name, host->host_id,
+				ps5 ? 5 : 4, host->system_version, ctx->user);
+	else if(ctx->id_cb)
 		ctx->id_cb(host->host_addr, name, awake, host->running_app_titleid, host->running_app_name, host->host_id, ctx->user);
 	else if(ctx->ex_cb)
 		ctx->ex_cb(host->host_addr, name, awake, host->running_app_titleid, host->running_app_name, ctx->user);
@@ -156,7 +164,7 @@ CS_API int cs_discover(const char *const *targets, int target_count, int timeout
 {
 	if(!targets || target_count <= 0 || !callback)
 		return 1;
-	cs_discover_ctx ctx = { callback, NULL, user, NULL };
+	cs_discover_ctx ctx = { callback, NULL, user, NULL, NULL, CS_KIND_PS5 };
 	return cs_discover_run(targets, target_count, timeout_ms, ctx);
 }
 
@@ -164,7 +172,7 @@ CS_API int cs_discover_ex(const char *const *targets, int target_count, int time
 {
 	if(!targets || target_count <= 0 || !callback)
 		return 1;
-	cs_discover_ctx ctx = { NULL, callback, user };
+	cs_discover_ctx ctx = { NULL, callback, user, NULL, NULL, CS_KIND_PS5 };
 	return cs_discover_run(targets, target_count, timeout_ms, ctx);
 }
 
@@ -172,7 +180,16 @@ CS_API int cs_discover_id(const char *const *targets, int target_count, int time
 {
 	if(!targets || target_count <= 0 || !callback)
 		return 1;
-	cs_discover_ctx ctx = { NULL, NULL, user, callback };
+	cs_discover_ctx ctx = { NULL, NULL, user, callback, NULL, CS_KIND_PS5 };
+	return cs_discover_run(targets, target_count, timeout_ms, ctx);
+}
+
+CS_API int cs_discover_kind(const char *const *targets, int target_count, int timeout_ms, int kinds,
+		cs_console_kind_cb callback, void *user)
+{
+	if(!targets || target_count <= 0 || !callback || !(kinds & (CS_KIND_PS5 | CS_KIND_PS4)))
+		return 1;
+	cs_discover_ctx ctx = { NULL, NULL, user, NULL, callback, kinds & (CS_KIND_PS5 | CS_KIND_PS4) };
 	return cs_discover_run(targets, target_count, timeout_ms, ctx);
 }
 
@@ -214,17 +231,32 @@ static int cs_discover_run(const char *const *targets, int target_count, int tim
 				continue;
 			struct sockaddr_in *address = &addresses[address_count];
 			address->sin_family = AF_INET;
-			address->sin_port = htons(CHIAKI_DISCOVERY_PORT_PS5);
 			if(inet_pton(AF_INET, targets[i], &address->sin_addr) == 1)
 				address_count++;
 		}
 	}
 
-	char version[] = CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5;
+	/* Her tür için ayrı paket: kapı ve protokol sürümü farklı (PS5 9302/00030010, PS4 987/00020020). Kayıtlı PS5
+	 * aranırken yalnız PS5 paketi gider. */
+	char version_ps5[] = CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5;
+	char version_ps4[] = CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS4;
+	struct { int kind; uint16_t port; char *version; } probes[2];
+	int probe_count = 0;
+	if(ctx.kinds & CS_KIND_PS5)
+	{
+		probes[probe_count].kind = CS_KIND_PS5;
+		probes[probe_count].port = CHIAKI_DISCOVERY_PORT_PS5;
+		probes[probe_count++].version = version_ps5;
+	}
+	if(ctx.kinds & CS_KIND_PS4)
+	{
+		probes[probe_count].kind = CS_KIND_PS4;
+		probes[probe_count].port = CHIAKI_DISCOVERY_PORT_PS4;
+		probes[probe_count++].version = version_ps4;
+	}
 	ChiakiDiscoveryPacket packet;
 	memset(&packet, 0, sizeof(packet));
 	packet.cmd = CHIAKI_DISCOVERY_CMD_SRCH;
-	packet.protocol_version = version;
 
 	/* Yanıt kaçmasın diye arama süre dolana kadar tekrarlanır. Ağ taraması (8'den çok adres) yalnız iki tur gönderir ve
 	 * paketler arasında 4 ms beklenir (en çok ~250 paket/sn; #1366: her turda yüzlerce paket ve ARP genel yayını birkaç
@@ -240,7 +272,12 @@ static int cs_discover_run(const char *const *targets, int target_count, int tim
 			{
 				if(sweep && chiaki_time_now_monotonic_ms() >= end)
 					break;
-				chiaki_discovery_send(&discovery, &packet, (struct sockaddr *)&addresses[i], sizeof(struct sockaddr_in));
+				for(int p = 0; p < probe_count; p++)
+				{
+					packet.protocol_version = probes[p].version;
+					addresses[i].sin_port = htons(probes[p].port);
+					chiaki_discovery_send(&discovery, &packet, (struct sockaddr *)&addresses[i], sizeof(struct sockaddr_in));
+				}
 				if(sweep)
 					cs_sleep_ms(CS_SWEEP_PACE_MS);
 			}
@@ -258,11 +295,16 @@ static int cs_discover_run(const char *const *targets, int target_count, int tim
 
 CS_API int cs_wake(const char *host, uint64_t credential)
 {
+	return cs_wake_kind(host, credential, 1);
+}
+
+CS_API int cs_wake_kind(const char *host, uint64_t credential, int ps5)
+{
 	if(!host)
 		return 1;
 	ChiakiLog log;
 	chiaki_log_init(&log, CHIAKI_LOG_ERROR, cs_log_forward, NULL);
-	ChiakiErrorCode err = chiaki_discovery_wakeup(&log, NULL, host, credential, true);
+	ChiakiErrorCode err = chiaki_discovery_wakeup(&log, NULL, host, credential, ps5 != 0);
 	return err == CHIAKI_ERR_SUCCESS ? 0 : (int)err;
 }
 
@@ -338,6 +380,18 @@ static bool cs_regist_done(void *user)
 CS_API int cs_register(const char *host, const uint8_t account_id[8], uint32_t pin,
 		cs_registered_console *out, uint32_t *reason, cs_log_cb log, void *user)
 {
+	return cs_register_target(host, account_id, pin, CHIAKI_TARGET_PS5_1, out, reason, log, user);
+}
+
+CS_API int cs_register_target(const char *host, const uint8_t account_id[8], uint32_t pin, int target,
+		cs_registered_console *out, uint32_t *reason, cs_log_cb log, void *user)
+{
+	return cs_register_search(host, account_id, pin, target, 0, out, reason, log, user);
+}
+
+CS_API int cs_register_search(const char *host, const uint8_t account_id[8], uint32_t pin, int target, int broadcast,
+		cs_registered_console *out, uint32_t *reason, cs_log_cb log, void *user)
+{
 	if(reason)
 		*reason = 0;
 	if(!host || !account_id || !out)
@@ -365,9 +419,11 @@ CS_API int cs_register(const char *host, const uint8_t account_id[8], uint32_t p
 
 	ChiakiRegistInfo info;
 	memset(&info, 0, sizeof(info));
-	info.target = CHIAKI_TARGET_PS5_1;
+	info.target = (ChiakiTarget)target;
 	info.host = host;
-	info.broadcast = false;
+	/* chiaki-ng arayüzündeki gibi: yayın açıkken arama bağlanmamış soketten gider ve yanıt hangi adresten gelirse
+	 * gelsin alınır (adres 255.255.255.255 ise ağın tamamına sorulur); kayıt isteği yanıt veren adrese gider. */
+	info.broadcast = broadcast != 0;
 	info.psn_online_id = NULL;
 	memcpy(info.psn_account_id, account_id, CHIAKI_PSN_ACCOUNT_ID_SIZE);
 	info.pin = pin;
@@ -952,12 +1008,28 @@ CS_API cs_session *cs_session_start_ex(const char *host, const uint8_t regist_ke
 		const uint8_t account_id[8], int max_fps, int video_height,
 		cs_frame_cb frame, cs_event_cb event, cs_log_cb log, void *user)
 {
-	return cs_session_start_ex2(host, regist_key, morning, account_id, max_fps, 30, video_height, CS_QUALITY_STANDARD,
+	return cs_session_start_ex3(host, regist_key, morning, account_id, max_fps, 30, video_height, CS_QUALITY_STANDARD, 1,
+			frame, NULL, event, log, user);
+}
+
+CS_API cs_session *cs_session_start_console(const char *host, const uint8_t regist_key[0x10], const uint8_t morning[0x10],
+		const uint8_t account_id[8], int max_fps, int video_height, int ps5,
+		cs_frame_cb frame, cs_event_cb event, cs_log_cb log, void *user)
+{
+	return cs_session_start_ex3(host, regist_key, morning, account_id, max_fps, 30, video_height, CS_QUALITY_STANDARD, ps5,
 			frame, NULL, event, log, user);
 }
 
 CS_API cs_session *cs_session_start_ex2(const char *host, const uint8_t regist_key[0x10], const uint8_t morning[0x10],
 		const uint8_t account_id[8], int max_fps, int video_fps, int video_height, int quality,
+		cs_frame_cb frame, cs_audio_cb audio, cs_event_cb event, cs_log_cb log, void *user)
+{
+	return cs_session_start_ex3(host, regist_key, morning, account_id, max_fps, video_fps, video_height, quality, 1,
+			frame, audio, event, log, user);
+}
+
+CS_API cs_session *cs_session_start_ex3(const char *host, const uint8_t regist_key[0x10], const uint8_t morning[0x10],
+		const uint8_t account_id[8], int max_fps, int video_fps, int video_height, int quality, int ps5,
 		cs_frame_cb frame, cs_audio_cb audio, cs_event_cb event, cs_log_cb log, void *user)
 {
 	if(!host || !regist_key || !morning || !account_id)
@@ -977,7 +1049,7 @@ CS_API cs_session *cs_session_start_ex2(const char *host, const uint8_t regist_k
 
 	/* Yüksek kalite: HEVC (aynı bit hızında H.264'ten belirgin temiz) ve daha yüksek bit hızı. Çözücü bu DLL'de
 	 * yoksa H.264'e dönülür. */
-	bool hevc = quality == CS_QUALITY_HIGH;
+	bool hevc = quality == CS_QUALITY_HIGH && ps5;
 	if(hevc && cs_decoder_init_hardware(&session->decoder, true) != 0)
 	{
 		cs_logf(log, user, 1, "%s", "HEVC decoder not available, using H.264");
@@ -996,7 +1068,9 @@ CS_API cs_session *cs_session_start_ex2(const char *host, const uint8_t regist_k
 
 	ChiakiConnectInfo info;
 	memset(&info, 0, sizeof(info));
-	info.ps5 = true;
+	/* PS4'te libchiaki oturum sürümünü PS4'le kendisi uzlaşır ve sunucu türünü (0 PS4, 1 PS4 Pro) öğrenir: düz PS4
+	 * 1080p veremez, istek 720p'ye iner (video_profile_auto_downgrade); PS4 Pro 1080p verir. Görüntü hep H.264. */
+	info.ps5 = ps5 != 0;
 	info.host = host; /* libchiaki adresi oturum açılırken kopyalar */
 	memcpy(info.regist_key, regist_key, sizeof(info.regist_key));
 	memcpy(info.morning, morning, sizeof(info.morning));

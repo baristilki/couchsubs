@@ -237,6 +237,10 @@ public partial class MainView : UserControl
         Toggle.Content = text[controller.IsStarting ? "Starting…" : demo ? "Exit Demo Mode" : running ? "Stop Translating" : "Start Translating"];
         // Altyazının gideceği bir yer yoksa (TV seçili ama bağlı değil) çeviri başlatılamaz.
         Toggle.IsEnabled = !controller.IsStarting && (running || demo || controller.CanStart);
+        // "Ekranı Karart" (#1584): çeviri sürerken dördüncü düğme (Mac ile aynı sıra ve oran).
+        DimButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        DimGap.Width = running ? new GridLength(Sp.V("s")) : new GridLength(0);
+        DimColumn.Width = running ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
         ModelCard.Visibility = controller.ModelInstalled ? Visibility.Collapsed : Visibility.Visible;
         EngineCard.Visibility = controller.TranslatorStatus == TranslatorStatus.EngineFailed ? Visibility.Visible : Visibility.Collapsed;
         // Çevrimiçi motor çeviremiyor; satırlar bu arada cihaz üstü modelle geliyor.
@@ -277,29 +281,29 @@ public partial class MainView : UserControl
 
     private void OnSettings(object sender, RoutedEventArgs e) => SettingsView.Open(Window.GetWindow(this), controller);
 
-    // Durum karoları ilgili ayara gider (Mac HomeTile): konsol → Konsol ve Kaynak, TV → Ayarlar (TV kurulmadıysa TV adımı),
+    // Durum karoları ilgili ayara gider (Mac HomeTile): konsol → Cihazlar, TV → Cihazlar (TV kurulmadıysa TV adımı),
     // oyun → "Hangi Oyun?", çeviri → Çeviri.
     private void OnConsoleTile(object sender, RoutedEventArgs e)
     {
         if (controller.NeedsXboxLink) controller.LinkXbox();
-        else SettingsView.Open(Window.GetWindow(this), controller, SettingsSection.PictureSource);
+        else SettingsView.Open(Window.GetWindow(this), controller, SettingsDestination.Devices);
     }
 
     private void OnTvTile(object sender, RoutedEventArgs e)
     {
         if (controller.ShowsOnTv && !controller.HasTv) controller.Step = OnboardingStep.Tv;
-        else SettingsView.Open(Window.GetWindow(this), controller, SettingsSection.Appearance);
+        else SettingsView.Open(Window.GetWindow(this), controller, SettingsDestination.Devices);
     }
 
     private void OnGameTile(object sender, RoutedEventArgs e) => controller.AskGame();
 
-    private void OnEngineTile(object sender, RoutedEventArgs e) => SettingsView.Open(Window.GetWindow(this), controller, SettingsSection.Translation);
+    private void OnEngineTile(object sender, RoutedEventArgs e) => SettingsView.Open(Window.GetWindow(this), controller, SettingsDestination.Translation);
 
     private void OnTranslationSettings(object sender, RoutedEventArgs e) =>
-        SettingsView.Open(Window.GetWindow(this), controller, SettingsSection.Translation);
+        SettingsView.Open(Window.GetWindow(this), controller, SettingsDestination.Translation);
 
     private void OnPictureSourceSettings(object sender, RoutedEventArgs e) =>
-        SettingsView.Open(Window.GetWindow(this), controller, SettingsSection.PictureSource);
+        SettingsView.Open(Window.GetWindow(this), controller, SettingsDestination.Devices);
 
     /// <summary>Kabuk bu ana ekranı bırakınca (kurulum yeniden açıldı) denetleyiciden ayrılır.</summary>
     public void Detach()
@@ -328,8 +332,12 @@ public partial class MainView : UserControl
         else if (controller.IsXbox)
             ConsoleTile.Show(text["Xbox · Beta"], "Xbox", shortState, consoleTone, "\uE7FC", IconTone.Olive);
         else
-            ConsoleTile.Show("PS5", controller.Console?.Name is { Length: > 0 } name ? name : controller.CanStart ? "PS5" : text["Not Set Up"],
+        {
+            // Kayıtlı konsolun türü (PS5 ya da PS4).
+            var kind = controller.Console is { } registered ? global::CouchSubs.RemotePlay.ConsoleTarget.Name(registered.Kind) : "PS5";
+            ConsoleTile.Show(kind, controller.Console?.Name is { Length: > 0 } name ? name : controller.CanStart ? kind : text["Not Set Up"],
                 shortState ?? (controller.CanStart ? text["Ready"] : null), consoleTone, "\uE7FC", IconTone.Gray);
+        }
 
         if (!controller.ShowsOnTv) TvTile.Show(text["Computer Screen"], text["This PC"], null, StatusTone.Good, "\uE7F8", IconTone.Teal);
         else if (!controller.HasTv) TvTile.Show("TV", text["Not Set Up"], null, StatusTone.Idle, "\uE7F4", IconTone.Gray);
@@ -442,7 +450,7 @@ public partial class MainView : UserControl
             case HomeProblemKind.PictureStopped:
                 AddFix(text["Reconnect Now"], null, primary: true, () => controller.Reconnect());
                 AddFix(text["Open the Connection Test"], null, primary: false,
-                    () => SettingsView.Open(Window.GetWindow(this), controller, SettingsSection.PictureSource));
+                    () => SettingsView.Open(Window.GetWindow(this), controller, SettingsDestination.Devices));
                 break;
             case HomeProblemKind.MenuOpen:
                 var on = controller.Settings is { AutoScreenText: true, ScreenTextMenus: true };
@@ -450,7 +458,7 @@ public partial class MainView : UserControl
                     () => controller.Settings = controller.Settings with { AutoScreenText = true, ScreenTextMenus = true });
                 break;
             default:
-                AddFix(text["Draw the Area Manually"], null, primary: false, () => SettingsView.Open(Window.GetWindow(this), controller));
+                AddFix(text["Draw the Area Manually"], null, primary: false, () => SettingsView.Open(Window.GetWindow(this), controller, SettingsDestination.Reading));
                 break;
         }
     }
@@ -501,6 +509,9 @@ public partial class MainView : UserControl
     private void OnHistory(object sender, RoutedEventArgs e) => ShellWindow.Navigate(ShellTab.History);
 
     /// <summary>Ekranı Çevir (kısayoldaki gibi): ekranın tamamı bir kez çevrilir.</summary>
+    /// <summary>"Ekranı Karart" (#1584): CouchSubs'ın ekranını siyah pencere örter (ScreenDimWindow), çeviri sürer.</summary>
+    private void OnDimScreen(object sender, RoutedEventArgs e) => controller.DimScreen();
+
     private async void OnTranslateScreen(object sender, RoutedEventArgs e)
     {
         try { await controller.TranslateScreenAsync(); }

@@ -7,17 +7,17 @@
              xmlns:c="clr-namespace:CouchSubs.App.Controls"
              xmlns:t="clr-namespace:CouchSubs.App.Theme"
              xmlns:local="clr-namespace:CouchSubs.App.Views">
-    <!-- Mac OutputSettings: kart başlığı "Altyazıyı göster", kısa etiketli seçici (TV / Bu PC / İkisi de / OBS), anlamı
+    <!-- Mac OutputSettings: kart başlığı "Altyazıyı göster", kısa etiketli seçici (TV / Bu Bilgisayar / İkisi de / Yalnız Yayın (OBS)), anlamı
          altındaki cümlede. OBS adresleri kopyala simgesi kutunun içinde olan tam yuvarlak kutularda (CopyField). -->
-    <c:Card Title="{t:T 'Show subtitles on'}">
+    <c:Card Title="{t:T 'Show Subtitles On'}">
         <c:SpacedStack>
             <StackPanel>
                 <Border Style="{StaticResource SegmentGroup}" HorizontalAlignment="Stretch">
                     <UniformGrid Rows="1">
                         <RadioButton x:Name="OutputTv" Content="TV" GroupName="subtitleOutput" Style="{StaticResource SegmentButton}" Checked="OnOutput" Tag="Tv" />
-                        <RadioButton x:Name="OutputComputer" Content="{t:T 'This PC'}" GroupName="subtitleOutput" Style="{StaticResource SegmentButton}" Checked="OnOutput" Tag="Computer" />
+                        <RadioButton x:Name="OutputComputer" Content="{t:T 'This Computer'}" GroupName="subtitleOutput" Style="{StaticResource SegmentButton}" Checked="OnOutput" Tag="Computer" />
                         <RadioButton x:Name="OutputBoth" Content="{t:T 'Both'}" GroupName="subtitleOutput" Style="{StaticResource SegmentButton}" Checked="OnOutput" Tag="Both" />
-                        <RadioButton x:Name="OutputObs" Content="OBS" GroupName="subtitleOutput" Style="{StaticResource SegmentButton}" Checked="OnOutput" Tag="Obs" />
+                        <RadioButton x:Name="OutputObs" Content="{t:T 'Stream Only (OBS)'}" GroupName="subtitleOutput" Style="{StaticResource SegmentButton}" Checked="OnOutput" Tag="Obs" />
                     </UniformGrid>
                 </Border>
                 <TextBlock x:Name="OutputHint" Style="{StaticResource HintText}" Margin="{t:Sp '0,unitHint,0,0'}" />
@@ -33,11 +33,11 @@
                 </c:SpacedStack>
             </c:SpacedStack>
             <c:SpacedStack x:Name="ComputerPanel">
-                <c:Unit Title="{t:T 'Computer screen'}">
+                <c:Unit Title="{t:T 'Subtitle Window'}">
                     <StackPanel>
                         <TextBlock x:Name="WindowHint" Style="{StaticResource HintText}" Margin="{t:Sp '0,0,0,s'}"
                                    Text="{t:T 'Subtitles appear in a window on this computer, over the game or PS Remote Play.'}" />
-                        <Button x:Name="Adjust" Content="{t:T 'Position the subtitles'}" HorizontalAlignment="Left" Click="OnAdjust" />
+                        <Button x:Name="Adjust" Content="{t:T 'Move the Window'}" HorizontalAlignment="Left" Click="OnAdjust" />
                     </StackPanel>
                 </c:Unit>
                 <StackPanel>

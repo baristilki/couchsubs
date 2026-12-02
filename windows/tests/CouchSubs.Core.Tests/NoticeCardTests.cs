@@ -215,4 +215,57 @@ public class NoticeCardTests
             Assert.Empty(areas);
         }
     }
+
+    /// <summary>
+    /// #1443 (beta.116, günlük 09:28:35 ve 11:03:20): kartı bulunamayan sağ kenar blokları (kayan uzun mesajın alanın kestiği
+    /// parçaları) altyazıya girmez; aynı karedeki ortalı konuşma kalır (ortak dosyanın "side" bölümü).
+    /// </summary>
+    [Fact]
+    public void SideBlocksWithoutACardAreNotSubtitles()
+    {
+        var side = Vectors().GetProperty("side");
+        var area = Box(side.GetProperty("area"));
+        double aw = area.Right - area.Left, ah = area.Bottom - area.Top;
+        foreach (var item in side.GetProperty("cases").EnumerateArray())
+        {
+            var name = item.GetProperty("name").GetString()!;
+            var reading = new Reading(item.GetProperty("lines").EnumerateArray().Select(line =>
+            {
+                var b = Box(line.GetProperty("box"));
+                return new TextLine(line.GetProperty("text").GetString()!,
+                    new TextBox((b.Left - area.Left) / aw, (b.Top - area.Top) / ah, (b.Right - area.Left) / aw, (b.Bottom - area.Top) / ah), 1);
+            }).ToList());
+            var (kept, dropped) = NoticeCard.WithoutSide(reading, area);
+            Assert.True(item.GetProperty("kept").EnumerateArray().Select(t => t.GetString()!).SequenceEqual(kept.Lines.Select(l => l.Text)), name);
+            var want = item.GetProperty("side").EnumerateArray().Select(b => string.Join("|", b.EnumerateArray().Select(t => t.GetString()))).ToList();
+            Assert.True(want.SequenceEqual(dropped.Select(b => string.Join("|", b.Lines.Select(l => l.Text)))), name);
+        }
+    }
+
+    /// <summary>Kayıtlı okuması olan bütün gerçek karelerde (konuşma, kâğıt ilan, tabela, telefon, menü) sağ kenar kuralı
+    /// ortalı altyazıyı değiştirmez ("Tam ekran" alan kurala girmez). Seçilen blok kendisi sağ kenardaysa (telefon sohbeti
+    /// gta6-telefon-sohbet-1; altyazı hattında telefon yolu zaten atar) kuralla atılır.</summary>
+    [Fact]
+    public void SideRuleKeepsEveryRealSubtitle()
+    {
+        var cards = Vectors().GetProperty("real").EnumerateArray().Select(r => r.GetProperty("frame").GetString()).ToHashSet();
+        var checkedCount = 0;
+        var sideNames = new List<string>();
+        foreach (var path in Directory.GetFiles(FramesDirectory(), "*.jpg").Order())
+        {
+            var name = Path.GetFileNameWithoutExtension(path);
+            if (cards.Contains(name) || Recorded(name) is not { } recorded || ScreenNotices.IsWholeScreen(recorded.Area)) continue;
+            var before = recorded.Reading.SubtitleBlock(recorded.Area);
+            var after = NoticeCard.WithoutSide(recorded.Reading, recorded.Area).Kept.SubtitleBlock(recorded.Area).Text;
+            if (before.Box is { } box && box.PlacedIn(recorded.Area).Left >= NoticeCard.SideLeft)
+            {
+                sideNames.Add(name);
+                continue;
+            }
+            Assert.True(before.Text == after, $"{name}: {before.Text} → {after}");
+            checkedCount++;
+        }
+        Assert.True(checkedCount > 20, checkedCount.ToString());
+        Assert.Equal(["gta6-telefon-sohbet-1"], sideNames);
+    }
 }

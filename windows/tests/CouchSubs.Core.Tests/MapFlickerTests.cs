@@ -110,6 +110,26 @@ public class MapFlickerTests
         }
     }
 
+    /// <summary>
+    /// Harita düzeni geç bulununca (CS-SF2Y83, iPhone 1.0.17): harita açılırken tuş çubuğu ("RECENTER", "ADD MARKER")
+    /// düzen bulunmadan ikiz seçildi; düzen bulunduktan sonra satır hafızası ikizi geri taşıyor, haritanın üstünde dev ikiz
+    /// kutular kalıyordu. Düzen sürerken saklı ikiz geri gelmez, satır yerinde örtülür. Mac ve Android aynı.
+    /// </summary>
+    [Fact]
+    public void StoredTwinDoesNotReturnInMapLayout()
+    {
+        var memory = new Dictionary<string, RegionWatcher.RowPaint>();
+        (string Text, TextBox Box)[] rows = [("RECENTER", new TextBox(0.30, 0.93, 0.36, 0.96)), ("ADD MARKER", new TextBox(0.40, 0.93, 0.47, 0.96))];
+        string?[] Pass(string mode, bool map)
+        {
+            var blocks = rows.Select((row, i) => new RegionWatcher.Block(i, 1, row.Box, 0.03) { Paint = Paint(mode, row.Box) }).ToList();
+            return [.. RegionWatcher.SteadyPaints(blocks, [.. rows.Select(row => row.Text)], memory, map).Select(block => block.Paint?.Mode)];
+        }
+        Assert.Equal<string?>([PaintMode.Twin, PaintMode.Twin], Pass("twin", false));
+        Assert.Equal<string?>([PaintMode.Cover, PaintMode.Cover], Pass("twin", true));
+        Assert.Equal<string?>([PaintMode.Cover, PaintMode.Cover], Pass("beside", true));
+    }
+
     [Fact]
     public void RowPaintStaysWhileTextUnchanged()
     {

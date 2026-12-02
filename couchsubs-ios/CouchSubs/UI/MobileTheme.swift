@@ -50,6 +50,21 @@ enum Mobile {
         static let tag: CGFloat = DS.size("badge")
     }
 
+    /// iPad yerleşimi: geniş pencerede (iPad, tam ekran ya da geniş bölünmüş pencere) ekranlar ortada sınırlı genişlikte bir
+    /// sütunda çizilir; satırlar ve kartlar ekranın iki ucuna uzamaz, yatayda sıkışma olmaz. iPhone'da (yatay Pro Max
+    /// dahil) ve iPad'in dar bölünmüş penceresinde (Slide Over, ⅓ bölme) sınır yok: görünüm iPhone'la birebir aynı.
+    enum Layout {
+        /// İçerik sütununun en büyük genişliği (başlık, kartlar, alt düğmeler, reklam şeridi).
+        static let column: CGFloat = 720
+        /// Cam sekme çubuğunun en büyük genişliği (üç sekme; geniş sütunda iki uca yayılmaz).
+        static let tabBar: CGFloat = 440
+
+        /// Bu pencerede iPad sütunu kullanılır mı. `sizeClass` görünümün yatay boy sınıfı.
+        @MainActor static func padColumn(_ sizeClass: UserInterfaceSizeClass?) -> Bool {
+            UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular
+        }
+    }
+
     /// Yeni arayüzün renkleri (açık ve koyu görünüm). Eski adlar korunur; ekranlar bunları kullanır.
     enum Palette {
         static let deep = Color.dsBackground
@@ -609,10 +624,15 @@ struct MobileScreen<Header: View, Content: View, Bottom: View>: View {
     @ViewBuilder var bottom: Bottom
     @Environment(\.mobileAdBand) private var adBand
     @Environment(\.perdeTabBar) private var tabBar
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    /// iPad'in geniş penceresinde ortadaki sütun (Mobile.Layout); iPhone'da false.
+    private var pad: Bool { Mobile.Layout.padColumn(sizeClass) }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Mobile.Space.cards) { content }
+                .padColumn(pad)
                 .padding(.horizontal, Mobile.Space.screen)
                 .padding(.top, Mobile.Space.gap)
                 .padding(.bottom, Mobile.Space.screen)
@@ -622,6 +642,7 @@ struct MobileScreen<Header: View, Content: View, Bottom: View>: View {
         .softScrollEdges()
         .edgeBar(.top) {
             header
+                .padColumn(pad)
                 .padding(.horizontal, Mobile.Space.screen)
                 .padding(.top, Mobile.Space.inline)
                 .padding(.bottom, Mobile.Space.hair)
@@ -631,8 +652,12 @@ struct MobileScreen<Header: View, Content: View, Bottom: View>: View {
                 bottom
                 if adBand { DSAdBand() }
                 // Perde cam sekme çubuğu: reklam şeridinin altında, ekranın en altında.
-                if let tabBar { PerdeTabBar(active: tabBar.active, select: tabBar.select) }
+                if let tabBar {
+                    PerdeTabBar(active: tabBar.active, select: tabBar.select)
+                        .frame(maxWidth: pad ? Mobile.Layout.tabBar : .infinity)
+                }
             }
+            .padColumn(pad)
             .padding(.horizontal, Mobile.Space.screen)
             .padding(.top, tabBar != nil || adBand ? Mobile.Space.gap : 0)
             .padding(.bottom, tabBar != nil ? Mobile.Space.hair : adBand ? Mobile.Space.inline : Mobile.Space.screen)
@@ -648,6 +673,16 @@ struct MobileScreen<Header: View, Content: View, Bottom: View>: View {
 }
 
 extension View {
+    /// iPad'in geniş penceresinde ortada en çok `Mobile.Layout.column` genişliğinde sütun; `on` false ise (iPhone, dar
+    /// bölünmüş pencere) görünüm hiç değişmez.
+    @ViewBuilder func padColumn(_ on: Bool) -> some View {
+        if on {
+            frame(maxWidth: Mobile.Layout.column, alignment: .leading).frame(maxWidth: .infinity)
+        } else {
+            self
+        }
+    }
+
     /// Kaydırmanın üstünde yüzen kenar çubuğu. iOS 26+: `safeAreaBar` (kaydırma kenarı efektini sistem çizer);
     /// öncesi: `safeAreaInset` ve çubuğun arkasında içe doğru sönen bulanık malzeme (`EdgeFade`).
     @ViewBuilder func edgeBar<Bar: View>(_ edge: VerticalEdge, @ViewBuilder bar: () -> Bar) -> some View {

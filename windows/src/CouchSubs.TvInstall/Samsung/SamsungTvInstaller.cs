@@ -734,17 +734,24 @@ public sealed partial class SamsungTvInstaller(string host, string profilesDirec
         if (developerIp is not null && local is not null && developerIp != local)
             Log.Write($"UYARI: TV'deki Host PC IP ({developerIp}) bu bilgisayarın adresi ({local}) değil; TV bağlantıyı kesecek.");
         var device = new SdbTcpDevice(address, SdbPort);
+        var connected = false;
         try
         {
             await device.ConnectAsync(cancellationToken);
+            connected = true;
             Log.Write($"sdb bağlantısı kuruldu ({host}:{SdbPort}).");
             return device;
         }
         catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            await device.DisposeAsync();
             throw new SamsungInstallException(SamsungInstallError.Unreachable,
                 $"sdb {host}:{SdbPort}: {error.Message} (bu bilgisayar {local ?? "?"}, TV'deki Host PC IP {developerIp ?? "?"})");
+        }
+        finally
+        {
+            // Bağlanamayan cihaz her hata yolunda bırakılır; çağıran iptal ettiğinde filtre tutmadığından eskiden açık
+            // kalıyordu (Android: AdbConnection.ConnectAsync, #1629).
+            if (!connected) await device.DisposeAsync();
         }
     }
 

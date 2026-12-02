@@ -369,6 +369,15 @@ body.band #subtitle-text, body.band #subtitle-prev-text, body.band #subtitle-pre
 /* Bantta örtü de ekranın iki kenarına uzanır; köşeleri yuvarlak kalınca ekran kenarında köşelerden oyun görünüyordu. */
 body.band #subtitle-cover { border-radius: 0; }
 
+/* "Köşe: Köşeli" (app.js applyStyle, style.corners; #1613): altyazı kutusu, örtü ve bizim çizdiğimiz ekran yazısı/ek alan
+   kutuları GTA 6'nın kendi altyazı zemini gibi düz, sivri köşeli dikdörtgen. Oyunun kendi şeklini taklit eden çizimler
+   değişmez: GTA 6 telefonunun balonları ve paneli (.phone, .bubble, .phone-panel) ve oyundan ölçülen köşe (satır içi
+   border-radius, placeTwin) olduğu gibi kalır. */
+body.square #subtitle-text, body.square #subtitle-prev-text, body.square #subtitle-prev2-text,
+body.square #subtitle-cover,
+body.square #screen .item:not(.bubble), body.square #regions .region-blocks .item:not(.phone),
+body.square #regions .region { border-radius: 0; }
+
 /* Panel ve bekleme ekranı: design/tokens.json'un koyu tema renkleri (docs/TASARIM.md). Köşeler belirteç ölçeğinin
    TV'deki iki katıdır: büyük kutular 32 (card), küçük notlar ve düğmeler 24 (control). En küçük arayüz yazısı 24 px.
    Köşedeki kutular TV'nin güvenli alanında durur (1080p'de üstte 54, yanlarda 96 piksel; Android TV'nin 27/48 dp'si):
@@ -544,6 +553,26 @@ body.band #subtitle-cover { border-radius: 0; }
 }
 #panel-tip.hidden { display: none; }
 #panel-tip b { display: block; color: #F5B83D; font-size: 30px; margin-bottom: 6px; }
+
+/* Kayıtlı girişte konsol yoktu, doğru girişe geçildi (#1598): panel ipucuyla aynı yerde ve görünüşte, 9 sn. */
+#input-note {
+  position: absolute;
+  left: 50%;
+  top: 54px;
+  transform: translateX(-50%);
+  z-index: 21;
+  max-width: 1100px;
+  padding: 18px 30px;
+  border-radius: 24px;
+  border: 2px solid #F5B83D;
+  background: rgba(20, 21, 24, 0.95);
+  color: #F3EEE4;
+  font-size: 24px;
+  line-height: 1.4;
+  text-align: center;
+}
+#input-note.hidden { display: none; }
+#input-note b { display: block; color: #F5B83D; font-size: 30px; margin-bottom: 6px; }
 
 /* HDMI görüntüsü gelmeyince ortada açılan kutu: neden, ne yapılacağı ve HDMI girişi düğmeleri (◀▶ ve Tamam, ya da 1–4). */
 #no-picture { z-index: 22; }

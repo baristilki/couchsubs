@@ -310,7 +310,7 @@ final class NewDesignTests: XCTestCase {
         ditto.waitUntilExit()
         let folder = unzip.appendingPathComponent("CouchSubs-gunluk", isDirectory: true)
         let names = try manager.contentsOfDirectory(atPath: folder.path).sorted()
-        XCTAssertEqual(names, ["altyazi.log", "bilgi.txt", "tvinstall.log"])
+        XCTAssertEqual(names, ["altyazi.log", "bilgi.txt", "cokme-ozetleri.txt", "tvinstall.log"])
         let tv = try String(contentsOf: folder.appendingPathComponent("tvinstall.log"), encoding: .utf8)
         XCTAssertFalse(tv.contains("A1B2C3"))
         XCTAssertFalse(tv.contains("AIzaSyX"))

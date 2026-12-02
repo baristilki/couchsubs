@@ -66,6 +66,45 @@ final class RegistrationReasonTests: XCTestCase {
         }
     }
 
+    /// PS5'in kayıt araması değişmedi (hep doğrudan); PS4 doğrudan aramaya yanıt vermezse bağlanmamış soketle, sonra yayınla
+    /// aranır (#1576: ilk gerçek PS4 doğrudan aramaya üç kez yanıt vermedi). IPv6 adreste yayın yok.
+    func testPs4SearchFallsBackToOpenSocketAndBroadcast() {
+        for attempt in 1...3 {
+            XCTAssertEqual(Registration.searchMode(kind: .ps5, attempt: attempt, host: "192.168.1.20"), .direct)
+        }
+        XCTAssertEqual(Registration.searchMode(kind: .ps4, attempt: 1, host: "192.168.100.11"), .direct)
+        XCTAssertEqual(Registration.searchMode(kind: .ps4, attempt: 2, host: "192.168.100.11"), .open)
+        XCTAssertEqual(Registration.searchMode(kind: .ps4, attempt: 3, host: "192.168.100.11"), .broadcast)
+        XCTAssertEqual(Registration.searchMode(kind: .ps4, attempt: 3, host: "fe80::1"), .open)
+
+        XCTAssertEqual(Registration.searchHost("192.168.100.11", mode: .direct), "192.168.100.11")
+        XCTAssertEqual(Registration.searchHost("192.168.100.11", mode: .open), "192.168.100.11")
+        XCTAssertEqual(Registration.searchHost("192.168.100.11", mode: .broadcast), "255.255.255.255")
+        XCTAssertEqual(Registration.searchNote(kind: .ps4, mode: .broadcast, attempt: 3),
+                       "PS4 kayıt araması ağa yayınla, 255.255.255.255 (deneme 3)")
+    }
+
+    /// Yedek yol konsola hiç ulaşmadan düşerse (iPhone'da yayın izni yok, yayın gönderilemedi) kullanıcı önceki "yanıt
+    /// vermedi"yi görür; konsol yanıt verip kodu reddettiyse o gösterilir.
+    func testFallbackSendErrorKeepsTheEarlierNoAnswer() {
+        XCTAssertTrue(Registration.keepPrevious(.noAnswer, current: .localNetworkBlocked, mode: .broadcast))
+        XCTAssertTrue(Registration.keepPrevious(.noAnswer, current: .noFreePort, mode: .broadcast))
+        XCTAssertTrue(Registration.keepPrevious(.noAnswer, current: .failed, mode: .broadcast))
+        XCTAssertTrue(Registration.keepPrevious(.noAnswer, current: .noAnswer, mode: .broadcast))
+        XCTAssertFalse(Registration.keepPrevious(.noAnswer, current: .wrongCode, mode: .broadcast))
+        XCTAssertFalse(Registration.keepPrevious(.noAnswer, current: .wrongAccount, mode: .open))
+        XCTAssertFalse(Registration.keepPrevious(.noAnswer, current: .noFreePort, mode: .direct))
+    }
+
+    /// Kurulumdaki arama satırı PS5'e özgü değil; PS4'te kayıt hedefi de yazılır (#1576 günlüğünde "PS5 araması: PS4-106" yazıyordu).
+    func testConsoleSearchLineNamesKindAndTarget() {
+        XCTAssertEqual(ConsoleSearchLog.line([]), "Konsol araması: bulunamadı")
+        XCTAssertEqual(ConsoleSearchLog.line([
+            ConsoleInfo(host: "192.168.100.11", name: "PS4-106", isAwake: true, target: ConsoleTarget.ps4v10),
+            ConsoleInfo(host: "192.168.1.20", name: "PS5-123", isAwake: false, target: ConsoleTarget.ps5v1),
+        ]), "Konsol araması: PS4-106 192.168.100.11 (PS4, hedef 1000), PS5-123 192.168.1.20 (dinlenmede)")
+    }
+
     func testDetailPrefersThePs5Reason() {
         XCTAssertEqual(Registration.detail(from: ["Regist received HTTP code 403", "Reported Application Reason: 0x80108b09 (Regist failed, probably invalid PIN)",
                                                   "Regist eventually failed"]), "0x80108b09 (Regist failed, probably invalid PIN)")

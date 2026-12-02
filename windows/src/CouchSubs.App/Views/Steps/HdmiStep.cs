@@ -127,7 +127,7 @@ public sealed class HdmiStep : UserControl
         buttons.Children.Add(yes);
         buttons.Children.Add(next);
         right.Children.Add(buttons);
-        var remember = new TextBlock { Text = l["The choice is remembered. You can change it later in Settings › Consoles."], Margin = Sp.T("0", "m", "0", "0") };
+        var remember = new TextBlock { Text = l["The choice is remembered. You can change it later in Settings › Devices."], Margin = Sp.T("0", "m", "0", "0") };
         remember.SetResourceReference(StyleProperty, "HintText");
         right.Children.Add(remember);
         note.SetResourceReference(StyleProperty, "HintText");

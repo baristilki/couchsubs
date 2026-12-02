@@ -464,7 +464,8 @@ public static class ScreenTranslation
             var paragraph = group.Paragraphs[i];
             var text = translations[i].Trim();
             text = text.Length == 0 ? IconText.Indexed(paragraph, slots.Count) : IconText.Restore(text, prepared[i].Names, slots.Count);
-            changed |= !TextMatch.IsSimilar(TextMatch.Normalize(IconText.Plain(paragraph)), TextMatch.Normalize(IconText.Plain(text)), 0.90);
+            // Türkçe harfler düzleştirilerek karşılaştırılır ("Bos alan" = "Boş alan", #1443).
+            changed |= !TurkishText.IsUnchanged(IconText.Plain(paragraph), IconText.Plain(text));
             texts.Add(text);
             slots.AddRange(group.Icons is { } all && i < all.Count ? all[i] : []);
         }
@@ -879,9 +880,21 @@ public static class ScreenTranslation
             var words = part.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             return words.Length >= 1 && words.Length <= most && words.All(word =>
                 word.Count(char.IsLetter) >= 2 && word.All(c => char.IsLetter(c) || "'’-.".Contains(c))
-                && char.IsUpper(word[0]) && !SpeakerNameGuard.NotNames.Contains(word.ToLowerInvariant()));
+                && char.IsUpper(word[0]) && !SpeakerNameGuard.NotNames.Contains(word.ToLowerInvariant())
+                && !MenuWords.Contains(word.ToLowerInvariant()));
         });
     }
+
+    /// <summary>
+    /// "&amp;" ile bağlanan menü başlığı sözcükleri ad değildir ("SUBTITLES &amp; CAPTIONS", "Audio &amp; Video"): başlık
+    /// çevrilir (Mac ve Android aynı).
+    /// </summary>
+    internal static readonly HashSet<string> MenuWords =
+    [
+        "subtitles", "captions", "audio", "video", "sound", "music", "controls", "controller", "settings", "options",
+        "graphics", "display", "camera", "gameplay", "accessibility", "language", "weapons", "items", "gear", "map",
+        "missions", "stats", "skills", "inventory", "help", "tips", "brightness", "contrast", "privacy", "terms",
+    ];
 
     /// <summary>
     /// "&amp;" okunmamış karakter adı çifti ("JASON LUCIA", #1372): yazı tanıma sekme şeridindeki "&amp;"yi çoğu karede
@@ -1214,6 +1227,37 @@ public static class ScreenTranslation
     internal static bool IsDistance(string text) =>
         System.Text.RegularExpressions.Regex.IsMatch(text, @"^\s*\d[\d.,]*\s?(ft|m|mi|km|yd|yds)\s*$",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Harita işaretinin uzaklığı ya da rakamları okunamamış kalıntısı: <see cref="IsDistance"/> ya da tek başına birim
+    /// ("km", "m", "ft"; "m" bazen "rn" okunur). #1391 (beta.115): "MOVE TO VICE CITY km When ready…", "JOIN BILLY ON A JOB rn
+    /// Billy…". Yalnız satırın ucunda geniş boşlukla ayrı duran parça ve yan yana parça birleştirmesi için
+    /// (RegionWatcher.WithoutEdgeDistance, PieceOf). Mac/iPhone ve Android aynı. Sözcüklerin ucundaki çizgi ve noktalama atılarak
+    /// bakılır: yazı tanıma işaretin çizgisini uzaklığa katıyor ("207m-"; #1589 beta.118, Windows).
+    /// </summary>
+    internal static bool IsMapDistance(string text)
+    {
+        var trimmed = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Select(word => word.Trim(MapMarkPunctuation)).Where(word => word.Length > 0));
+        return IsDistance(trimmed) || System.Text.RegularExpressions.Regex.IsMatch(trimmed, @"^\s*(ft|m|mi|km|yd|yds|rn)\s*$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
+
+    /// <summary><see cref="IsMapDistance"/>: harita işaretinin uzaklığına yapışan çizgi ve noktalama.</summary>
+    private static readonly char[] MapMarkPunctuation = ['-', '–', '—', '_', '.', ',', ':', ';', '|', '~', '•', '·', '\'', '"', '‘', '’', '“', '”'];
+
+    /// <summary>
+    /// Harita işaretinin simgesinden okunan kırıntı ("J", "@", "(!)"): en çok üç işaret, en çok bir harf (tek başına "a", "A",
+    /// "I" sözcüktür, birim "m" uzaklığındır; sayılmaz), rakam yok. Yalnız uzaklıkla birlikte satırın ucunda atılır (RegionWatcher.WithoutEdgeDistance;
+    /// #1589). Mac/iPhone ve Android aynı.
+    /// </summary>
+    internal static bool IsMarkerCrumb(string word)
+    {
+        var plain = word.Trim();
+        if (plain.Length is 0 or > 3 || plain.Any(char.IsDigit) || IsMapDistance(plain)) return false;
+        var letters = plain.Count(char.IsLetter);
+        return letters == 0 || (letters == 1 && plain is not ("a" or "A" or "I"));
+    }
 
     private static int WordCount(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
 

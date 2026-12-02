@@ -301,6 +301,16 @@ class GamePack private constructor(
 data class PackMatch(val text: String, val packId: String? = null)
 
 /**
+ * "Yalnızca Oyun Paketi" anahtarı ne zaman etkili (#1431): oyun paketleri açık, dil İngilizce→Türkçe ve anahtar açık.
+ * Paketler kapalıyken ya da başka dil çiftinde anahtar etkisizdir, satırlar her zamanki gibi çevrilir. Mac/iPhone
+ * (PackOnlyMode.active) ve Windows (PackOnlyMode.Active) aynı; ortak deneme dosyası fixtures/pack-only.json.
+ */
+object PackOnlyMode {
+    fun active(gamePacks: Boolean, source: String, target: String, packOnly: Boolean): Boolean =
+        packOnly && gamePacks && source == "en" && target == "tr"
+}
+
+/**
  * Uygulamayla gelen ve kullanıcının klasörüne bırakılan paketler (Windows: GamePackLibrary). Sıra: uygulamanınkiler,
  * sonra kullanıcınınkiler (dosya adına göre), en son içe aktarılanlar; aynı anahtarda sonraki kazanır, aynı kimlikli pakette kullanıcının dosyası
  * uygulamanınkinin yerine geçer. Ayarlarda kapatılan paketlere bakılmaz.
@@ -437,11 +447,20 @@ class GamePackLibrary(
         val indices = only?.sortedDescending() ?: listOfNotNull(chosen)
         for (index in indices) {
             val pack = current.getOrNull(index)?.first?.takeIf { it.id !in disabled } ?: continue
-            corrected(text, pack, current, only)?.let { return it }
+            corrected(text, pack, current, only)?.takeIf { keepsNumbers(text, it.text) }?.let { return it }
             val key = pack.fuzzy?.nearest(text) { lookup(current, it, only)?.text } ?: continue
-            lookup(current, key, only)?.let { return it }
+            lookup(current, key, only)?.takeIf { keepsNumbers(text, it.text) }?.let { return it }
         }
         return null
+    }
+
+    /**
+     * Bulanık eşleşmenin Türkçesindeki her sayı okunan satırda da var: tek harf düzeltmesi rakamı da değiştirebiliyordu
+     * ("3 Members" paketteki "5 Members" satırına çıkıp "5 üye" gösteriliyordu; X, 28 Kas, beta.107). Windows ve Mac aynı.
+     */
+    internal fun keepsNumbers(source: String, turkish: String): Boolean {
+        val known = Regex("""\d+""").findAll(source).map { it.value }.toSet()
+        return Regex("""\d+""").findAll(turkish).all { it.value in known }
     }
 
     /** Bulanık aramanın yapılacağı paketin kimliği (son tam eşleşmenin paketi); yoksa null. */

@@ -29,6 +29,8 @@ string Option(string name) =>
     args.SkipWhile(a => a != name).Skip(1).FirstOrDefault()
     ?? throw new ArgumentException($"{name} eksik");
 
+string? OptionalArg(string name) => args.SkipWhile(a => a != name).Skip(1).FirstOrDefault();
+
 // Kurulum günlüğü (Mac: ~/Library/Logs/CouchSubs/tvinstall.log); verilmezse yazılmaz.
 var log = new InstallLog(args.SkipWhile(a => a != "--log").Skip(1).FirstOrDefault());
 
@@ -55,8 +57,19 @@ try
         case "android-install":
         {
             void Approve() => Emit("approve");
-            var installer = new AndroidTvInstaller(Option("--host"), Option("--key-dir"))
+            // Kablosuz hata ayıklama (Android 11+, #1433): --port TV'de yazan bağlantı portu, --pair-port eşleme penceresinin
+            // portu; 6 haneli kod komut satırında görünmesin diye COUCHSUBS_ADB_PAIR_CODE ortam değişkeninden okunur ve
+            // günlüğe yazılmaz. --port yoksa 5555 ya da bu TV'nin hatırlanan kablosuz hata ayıklama portu.
+            var host = Option("--host");
+            var keyDirectory = Option("--key-dir");
+            var port = int.TryParse(OptionalArg("--port"), out var given) && given is > 0 and <= 65535
+                ? given : await AdbWireless.PortForAsync(host, keyDirectory);
+            var pairCode = Environment.GetEnvironmentVariable("COUCHSUBS_ADB_PAIR_CODE") is { } code ? AdbPairing.Digits(code) : "";
+            AdbPairingCode? pairing = int.TryParse(OptionalArg("--pair-port"), out var pairPort) && pairPort is > 0 and <= 65535 && pairCode.Length > 0
+                ? new AdbPairingCode(pairPort, pairCode) : null;
+            var installer = new AndroidTvInstaller(host, keyDirectory, port)
             {
+                Pairing = pairing,
                 OnApprovalNeeded = Approve,
                 // CouchSubs TV Play'de ve TV'de Play Store varsa TV'de Play sayfası açılır.
                 PlayListed = AndroidTvInstaller.IsListedOnPlayAsync,
@@ -65,9 +78,20 @@ try
                 ReplaceForeign = args.Contains("--replace-foreign"),
             };
             // TV'den kaldırılıp kaydı kalan uygulama da kurulur; --open: güncel uygulama da açılır ("yeniden kur").
-            var (version, installed) = await AndroidTvApp.EnsureInstalledAsync(installer, Option("--host"), Option("--key-dir"),
+            var (version, installed) = await AndroidTvApp.EnsureInstalledAsync(installer, host, keyDirectory,
                 Option("--package"), Option("--version"), args.Contains("--open"), Approve, log.Write, cancel.Token);
             Emit("done", ("version", version), ("installed", installed));
+            return 0;
+        }
+
+        case "android-pair":
+        {
+            // Yalnız eşleme (#1433): formda bağlantı portu yok ve Mac ağda bulamadı. Kod COUCHSUBS_ADB_PAIR_CODE'dan.
+            var pairCode = Environment.GetEnvironmentVariable("COUCHSUBS_ADB_PAIR_CODE") is { } given ? AdbPairing.Digits(given) : "";
+            if (!int.TryParse(Option("--pair-port"), out var pairPort) || pairPort is <= 0 or > 65535 || pairCode.Length == 0)
+                throw new ArgumentException("--pair-port ya da kod eksik");
+            await AdbWireless.PairOnlyAsync(Option("--host"), new AdbPairingCode(pairPort, pairCode), Option("--key-dir"), log.Write, cancel.Token);
+            Emit("done", ("version", ""), ("installed", false));
             return 0;
         }
 
@@ -123,7 +147,7 @@ try
             return 0;
 
         default:
-            Console.Error.WriteLine("kullanım: couchsubs-tv-helper android-scan | android-install --host IP --package APK --version V --key-dir DİZİN [--open] [--replace-foreign] | android-open --host IP --key-dir DİZİN [--params JSON] [--restart] | samsung-install --host IP --package WGT --version V --profiles DİZİN [--log DOSYA] [--replace-foreign] | samsung-open --host IP --profiles DİZİN [--log DOSYA] [--restart] | self-test");
+            Console.Error.WriteLine("kullanım: couchsubs-tv-helper android-scan | android-install --host IP --package APK --version V --key-dir DİZİN [--port P] [--pair-port P (kod: COUCHSUBS_ADB_PAIR_CODE)] [--open] [--replace-foreign] | android-pair --host IP --key-dir DİZİN --pair-port P (kod: COUCHSUBS_ADB_PAIR_CODE) | android-open --host IP --key-dir DİZİN [--params JSON] [--restart] | samsung-install --host IP --package WGT --version V --profiles DİZİN [--log DOSYA] [--replace-foreign] | samsung-open --host IP --profiles DİZİN [--log DOSYA] [--restart] | self-test");
             return 2;
     }
 }
@@ -184,4 +208,13 @@ static async Task SelfTestAsync()
     {
         Directory.Delete(dir, recursive: true);
     }
+    // Kablosuz hata ayıklama: SPAKE2 iki tarafta aynı anahtarı verir, TLS sertifikası (BouncyCastle) AOT'ta da üretilir.
+    var alice = new Spake2(alice: true, "123456"u8.ToArray());
+    var bob = new Spake2(alice: false, "123456"u8.ToArray());
+    if (alice.Finish(bob.Message) is not { } shared || !shared.AsSpan().SequenceEqual(bob.Finish(alice.Message)))
+        throw new InvalidOperationException("SPAKE2 anahtarları eşleşmedi");
+    using var adbKey = RSA.Create(2048);
+    if (AdbTlsClient.SelfSignedCertificate(adbKey).Length == 0) throw new InvalidOperationException("ADB TLS sertifikası üretilmedi");
+    using var cipher = new AdbPairing.PairingCipher(shared);
+    if (cipher.Encrypt([1, 2, 3]).Length != 19) throw new InvalidOperationException("AES-GCM");
 }

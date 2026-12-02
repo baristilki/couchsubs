@@ -50,10 +50,14 @@ public sealed class AppearanceEditor : Grid
     private readonly WrapPanel textSwatches = new();
     private readonly StackPanel nameArea = new();
     private readonly RadioButton[] darknessButtons = new RadioButton[3];
+    /// <summary>Köşe: Yuvarlak / Köşeli (#1613; Mac LookCard, iPhone ve Android ile aynı).</summary>
+    private readonly RadioButton[] cornerButtons = new RadioButton[2];
     /// <summary>"Örtsün"de en yeni satırın hep tam koyu kaldığını söyleyen not (Mac/iPhone/Android aynı).</summary>
     private readonly TextBlock darknessNote = new() { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
     private SubtitlePlacement shownPlacement;
     private readonly RadioButton[] nameModes = new RadioButton[4];
+    private readonly SwitchRow bold = new();
+    private readonly SwitchRow showName = new() { Divider = false };
     private int background;
     private int text;
     private int nameMode = 1;
@@ -77,15 +81,26 @@ public sealed class AppearanceEditor : Grid
         // Perde önizlemesi: sıcak sahne + projeksiyon ışığı, 20 köşe; sol üstte cam "Canlı Önizleme" hapı; altyazı ayarların
         // renk, zemin ve boyuyla (TV'de nasılsa öyle).
         var preview = new SpacedStack();
-        preview.Children.Add(new AspectBox { Child = PerdeStage(previewLines, l["Live Preview"]) });
+        // Basık sahne, en çok settingsPreview genişliğinde (Mac SubtitlePreviewBox): tek sütunda tam genişlik 16:9 önizleme
+        // ekranın büyük kısmını kaplıyor, ayarlar görünmüyordu (#1617).
+        preview.Children.Add(new AspectBox
+        {
+            Ratio = Palette.Size["settingsPreview"] / Palette.Size["settingsPreviewHeight"],
+            MaxWidth = Palette.Size["settingsPreview"],
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = PerdeStage(previewLines, l["Live Preview"]),
+        });
         lowContrast.Text = l["The text color is too close to the background; it may be hard to read on the TV."];
         preview.Children.Add(lowContrast);
-        preview.Children.Add(Hint("The settings apply the same on the TV, phone and computer screen.", new Thickness(0)));
-        // Mac SubtitleLookSettings: önizlemenin altında "Deneme Altyazısı Gönder".
+        preview.Children.Add(Hint("Applies the same on the TV, phone and computer screen.", new Thickness(0)));
+        // Mac SubtitleLookSettings: önizlemenin altında "Deneme Altyazısı Gönder" ve ne yaptığı.
         var test = new Button { Content = l["Send Test Subtitle"], HorizontalAlignment = HorizontalAlignment.Left };
         test.Click += (_, _) => controller.SendTestSubtitle();
-        preview.Children.Add(test);
-        var left = new Card { Title = l["Subtitles on the TV"], Content = preview, VerticalAlignment = VerticalAlignment.Top };
+        var testUnit = new StackPanel();
+        testUnit.Children.Add(test);
+        testUnit.Children.Add(Hint("Shows a sample line wherever the subtitles go.", Sp.T("0", "unitHint", "0", "0")));
+        preview.Children.Add(testUnit);
+        var left = new Card { Title = l["Look"], Content = preview, VerticalAlignment = VerticalAlignment.Top };
         Children.Add(left);
 
         // Sağ: ayarlar; her biri bir birim (başlık üstte, denetim altta, açıklama altında), aralar 24, ayraç yok.
@@ -110,6 +125,7 @@ public sealed class AppearanceEditor : Grid
         range.Children.Add(high);
         range.Children.Add(low);
         sizeUnit.Children.Add(range);
+        sizeUnit.Children.Add(Hint("Applies the same on the TV, phone and computer screen.", Sp.T("0", "unitHint", "0", "0")));
         right.Children.Add(sizeUnit);
         size.ValueChanged += (_, e) =>
         {
@@ -130,16 +146,24 @@ public sealed class AppearanceEditor : Grid
             }));
         }
         backgroundName.SetResourceReference(StyleProperty, "HintText");
-        right.Children.Add(Unit("Background Color", backgroundSwatches, backgroundName));
+        right.Children.Add(Unit("Background Color", backgroundSwatches, Hints("The color of the box behind the text.", backgroundName)));
         // "Örtsün"de en yeni satır her koyulukta tam opak (OverlayPlacement.BoxOpacity); ayar bunu söylemeyince "koyuluk
         // ayarlanamıyor" sanılıyordu (X ve Google Play, beta.107). Not yerleşime göre Preview'da açılır.
         darknessNote.Text = l["With Cover, the newest line's box always stays fully dark so the English subtitle can't show through. Darkness applies to earlier lines and to the other placements."];
         darknessNote.SetResourceReference(StyleProperty, "HintText");
-        right.Children.Add(Unit("Darkness", Segments(["Light", "Medium", "Dark"], darknessButtons, index =>
+        right.Children.Add(Unit("Background Darkness", Segments(["Low", "Medium", "Full"], darknessButtons, index =>
         {
             SaveBackground();
             Preview();
-        }), darknessNote));
+        }), Hints("How much of the game shows through the box.", darknessNote)));
+        // Köşe (#1613): Köşeli, GTA 6'nın kendi altyazı zemini gibi sivri köşeli dikdörtgen; TV, altyazı pencereleri, OBS ve
+        // yerinde çevrilen kartlar aynı kuralla çizer (telefon balonları oyunun balonunu taklit ettiği için değişmez).
+        right.Children.Add(Unit("Corners", Segments(["Rounded", "Square"], cornerButtons, index =>
+        {
+            Save(style => style with { Corners = index == 1 ? SubtitleCorners.Square : SubtitleCorners.Round });
+            Preview();
+            controller.SendTestSubtitle();
+        }), Hint("Square: sharp corners, like the game's own subtitle background.", new Thickness(0))));
 
         for (var i = 0; i < TextColors.Length; i++)
         {
@@ -157,7 +181,13 @@ public sealed class AppearanceEditor : Grid
             }));
         }
         textName.SetResourceReference(StyleProperty, "HintText");
-        right.Children.Add(Unit("Text Color", textSwatches, textName));
+        right.Children.Add(Unit("Text Color", textSwatches, Hints("The color of the translated text.", textName)));
+        bold.Content = l["Bold Text"];
+        bold.Description = l["Thicker letters are easier to read from afar."];
+        bold.Divider = false;
+        bold.Checked += (_, _) => Save(style => style with { Bold = true });
+        bold.Unchecked += (_, _) => Save(style => style with { Bold = false });
+        right.Children.Add(bold);
 
         var modes = Segments(["Same as Text", "Single Color", "By Character", "Whole Line"], nameModes, index =>
         {
@@ -170,10 +200,21 @@ public sealed class AppearanceEditor : Grid
         nameUnit.Children.Add(modes);
         nameArea.Margin = Sp.T("0", "m", "0", "0");
         nameUnit.Children.Add(nameArea);
-        right.Children.Add(Unit("Character Name", nameUnit));
         var rightCard = new Card { Content = right, VerticalAlignment = VerticalAlignment.Top };
-        SetColumn(rightCard, 2);
-        Children.Add(rightCard);
+        // Karakter adı: adı göster (ShowSpeakerNames) ve ad rengi (Yazıyla Aynı / Tek Renk / Karaktere Göre / Tüm Satır).
+        var names = new SpacedStack();
+        showName.Content = l["Show the Name"];
+        showName.Description = l["The speaking character's name is written before the line."];
+        showName.Checked += (_, _) => SaveShowName(true);
+        showName.Unchecked += (_, _) => SaveShowName(false);
+        names.Children.Add(showName);
+        names.Children.Add(Unit("Name Color", nameUnit));
+        var nameCard = new Card { Title = l["Character Name"], Content = names, VerticalAlignment = VerticalAlignment.Top };
+        var rightColumn = new SpacedStack { Gap = "l" };
+        rightColumn.Children.Add(rightCard);
+        rightColumn.Children.Add(nameCard);
+        SetColumn(rightColumn, 2);
+        Children.Add(rightColumn);
 
         Load();
         loading = false;
@@ -200,10 +241,12 @@ public sealed class AppearanceEditor : Grid
         ((ColorSwatch)backgroundSwatches.Children[background]).IsChecked = true;
         var dark = Array.IndexOf(Darkness, Darkness.MinBy(value => Math.Abs(value - Math.Max(style.Background, 1))));
         darknessButtons[dark].IsChecked = true;
+        cornerButtons[style.Corners == SubtitleCorners.Square ? 1 : 0].IsChecked = true;
         text = Math.Max(0, Array.FindIndex(TextColors, item => Hex(item.Value) == style.TextRgb));
         if (style.TextHex is null && style.TextColor == SubtitleTextColor.Yellow) text = 2;
         ((ColorSwatch)textSwatches.Children[text]).IsChecked = true;
-        nameMode = !settings.SpeakerColors || style.NameColorMode == NameColorMode.Text ? 0 : style.NameColorMode == NameColorMode.Single ? 1 : style.NameColorMode == NameColorMode.Line ? 3 : 2;
+        // Mac, iPhone ve Android ile aynı türetme (SettingsChoices.NameColorChoiceOf): konuşan rengi kapalıysa Yazıyla Aynı.
+        nameMode = settings.NameColorChoiceOf() switch { NameColorMode.Text => 0, NameColorMode.Single => 1, NameColorMode.Line => 3, _ => 2 };
         singleName = Math.Max(0, Array.FindIndex(NameColors, item => Hex(item.Value) == SubtitleStyle.Hex(style.NameHex)));
         var known = controller.SpeakerBook.Known;
         if (known.Count > 0) characters = [.. known.Take(8).Select(person => Title(person.Key))];
@@ -215,6 +258,16 @@ public sealed class AppearanceEditor : Grid
             return found >= 0 ? found : (index + 1) % NameColors.Length;
         })];
         nameModes[nameMode].IsChecked = true;
+        bold.IsChecked = style.Bold;
+        showName.IsChecked = settings.ShowSpeakerNames;
+    }
+
+    /// <summary>Karakter adı › Adı Göster (konuşanın adı satırın başında; ad hiç çevrilmez).</summary>
+    private void SaveShowName(bool on)
+    {
+        if (loading) return;
+        controller.Settings = controller.Settings with { ShowSpeakerNames = on };
+        controller.SendTestSubtitle();
     }
 
     private static string Title(string key) => key.Length == 0 ? key : char.ToUpper(key[0]) + key[1..];
@@ -309,6 +362,7 @@ public sealed class AppearanceEditor : Grid
         // Önizleme (Mac ile aynı): kaydırıcıdaki boyun yarısı.
         var bg = Backgrounds[background].Value;
         var placement = shownPlacement = controller.Settings.Style.Placement;
+        var square = cornerButtons[1].IsChecked == true;
         darknessNote.Visibility = OverlayPlacement.DarknessFixedByCover(placement, bg is null ? 0 : darknessPercent) ? Visibility.Visible : Visibility.Collapsed;
         var fg = TextColors[text].Value;
         backgroundName.Text = l.Format("Selected: %@.", l[Backgrounds[background].Name]);
@@ -326,7 +380,7 @@ public sealed class AppearanceEditor : Grid
             previewLines.Children.Add(new Border
             {
                 Effect = bg is null ? null : new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 16, ShadowDepth = 5, Direction = 270, Opacity = 0.3, Color = Colors.Black },
-                Child = line, Padding = Sp.T("s", "titleBody", "s", "titleBody"), CornerRadius = new CornerRadius(10), Margin = Sp.T("0", "titleBody", "0", "0"), HorizontalAlignment = HorizontalAlignment.Center,
+                Child = line, Padding = Sp.T("s", "titleBody", "s", "titleBody"), CornerRadius = new CornerRadius(square ? 0 : 10), Margin = Sp.T("0", "titleBody", "0", "0"), HorizontalAlignment = HorizontalAlignment.Center,
                 // Zemin TV'deki gibi (OverlayPlacement.BoxOpacity; Mac SubtitlePreviewBox aynı): "Örtsün"de en alttaki (en yeni)
                 // satır her koyulukta tam opak, önceki satırlar koyuluğun %83'ü. Eskiden hepsi koyulukla çiziliyordu.
                 Background = bg is { } color
@@ -442,6 +496,16 @@ public sealed class AppearanceEditor : Grid
             unit.Children.Add(hint);
         }
         return unit;
+    }
+
+    /// <summary>Birimin altı: ne yaptığını söyleyen satır ve (varsa) seçimi söyleyen ikinci satır.</summary>
+    private static StackPanel Hints(string key, FrameworkElement second)
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(Hint(key, new Thickness(0)));
+        second.Margin = Sp.T("0", "line", "0", "0");
+        panel.Children.Add(second);
+        return panel;
     }
 
     private static TextBlock Hint(string key, Thickness margin)

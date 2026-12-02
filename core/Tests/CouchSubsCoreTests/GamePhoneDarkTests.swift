@@ -34,11 +34,57 @@ final class GamePhoneDarkTests: XCTestCase {
             let (pose, probe) = GamePhoneGeometry.search(frame)
             XCTAssertNotNil(pose, "\(name): \(probe)")
             if item["gain"] as? Bool == true { XCTAssertGreaterThan(probe.gain, 256, name) }
+            XCTAssertEqual(probe.screen, item["screen"] as? Bool == true, name)
+            if let expected = item["pose"] as? [NSNumber], let pose {
+                let got = [pose.topX, pose.topY, pose.bottomX, pose.bottomY]
+                for (g, e) in zip(got, expected.map(\.doubleValue)) { XCTAssertEqual(g, e, accuracy: 0.02, "\(name): \(got)") }
+            }
             // İzleyici de iki gözlemde açar.
             let tracker = GamePhoneTracker()
             XCTAssertNil(tracker.sample(frame, now: 0).pose, name)
             XCTAssertNotNil(tracker.sample(frame, now: 330).pose, name)
         }
+    }
+
+    /// Ekranıyla aramada telefon ekranına benzemeyen aydınlık dikdörtgenler (kapı, pano, kart) telefon sayılmaz.
+    func testScreenSearchIgnoresOtherBrightRectangles() throws {
+        for item in try vectors()["screenNoPhone"] as! [[String: Any]] {
+            let name = item["name"] as! String
+            let rect = (item["rect"] as! [NSNumber]).map(\.doubleValue)
+            let image = Self.panel(rect: rect, tone: (item["tone"] as! NSNumber).intValue,
+                                   background: (item["background"] as! NSNumber).intValue,
+                                   frame: (item["frame"] as! NSNumber).intValue, lines: (item["lines"] as! NSNumber).intValue)
+            XCTAssertNil(GamePhoneGeometry.screenLocate(image), name)
+            XCTAssertNil(GamePhoneGeometry.search(image).pose, name)
+        }
+    }
+
+    /// `screenNoPhone` karesi: 1920x1080 düz zemin; dikdörtgenin çevresinde siyah kasa, içinde eşit aralıklı koyu yazı
+    /// satırları (satır yüksekliği 14 piksel, dikdörtgen eninin ortadaki %70'i).
+    static func panel(rect: [Double], tone: Int, background: Int, frame: Int, lines: Int) -> CGImage {
+        let width = 1920, height = 1080
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        let l = Int(rect[0] * Double(width)), t = Int(rect[1] * Double(height))
+        let r = Int(rect[2] * Double(width)), b = Int(rect[3] * Double(height))
+        let rows = (0..<lines).map { t + (b - t) * ($0 + 1) / (lines + 1) }
+        for y in 0..<height {
+            for x in 0..<width {
+                var value = background
+                if x >= l - frame, x < r + frame, y >= t - frame, y < b + frame { value = 0 }
+                if x >= l, x < r, y >= t, y < b {
+                    value = tone
+                    let inLine = rows.contains { y >= $0 - 7 && y < $0 + 7 }
+                    if inLine, x >= l + (r - l) * 15 / 100, x < r - (r - l) * 15 / 100 { value = 40 }
+                }
+                let p = (y * width + x) * 4
+                pixels[p] = UInt8(value)
+                pixels[p + 1] = UInt8(value)
+                pixels[p + 2] = UInt8(value)
+            }
+        }
+        let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        return context.makeImage()!
     }
 
     func testDarkScreenPreparation() throws {
@@ -98,6 +144,18 @@ final class GamePhoneDarkTests: XCTestCase {
             for pair in item["map"] as! [[NSNumber]] {
                 XCTAssertEqual(Int(map[pair[0].intValue]), pair[1].intValue, "\(name): \(pair[0])")
             }
+        }
+    }
+
+    /// Ton eşitleme simsiyaha yakın karede denenmez (`GamePhoneGeometry.equalizable`): her platformda aynı.
+    func testEqualizationNeedsABrightEnd() throws {
+        for item in try vectors()["equalizable"] as! [[String: Any]] {
+            var counts = [Int](repeating: 0, count: 1021), total = 0
+            for pair in item["counts"] as! [[NSNumber]] {
+                counts[pair[0].intValue] += pair[1].intValue
+                total += pair[1].intValue
+            }
+            XCTAssertEqual(GamePhoneGeometry.equalizable(counts: counts, total: total), item["equalizable"] as! Bool, item["name"] as! String)
         }
     }
 

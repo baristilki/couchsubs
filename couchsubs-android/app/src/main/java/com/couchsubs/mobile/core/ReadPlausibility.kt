@@ -10,7 +10,8 @@ package com.couchsubs.mobile.core
  * Sözcük başına işaretler: İngilizce satırda yalnız Türkçede olan harf (ı, ş, ğ), sözcük içinde tuhaf büyük-küçük harf
  * ("aeatIT", "DööStet"), harflerin arasına girmiş rakam ("b1r") ve ünlüsüz sözcük ("flnd"). Satır ancak en az üç
  * sözcüklüyse, en az iki sözcük bozuksa, harflerinin en az üçte biri bozuk sözcüklerdeyse ve sözcüklerinin yarısından
- * azı sık İngilizce sözcükse bozuk sayılır; yalnız Türkçe harf yetmez (en az bir başka işaret gerekir). Ayrıca sık sözcük
+ * azı sık İngilizce sözcükse bozuk sayılır; yalnız Türkçe harf yetmez (en az bir başka işaret gerekir;
+ * küçük harfle başlayan iki Türkçe harfli sözcük ise tek başına yeter, #1265). Ayrıca sık sözcük
  * ve ünlem olmayan sözcüklerde ünlü oranı beşte birin altındaysa ("Gtt rnnk flvd brrt") bozuktur. Kısa satırlar
  * ("Yeah.", "What?"), BÜYÜK HARF bağırma, adlar ("McDonald", "PlayStation"), ünlemler ("Hmm", "Pfft", "Nnngh"), sayılar
  * ve sohbet kısaltmaları dokunulmaz kalır. Mac/iPhone (ReadPlausibility.swift) ve Windows (ReadPlausibility.cs) aynı kurallar.
@@ -35,6 +36,7 @@ object ReadPlausibility {
         var known = 0
         var judgedLetters = 0
         var judgedVowels = 0
+        var turkishLower = 0
         val reasons = mutableListOf<Signal>()
         for (word in words) {
             val wordLetters = word.filter { it.isLetter() }
@@ -47,6 +49,7 @@ object ReadPlausibility {
                 bad += wordLetters.length
                 badWords++
                 if (signal !in reasons) reasons.add(signal)
+                if (signal == Signal.TURKISH && wordLetters.first().isLowerCase()) turkishLower++
             }
             // Ünlü oranı: yalnız Latin harfli, BÜYÜK HARF olmayan, ünlem harflerinden oluşmayan sözcükler.
             if (wordLetters.all(::isLatin) && !wordLetters.all { it.isUpperCase() } &&
@@ -55,6 +58,9 @@ object ReadPlausibility {
                 judgedVowels += wordLetters.count { it in VOWELS }
             }
         }
+        // Küçük harfle başlayan iki Türkçe harfli sözcük (#1265, #1293: "to tlıeşr falır.m friend"): İngilizce satır Türkçe
+        // yazı tanımayla okunmuş; bilinen sözcükler çoğunlukta da olsa bozuk. Büyük harfle başlayan Türkçe ad sayılmaz.
+        if (turkishLower >= 2) return Signal.TURKISH.text
         if (known * 2 >= words.size) return null
         if (judgedLetters >= 12 && judgedVowels * 5 < judgedLetters) return Signal.LOW_VOWELS.text
         if (badWords < 2 || bad * 3 < letters || reasons.none { it != Signal.TURKISH }) return null

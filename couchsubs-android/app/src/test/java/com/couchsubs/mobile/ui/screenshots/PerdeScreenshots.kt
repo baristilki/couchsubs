@@ -19,6 +19,7 @@ import com.couchsubs.mobile.settings.AppAppearance
 import com.couchsubs.mobile.settings.AppSettings
 import com.couchsubs.mobile.tv.TvBrand
 import com.couchsubs.mobile.ui.AdCatalog
+import com.couchsubs.mobile.ui.ScreenDimContent
 import com.couchsubs.mobile.ui.CouchSubsTheme
 import com.couchsubs.mobile.ui.HistoryScreen
 import com.couchsubs.mobile.ui.LocalAdBand
@@ -28,7 +29,8 @@ import com.couchsubs.mobile.ui.PacksScreen
 import com.couchsubs.mobile.ui.PhoneTab
 import com.couchsubs.mobile.ui.SettingsPage
 import com.couchsubs.mobile.ui.SettingsScreen
-import com.couchsubs.mobile.ui.SettingsSection
+import com.couchsubs.mobile.ui.SettingsActions
+import com.couchsubs.mobile.ui.SettingsPageId
 import com.couchsubs.mobile.ui.SuccessOverlay
 import com.couchsubs.mobile.ui.TabBarState
 import com.couchsubs.mobile.ui.Tokens
@@ -124,23 +126,40 @@ class PerdeScreenshots {
             ), packLines = 2, shownLines = 3))()
     }
 
+    /** "Ekranı Karart" (#1584): karartılmış ekran (çok soluk "Dokununca açılır" yazısı). */
+    @Test fun karartma() = shoot("karartma", null, ad = false) {
+        ScreenDimContent(com.couchsubs.mobile.core.ScreenDimmer.HINT_SPOTS[0]) {}
+    }
+
     @Test fun ayarlar() = shoot("ayarlar", PhoneTab.SETTINGS) {
-        SettingsScreen(onBack = null, onPacks = {}, onTarget = {}, onPairing = {})
+        SettingsScreen(onBack = null, actions = SettingsActions())
     }
 
-    @Test fun temel() = shoot("ayarlar-temel", PhoneTab.SETTINGS) {
-        SettingsPage(SettingsSection.BASICS, onBack = {}, onOpen = {}, onPacks = {}, onTarget = {}, onPairing = {}, onTvInstall = {},
-            onPlatform = {}, onDemo = {})
+    @Test fun ceviri() = shoot("ayarlar-ceviri", PhoneTab.SETTINGS) { page(SettingsPageId.TRANSLATION) }
+
+    @Test fun altyazi() = shoot("ayarlar-altyazi", PhoneTab.SETTINGS) { page(SettingsPageId.SUBTITLES) }
+
+    @Test fun okuma() = shoot("ayarlar-okuma", PhoneTab.SETTINGS) { page(SettingsPageId.READING) }
+
+    @Test fun cihazlar() = shoot("ayarlar-cihazlar", PhoneTab.SETTINGS) { page(SettingsPageId.DEVICES) }
+
+    @Test fun uygulama() = shoot("ayarlar-uygulama", PhoneTab.SETTINGS) { page(SettingsPageId.APP) }
+
+    @Test fun gelismis() = shoot("ayarlar-gelismis", PhoneTab.SETTINGS) { page(SettingsPageId.ADVANCED) }
+
+    /** Ayarlar sayfalarının tam boyu (uzun ekran, koyu): önce/sonra karşılaştırması için tek görüntü. */
+    @Test fun ayarlarTamBoy() {
+        tall("tam-kok") { SettingsScreen(onBack = null, actions = SettingsActions()) }
+        for (item in SettingsPageId.entries) tall("tam-${item.name.lowercase()}") { page(item) }
+        tall("tam-paketler") { PacksScreen(onBack = {}, packInUse = null) }
     }
 
-    @Test fun altyaziGorunumu() = shoot("altyazi-gorunumu", PhoneTab.SETTINGS) {
-        SettingsPage(SettingsSection.APPEARANCE, onBack = {}, onOpen = {}, onPacks = {}, onTarget = {}, onPairing = {}, onTvInstall = {},
-            onPlatform = {}, onDemo = {})
-    }
+    @Composable private fun page(item: SettingsPageId) = SettingsPage(item, onBack = {}, onOpen = {}, actions = SettingsActions())
 
-    @Test fun gelismis() = shoot("ayarlar-gelismis", PhoneTab.SETTINGS) {
-        SettingsPage(SettingsSection.ADVANCED, onBack = {}, onOpen = {}, onPacks = {}, onTarget = {}, onPairing = {}, onTvInstall = {},
-            onPlatform = {}, onDemo = {})
+    private fun tall(name: String, content: @Composable () -> Unit) {
+        RuntimeEnvironment.setQualifiers("+tr-w430dp-h2600dp-xxhdpi")
+        RuntimeEnvironment.setFontScale(1f)
+        render(name, "uzun", true, PhoneTab.SETTINGS, false, content)
     }
 
     @Test fun gecmis() {
@@ -172,6 +191,25 @@ class PerdeScreenshots {
     @Test fun tvKurulum() = shoot("tv-kurulum", null, ad = false) { TvInstallScreen(onBack = {}) }
 
     @Test fun karsilama() = shoot("karsilama", null, ad = false) { WelcomeScreen {} }
+
+    /**
+     * Tablet (iPad karşılığı): yatay ve dik geniş pencerede ekranlar ortada sınırlı sütunda (Tokens.Layout), sekme çubuğu
+     * dar. Telefon görüntüleri değişmez.
+     */
+    @Test fun tablet() {
+        val screens: List<Triple<String, PhoneTab?, @Composable () -> Unit>> = listOf(
+            Triple("ana", PhoneTab.HOME, home()),
+            Triple("ayarlar", PhoneTab.SETTINGS, @Composable { SettingsScreen(onBack = null, actions = SettingsActions()) }),
+            Triple("ayarlar-ceviri", PhoneTab.SETTINGS, @Composable { page(SettingsPageId.TRANSLATION) }),
+            Triple("paketler", PhoneTab.SETTINGS, @Composable { PacksScreen(onBack = {}, packInUse = null) }),
+            Triple("tv-kurulum", null, @Composable { TvInstallScreen(onBack = {}) }),
+        )
+        for ((size, qualifiers) in listOf("tablet-yatay" to "tr-sw800dp-w1280dp-h800dp-land-xhdpi", "tablet-dik" to "tr-sw800dp-w800dp-h1280dp-port-xhdpi")) {
+            RuntimeEnvironment.setQualifiers("+$qualifiers")
+            RuntimeEnvironment.setFontScale(1f)
+            for ((name, tab, content) in screens) render(name, size, true, tab, name != "tv-kurulum", content)
+        }
+    }
 
     @Test fun basari() = shoot("basari") {
         home()()

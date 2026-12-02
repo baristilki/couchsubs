@@ -137,7 +137,9 @@ enum TVHelper {
 
     /// Komutu çalıştırır; `done` olayına kadar bekler. `error` olayı yardımcının verdiği sebeple `DevModeFailure` olur;
     /// yardımcı açılamaz ya da sonuç yazmadan kapanırsa da sebep (çıkış kodu, hata çıktısı) gösterilir ve günlüğe yazılır.
-    static func run(_ arguments: [String], onEvent: @escaping @Sendable (TVInstallEvent) -> Void = { _ in }) async throws -> Result {
+    /// `environment`: yardımcıya komut satırında görünmesin diye ortam değişkeniyle verilen değerler (eşleme kodu).
+    static func run(_ arguments: [String], environment: [String: String] = [:],
+                    onEvent: @escaping @Sendable (TVInstallEvent) -> Void = { _ in }) async throws -> Result {
         guard let executable else {
             TVInstallLog.write("couchsubs-tv-helper uygulamanın içinde yok.")
             throw DevModeFailure(.installFailed, detail: "couchsubs-tv-helper uygulamanın içinde bulunamadı; CouchSubs'ı yeniden indirip kurun.")
@@ -145,6 +147,9 @@ enum TVHelper {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments + ["--exit-with-input"]
+        if !environment.isEmpty {
+            process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        }
         let output = Pipe()
         let errors = Pipe()
         let input = Pipe()
@@ -255,6 +260,8 @@ enum TVHelper {
         case "PackageBlocked": .packageBlocked
         case "ConnectionLost": .connectionLost
         case "ForeignApp": .foreignApp
+        case "NotPaired": .notPaired
+        case "PairingFailed": .pairingFailed
         default: .installFailed
         }
     }

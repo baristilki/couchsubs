@@ -6,8 +6,9 @@ using System.Xml.Linq;
 namespace CouchSubs.Shell.Tests;
 
 /// <summary>
-/// Ayarlar › Gelişmiş › Çeviri motoru kartları (#1298): kaydedilen motor ayar dosyasından geri okununca tam bir kart
-/// işaretlenir ve kartların radyo grubu başka bir ekranın düğmeleriyle paylaşılmaz. Uygulama açılmaz; XAML dosyaları okunur,
+/// Ayarlar › Çeviri › Çeviri Motoru düğmeleri (#1298; Ücretsiz · Gemini · DeepL · Diğer, Diğer'de OpenAI · Claude · Yerel
+/// Model): kaydedilen motor ayar dosyasından geri okununca tam bir düğme işaretlenir ve düğmelerin radyo grubu başka bir
+/// ekranın düğmeleriyle paylaşılmaz. Uygulama açılmaz; XAML dosyaları okunur,
 /// ayar dosyası yerine bellekteki JSON kullanılır (gerçek settings.json'a yazılmaz).
 /// </summary>
 public class EngineOptionTests
@@ -31,8 +32,12 @@ public class EngineOptionTests
         return document.Descendants().Single(e => (string?)e.Attribute(Xaml + "Name") == "EngineOptions");
     }
 
+    /// Motor düğmeleri ("Diğer" yalnız alt sırayı açar; motor değildir).
+    private static List<XElement> EngineButtons() =>
+        EngineOptions().Descendants().Where(e => e.Name.LocalName == "RadioButton").ToList();
+
     private static List<string> CardTags() =>
-        EngineOptions().Elements().Where(e => e.Name.LocalName == "OptionCard").Select(e => (string)e.Attribute("Tag")!).ToList();
+        EngineButtons().Select(e => (string)e.Attribute("Tag")!).Where(tag => tag != "Other").ToList();
 
     /// Her motor için: seçim (WithEngine) → settings.json metni → yeniden yükleme → görünümün işaretlediği kart (Engine adı)
     /// tam bir karttır ve seçilen motordur.
@@ -42,6 +47,7 @@ public class EngineOptionTests
     [InlineData(TranslationEngine.Gemini)]
     [InlineData(TranslationEngine.OpenAi)]
     [InlineData(TranslationEngine.Claude)]
+    [InlineData(TranslationEngine.DeepSeek)]
     [InlineData(TranslationEngine.Local)]
     public void SavedEngineChecksExactlyItsCard(TranslationEngine engine)
     {
@@ -52,15 +58,14 @@ public class EngineOptionTests
         Assert.Single(checkedCards);
     }
 
-    /// Kartlar ve gizli Engine kutusu bütün motorları birer kez içerir.
+    /// Düğmeler bütün motorları birer kez içerir; eski gizli motor kutusu (Engine ComboBox) yok.
     [Fact]
     public void CardsCoverEveryEngineOnce()
     {
         var engines = Enum.GetNames<TranslationEngine>().Order().ToList();
         Assert.Equal(engines, CardTags().Order().ToList());
         var document = XDocument.Load(Path.Combine(App(), "Views", "SettingsView.xaml"));
-        var box = document.Descendants(Presentation + "ComboBox").Single(e => (string?)e.Attribute(Xaml + "Name") == "Engine");
-        Assert.Equal(engines, box.Elements(Presentation + "ComboBoxItem").Select(e => (string)e.Attribute("Tag")!).Order().ToList());
+        Assert.DoesNotContain(document.Descendants(Presentation + "ComboBox"), e => (string?)e.Attribute(Xaml + "Name") == "Engine");
     }
 
     /// Motor kartları GroupName ile değil aynı panelde gruplanır: WPF aynı adlı grubu görsel kökü olmayan (seçili olmayan
@@ -68,7 +73,7 @@ public class EngineOptionTests
     [Fact]
     public void EngineCardsHaveNoGroupName()
     {
-        var named = EngineOptions().Elements().Where(e => e.Attribute("GroupName") is not null).Select(e => (string)e.Attribute("Tag")!).ToList();
+        var named = EngineButtons().Where(e => e.Attribute("GroupName") is not null).Select(e => (string)e.Attribute("Tag")!).ToList();
         Assert.True(named.Count == 0, "GroupName'li motor kartı: " + string.Join(", ", named));
     }
 

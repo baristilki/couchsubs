@@ -56,6 +56,12 @@ public sealed partial class SubtitleOverlayWindow : Window
     /// <summary>Başka bir tam ekran ya da üstte duran pencere öne gelince altyazıyı yeniden en üste koyar.</summary>
     private readonly TopmostKeeper topmost;
     private readonly ChiakiFullscreenOverlay chiakiFullscreen = new();
+    /// <summary>
+    /// Görüntü bir pencereden okunurken yerinde çevrilen öğelerin (telefon, harita kartı, ek alanlar) o pencerenin üstünde
+    /// kendi yerinde çizildiği katman (#1479, #1616). Kullanılamıyorsa (ayar kapalı, pencere küçültülmüş) öğeler eskisi gibi
+    /// bu pencerede.
+    /// </summary>
+    private readonly GameWindowOverlay gameLayer = new();
     private IntPtr handle;
     /// <summary>Pencere bir kez açılamadı ya da çizilemedi: bu oturumda bir daha denenmez, çeviri pencere olmadan sürer.</summary>
     private bool broken;
@@ -66,6 +72,11 @@ public sealed partial class SubtitleOverlayWindow : Window
     private static double Scale => OverlayPlacement.Scale(SystemParameters.PrimaryScreenHeight);
 
     public static SubtitleOverlayWindow Attach(AppController controller) => new(controller);
+
+    /// <summary>Görüntü bu bilgisayardaki bir pencereden (chiaki-ng, PS Remote Play, seçilen pencere) mi okunuyor.</summary>
+    private bool ReadsWindow => controller.IsXbox
+        ? controller.XboxReadsWindow
+        : controller.Settings.FrameSource is FrameSource.CaptureWindow or FrameSource.RemotePlayWindow;
 
     private SubtitleOverlayWindow(AppController controller)
     {
@@ -127,7 +138,12 @@ public sealed partial class SubtitleOverlayWindow : Window
         controller.OverlayEvent += OnEvent;
         controller.OverlayHidden += OnHidden;
         controller.PropertyChanged += OnChanged;
-        Closed += (_, _) => chiakiFullscreen.Dispose();
+        gameLayer.AreaChanged += () => Guard("oyun penceresi katmanı", Refresh);
+        Closed += (_, _) =>
+        {
+            chiakiFullscreen.Dispose();
+            gameLayer.Detach();
+        };
     }
 
     public void Detach()
@@ -138,6 +154,7 @@ public sealed partial class SubtitleOverlayWindow : Window
         timer.Stop();
         topmost.Dispose();
         chiakiFullscreen.Dispose();
+        gameLayer.Detach();
         try { Close(); }
         catch (InvalidOperationException error) { StartupGuard.Log("Altyazı penceresi kapatılamadı", error); }
     }
@@ -197,13 +214,20 @@ public sealed partial class SubtitleOverlayWindow : Window
                 if (e.Id is null) break;
                 // Kendiliğinden bulunan ekran yazıları (auto-…) bu pencerede gösterilmez: saydam pencere kullanıcının
                 // seçtiği altyazı yeridir; oyunun her yerindeki yazılar burada altyazının üstüne yığılıp altyazı
-                // "istenmeyen yerden çıkıyor" gibi görünüyordu (beta.63). Onlar TV'de ve yayın penceresinde kendi yerinde.
-                if (ScreenTextAreas.IsAuto(e.Id)) break;
+                // "istenmeyen yerden çıkıyor" gibi görünüyordu (beta.63). Onlar TV'de ve yayın penceresinde kendi yerinde;
+                // görüntü bir pencereden okunuyorsa o pencerenin üstündeki katmanda da kendi yerinde (#1479).
+                if (ScreenTextAreas.IsAuto(e.Id))
+                {
+                    autoRegions.Remove(e.Id);
+                    if (e.Text.Length > 0) autoRegions[e.Id] = (e.Text, e.Box, e.Blocks);
+                    break;
+                }
                 regions.Remove(e.Id);
                 if (e.Text.Length > 0) regions[e.Id] = (e.Text, e.Box, e.Blocks);
                 break;
             case SubtitleEventKind.RegionClear:
                 regions.Clear();
+                autoRegions.Clear();
                 break;
             default:
                 if (screenUntil <= Now) stack.Clear(Now);
@@ -219,11 +243,14 @@ public sealed partial class SubtitleOverlayWindow : Window
 
     /// <summary>Ek alanların penceredeki çevirileri (kimlik → metin ve oyundaki yeri).</summary>
     private readonly Dictionary<string, (string Text, CouchSubs.Core.TextBox? Box, IReadOnlyList<ScreenTranslation.Item>? Blocks)> regions = [];
+    /// <summary>Kendiliğinden bulunan ekran yazıları: yalnız oyun penceresinin üstündeki katmanda çizilir (bu pencerede hiç).</summary>
+    private readonly Dictionary<string, (string Text, CouchSubs.Core.TextBox? Box, IReadOnlyList<ScreenTranslation.Item>? Blocks)> autoRegions = [];
 
     private void OnHidden() => Guard("gizleme", () =>
     {
         stack.Hide();
         regions.Clear();
+        autoRegions.Clear();
         Refresh();
     });
 
@@ -245,6 +272,7 @@ public sealed partial class SubtitleOverlayWindow : Window
             chiakiFullscreen.Restore();
             try
             {
+                gameLayer.Follow(false);
                 timer.Stop();
                 if (IsVisible) Hide();
             }
@@ -271,7 +299,13 @@ public sealed partial class SubtitleOverlayWindow : Window
             lines.Add(new SubtitleStack.Line(0, Localizer.Current["Subtitles appear here."], SubtitleStack.Role.Current, false, false));
         adjustLayer.Visibility = adjusting ? Visibility.Visible : Visibility.Collapsed;
 
-        var visible = controller.ShowsOnComputer && (lines.Count > 0 || regions.Count > 0);
+        // Görüntü bir pencereden okunuyorsa yerinde çevrilen öğeler o pencerenin üstündeki katmanda (#1479); bu pencerede
+        // yalnız kalanlar (altyazı satırları, stili bilinmeyen ek alan kutuları).
+        gameLayer.Follow(GameWindowPlacement.Applies(controller.Settings.InPlaceOverGameWindow, controller.ShowsOnComputer,
+            ReadsWindow, controller.IsRunning));
+        var split = gameLayer.Area is not null ? GameWindowItems.Split(regions, autoRegions) : null;
+        var listed = split?.Listed ?? regions;
+        var visible = controller.ShowsOnComputer && (lines.Count > 0 || listed.Count > 0);
         if (visible && !IsVisible) Show();
         if ((visible || controller.IsRunning) && controller.ShowsOnComputer
             && controller.Settings.FrameSource == FrameSource.RemotePlayWindow)
@@ -298,9 +332,17 @@ public sealed partial class SubtitleOverlayWindow : Window
         // Sohbet panelinin kartsız balonları saydam pencerede alanın telefon tarafındaki kenarında alt alta, yazısı altyazı
         // boyundan (en az ScreenPhoneCard.StackedMinFont; Mac ile aynı).
         regionsPanel.PanelFont = OverlayPlacement.FontSize(controller.Settings.Style.FontSize) * Scale * 0.55;
-        regionsPanel.ShowRegions(regions, MakeRegionBox);
+        regionsPanel.ShowRegions(listed, MakeRegionBox);
 
         if (!visible && IsVisible) Hide();
+        if (split is { } drawn)
+        {
+            linesPanel.UpdateLayout();
+            Rect? subtitles = visible && linesPanel.Children.Count > 0 && linesPanel.ActualHeight > 0
+                ? new Rect(linesPanel.PointToScreen(new Point(0, 0)), linesPanel.PointToScreen(new Point(linesPanel.ActualWidth, linesPanel.ActualHeight)))
+                : null;
+            gameLayer.Show(drawn.Phone, drawn.InPlace, subtitles, controller.Settings.Style.Corners == SubtitleCorners.Square);
+        }
         // Arada öne gelen tam ekran/üstte duran pencere altyazıyı örtmüş olabilir; odak alınmadan yeniden üste konur.
         if (visible) topmost.RaiseThrottled();
 
@@ -362,7 +404,8 @@ public sealed partial class SubtitleOverlayWindow : Window
         return new Border
         {
             Background = new SolidColorBrush(SpeakerText.Rgb(style.BackgroundRgb, (byte)Math.Round(alpha * 255))),
-            CornerRadius = new CornerRadius(band ? 0 : 10 * scale),
+            // Köşeli kutu seçiliyse (#1613) sivri köşeli dikdörtgen.
+            CornerRadius = new CornerRadius(band ? 0 : style.Corner(10 * scale)),
             Padding = padding,
             Margin = new Thickness(band ? -24 * scale : 0, 14 * scale, band ? -24 * scale : 0, 0),
             HorizontalAlignment = band ? HorizontalAlignment.Stretch : HorizontalAlignment.Center,
@@ -379,14 +422,14 @@ public sealed partial class SubtitleOverlayWindow : Window
         var size = Math.Max(12, OverlayPlacement.FontSize(style.FontSize) * scale * 0.55);
         // Otomatik bulunan ekran yazısı: çeviri özgün yazının stilinde.
         var apart = controller.Settings.SetTextApart;
-        if (apart && StyledRegionBox.Make(blocks, size, scale) is { } styled) return styled;
+        if (apart && StyledRegionBox.Make(blocks, size, scale, style.Corners == SubtitleCorners.Square) is { } styled) return styled;
         // Ayrık gösterim: stili bilinmeyen ek alan kutusu altyazı kutusuna benzemesin, zeminsiz ve koyu gölgeli.
         if (apart && StyledRegionBox.Plain(text, size, scale, area) is { } plain) return plain;
         var middle = area is { } box ? (box.Left + box.Right) / 2 : 0.5;
         return new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(0xD9, 0, 0, 0)),
-            CornerRadius = new CornerRadius(8 * scale),
+            CornerRadius = new CornerRadius(style.Corner(8 * scale)),
             Padding = new Thickness(14 * scale, 6 * scale, 14 * scale, 6 * scale),
             Margin = new Thickness(0, 0, 0, 10 * scale),
             HorizontalAlignment = middle < 0.4 ? HorizontalAlignment.Left : middle > 0.6 ? HorizontalAlignment.Right : HorizontalAlignment.Center,

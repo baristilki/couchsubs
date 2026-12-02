@@ -41,8 +41,28 @@ public final class GameSense: @unchecked Sendable {
     private var asked = false
     /// Bu oturumda "telefon aranmıyor" satırı yazıldı (`shouldLogPhoneIdle`).
     private var phoneIdleLogged = false
+    /// Paketten tanınan oyunun son satırının (ya da tanınmasının) zamanı (ms; `staleMs`).
+    private var ownAt: Int64 = 0
+    /// Paketten tanınan oyunun son satırından beri başka oyunların paketlerine düşen satırlar (oyun anahtarıyla).
+    private var othersSince: [String: Int] = [:]
+    private var lastChange: String?
+
+    /// Paketten tanınan oyun bu kadar süredir kendi paketinden satır almıyorsa ve bu arada başka bir oyunun paketine
+    /// `otherVotes` satır düştüyse bırakılır (#1576: GTA 6'dan Lies of P'ye geçilince GTA 6'nın alanları ve telefon araması
+    /// Lies of P'de de çalışıyordu). Başka oyun `threshold` satıra ulaşınca ona geçilir.
+    public static let staleMs: Int64 = 60_000
+    public static let otherVotes = 3
 
     public init() {}
+
+    /// Son değişikliğin günlük satırı (`noteLine` ya da `noteScreenText` true döndürünce): ilk tanınmada `recognizedLog`,
+    /// sonra `changedLog`.
+    public var changeLine: String? { lock.withLock { lastChange } }
+
+    private static func gameKey(_ name: String?) -> String { GameName.key(name ?? "") }
+
+    /// Monoton saat (ms; `noteLine` zamanı verilmezse).
+    public static func uptimeMs() -> Int64 { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
 
     /// Havuza giden oyun: PS5'in bildirdiği, yoksa kullanıcının seçtiği, yoksa paketten tanınan.
     public var current: RunningGame? { lock.withLock { console ?? chosen ?? pack } }
@@ -59,10 +79,11 @@ public final class GameSense: @unchecked Sendable {
     public var chosenName: String? { lock.withLock { chosen?.name } }
 
     /// Bir satır gösterildi. `packId`/`title`: satır yalnız tek bir pakette bulunan anahtarla geldiyse o paket
-    /// (`GamePackLibrary.takeDistinctiveHit`), motorla çevrildiyse ya da birkaç pakette ortaksa nil. Oyun bu satırla yeni
-    /// tanındıysa true.
+    /// (`GamePackLibrary.takeDistinctiveHit`), motorla çevrildiyse ya da birkaç pakette ortaksa nil. Oyun bu satırla
+    /// tanındıysa, başka oyuna geçildiyse ya da bırakıldıysa true (günlük satırı `changeLine`). Bir oyunun asıl paketi ile
+    /// "(ek satırlar)" paketi aynı oyundur.
     @discardableResult
-    public func noteLine(packId: String?, title: String?) -> Bool {
+    public func noteLine(packId: String?, title: String?, at now: Int64 = GameSense.uptimeMs()) -> Bool {
         lock.withLock {
             let id = packId.flatMap { $0 == Self.generalPack ? nil : $0 }
             seen += 1
@@ -70,13 +91,94 @@ public final class GameSense: @unchecked Sendable {
             if recent.count > Self.window { recent.removeFirst(recent.count - Self.window) }
             guard let id else { return false }
             if let title { titles[id] = title }
-            guard id != self.packId, recent.filter({ $0 == id }).count >= Self.threshold,
-                  let game = RunningGame(name: titles[id] ?? id, titleId: Self.titleId(fromPack: id)) else { return false }
-            pack = game
-            self.packId = id
-            return true
+            guard let game = gameOf(id) else { return false }
+            let key = Self.gameKey(game.name)
+            if let pack, key == Self.gameKey(pack.name) {
+                ownAt = now
+                othersSince.removeAll()
+                return false
+            }
+            let before = console ?? chosen ?? pack
+            if recent.filter({ $0.map { Self.gameKey(gameOf($0)?.name) == key } ?? false }).count >= Self.threshold {
+                let old = pack
+                pack = game
+                self.packId = id
+                ownAt = now
+                othersSince.removeAll()
+                lastChange = old.map { Self.changedLog(from: $0.name, to: game.name, reason: "okunan satırlar \(game.name ?? "") paketinde") }
+                    ?? Self.recognizedLog(game.name ?? "")
+                return before != (console ?? chosen ?? pack)
+            }
+            guard let dropped = pack else { return false }
+            let votes = (othersSince[key] ?? 0) + 1
+            othersSince[key] = votes
+            guard now - ownAt >= Self.staleMs, votes >= Self.otherVotes else { return false }
+            drop(everything: false)
+            lastChange = Self.changedLog(from: dropped.name, to: nil,
+                                         reason: "\(Self.staleMs / 1000) sn'dir \(dropped.name ?? "") satırı yok, \(votes) satır \(game.name ?? "") paketinde")
+            return before != (console ?? chosen ?? pack)
         }
     }
+
+    /// Ekranda okunan yazı (ek alanlar, otomatik ekran yazısı). PS5 ya da Xbox ana ekranı görülünce (`isConsoleHome`)
+    /// paketten tanınan oyun bırakılır: kullanıcı oyundan çıkmıştır, başka oyuna geçebilir (#1576). PS5'in bildirdiği ve
+    /// kullanıcının elle seçtiği oyun değişmez. Oynanan oyun değiştiyse true (günlük satırı `changeLine`).
+    @discardableResult
+    public func noteScreenText(_ text: String?) -> Bool {
+        lock.withLock {
+            guard let dropped = pack, Self.isConsoleHome(text) else { return false }
+            let before = console ?? chosen ?? pack
+            drop(everything: true)
+            lastChange = Self.changedLog(from: dropped.name, to: nil, reason: "konsolun ana ekranı görüldü")
+            return before != (console ?? chosen ?? pack)
+        }
+    }
+
+    // lock altında: paketten tanınan oyun bırakılır; eski oyunun oyları onu yeniden tanımasın diye pencereden silinir (ana
+    // ekranda bütün pencere: önceki oyunun satırları yeni oyuna sayılmasın).
+    private func drop(everything: Bool) {
+        let key = Self.gameKey(pack?.name)
+        pack = nil
+        packId = nil
+        othersSince.removeAll()
+        recent = everything ? [] : recent.map { id in
+            guard let id, Self.gameKey(gameOf(id)?.name) != key else { return nil }
+            return id
+        }
+    }
+
+    // lock altında: paketin oyunu; "(ek satırlar)" paketi asıl oyunun adını alır ("Grand Theft Auto VI (ek satırlar)" GTA
+    // 6'dır; önceden ek paketle tanınan GTA 6'da telefon hiç aranmıyordu, #1576 günlüğü 12:34–12:51).
+    private func gameOf(_ id: String) -> RunningGame? {
+        var name = titles[id] ?? id
+        if name.hasSuffix(GameCatalog.extraSuffix) { name = String(name.dropLast(GameCatalog.extraSuffix.count)) }
+        return RunningGame(name: name, titleId: Self.titleId(fromPack: id))
+    }
+
+    /// PS5 ya da Xbox ana ekranının sekmeleri: "Oyunlar Medya" / "Games Media" (PS5), "Oyunlarım ve uygulamalarım" / "My
+    /// games & apps" (Xbox). Yazı tanımanın düzleştirdiği Türkçe harfler de tutar ("Oyunlar Medya iqerikleri"). Oyun içi
+    /// menüler ("Map Game Store Help") tutmaz. Windows ve Android ile aynı.
+    public static func isConsoleHome(_ text: String?) -> Bool {
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        var folded = ""
+        for scalar in text.lowercased().unicodeScalars {
+            if scalar == "\u{0307}" { continue } // "İ" küçülünce i + nokta
+            let c: Unicode.Scalar = switch scalar {
+            case "ı": "i"
+            case "ş": "s"
+            case "ğ": "g"
+            case "ü": "u"
+            case "ö": "o"
+            case "ç": "c"
+            default: scalar
+            }
+            folded.unicodeScalars.append(("a"..."z").contains(c) || ("0"..."9").contains(c) ? c : " ")
+        }
+        let joined = " " + folded.split(separator: " ").joined(separator: " ") + " "
+        return consoleHomeMarks.contains { joined.contains(" \($0) ") }
+    }
+
+    private static let consoleHomeMarks = ["oyunlar medya", "games media", "oyunlarim ve uygulamalarim", "my games apps"]
 
     @discardableResult
     public func noteLine(pack: GamePackLibrary.Info?) -> Bool { noteLine(packId: pack?.id, title: pack?.title) }
@@ -113,6 +215,8 @@ public final class GameSense: @unchecked Sendable {
             console = nil
             asked = false
             phoneIdleLogged = false
+            othersSince.removeAll()
+            lastChange = nil
             carried = chosen != nil && chosenWhileRunning
             running = true
         }
@@ -172,6 +276,10 @@ public final class GameSense: @unchecked Sendable {
     }
     /// Oyun okunan satırlardan tanındı (paketler kapalıyken de, #1443).
     public static func recognizedLog(_ name: String) -> String { "oyun okunan satırlardan tanındı: \(name)" }
+    /// Paketten tanınan oyun değişti ya da bırakıldı (#1576); `to` nil: oyun artık bilinmiyor.
+    public static func changedLog(from: String?, to: String?, reason: String) -> String {
+        "oyun değişti: \(from ?? "") → \(to ?? "bilinmiyor") (\(reason))"
+    }
 
     /// Xbox'ta son seçilen oyunun saklandığı ad (`lastGames` kaydında; Xbox'un adından bağımsız, Xbox'a özel).
     public static let xboxConsole = "Xbox"

@@ -343,40 +343,42 @@ struct DSTabs<Value: Hashable>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var namespace
 
-    init(selection: Binding<Value>, items: [(Value, LocalizedStringKey)], fill: Bool = true) {
+    /// Dar sütunda tek satıra sığmayınca ikişerli iki satıra iner (ör. "Karaktere Göre" kesilmesin); yalnız fill ile.
+    var wraps = false
+
+    init(selection: Binding<Value>, items: [(Value, LocalizedStringKey)], fill: Bool = true, wraps: Bool = false) {
         _selection = selection
         self.items = items.map { Item(value: $0.0, title: $0.1) }
         self.fill = fill
+        self.wraps = wraps
     }
 
     var body: some View {
-        HStack(spacing: DS.space("xxs")) {
-            ForEach(items) { item in
-                let on = item.value == selection
-                Button {
-                    withAnimation(DS.animation(.medium, reduced: reduceMotion)) { selection = item.value }
-                } label: {
-                    Text(item.title)
-                        .font(.dsTab)
-                        .foregroundStyle(on ? Color.dsText : Color.dsMuted)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .padding(.horizontal, fill ? DS.space("xs") : DS.space("m"))
-                        .frame(minWidth: fill ? 0 : DS.size("tabMin"), maxWidth: fill ? .infinity : nil)
-                        .frame(height: DS.size("tab"))
-                        .background {
-                            if on {
-                                Capsule(style: .circular).fill(Color.dsSegPill)
-                                    .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
-                                    .overlay(Capsule(style: .circular).strokeBorder(Color.dsBorderStrong))
-                                    .matchedGeometryEffect(id: "tab", in: namespace)
-                            }
-                        }
-                        .contentShape(Capsule(style: .circular))
-                }
-                .buttonStyle(DSPlainFocusRingStyle())
-                .accessibilityAddTraits(on ? [.isSelected] : [])
+        if wraps && fill && items.count > 2 {
+            // ViewThatFits yazıların küçültülmemiş boyuna bakar: tek satır sığmıyorsa iki sütunlu ızgara.
+            ViewThatFits(in: .horizontal) {
+                row
+                grid
             }
+        } else {
+            row
+        }
+    }
+
+    private var grid: some View {
+        let radius = DS.size("tab") / 2 + DS.space("xxs")
+        return LazyVGrid(columns: [GridItem(.flexible(), spacing: DS.space("xxs")), GridItem(.flexible(), spacing: DS.space("xxs"))],
+                         spacing: DS.space("xxs")) {
+            ForEach(items) { item in tab(item) }
+        }
+        .padding(DS.space("xxs"))
+        .background(Color.dsField, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.dsBorder))
+    }
+
+    private var row: some View {
+        HStack(spacing: DS.space("xxs")) {
+            ForEach(items) { item in tab(item) }
         }
         .padding(DS.space("xxs"))
         .background(Color.dsField, in: Capsule(style: .circular))
@@ -384,6 +386,33 @@ struct DSTabs<Value: Hashable>: View {
         .overlay(Capsule(style: .circular).inset(by: 0.5)
             .stroke(LinearGradient(colors: [.black.opacity(0.10), .clear], startPoint: .top, endPoint: .center), lineWidth: 1))
         .overlay(Capsule(style: .circular).strokeBorder(Color.dsBorder))
+    }
+
+    private func tab(_ item: Item) -> some View {
+        let on = item.value == selection
+        return Button {
+            withAnimation(DS.animation(.medium, reduced: reduceMotion)) { selection = item.value }
+        } label: {
+            Text(item.title)
+                .font(.dsTab)
+                .foregroundStyle(on ? Color.dsText : Color.dsMuted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, fill ? DS.space("xs") : DS.space("m"))
+                .frame(minWidth: fill ? 0 : DS.size("tabMin"), maxWidth: fill ? .infinity : nil)
+                .frame(height: DS.size("tab"))
+                .background {
+                    if on {
+                        Capsule(style: .circular).fill(Color.dsSegPill)
+                            .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
+                            .overlay(Capsule(style: .circular).strokeBorder(Color.dsBorderStrong))
+                            .matchedGeometryEffect(id: "tab", in: namespace)
+                    }
+                }
+                .contentShape(Capsule(style: .circular))
+        }
+        .buttonStyle(DSPlainFocusRingStyle())
+        .accessibilityAddTraits(on ? [.isSelected] : [])
     }
 }
 

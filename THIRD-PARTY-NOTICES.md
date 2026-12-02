@@ -20,6 +20,7 @@ produce the bundled libraries, is available at https://github.com/yorulmazsinan/
 | TizenSdb.Core (Samsung TV connection and package signing) | MIT, Copyright (c) Patrick Stel | https://github.com/PatrickSt1991/tizen-sdb |
 | Apps2Samsung (Samsung sign-in and certificate request flow, adapted) | MIT, Copyright (c) 2025 Patrick Stel | https://github.com/Jellyfin2Samsung/Samsung-Jellyfin-Installer |
 | .NET runtime (Mac TV install helper, Native AOT) | MIT | https://github.com/dotnet/runtime |
+| BouncyCastle.Cryptography 2.7.0 (TLS 1.3 of Android TV wireless debugging pairing; Mac TV install helper and Windows app) | MIT, Copyright (c) The Legion of the Bouncy Castle Inc. | https://github.com/bcgit/bc-csharp |
 | pocket-tts (Turkish dubbing voice engine, unmodified release binary; includes xn-ptts, Apache-2.0, and SentencePiece, Apache-2.0) | MIT, Copyright (c) Kyutai | https://github.com/kyutai-labs/pocket-tts |
 
 The Android phone app (`couchsubs-android`, experimental "install the TV app from this phone") contains a Kotlin port of
@@ -78,6 +79,100 @@ and [menu transcript](https://marvels-spider-man.fandom.com/wiki/Marvel%27s_Spid
 Marvel's Spider-Man Wiki (Fandom, text under [CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/), by its
 contributors), and from English lines CouchSubs users read on screen (shared subtitle pool). Marvel's Spider-Man 2 is
 a trademark of Marvel and Sony Interactive Entertainment LLC.
+
+The Hogwarts Legacy pack (`hogwarts-legacy.json.gz`) was translated with Claude (Claude ile çevrildi) from English
+lines CouchSubs users read on screen (shared subtitle pool) and from the in-game text (quest objectives, item, talent
+and Field Guide descriptions, letters) quoted on the [Hogwarts Legacy Wiki](https://hogwartslegacy.fandom.com)
+(Fandom, text under [CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/), by its contributors). Its terminology
+(`tools/packs/glossary/hogwarts-legacy.json`) follows the established Turkish Harry Potter names. Hogwarts Legacy is a
+trademark of Warner Bros. Entertainment Inc.; HARRY POTTER and Wizarding World are trademarks of Warner Bros.
+Entertainment Inc.
+
+The Marvel's Spider-Man Remastered pack (`marvels-spider-man-remastered.json.gz`) and the Marvel's Spider-Man: Miles
+Morales pack (`marvels-spider-man-miles-morales.json.gz`) were translated with Claude (Claude ile çevrildi) from the
+English [Marvel's Spider-Man script](https://marvels-spider-man.fandom.com/wiki/Marvel%27s_Spider-Man_script),
+[Marvel's Spider-Man menu transcript](https://marvels-spider-man.fandom.com/wiki/Marvel%27s_Spider-Man_menu_transcript),
+[Miles Morales script](https://marvels-spider-man.fandom.com/wiki/Miles_Morales_script) and
+[Miles Morales menu transcript](https://marvels-spider-man.fandom.com/wiki/Miles_Morales_menu_transcript) on the
+Marvel's Spider-Man Wiki (Fandom, text under [CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/), by its
+contributors), and from English lines CouchSubs users read on screen (shared subtitle pool). Marvel's Spider-Man and
+Marvel's Spider-Man: Miles Morales are trademarks of Marvel and Sony Interactive Entertainment LLC.
+
+The Assassin's Creed Origins pack (`assassins-creed-origins.json.gz`), the Assassin's Creed Odyssey pack
+(`assassins-creed-odyssey.json.gz`) and the Assassin's Creed Valhalla pack (`assassins-creed-valhalla.json.gz`) were
+translated with Claude (Claude ile çevrildi) from the English dialogue, dialogue choices, in-game notes and quest
+descriptions quoted on the memory pages of the [Assassin's Creed Wiki](https://assassinscreed.fandom.com)
+([Memories of Bayek](https://assassinscreed.fandom.com/wiki/Category:Memories_of_Bayek),
+[Memories of Kassandra](https://assassinscreed.fandom.com/wiki/Category:Memories_of_Kassandra),
+[Memories of Eivor Varinsdottir](https://assassinscreed.fandom.com/wiki/Category:Memories_of_Eivor_Varinsdottir)) and
+its [Floating conversations](https://assassinscreed.fandom.com/wiki/Floating_conversations) and
+[21st century conversations](https://assassinscreed.fandom.com/wiki/21st_century_conversations) pages (Fandom, text
+under [CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/), by its contributors), and from English lines
+CouchSubs users read on screen (shared subtitle pool). Their terminology (`tools/packs/translate_rules.py`) follows our
+Assassin's Creed Shadows pack. Assassin's Creed, Assassin's Creed Origins, Assassin's Creed Odyssey and Assassin's
+Creed Valhalla are trademarks of Ubisoft Entertainment.
+
+The Call of Duty: Modern Warfare II pack (`call-of-duty-modern-warfare-ii.json.gz`), the Call of Duty: Modern Warfare
+III pack (`call-of-duty-modern-warfare-iii.json.gz`), the Call of Duty: Modern Warfare 4 pack
+(`call-of-duty-modern-warfare-4.json.gz`) and the Call of Duty: Black Ops 6 pack (`call-of-duty-black-ops-6.json.gz`)
+were translated with Claude (Claude ile çevrildi) from the English campaign mission transcripts on the
+[Call of Duty Wiki](https://callofduty.fandom.com)
+([Modern Warfare II](https://callofduty.fandom.com/wiki/Category:Call_of_Duty:_Modern_Warfare_II_Transcripts),
+[Modern Warfare III](https://callofduty.fandom.com/wiki/Category:Call_of_Duty:_Modern_Warfare_III_Transcripts),
+[Modern Warfare 4](https://callofduty.fandom.com/wiki/Category:Call_of_Duty:_Modern_Warfare_4_Transcripts),
+[Black Ops 6](https://callofduty.fandom.com/wiki/Category:Call_of_Duty:_Black_Ops_6_Transcripts); Fandom, text under
+[CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/), by its contributors), and from English lines CouchSubs
+users read on screen (shared subtitle pool). Their military terms (`tools/packs/translate_rules.py`) follow our Call of
+Duty: Modern Warfare (2019) pack. Call of Duty and Modern Warfare are trademarks of Activision Publishing, Inc.
+
+The Resident Evil 4 pack (`resident-evil-4.json.gz`, 2023 remake), the Resident Evil Village pack
+(`resident-evil-village.json.gz`, with Shadows of Rose), the Resident Evil 2 pack (`resident-evil-2.json.gz`, 2019
+remake) and the Resident Evil 3 pack (`resident-evil-3.json.gz`, 2020 remake) were translated with Claude (Claude ile
+çevrildi) from the English [Resident Evil 4](https://residentevil.fandom.com/wiki/Resident_Evil_4/Transcript) and
+[Resident Evil Village](https://residentevil.fandom.com/wiki/Resident_Evil_Village/Transcript) transcripts and the
+official English text of the in-game files quoted on the
+[Resident Evil Wiki](https://residentevil.fandom.com) ([RE4 remake files](https://residentevil.fandom.com/wiki/Category:Resident_Evil_4_remake_files),
+[Village files](https://residentevil.fandom.com/wiki/Category:Resident_Evil_Village_files),
+[RE2 remake files](https://residentevil.fandom.com/wiki/Category:Resident_Evil_2_remake_files),
+[RE3 remake files](https://residentevil.fandom.com/wiki/Category:Resident_Evil_3_remake_files); Fandom, text under
+[CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/), by its contributors), and from English lines CouchSubs
+users read on screen (shared subtitle pool). Resident Evil is a trademark of CAPCOM CO., LTD.
+
+The Alan Wake 2 pack (`alan-wake-2.json.gz`) was translated with Claude (Claude ile çevrildi) from the English
+manuscript pages, radio shows, TV commercials, Echoes, Mind Place texts and other collectibles quoted on the
+[Alan Wake Wiki](https://alanwake.fandom.com)
+([Manuscript Pages (Alan Wake 2)](https://alanwake.fandom.com/wiki/Category:Manuscript_Pages_(Alan_Wake_2)),
+[Radio Shows (Alan Wake 2)](https://alanwake.fandom.com/wiki/Category:Radio_Shows_(Alan_Wake_2)),
+[Collectibles (Alan Wake 2)](https://alanwake.fandom.com/wiki/Category:Collectibles_(Alan_Wake_2)); Fandom, text
+under [CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/), by its contributors), and from English lines
+CouchSubs users read on screen (shared subtitle pool). Alan Wake is a trademark of Remedy Entertainment Plc.
+
+The Silent Hill 2 pack (`silent-hill-2.json.gz`, 2024 remake) was translated with Claude (Claude ile çevrildi) from
+the English memos and item descriptions quoted on the [Silent Hill Wiki](https://silenthill.fandom.com)
+([Silent Hill 2 (2024 video game) Memos](https://silenthill.fandom.com/wiki/Category:Silent_Hill_2_(2024_video_game)_Memos);
+Fandom, text under [CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/), by its contributors), and from
+English lines CouchSubs users read on screen (shared subtitle pool). Silent Hill is a trademark of Konami Digital
+Entertainment.
+
+The A Plague Tale: Innocence pack (`a-plague-tale-innocence.json.gz`) and the A Plague Tale: Requiem pack
+(`a-plague-tale-requiem.json.gz`) were translated with Claude (Claude ile çevrildi) from the English chapter
+transcripts, collectible dialogues, codex texts and souvenirs quoted on the
+[A Plague Tale Wiki](https://aplaguetale.fandom.com)
+([Innocence transcripts](https://aplaguetale.fandom.com/wiki/Category:A_Plague_Tale:_Innocence_transcripts),
+[Requiem transcripts](https://aplaguetale.fandom.com/wiki/Category:A_Plague_Tale:_Requiem_transcripts); Fandom, text
+under [CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/), by its contributors). A Plague Tale is a trademark
+of Focus Entertainment.
+
+The Mafia: Definitive Edition pack (`mafia-definitive-edition.json.gz`), the Mafia II: Definitive Edition pack
+(`mafia-ii.json.gz`) and the Mafia III: Definitive Edition pack (`mafia-iii.json.gz`) were translated with Claude
+(Claude ile çevrildi) from English lines CouchSubs users read on screen (shared subtitle pool) and from the in-game
+quotes and the [Mafia II Loading Quotes](https://mafiagame.fandom.com/wiki/Mafia_II_Loading_Quotes) quoted on the
+[Mafia Wiki](https://mafiagame.fandom.com) (Fandom, text under
+[CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/), by its contributors). Mafia is a trademark of Take-Two
+Interactive Software, Inc.
+
+The Phantom Blade Zero pack (`phantom-blade-zero.json.gz`) was translated with Claude (Claude ile çevrildi) from
+English lines CouchSubs users read on screen (shared subtitle pool). Phantom Blade Zero is a trademark of S-GAME.
 
 ## Windows app only
 

@@ -142,6 +142,38 @@ public struct Reading: Equatable, Sendable {
         })
     }
 
+    /// Satır başındaki konuşma işaretinin okunuşu atılmış hali (`OcrNoise.withoutLeadingMark`). İşaret ayrı bir parça
+    /// okununca `joiningRows` onu cümlenin başına yapıştırır; altyazı hattı birleşmiş satırlara uygular (Windows:
+    /// Reading.WithoutLeadingMarks, Android: Reading.withoutLeadingMarks).
+    public func withoutLeadingMarks() -> Reading {
+        Reading(lines: lines.map { line in
+            var cleaned = line
+            cleaned.text = OcrNoise.withoutLeadingMark(line.text)
+            return cleaned
+        })
+    }
+
+    /// Latin satırda Latin harfin yerine okunan Kiril/Yunan harfler düzeltilmiş hali (`LatinLookalikes.fold`). Altyazı hattı
+    /// okumanın başında uygular (Windows: Reading.WithLatinLetters, Android: Reading.withLatinLetters).
+    public func withLatinLetters() -> Reading {
+        Reading(lines: lines.map { line in
+            var cleaned = line
+            cleaned.text = LatinLookalikes.fold(line.text)
+            return cleaned
+        })
+    }
+
+    /// İki kez okunan konuşan adı teke inmiş hali (`SpeakerPrefix.collapsingRepeatedName`). Renkli ad ayrı parça okunup
+    /// `joiningRows` ile cümleye katılabildiğinden altyazı hattı birleşmiş satırlara uygular (Windows:
+    /// Reading.WithoutRepeatedNames, Android: Reading.withoutRepeatedNames).
+    public func withoutRepeatedNames() -> Reading {
+        Reading(lines: lines.map { line in
+            var cleaned = line
+            cleaned.text = SpeakerPrefix.collapsingRepeatedName(line.text)
+            return cleaned
+        })
+    }
+
     /// Aynı satırda yan yana okunan parçalar soldan sağa tek satır olur. Renkli konuşan adını ("Arthur:", RDR2) yazı
     /// tanıma cümleden ayrı okuyor; parçalar yalnız üst kenarlarına göre dizilince ad cümlenin sonuna düşüyor ya da ayrı
     /// blok sayılıp atılıyordu. Yatayda aralarında en çok `rowGap` (alan genişliğine oranla) olan parçalar birleşir;
@@ -685,7 +717,89 @@ public enum ButtonPrompts {
            isButton(tokens[1]) || lookalikes.contains(tokens[1]) {
             return true
         }
-        return isIconPrompt(tokens, line: line)
+        return isIconPrompt(tokens, line: line) || isGlyphPrompt(line) || isGlyphBar(line)
+    }
+
+    /// Lies of P (#1576, beta.117): tuş çubuğunda simgeler satırın ortasında da durur; yazı tanıma onları ayraçlı harf/rakam
+    /// ("(U) Equip (O Unequip Rotate (e) Charactc", "Unequip IP] R2) Rotate RQ) Characte"), tuş adı ("Rotate R3 Character")
+    /// ya da tek harf ("Back D U Next") okuyordu; `isGlyphPrompt` yalnız baştaki/sondaki kalıntıyı tanıdığı için çubuk
+    /// altyazı gibi çevriliyordu. Simge sayılan parça: tuş adı, ayraçlı tek karakter ya da ayraçlı iki büyük harf/rakam
+    /// ("(U)", "IP]", "R2)"), "A"/"I" dışındaki tek büyük harf ve "•" (bu ikisinden en az iki tane gerekir); tek rakam ve
+    /// yalnız noktalama yok sayılır. Öbür bütün sözcükler büyük harfle başlıyor, simgeler arasındaki parça en çok üç, toplam
+    /// en çok sekiz sözcükse ve satırda cümle sonu, konuşmacı adı, tırnak yoksa satır tuş çubuğudur. Ayraçlı simgeyle başlayıp
+    /// fiille süren en çok beş sözcüklük satır da ipucudur ("(8) Press the button") (Windows: ButtonPrompts.IsGlyphBar,
+    /// Android: isGlyphBar).
+    static func isGlyphBar(_ line: String) -> Bool {
+        if SubtitleStabilizer.endsSentence(line) { return false }
+        let raw = line.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard raw.count >= 2 else { return false }
+        var strong = 0, weak = 0, words = 0, run = 0
+        var instruction = false
+        for token in raw {
+            let core = String(token.filter { $0.isLetter || $0.isNumber })
+            if core.isEmpty {
+                if token.contains("•") { weak += 1 }
+                continue
+            }
+            let bracketed = token.contains(where: { "()[]{}<>「」".contains($0) })
+            if buttons.contains(core.uppercased())
+                || bracketed && (core.count == 1 || core.count == 2 && !core.contains(where: \.isLowercase)) {
+                strong += 1
+                run = 0
+                continue
+            }
+            if core.count == 1, !bracketed, let c = core.first {
+                if c.isNumber { continue }
+                if c.isUppercase, c != "A", c != "I" {
+                    weak += 1
+                    run = 0
+                    continue
+                }
+            }
+            if token.contains(where: { "!?\"“”:".contains($0) }) { return false }
+            if words == 0, strong > 0, weak == 0, verbs.contains(core.lowercased()) { instruction = true }
+            if !instruction, token.first?.isUppercase != true { return false }
+            words += 1
+            run += 1
+            if instruction ? words > 5 : (run > 3 || words > 8) { return false }
+        }
+        return words > 0 && (strong > 0 || weak >= 2)
+    }
+
+    /// Sözcük kumanda düğmesinin adı ya da simgesi mi ("R2", "✕", "(L1)").
+    static func isButtonName(_ token: String) -> Bool {
+        buttons.contains(token.trimmingCharacters(in: brackets).uppercased())
+    }
+
+    /// Tuş simgesinin yazı tanımada kalan tek karakterlik okunuşu: ayraçlı tek karakter ("(8)", "(8", "x)", "(A)"),
+    /// ✕/○ benzeri ("X'", "8", "0", "o") ya da çubuk/yön tuşu harfi ("R Scroll", "L"). Artikel "A", "I" ve öteki tek
+    /// rakamlar ("1 can do that": I okunuşu) kalıntı sayılmaz.
+    static func isGlyphRemnant(_ token: String) -> Bool {
+        let bracketed = token.contains(where: { "()[]{}<>「」".contains($0) })
+        let core = token.trimmingCharacters(in: CharacterSet(charactersIn: "()[]{}<>「」'’‘`.,;"))
+        if core.isEmpty { return bracketed }
+        guard core.count == 1, let c = core.first else { return false }
+        return bracketed || "08xXoORL".contains(c) || (c == "i" && token.count == 1)
+    }
+
+    /// Lies of P (#1576): "✕ Investigate" ipucundaki tuş "(8) Investigate", "X' Investigate", "i x) Investigate" diye
+    /// okunuyor, satır altyazı gibi çevriliyor, TV'de tuşun yerinde rakam görünüyordu. Başında en çok iki ya da sonunda
+    /// bir ayraçlı (`isGlyphRemnant`) kalıntı, ardından büyük harfle başlayan, fiille başlamayan en çok üç sözcük (ya da
+    /// hepsi büyük harfle başlayan en çok altı sözcük: "0 Disagree Language Settings R Scroll") olan, cümle sonu
+    /// noktalaması, konuşmacı adı ve tırnak taşımayan satır tuş ipucudur: çevrilmez, üstü örtülmez (Windows:
+    /// ButtonPrompts.IsGlyphPrompt, Android: isGlyphPrompt).
+    static func isGlyphPrompt(_ line: String) -> Bool {
+        if line.contains(where: { "!?\"“”:".contains($0) }) || SubtitleStabilizer.endsSentence(line) { return false }
+        let raw = line.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard raw.count >= 2 else { return false }
+        var lead = 0
+        while lead < min(2, raw.count - 1), isGlyphRemnant(raw[lead]) { lead += 1 }
+        let trail = lead == 0 && raw.last!.contains(where: { "()[]".contains($0) }) && isGlyphRemnant(raw.last!) ? 1 : 0
+        guard lead + trail > 0 else { return false }
+        let words = raw[lead..<(raw.count - trail)].filter { $0.contains(where: \.isLetter) }
+        guard let first = words.first, raw[lead].contains(where: \.isLetter), first.first?.isUppercase == true,
+              !verbs.contains(first.lowercased()) else { return false }
+        return words.count <= 3 || (words.count <= 6 && words.allSatisfy { $0.first?.isUppercase == true })
     }
 
     private static let connectors: Set<String> = ["and", "or"]

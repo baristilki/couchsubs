@@ -23,6 +23,7 @@ public class UiCommandsTests
             ("translateLabel", UiCommands.TranslateLabel),
             ("translateLabelLoosely", UiCommands.TranslateLabelLoosely),
             ("withoutKeyGlyph", text => UiCommands.WithoutKeyGlyph(text)),
+            ("withoutCommandGlyph", text => UiCommands.WithoutCommandGlyph(text)),
         };
         foreach (var (name, function) in checks)
         {
@@ -34,6 +35,15 @@ public class UiCommandsTests
                 var expected = item.GetProperty("expected").ValueKind == JsonValueKind.Null ? null : item.GetProperty("expected").GetString();
                 Assert.True(expected == function(text), $"{name}(\"{text}\"): {function(text) ?? "null"} ≠ {expected ?? "null"}");
             }
+        }
+        // Kendi ek alanda harita (#1385): okunan yazı haritanın yazısıysa ikiz kutu çizilmez.
+        var maps = fixture.RootElement.GetProperty("isMapScreen").EnumerateArray().ToList();
+        Assert.True(maps.Count >= 5);
+        foreach (var item in maps)
+        {
+            var paragraphs = item.GetProperty("paragraphs").EnumerateArray().Select(p => p.GetString()!).ToList();
+            Assert.True(item.GetProperty("expected").GetBoolean() == UiCommands.IsMapScreen(paragraphs),
+                $"IsMapScreen({string.Join(" | ", paragraphs)})");
         }
     }
 

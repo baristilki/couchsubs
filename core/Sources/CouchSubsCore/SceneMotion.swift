@@ -19,6 +19,15 @@ import Foundation
 ///   ve boyu değişmez;
 /// - yalnız birebir aynı okuma karşılaştırılır: yazı yazılır gibi beliren ya da farklı okunan satır eşleşmez;
 /// - önceki okumaların biriyle karşılaştırılır (aynı karede iki aynı tabela kayma sayılmaz).
+/// - yatay kayma iki kenarın da aynı yöne en az `shift` kaymasıdır, boy değişimi de genişliğin aynı yönde değişmesiyle
+///   birliktedir: kayan tabelanın kutusu bütünüyle kayar ya da bütünüyle büyür. Yerinde duran altyazının kutusu ise bir
+///   kenarı yerinde kalarak değişebilir: araçta ya da at üstünde arka plan kayarken yazı tanıma satırın yanındaki zemin
+///   lekesini sözcük sanıp kutuya katıyor, `OcrNoise` lekeyi metinden siliyor ama kutu lekeyle kalıyordu. Aynı metnin
+///   ortası böylece kare kare %2'den çok oynuyor, altyazı "kayan yazı" sayılıp atılıyordu (Windows beta.112, Mafia: The
+///   Old Country, X bildirimi: "at üstünde ve araçta geçen çoğu sahne çevrilmiyor"; "ENZO•. Come on," aynı altyazı
+///   ekrandayken bir karede çevrilip bir sonrakinde atılıyordu);
+/// - tek başına okunan konuşan adı ("LEO:", "CESARE:", `SpeakerPrefix.nameOnly`) çıkarılmaz: ortalanmış altyazıda adın
+///   yeri her yeni cümlede cümlenin boyuna göre kayar.
 /// Tek karede (ilk görüş) hiçbir şey çıkarılmaz; gerçek kare gerileme seti bu yüzden etkilenmez.
 /// Windows (SceneMotion.cs) ve Android (SceneMotion.kt) aynı kuralları ve eşikleri uygular; ortak deneme dosyası
 /// Tests/CouchSubsCoreTests/Fixtures/scene-motion.json.
@@ -30,6 +39,9 @@ public struct SceneMotion {
     public static let shift = 0.02
     /// Satır boyu en az bu kat değişirse (yaklaşan/uzaklaşan tabela) kayan yazıdır.
     public static let scale = 1.4
+    /// Boy `scale` katı değişen yazının genişliği de aynı yönde en az bu kat değişmeli (yaklaşan tabela bütünüyle büyür;
+    /// zemin lekesi kutuyu yalnız yukarı ya da aşağı uzatır).
+    public static let widthScale = 1.18
     /// Son kaymadan bu kadar sonra yazı yeniden aday olur.
     public static let holdMs = 1000
     /// Küçük harfli satır en çok bu kadar sözcükse kayan yazı sayılabilir ("Charters", "Game Base", "Tola Bay").
@@ -39,8 +51,10 @@ public struct SceneMotion {
 
     struct Anchor {
         var text: String
-        var center: Double
+        var left: Double
+        var right: Double
         var height: Double
+        var center: Double { (left + right) / 2 }
         var since: Int
         var lastSeen: Int
         var movedAt: Int?
@@ -67,20 +81,22 @@ public struct SceneMotion {
             let center = (box.left + box.right) / 2, height = box.bottom - box.top
             let same = previous.filter { !used.contains($0) && anchors[$0].text == text }
             guard let index = same.min(by: { abs(anchors[$0].center - center) < abs(anchors[$1].center - center) }) else {
-                fresh.append(Anchor(text: text, center: center, height: height, since: time, lastSeen: time))
+                fresh.append(Anchor(text: text, left: box.left, right: box.right, height: height, since: time, lastSeen: time))
                 kept.append(line)
                 continue
             }
             used.insert(index)
             anchors[index].lastSeen = time
-            if Self.moved(from: anchors[index], center: center, height: height) {
+            if Self.moved(from: anchors[index], to: box) {
                 anchors[index].movedAt = time
-                anchors[index].center = center
+                anchors[index].left = box.left
+                anchors[index].right = box.right
                 anchors[index].height = height
                 anchors[index].since = time
             } else if time - anchors[index].since > Self.windowMs {
                 // Yerinde duran yazının ölçüsü tazelenir: çok yavaş kayma (pencere başına `shift`'ten az) birikmez.
-                anchors[index].center = center
+                anchors[index].left = box.left
+                anchors[index].right = box.right
                 anchors[index].height = height
                 anchors[index].since = time
             }
@@ -99,18 +115,23 @@ public struct SceneMotion {
         removed = []
     }
 
-    /// Satır kayan yazı sayılabilir mi: konuşan adı yok, en az üç harf/rakam; küçük harf taşıyorsa en çok `maxWords`
-    /// sözcük (konuşma cümlesi hiç çıkarılmaz).
+    /// Satır kayan yazı sayılabilir mi: konuşan adı yok (tek başına ad da), en az üç harf/rakam; küçük harf taşıyorsa en
+    /// çok `maxWords` sözcük (konuşma cümlesi hiç çıkarılmaz).
     static func eligible(_ text: String) -> Bool {
-        guard SpeakerPrefix.split(text) == nil, text.filter({ $0.isLetter || $0.isNumber }).count >= 3 else { return false }
+        guard SpeakerPrefix.split(text) == nil, SpeakerPrefix.nameOnly(text) == nil, text.filter({ $0.isLetter || $0.isNumber }).count >= 3 else { return false }
         return !text.contains(where: \.isLowercase) || SceneText.wordCount(text) <= maxWords
     }
 
     static func key(_ text: String) -> String { text.trimmingCharacters(in: .whitespaces).lowercased() }
 
-    static func moved(from anchor: Anchor, center: Double, height: Double) -> Bool {
-        if abs(center - anchor.center) >= shift { return true }
-        guard anchor.height > 0, height > 0 else { return false }
-        return max(height, anchor.height) >= scale * min(height, anchor.height)
+    /// Kutu kaydı mı: iki kenar da aynı yöne en az `shift` kaydıysa ya da boy en az `scale` katı değiştiyse ve genişlik de
+    /// aynı yönde `widthScale` katı değiştiyse. Bir kenarı yerinde kalan kutu (yanına leke katılan altyazı) kaymaz.
+    static func moved(from anchor: Anchor, to box: TextBox) -> Bool {
+        let leftShift = box.left - anchor.left, rightShift = box.right - anchor.right
+        if leftShift * rightShift > 0, min(abs(leftShift), abs(rightShift)) >= shift { return true }
+        let height = box.bottom - box.top, width = box.right - box.left, anchorWidth = anchor.right - anchor.left
+        guard anchor.height > 0, height > 0, anchorWidth > 0, width > 0 else { return false }
+        guard max(height, anchor.height) >= scale * min(height, anchor.height) else { return false }
+        return height > anchor.height ? width >= widthScale * anchorWidth : anchorWidth >= widthScale * width
     }
 }

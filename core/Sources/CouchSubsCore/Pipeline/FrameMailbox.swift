@@ -14,6 +14,9 @@ public final class FrameMailbox<Frame>: @unchecked Sendable {
     private var latest: Frame?
     private var delivering = false
     private var dropped = 0
+    /// Teslim işinin ara vermeden (kutu bir kez bile boşalmadan) aldığı kare sayısı ve son okumadan beri en uzunu.
+    private var run = 0
+    private var longestRun = 0
 
     public init() {}
 
@@ -33,9 +36,12 @@ public final class FrameMailbox<Frame>: @unchecked Sendable {
         lock.withLock {
             guard let frame = latest else {
                 delivering = false
+                run = 0
                 return nil
             }
             latest = nil
+            run += 1
+            longestRun = max(longestRun, run)
             return frame
         }
     }
@@ -45,6 +51,16 @@ public final class FrameMailbox<Frame>: @unchecked Sendable {
         lock.withLock {
             defer { dropped = 0 }
             return dropped
+        }
+    }
+
+    /// Son okumadan beri teslim işinin ara vermeden aldığı en çok kare (okununca sürmekte olan dizi kadar kalır). iPhone
+    /// 1.0.14 (#1488, #1490): ana iş parçacığı kareye yetişemeyince teslim işi hiç bitmiyor, ana döngü hiç uyumuyordu;
+    /// bu sayı büyükse ana iş parçacığı kareye yetişemiyor demektir (Sağlık satırında).
+    public func takeLongestRun() -> Int {
+        lock.withLock {
+            defer { longestRun = run }
+            return longestRun
         }
     }
 

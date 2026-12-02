@@ -103,6 +103,40 @@
         { "time": 0, "lines": [{ "text": "TO BOOK!" }], "kept": ["TO BOOK!"] },
         { "time": 200, "lines": [{ "text": "TO BOOK!" }], "kept": ["TO BOOK!"] }
       ]
+    },
+    {
+      "name": "yerinde duran altyazının kutusuna bir yanda zemin lekesi katılıyor, kalıyor (beta.112 Mafia: ENZO•. Come on,)",
+      "area": [0.0, 0.7, 1.0, 1.0],
+      "frames": [
+        { "time": 0, "lines": [{ "text": "ENZO•. Come on,", "box": [0.40, 0.80, 0.60, 0.88] }], "kept": ["ENZO•. Come on,"] },
+        { "time": 70, "lines": [{ "text": "ENZO•. Come on,", "box": [0.40, 0.80, 0.66, 0.88] }], "kept": ["ENZO•. Come on,"] },
+        { "time": 140, "lines": [{ "text": "ENZO•. Come on,", "box": [0.35, 0.80, 0.60, 0.88] }], "kept": ["ENZO•. Come on,"] },
+        { "time": 210, "lines": [{ "text": "ENZO•. Come on,", "box": [0.40, 0.80, 0.60, 0.88] }], "kept": ["ENZO•. Come on,"] }
+      ]
+    },
+    {
+      "name": "zemin lekesi altyazının kutusunu yalnız yukarı uzatıyor, kalıyor (beta.112 Mafia: cold.)",
+      "area": [0.0, 0.7, 1.0, 1.0],
+      "frames": [
+        { "time": 0, "lines": [{ "text": "cold.", "box": [0.60, 0.80, 0.64, 0.88] }], "kept": ["cold."] },
+        { "time": 50, "lines": [{ "text": "cold.", "box": [0.60, 0.74, 0.64, 0.88] }], "kept": ["cold."] }
+      ]
+    },
+    {
+      "name": "tek başına okunan konuşan adı her cümlede başka yerde, kalıyor (beta.112 Mafia: LEO:)",
+      "area": [0.0, 0.7, 1.0, 1.0],
+      "frames": [
+        { "time": 0, "lines": [{ "text": "LEO:", "box": [0.30, 0.80, 0.34, 0.88] }], "kept": ["LEO:"] },
+        { "time": 1500, "lines": [{ "text": "LEO:", "box": [0.40, 0.80, 0.44, 0.88] }], "kept": ["LEO:"] }
+      ]
+    },
+    {
+      "name": "yana kayarken yazı tanımanın kutusu biraz daralan tabela yine kayan yazı",
+      "area": [0.0, 0.7, 1.0, 1.0],
+      "frames": [
+        { "time": 0, "lines": [{ "text": "BACK", "box": [0.20, 0.30, 0.30, 0.40] }], "kept": ["BACK"] },
+        { "time": 150, "lines": [{ "text": "BACK", "box": [0.25, 0.30, 0.34, 0.40] }], "kept": [] }
+      ]
     }
   ]
 }

@@ -324,6 +324,15 @@ public final class TVKeeper: @unchecked Sendable {
         return appId == "com.webos.app.hdmi\(port)"
     }
 
+    /// TV'nin geçtiği HDMI girişi, TV uygulamasının gösterdiğinden başkaysa numarası (yoksa nil). Uygulama bununla yeniden
+    /// açılır (`seenInput`): kayıtlı giriş yanlışsa (konsol başka girişte, #1598) TV uygulaması doğru girişe geçer.
+    static func seenInput(_ appId: String, port: Int?) -> Int? {
+        let prefix = "com.webos.app.hdmi"
+        guard appId.hasPrefix(prefix), let number = Int(appId.dropFirst(prefix.count)), (1...4).contains(number),
+              number != port else { return nil }
+        return number
+    }
+
     /// Kontrol aralığı: LG'de PS tuşundan sonra en geç ~2 sn'de geri gelinsin diye en çok `foregroundPoll`; Samsung'da
     /// verilen aralık (TV'ye yine en çok `relaunchInterval`'da bir dokunulur).
     public func pollInterval(_ requested: Duration) -> Duration {
@@ -383,7 +392,9 @@ public final class TVKeeper: @unchecked Sendable {
             }
             forced.append(time)
             lastForced = time
-            try await control.launch(appId: appId, params: params)
+            var launchParams = params
+            if let seen = Self.seenInput(current, port: consolePort?()) { launchParams["seenInput"] = String(seen) }
+            try await control.launch(appId: appId, params: launchParams)
         } catch {
             // Bağlanıp açma denemesi olmadıysa (TV kapalı, başka ağda, açmayı reddetti) bildirilir; açık bağlantının
             // kopması bir sonraki denemede bildirilir.

@@ -9,6 +9,39 @@ final class GameSenseTests: XCTestCase {
     private let gta = (id: "gta-v", title: "Grand Theft Auto V")
     private let rdr = (id: "rdr-2", title: "Red Dead Redemption 2")
 
+    /// #1576 (Windows beta.116 günlüğü): GTA 6'dan PS5 ana ekranına dönüp Lies of P'ye geçilince paketten tanınan GTA 6
+    /// kalıyor, GTA 6'nın alanları ve telefon araması Lies of P'de de çalışıyordu. Ortak deneme dosyası game-change.json
+    /// (Windows GameSenseTests.cs ve Android GameSenseTest.kt aynı dosyayı okur).
+    func testGameChangesFollowTheConsoleHomeAndOtherGamesLines() throws {
+        let url = Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent("game-change.json")
+        let vectors = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        for home in vectors["homes"] as! [String] { XCTAssertTrue(GameSense.isConsoleHome(home), home) }
+        for other in vectors["notHomes"] as! [String] { XCTAssertFalse(GameSense.isConsoleHome(other), other) }
+        for scenario in vectors["scenarios"] as! [[String: Any]] {
+            let name = scenario["name"] as! String
+            let sense = GameSense()
+            sense.startSession()
+            for (index, item) in (scenario["steps"] as! [[String: Any]]).enumerated() {
+                let at = (item["at"] as? NSNumber)?.int64Value ?? 0
+                let changed: Bool
+                if let choose = item["choose"] as? String {
+                    sense.choose(choose)
+                    changed = false
+                } else if let screen = item["screen"] as? String {
+                    changed = sense.noteScreenText(screen)
+                } else if let line = item["line"] as? [String] {
+                    changed = sense.noteLine(packId: line[0], title: line[1], at: at)
+                } else {
+                    changed = sense.noteLine(packId: nil, title: nil, at: at)
+                }
+                let step = "\(name) / adım \(index + 1)"
+                XCTAssertEqual(changed, item["changed"] as? Bool, step)
+                XCTAssertEqual(sense.current?.name, item["game"] as? String, step)
+                if let log = item["log"] as? String { XCTAssertEqual(sense.changeLine, log, step) }
+            }
+        }
+    }
+
     /// Tek bir yabancı satır oyunu değiştirmez; son 20 satırın 5'i başka paketten gelince oyun o olur.
     func testOneStrayLineDoesNotChangeTheGame() {
         let sense = GameSense()

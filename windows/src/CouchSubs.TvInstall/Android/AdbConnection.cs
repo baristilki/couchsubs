@@ -8,8 +8,12 @@ using System.Text;
 
 namespace CouchSubs.TvInstall.Android;
 
-/// <summary>ForeignApp: TV'de com.couchsubs.tv kimliğiyle başka imzalı bir uygulama kurulu; kaldırmak için kullanıcı onayı gerekir.</summary>
-public enum AndroidInstallError { Unreachable, NotApproved, InstallFailed, ForeignApp }
+/// <summary>
+/// ForeignApp: TV'de com.couchsubs.tv kimliğiyle başka imzalı bir uygulama kurulu; kaldırmak için kullanıcı onayı gerekir.
+/// NotPaired: kablosuz hata ayıklama portu bu bilgisayarın anahtarını tanımıyor (önce eşleme kodu ile eşlenmeli).
+/// PairingFailed: eşleme kodu yanlış ya da TV'deki eşleme penceresi kapandı. Telefonlardaki NOT_PAIRED / PAIRING_FAILED.
+/// </summary>
+public enum AndroidInstallError { Unreachable, NotApproved, InstallFailed, ForeignApp, NotPaired, PairingFailed }
 
 public sealed class AndroidInstallException(AndroidInstallError error, string? detail = null)
     : Exception(detail is null ? error.ToString() : $"{error}: {detail}")
@@ -25,13 +29,17 @@ public sealed class AndroidInstallException(AndroidInstallError error, string? d
 public sealed class AdbConnection : IAsyncDisposable
 {
     internal const uint Cnxn = 0x4e584e43, Auth = 0x48545541, Open = 0x4e45504f, Okay = 0x59414b4f,
-        Clse = 0x45534c43, Wrte = 0x45545257;
+        Clse = 0x45534c43, Wrte = 0x45545257, Stls = 0x534c5453;
+    /// <summary>Kablosuz hata ayıklamada TV, CNXN'e STLS ile yanıt verir; bağlantı TLS 1.3'e geçer.</summary>
+    internal const uint StlsVersion = 0x01000000;
     internal const uint AuthToken = 1, AuthSignature = 2, AuthPublicKey = 3;
     internal const uint Version = 0x01000001;
     private const uint OfferedMaxPayload = 256 * 1024;
 
     private readonly TcpClient tcp;
-    private readonly NetworkStream stream;
+    private Stream stream;
+    /// <summary>Bağlantı TLS'li mi (kablosuz hata ayıklama portu)?</summary>
+    public bool Secure { get; private set; }
     private uint maxPayload = 4096;
     private uint nextLocalId = 1;
 
@@ -49,6 +57,7 @@ public sealed class AdbConnection : IAsyncDisposable
         TimeSpan? approvalTimeout = null, CancellationToken cancellationToken = default)
     {
         var tcp = new TcpClient { NoDelay = true };
+        var connected = false;
         try
         {
             using (var connect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
@@ -56,11 +65,17 @@ public sealed class AdbConnection : IAsyncDisposable
                 connect.CancelAfter(TimeSpan.FromSeconds(5));
                 await tcp.ConnectAsync(host, port, connect.Token);
             }
+            connected = true;
         }
         catch (Exception error) when (error is SocketException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
-            tcp.Dispose();
             throw new AndroidInstallException(AndroidInstallError.Unreachable, error.Message);
+        }
+        finally
+        {
+            // Bağlanamayan soket her hata yolunda bırakılır. Eskiden yalnız sarmalanan hatada bırakılıyordu; çağıran
+            // iptal ettiğinde filtre tutmadığından tutamaç çöp toplayıcıya kadar açık kalıyordu.
+            if (!connected) tcp.Dispose();
         }
 
         var connection = new AdbConnection(tcp);
@@ -90,9 +105,10 @@ public sealed class AdbConnection : IAsyncDisposable
             catch (Exception error) when (error is OperationCanceledException or IOException or EndOfStreamException
                                           && !cancellationToken.IsCancellationRequested)
             {
-                // Onay beklenirken bağlantı kapandıysa ya da süre dolduysa kullanıcı izin vermedi.
-                throw new AndroidInstallException(waitingForApproval ? AndroidInstallError.NotApproved : AndroidInstallError.Unreachable,
-                    error.Message);
+                // Onay beklenirken bağlantı kapandıysa ya da süre dolduysa kullanıcı izin vermedi. TLS'ten sonra kapandıysa TV bu
+                // bilgisayarın sertifikasını tanımadı (TLS 1.3'te istemci el sıkışmayı TV'den önce bitirir; ret ilk okumada gelir).
+                throw new AndroidInstallException(Secure ? AndroidInstallError.NotPaired
+                    : waitingForApproval ? AndroidInstallError.NotApproved : AndroidInstallError.Unreachable, error.Message);
             }
 
             switch (packet.Command)
@@ -100,14 +116,19 @@ public sealed class AdbConnection : IAsyncDisposable
                 case Cnxn:
                     maxPayload = Math.Min(OfferedMaxPayload, packet.Arg1 == 0 ? 4096 : packet.Arg1);
                     return;
+                case Stls when !Secure:
+                    // Kablosuz hata ayıklama portu: TV yalnız eşleştirmede öğrendiği anahtarın sertifikasını kabul eder.
+                    await WriteAsync(Stls, StlsVersion, 0, [], cancellationToken);
+                    stream = await StartTlsAsync(stream, key, cancellationToken);
+                    Secure = true;
+                    break;
                 case Auth when packet.Arg0 == AuthToken && !signed:
                     signed = true;
                     await WriteAsync(Auth, AuthSignature, 0, SignToken(key, packet.Data), cancellationToken);
                     break;
                 case Auth when packet.Arg0 == AuthToken:
                     // İmza tanınmadı: TV bu anahtarı ilk kez görüyor. Açık anahtarı gönderince TV kullanıcıya sorar.
-                    var publicKey = Convert.ToBase64String(EncodePublicKey(key)) + " couchsubs@CouchSubs\0";
-                    await WriteAsync(Auth, AuthPublicKey, 0, Encoding.ASCII.GetBytes(publicKey), cancellationToken);
+                    await WriteAsync(Auth, AuthPublicKey, 0, Encoding.ASCII.GetBytes(PublicKeyString(key) + "\0"), cancellationToken);
                     waitingForApproval = true;
                     deadline.CancelAfter(approvalTimeout);
                     onApprovalNeeded?.Invoke();
@@ -117,6 +138,33 @@ public sealed class AdbConnection : IAsyncDisposable
             }
         }
     }
+
+    /// <summary>
+    /// TLS 1.3 el sıkışması (BouncyCastle, eşzamanlı): TV yanıt vermezse sonsuza dek beklemesin diye ağ akışında okuma süresi
+    /// sınırı konur ve el sıkışmadan sonra kaldırılır (kurulumun takılmasını TvStall bağlantıyı kapatarak çözer).
+    /// </summary>
+    private async Task<Stream> StartTlsAsync(Stream raw, RSA key, CancellationToken cancellationToken)
+    {
+        var network = raw as NetworkStream;
+        if (network is not null) network.ReadTimeout = network.WriteTimeout = 15000;
+        try
+        {
+            // El sıkışma eşzamanlıdır; iptalde bağlantı kapatılır ki beklemesin.
+            using var _ = cancellationToken.Register(() => tcp.Dispose());
+            return await Task.Run(() => AdbTlsClient.Connect(raw, key, AndroidInstallError.NotPaired).Stream, cancellationToken);
+        }
+        catch (AndroidInstallException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellationToken);
+        }
+        finally
+        {
+            if (network is not null && tcp.Connected) network.ReadTimeout = network.WriteTimeout = Timeout.Infinite;
+        }
+    }
+
+    /// <summary>adb'nin açık anahtar satırı: Android biçimindeki anahtarın base64'ü ve "kullanıcı@bilgisayar".</summary>
+    internal static string PublicKeyString(RSA key) => Convert.ToBase64String(EncodePublicKey(key)) + " couchsubs@CouchSubs";
 
     /// <summary>
     /// adb, TV'nin gönderdiği 20 baytlık jetonu SHA-1 özeti yerine geçen değer olarak imzalar (RSA_sign NID_sha1):
@@ -268,6 +316,12 @@ public sealed class AdbConnection : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
+        // TLS'li bağlantıda önce close_notify gönderilir; TV kapattıysa yazılamaz, önemi yok.
+        if (Secure)
+        {
+            try { stream.Dispose(); }
+            catch (Exception error) when (error is IOException or ObjectDisposedException or SocketException) { }
+        }
         tcp.Dispose();
         return ValueTask.CompletedTask;
     }

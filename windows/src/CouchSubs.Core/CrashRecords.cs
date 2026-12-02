@@ -29,7 +29,7 @@ public sealed record CrashDetails(Func<string, string?> VersionOf, IReadOnlyList
 /// kapanırken couchsubs_native.dll özeti (.txt) ve küçük dökümü (.dmp) yazar (windows/native/couchsubs_crash.c); bu
 /// sınıf dosyaları okur, en son <see cref="Keep"/> kaydı tutar, önceki çalışmanın çöküp çökmediğine karar verir ve
 /// özeti sonraki açılışta modül sürümleri, son günlük satırları ve Windows'un kendi kaydıyla tamamlar. Dosyalar yalnız
-/// kullanıcının bilgisayarında kalır; hiçbir yere gönderilmez.
+/// kullanıcının bilgisayarında kalır; yalnız kullanıcı "Günlüğü gönder"e basarsa .txt özetler maskelenerek gider (CrashSummaries).
 /// </summary>
 public static class CrashRecords
 {
@@ -187,7 +187,7 @@ public static class CrashRecords
         var path = Path.Combine(directory, $"{Prefix}{time:yyyyMMdd-HHmmss}-{session.ProcessId.ToString(CultureInfo.InvariantCulture)}-olay.txt");
         var text = new StringBuilder();
         text.Append("CouchSubs çökme kaydı\r\n");
-        text.Append("Bu dosya yalnız bu bilgisayarda durur; CouchSubs bunu hiçbir yere göndermez.\r\n");
+        text.Append("Bu dosya yalnız bu bilgisayarda durur; CouchSubs bunu kendiliğinden hiçbir yere göndermez ('Günlüğü gönder'e basarsanız maskelenerek gider).\r\n");
         text.Append(header);
         text.Append($"Zaman: {time.ToString(TimeFormat, CultureInfo.InvariantCulture)}\r\n");
         text.Append($"Süreç: {session.ProcessId.ToString(CultureInfo.InvariantCulture)}\r\n");

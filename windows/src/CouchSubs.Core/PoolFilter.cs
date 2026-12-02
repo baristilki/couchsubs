@@ -110,7 +110,7 @@ public static class PoolFilter
     /// </summary>
     internal static List<string> Fold(string text)
     {
-        var plain = text.ToLowerInvariant().Replace('ı', 'i').Normalize(NormalizationForm.FormD);
+        var plain = text.Replace('İ', 'i').ToLowerInvariant().Replace('ı', 'i').Normalize(NormalizationForm.FormD);
         var builder = new StringBuilder(plain.Length);
         foreach (var c in plain)
         {

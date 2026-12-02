@@ -389,8 +389,8 @@ public enum ScreenTranslation {
             let translated = (index < translations.count ? translations[index] : "").trimmingCharacters(in: .whitespacesAndNewlines)
             let text = translated.isEmpty ? IconText.indexed(paragraph, offset: slots.count)
                 : IconText.restore(translated, names: index < prepared.count ? prepared[index].names : [], offset: slots.count)
-            changed = changed || !TextMatch.isSimilar(TextMatch.normalize(IconText.plain(paragraph)),
-                                                      TextMatch.normalize(IconText.plain(text)), threshold: 0.90)
+            // Türkçe harfler düzleştirilerek karşılaştırılır ("Bos alan" = "Boş alan", #1443).
+            changed = changed || !TurkishText.isUnchanged(IconText.plain(paragraph), IconText.plain(text))
             texts.append(text)
             if let all = group.icons, index < all.count { slots += all[index] }
         }
@@ -721,9 +721,18 @@ public enum ScreenTranslation {
             return (1...most).contains(words.count) && words.allSatisfy { word in
                 word.filter(\.isLetter).count >= 2 && word.allSatisfy { $0.isLetter || "'’-.".contains($0) }
                     && word.first?.isUppercase == true && !SpeakerNames.notNames.contains(word.lowercased())
+                    && !menuWords.contains(word.lowercased())
             }
         }
     }
+
+    /// "&" ile bağlanan menü başlığı sözcükleri ad değildir ("SUBTITLES & CAPTIONS", "Audio & Video"): başlık çevrilir.
+    /// Kayıt (GTA 6 Ayarlar): başlık ad çifti sayılıp İngilizce kalıyordu (Windows ve Android aynı).
+    static let menuWords: Set<String> = [
+        "subtitles", "captions", "audio", "video", "sound", "music", "controls", "controller", "settings", "options",
+        "graphics", "display", "camera", "gameplay", "accessibility", "language", "weapons", "items", "gear", "map",
+        "missions", "stats", "skills", "inventory", "help", "tips", "brightness", "contrast", "privacy", "terms",
+    ]
 
     /// "&" okunmamış karakter adı çifti ("JASON LUCIA", #1372): yazı tanıma sekme şeridindeki "&"yi çoğu karede okumuyor,
     /// ad çifti özel ad sayılmayıp motora gidiyordu. Tam iki sözcük, ikisi de bilinen karakter adı (`characterNames`);
@@ -1038,6 +1047,31 @@ public enum ScreenTranslation {
     /// Yalnız sayı ve uzaklık birimi: "124 ft", "4 ft", "2.4 mi", "300m", "1,2 km", "50 yd".
     static func isDistance(_ text: String) -> Bool {
         text.range(of: #"^\s*\d[\d.,]*\s?(ft|m|mi|km|yd|yds)\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Harita işaretinin uzaklığı ya da rakamları okunamamış kalıntısı: `isDistance` ya da tek başına birim ("km", "m",
+    /// "ft"; "m" bazen "rn" okunur). #1391 (beta.115): "MOVE TO VICE CITY km When ready…". Yalnız satırın ucunda geniş
+    /// boşlukla ayrı duran parça ve yan yana parça birleştirmesi için (`RegionWatcher.withoutEdgeDistance`, `pieceOf`).
+    /// Windows ve Android aynı. Sözcüklerin ucundaki çizgi ve noktalama atılarak bakılır: yazı tanıma işaretin çizgisini
+    /// uzaklığa katıyor ("207m-"; #1589 beta.118, Windows).
+    static func isMapDistance(_ text: String) -> Bool {
+        let trimmed = text.split(whereSeparator: \.isWhitespace)
+            .map { $0.trimmingCharacters(in: mapMarkPunctuation) }.filter { !$0.isEmpty }.joined(separator: " ")
+        return isDistance(trimmed)
+            || trimmed.range(of: #"^\s*(ft|m|mi|km|yd|yds|rn)\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// `isMapDistance`: harita işaretinin uzaklığına yapışan çizgi ve noktalama.
+    private static let mapMarkPunctuation = CharacterSet(charactersIn: "-–—_.,:;|~•·'\"‘’“”")
+
+    /// Harita işaretinin simgesinden okunan kırıntı ("J", "@", "(!)"): en çok üç işaret, en çok bir harf (tek başına "a", "A",
+    /// "I" sözcüktür, birim "m" uzaklığındır; sayılmaz), rakam yok. Yalnız uzaklıkla birlikte satırın ucunda atılır
+    /// (`RegionWatcher.withoutEdgeDistance`; #1589). Windows ve Android aynı.
+    static func isMarkerCrumb(_ word: String) -> Bool {
+        let plain = word.trimmingCharacters(in: .whitespaces)
+        if plain.isEmpty || plain.count > 3 || plain.contains(where: \.isNumber) || isMapDistance(plain) { return false }
+        let letters = plain.filter(\.isLetter).count
+        return letters == 0 || (letters == 1 && !["a", "A", "I"].contains(plain))
     }
 
     private static func wordCount(_ text: String) -> Int { text.split(whereSeparator: \.isWhitespace).count }

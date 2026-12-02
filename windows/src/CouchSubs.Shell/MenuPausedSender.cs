@@ -9,9 +9,11 @@ namespace CouchSubs.Shell;
 /// gönderilmez, bekletilir; temizleme geçer. Menüde altyazı alanı da otomatik ekran yazısı olarak okunuyor; menü satırları
 /// ayrıca altyazı kutusunda görünmesin. Menü kapanınca (<see cref="Poll"/>) bekletilen satır sessizce düşmez (#1240):
 /// menü <see cref="ShortMenuMs"/>'den kısa sürdüyse bekletilen bütün satırlar, yoksa son <see cref="HoldMs"/> içinde gelen
-/// en son konuşma satırı (<see cref="SilenceWatch.IsSpeech"/>; menü etiketi değil) gönderilir. Eskiden menü sırasında
-/// gelen satır hiç gönderilmiyordu: GTA 6'nın karanlık balık tutma sahnesinde tuş ipucu ve görev yazısı birlikte belirip
-/// menü sanılınca her seferinde bir iki konuşma satırı kayboluyordu. Geçişler ve bekletilen/gönderilen satırlar altyazı
+/// bütün konuşma satırları (<see cref="SilenceWatch.IsSpokenLine"/>; menü etiketi değil) sırayla gönderilir. Eskiden menü
+/// sırasında gelen satır hiç gönderilmiyordu: GTA 6'nın karanlık balık tutma sahnesinde tuş ipucu ve görev yazısı birlikte
+/// belirip menü sanılınca her seferinde bir iki konuşma satırı kayboluyordu. Sonra yalnız en son uzun konuşma satırı
+/// gidiyordu; ara sahnede "Evet, tamam.", "N'aber, Jay?", "Tabii." gibi kısa ve aradaki satırlar TV'de atlanıyordu
+/// (#1240, Windows beta.118). Geçişler ve bekletilen/gönderilen satırlar altyazı
 /// günlüğüne yazılır (<paramref name="log"/>, <see cref="DropLog"/>). Mac/iPhone (MenuHeldSender.swift) ve Android
 /// (MenuHeldSender.kt) aynı kurallar.
 /// </summary>
@@ -94,7 +96,7 @@ public sealed class MenuPausedSender(ISubtitleSender inner, Func<bool> inMenu, A
         var lasted = time - pausedAt;
         List<Held> release = lasted < ShortMenuMs
             ? [.. held]
-            : [.. held.Where(line => time - line.At <= HoldMs && SilenceWatch.IsSpeech(line.Text)).TakeLast(1)];
+            : [.. held.Where(line => time - line.At <= HoldMs && SilenceWatch.IsSpokenLine(line.Text))];
         foreach (var line in held)
             drops.Note("Menü", release.Contains(line) ? "menü kapanınca gönderildi" : "menü sırasında bekletildi, gönderilmedi", line.Text);
         held.Clear();

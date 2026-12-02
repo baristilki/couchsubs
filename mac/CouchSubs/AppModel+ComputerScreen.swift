@@ -33,10 +33,17 @@ extension AppModel {
     /// Pencere görünmeli mi: altyazı bilgisayar ekranında gösteriliyor ve ekranda bir satır var (ya da yeri ayarlanıyor).
     var overlayVisible: Bool {
         settings.output.showsOnComputer && (overlayAdjusting || !overlayLines.isEmpty || overlayRegions.contains { $0.items == nil }
-                                             || (!overlayPhoneItems.isEmpty && !drawsPhoneInPlace))
+                                             || (!overlayPhoneItems.isEmpty && !drawsPhoneInPlace && !drawsOverGameWindow))
     }
 
-    /// GTA 6 telefonu oyunun üstünde, yerinde Türkçe çiziliyor (`PhoneTwinOverlayController`): telefonun balonları altyazı
+    /// Altyazı penceresindeki satırlar: "Ekranı çevir" çevirileri oyun penceresinin üstünde kendi yerinde çiziliyorsa
+    /// (#1479) yığındaki düz listeleri gösterilmez (yayın penceresiyle aynı).
+    var overlayShownLines: [SubtitleStack.Line] {
+        guard drawsOverGameWindow, !overlayScreenItems.isEmpty else { return overlayLines }
+        return StreamWindowView.lines(overlayLines, without: overlayScreenText)
+    }
+
+    /// GTA 6 telefonu oyunun üstünde, yerinde Türkçe çiziliyor (`GameWindowOverlayController`): telefonun balonları altyazı
     /// penceresinde ayrıca gösterilmez (balonlar çapanın başvuru koordinatındadır).
     var drawsPhoneInPlace: Bool { phoneAnchor != nil }
 

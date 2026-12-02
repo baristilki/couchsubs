@@ -6,54 +6,6 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Yazı boyutu, yeri, arka planı, rengi; görünüm ayarları bilgisayar ekranındaki pencereye de uygulanır.
-struct AppearanceCard: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        // Yeni arayüzde yazı boyutu, zemin ve renkler Ayarlar › Altyazı Görünümü'nde; burada yer ve biçim kalır.
-        Card {
-            // Yer ayarları TV ve OBS katmanı içindir; bilgisayar ekranındaki altyazı penceresi sürüklenerek taşınır (Genzo, 2026-11-13:
-            // "ekrandaki konum ayarı işlemiyor").
-            if model.settings.output.usesPlacement {
-                DSSelectRow(title: "Placement", selection: $model.settings.style.placement,
-                            options: [(SubtitlePlacement.cover, String(localized: "Over the English subtitle")), (SubtitlePlacement.above, String(localized: "Above the English subtitle")), (SubtitlePlacement.below, String(localized: "Below the English subtitle")), (SubtitlePlacement.fixed, String(localized: "Fixed position"))],
-                            hint: model.settings.style.placement == .fixed ? nil : "The translation follows where the game shows its own subtitle.")
-                if model.settings.style.placement == .fixed {
-                    // Sürüklerken TV'de örnek altyazı görünür; böylece yeri doğrudan ekranda ayarlanır.
-                    DSSliderRow(title: "Position on Screen", valueText: percentText(Double(model.settings.style.bottomPercent)),
-                                value: Binding(get: { Double(model.settings.style.bottomPercent) },
-                                               set: { model.settings.style.bottomPercent = Int($0.rounded()) }),
-                                range: 0...85, step: 1,
-                                hint: "The left end is the bottom of the screen. You can also move subtitles with the ▲ and ▼ buttons on the TV remote.") { editing in
-                        if editing { model.sendTestSubtitle() }
-                    }
-                }
-            }
-            DSSelectRow(title: "Background area", selection: $model.settings.style.backgroundShape,
-                        options: [(SubtitleBackgroundShape.fit, String(localized: "Fit the text")), (SubtitleBackgroundShape.band, String(localized: "Full-width band"))],
-                        hint: "A full-width band also covers the sides of the English subtitle.")
-            SwitchRow(title: "Bold text", isOn: $model.settings.style.bold)
-            SwitchRow(title: "Keep previous lines above in fast dialogue", isOn: $model.settings.style.stackPrevious,
-                      hint: "When off, each new line replaces the previous one.")
-            if model.settings.output.showsOnTV, model.tv?.brand == .androidTV {
-                AndroidDisplayModePicker(mode: $model.settings.style.displayMode)
-            }
-        }
-    }
-}
-
-struct LanguageCard: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        Card {
-            DSSelectRow(title: "Game language", selection: $model.settings.sourceLanguage,
-                        options: [("en", String(localized: "English")), ("ja", String(localized: "Japanese")), ("de", String(localized: "German")), ("fr", String(localized: "French")), ("es", String(localized: "Spanish"))])
-        }
-    }
-}
-
 /// Bölge önizlemesi, son PS5 karesiyle (kare değişince yalnız bu görünüm yeniden çizilir).
 struct LiveRegionPreview: View {
     @Binding var settings: UserSettings
@@ -61,64 +13,6 @@ struct LiveRegionPreview: View {
 
     var body: some View {
         RegionPreview(region: settings.region, frame: preview.image, centered: settings.keepAreaCentered) { settings.setCustomRegion($0) }
-    }
-}
-
-/// Altyazı bölgesi (hazır seçimler, canlı önizleme, Özel'de kaydırıcılar) ve ekranı çevirme kısayolu.
-struct AreaCards: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        AreaProfileCard(areas: model.gameAreas)
-        GameProfilesCard(areas: model.gameAreas)
-        Card {
-            DSTabs(selection: Binding(get: { model.settings.areaPreset }, set: { model.settings.selectAreaPreset($0) }),
-                   items: AreaPreset.allCases.map { ($0, $0.newTitle) })
-            LiveRegionPreview(settings: $model.settings, preview: model.framePreview)
-            if model.settings.areaPreset == .custom { CustomAreaSliders(settings: $model.settings) }
-            SwitchRow(title: "Keep centered", isOn: $model.settings.keepAreaCentered)
-            Button(HotkeyText.title(model.settings, .snapshot, String(localized: "Refresh picture (%@)"))) { model.requestSnapshot() }
-                .buttonStyle(.secondary)
-            HintText(text: "Adjust the frame so it covers where the game shows its subtitles.")
-            // "Ortalı kalır" yalnız Ortada tut açıkken yazılır.
-            if model.settings.keepAreaCentered {
-                HintText(text: "Drag the frame to move it, or drag an edge or corner to resize it; the subtitle area stays centered.")
-            } else {
-                HintText(text: "Drag the frame to move it, or drag an edge or corner to resize it.")
-            }
-        }
-        ExtraAreasCard()
-        Card {
-            SwitchRow(title: "Translate On-Screen Text Automatically", isOn: $model.settings.autoScreenText)
-            HintText(text: "Text boxes that appear on screen (objectives, help, messages) are found and translated in place. Counters, the map and short labels are skipped.")
-            // Türler yalnız ayar açıkken görünür; dört platformda aynı ad ve sıra (bkz. ScreenTextKind).
-            if model.settings.autoScreenText { ScreenTextKindRows(settings: $model.settings) }
-            Divider().overlay(Color.csBorder)
-            SwitchRow(title: "Set on-screen text apart from subtitles", isOn: $model.settings.setTextApart)
-            HintText(text: "On-screen text keeps its own colours and place, and never looks like the subtitle box.")
-            Divider().overlay(Color.csBorder)
-            SwitchRow(title: "Use ready areas for known games", isOn: $model.settings.gameAreaPresets)
-            HintText(text: "When a game with ready areas (such as GTA 6) is being played, its help box and messages are read and translated automatically. Your own extra areas take precedence.")
-            Divider().overlay(Color.csBorder)
-            SwitchRow(title: "Translate the GTA 6 Phone", isOn: $model.settings.translatesGamePhone)
-            // Dört platformda aynı ad ve seçenekler (iPhone: Profile, Windows: SettingsWindow, Android: ProfileScreens);
-            // otomatik telefon okumasına ve "Ekranı çevir"e uygulanır, varsayılan Yanda Panel.
-            DSTabs(selection: $model.settings.phoneMessagesPanel, items: [(true, "Side Panel"), (false, "On the Bubbles")])
-            HintText(text: "Side Panel: the chat is shown next to the phone, the other person on the left and you on the right. On the Bubbles: each message is translated on top of its own bubble.")
-        }
-        Card(title: LocalizedStringKey(HotkeyText.title(model.settings, .screen, String(localized: "Translate the screen (%@)")))) {
-            HintText(text: LocalizedStringKey(HotkeyText.sentence(model.settings, .screen,
-                String(localized: "Press %@ while playing: every text on the screen is translated once and shown on the TV in its own place. Press again to remove the translations."))))
-        }
-        // Serbest alan (Windows: FreeAreaCard): görüntü donar, fareyle seçilen yer bir kez çevrilir.
-        Card(title: LocalizedStringKey(HotkeyText.title(model.settings, .freeArea, String(localized: "Free area (%@)")))) {
-            HintText(text: LocalizedStringKey(HotkeyText.sentence(model.settings, .freeArea,
-                String(localized: "Press %@ while playing: the picture freezes on the PC, drag over any part of it to translate that part once. Esc closes."))))
-            ResultTargetPicker(target: $model.settings.freeAreaTarget)
-            HintText(text: LocalizedStringKey(HotkeyText.sentence(model.settings, .pauseSubtitles,
-                String(localized: "%@ pauses or resumes the live subtitle translation, which helps when you translate areas."))))
-            HintText(text: "The shortcuts work only while translating, so the keys stay free in other apps. You can change them under Keyboard shortcuts.")
-        }
     }
 }
 
@@ -370,6 +264,7 @@ struct ExtraAreaEditor: View {
                 ExtraAreaPreview(region: area.region, preview: preview) { region in
                     settings.updateExtraArea(id: id) { $0.region = region }
                 }
+                .frame(maxWidth: DS.size("settingsPreview"))
                 // Kısayolla bir kez okunan alanın sonucunun yeri (Windows: ek bölgenin "Sonucu Göster"i).
                 ResultTargetPicker(target: Binding(get: { area.target }, set: { target in settings.updateExtraArea(id: id) { $0.target = target } }),
                                    hint: shortcutKeys == nil ? nil : "Press its shortcut while playing to translate this area once, even with CouchSubs in the background.")
@@ -430,7 +325,7 @@ struct ResultTargetPicker: View {
 
     var body: some View {
         DSUnit(title: "Show the Result", hint: hint) {
-            DSTabs(selection: $target, items: [(ResultTarget.tv, "On the TV"), (.pc, "On This Mac"), (.both, "On Both")])
+            DSTabs(selection: $target, items: [(ResultTarget.tv, "On the TV"), (.pc, "On This Computer"), (.both, "On Both")])
         }
     }
 }
@@ -474,19 +369,40 @@ struct OBSCard: View {
     private var obsAddress: String { "http://localhost:\(model.serverPort)/obs?k=\(model.subtitleAccessKey)" }
 
     var body: some View {
-        Card {
-            HintText(text: "Streaming with a capture card? In OBS add a Browser source with this address (width 1920, height 1080). The Turkish subtitles appear over the game on your screen and on the stream.")
-            AddressRow(address: obsAddress)
-            HintText(text: "If OBS runs on another computer, use this Mac's network address instead of localhost. The overlay only shows subtitles while the translation is running.")
-            if let networkAddress {
-                HintText(text: "Your streaming app does not accept localhost (TikTok LIVE Studio, for example)? Use this address with the computer's network address:")
-                AddressRow(address: networkAddress)
+        // Üç paragraf ve iki adres art arda okunmuyordu (#1617): kısa numaralı adımlar, adres ikinci adımın altında; ağ
+        // adresi (başka bilgisayar ya da localhost'u kabul etmeyen program) kendi biriminde.
+        Card(title: "Stream (OBS)") {
+            HintText(text: "Add the subtitles to your stream as a browser source.")
+            VStack(alignment: .leading, spacing: DS.space("s")) {
+                OBSStep(number: 1, text: "In OBS add a Browser source.")
+                OBSStep(number: 2, text: "Paste this address into it and set the width to 1920 and the height to 1080.")
+                AddressRow(address: obsAddress)
+                OBSStep(number: 3, text: "Start the translation: the Turkish subtitles appear over the game on your screen and on the stream.")
             }
-            Button("Pair TV") { Task { await model.openTVPairing() } }.buttonStyle(.secondary)
-            Button("Renew access key") { model.rotateSubtitleKey() }.buttonStyle(.secondary)
+            if let networkAddress {
+                DSUnit(title: "Other Address",
+                       hint: "If OBS runs on another computer or your streaming app does not accept localhost (TikTok LIVE Studio, for example), use this address with the computer's network address.") {
+                    AddressRow(address: networkAddress)
+                }
+            } else {
+                HintText(text: "If OBS runs on another computer, use this Mac's network address instead of localhost. The overlay only shows subtitles while the translation is running.")
+            }
             if model.legacyTVWarning { HintText(text: "The TV app is old. Update it.") }
         }
         StreamWindowCard()
+    }
+
+    /// Numaralı adım: 32'lik numara yuvarlağı ve kısa cümle (Windows NumberedRow).
+    private struct OBSStep: View {
+        let number: Int
+        let text: LocalizedStringKey
+
+        var body: some View {
+            HStack(alignment: .firstTextBaseline, spacing: DS.space("s")) {
+                DSStepNumber(number: number)
+                Text(text).font(.dsBody).foregroundStyle(Color.dsText).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     /// Aynı adres bu Mac'in ağ adresiyle; localhost'u kabul etmeyen yayın programları için.
@@ -652,42 +568,6 @@ struct XboxFrameSourceCard: View {
     }
 }
 
-/// Uygulamanın görünümü: koyu (varsayılan, onaylı tasarım), açık ya da sistemle aynı. Tüm pencerelere anında uygulanır.
-struct AppThemeCard: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        Card {
-            DSSelectRow(title: "Appearance", selection: $model.settings.appearance,
-                        options: [(AppAppearance.dark, String(localized: "Dark")), (AppAppearance.light, String(localized: "Light")), (AppAppearance.system, String(localized: "Same as system"))])
-        }
-    }
-}
-
-struct AboutCard: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var confirmReset = false
-
-    var body: some View {
-        Card {
-            HStack(spacing: Theme.space("m")) {
-                Button("About CouchSubs") { model.showAbout = true }.buttonStyle(.secondary)
-                Spacer()
-                Button("Set up again…") { confirmReset = true }.buttonStyle(.danger)
-            }
-        }
-        .confirmationDialog("Set up again?", isPresented: $confirmReset) {
-            Button("Set up again", role: .destructive) {
-                model.resetSetup()
-                dismiss()
-            }
-        } message: {
-            Text("The saved PS5, account and TV connection will be removed.")
-        }
-    }
-}
-
 /// Oyun paketleri: masaüstünde ücretsiz; kurulu paketler karolar hâlinde, altta paket ve ortak havuz anahtarları
 /// (Windows'taki ayarlarla aynı düzen).
 struct GamePacksPage: View {
@@ -739,24 +619,9 @@ struct GamePacksPage: View {
         }
     }
 
-    /// Tuval 21: üstte anahtarlar kartı, altında "KURULU PAKETLER" listesi (kapak, ad, satır sayısı, rozet) ve Paketleri
+    /// Tuval 21: "KURULU PAKETLER" listesi (kapak, ad, satır sayısı, rozet) ve Paketleri
     /// Şimdi Güncelle / Paket İçe Aktar… (yeni arayüz; Windows aynı düzen).
     @ViewBuilder private var packList: some View {
-        DSCard(spacing: DS.space("xxs"), scrolls: false) {
-            DSSwitchRow(title: "Use Game Packs",
-                        subtitle: "Ready Turkish translations for some games. A line found in the pack appears instantly without going to the translation engine.",
-                        isOn: $model.settings.gamePacks)
-            DSSwitchRow(title: "Send the English Subtitles Read to the Shared Pool",
-                        subtitle: "Only the game's English text is sent, anonymously. It helps make better Turkish translations for everyone.",
-                        isOn: $model.settings.sharePool)
-            // Telefonlardaki Profil › Kullanım verisi ile aynı ad ve açıklama; ölçüm bu derlemede yoksa (Mac App Store) gizli.
-            if model.usage.isConfigured {
-                DSSwitchRow(title: "Usage Data", subtitle: "Error and usage statistics", isOn: $model.settings.usageData)
-            }
-            DSSwitchRow(title: "Ask Which Game I'm Playing",
-                        subtitle: "If no pack recognises the game, asked once two minutes after translation starts.",
-                        isOn: $model.settings.askGame, divider: false)
-        }
         DSCard(spacing: DS.space("m"), scrolls: false) {
             DSCardHeader(LocalizedStringKey(model.installedPacks.isEmpty ? "Installed packs"
                                             : String(format: String(localized: "Installed packs · %lld"), GameCatalog.packShelf(model.installedPacks).count))) {
@@ -1058,25 +923,6 @@ struct PackTile: View {
 }
 
 /// Açık/kapalı ayar: başlık (`body`) solda, anahtar sağda. Onay kutusu kullanılmaz.
-/// Otomatik ekran yazısında hangi türler çevrilir (iPhone: Profile, Windows: SettingsWindow, Android: ProfileScreens).
-struct ScreenTextKindRows: View {
-    @Binding var settings: UserSettings
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: DS.space("s")) {
-            Text("Which on-screen text to translate").font(.dsBodyStrong).foregroundStyle(Color.dsText)
-            // Telefon türü ayrı satır değil: tek "GTA 6 Telefonunu Çevir" anahtarı onu da yazar (`translatesGamePhone`).
-            SwitchRow(title: "Mission and objective text", isOn: $settings.screenTextMission)
-            SwitchRow(title: "Help boxes and actions (button prompts)", isOn: $settings.screenTextHelp)
-            SwitchRow(title: "Menus (pause, map, settings)", isOn: $settings.screenTextMenus)
-            SwitchRow(title: "Write the translation beside menu text", isOn: $settings.screenTextBeside)
-            SwitchRow(title: "Other on-screen text", isOn: $settings.screenTextOther)
-            HintText(text: "Translate the screen always translates everything.")
-        }
-        .padding(.leading, Theme.space("m"))
-    }
-}
-
 struct SwitchRow: View {
     let title: LocalizedStringKey
     @Binding var isOn: Bool
@@ -1108,8 +954,6 @@ struct SwitchRow: View {
     }
 }
 
-/// Çeviri motoru: ücretsiz cihaz üstü çeviri ya da kullanıcının kendi anahtarıyla DeepL, Gemini, OpenAI, Claude
-/// (Windows'taki ayarlarla aynı düzen).
 /// Android TV'de PS5 görüntüsünün nasıl gösterileceği; bazı TV'lerde (ör. TCL) uygulama içindeki görüntü siyah kalıyor.
 struct AndroidDisplayModePicker: View {
     @Binding var mode: TVDisplayMode
@@ -1121,75 +965,8 @@ struct AndroidDisplayModePicker: View {
     }
 }
 
-struct TranslationCard: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.openURL) private var openURL
-
-    var body: some View {
-        let engine = model.settings.translationEngine
-        Card(title: "Translation engine") {
-            EngineTiles(engine: $model.settings.translationEngine)
-            HintText(text: Self.explanation(engine))
-            if engine != .free, model.settings.sourceLanguage != "en" {
-                HintText(text: "Online engines translate English games only. For other game languages the free translation is used.")
-            }
-            switch engine {
-            case .free:
-                // Ücretsiz çeviri zayıf kalıyor; ücretsiz Gemini anahtarı en kolay iyileştirme.
-                HStack(spacing: Theme.space("m")) {
-                    Text("For better translation, get a free Gemini key.")
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button("Get a free key") {
-                        model.chooseFreeGemini()
-                        openURL(AIProvider.gemini.keyPage)
-                    }
-                    .buttonStyle(.secondary)
-                }
-            case .deepL: DeepLKeySection()
-            case .gemini, .openAI, .claude:
-                if let provider = engine.aiProvider { AIKeySection(provider: provider).id(provider) }
-            case .local: LocalAISection()
-            }
-            // Ek talimat (#306) yalnız yapay zekâ motorlarında (Gemini, OpenAI, Claude, yerel model); DeepL'de yoktur.
-            if engine.aiProvider != nil { AIInstructionSection() }
-            if engine == .gemini {
-                Toggle("I use a paid Gemini API key", isOn: $model.settings.geminiPaidTier)
-                HintText(text: "Paid API keys may incur charges. Google still enforces quotas.")
-                HintText(text: FreeGemini.privacy)
-                if !model.settings.geminiPaidTier {
-                    HintText(text: FreeGemini.limit)
-                }
-            }
-        }
-        Card(title: "Advanced") {
-            SwitchRow(title: "Check unchanged subtitle areas more often", isOn: $model.settings.fastSubtitleDetection)
-            HintText(text: "When the subtitle area looks unchanged, read it again after 2 frames instead of 20. Uses more CPU.")
-            // Windows'taki iki bekleme kaydırıcısı (aynı metin, aralık 0–1 sn, 0,1 sn adım; varsayılan 0,8 ve 0,3 sn).
-            HintText(text: "These waits only delay lines that were read badly; most lines are shown without waiting. A shorter wait shows those lines sooner but lets more wrong translations through.")
-            WaitSlider(title: "Wait for a misread line", ms: $model.settings.misreadWaitMs)
-            HintText(text: "When a line is read with words that are not in the dictionary, a better reading is awaited for at most this long. Measured in GTA V, translations from misread lines compared with 0 s: 0.2 s → 77%, 0.4 s → 49%, 0.6 s → 41%, 0.8 s (recommended) → 34%, 1.0 s → 31%.")
-            WaitSlider(title: "Wait for a half-read line", ms: $model.settings.partialWaitMs)
-            HintText(text: "When a line looks cut off (no sentence ending, such as a mission text with a colored word), the full line is awaited for at most this long. Its effect is small: at 0 s a few more lines arrive cut off. Recommended: 0.3 s.")
-            Button("Restore defaults") {
-                model.settings.misreadWaitMs = SubtitlePipeline.packWaitMs
-                model.settings.partialWaitMs = SubtitlePipeline.cleanWaitMs
-            }
-            .buttonStyle(.secondary)
-        }
-    }
-
-    private static func explanation(_ engine: TranslationEngine) -> LocalizedStringKey {
-        switch engine {
-        case .free: "Free. Apple's translation runs on this Mac; subtitle text never leaves it."
-        case .deepL: "Optional. With your own free DeepL key, translations read more naturally. Subtitle text is sent to DeepL; when DeepL cannot be reached, the translation model on this computer takes over."
-        case .gemini: "Google's AI translates with the game's tone and keeps names as they are. Subtitle text is sent to Google with your own key, and any cost is billed to your Google account. When Gemini cannot be reached, the free translation takes over."
-        case .openAI: "OpenAI's AI translates with the game's tone and keeps names as they are. Subtitle text is sent to OpenAI with your own key, and any cost is billed to your OpenAI account. When OpenAI cannot be reached, the free translation takes over."
-        case .claude: "Anthropic's Claude translates with the game's tone and keeps names as they are. Subtitle text is sent to Anthropic with your own key, and any cost is billed to your Anthropic account. When Claude cannot be reached, the free translation takes over."
-        case .local: "Free, with no quota. An AI model on this computer (Ollama or LM Studio) translates; subtitle text never leaves it. Speed depends on your computer. When the model cannot be reached, the free translation takes over."
-        }
-    }
-
+/// Çevrimiçi motor hatalarının metinleri (ana ekran, kurulum ve ayarlar aynı metni kullanır).
+enum TranslationCard {
     /// Çevrimiçi motor hatasının kullanıcıya söylenişi (ayarlar ve ana ekran aynı metni kullanır). Yerel modelde
     /// `server` sunucunun adresini ve modeli iletiye koyar.
     static func describe(_ state: OnlineKeyState, engine: TranslationEngine, server: LocalAIServer? = nil) -> String {
@@ -1200,57 +977,6 @@ struct TranslationCard: View {
     /// Yerel model sunucusunun (Ollama, LM Studio) hatası; sunucunun türüne göre ne yapılacağı söylenir (Windows ile aynı).
     static func describeLocal(_ state: OnlineKeyState, server: LocalAIServer?) -> String {
         LocalAIText.describe(state, server: server, keychainFailure: String(localized: "The API key could not be saved to the Mac keychain."))
-    }
-}
-
-/// Çeviri motoru seçimi: altı karo (iki sıra), seçili olan sarı çerçeveli ve parlak.
-struct EngineTiles: View {
-    @Binding var engine: TranslationEngine
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: Theme.space("m"), alignment: .top), count: 3)
-
-    var body: some View {
-        LazyVGrid(columns: columns, spacing: Theme.space("m")) {
-            ForEach(TranslationEngine.allCases, id: \.self) { option in
-                EngineTile(option: option, selected: option == engine) { engine = option }
-            }
-        }
-    }
-}
-
-struct EngineTile: View {
-    let option: TranslationEngine
-    let selected: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: Theme.space("hair")) {
-                Text(verbatim: name).font(.csHeadline).foregroundStyle(Color.csText)
-                Text(caption).font(.csCaption).foregroundStyle(Color.csSecondary).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
-            // Seçili olmayan karo üzerine gelince yüzey-2 zemin alır.
-            .tile(selected ? .active : .plain, padding: Theme.space("m"), fill: hovering && !selected ? Color.csSurface2 : Color.csSurface)
-        }
-        // Zemini karo değiştirir; düğme biçemi yalnız klavye odağının çerçevesini çizer.
-        .buttonStyle(RowButtonStyle(radius: "card", hoverFill: nil))
-        .onHover { hovering = $0 }
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private var name: String {
-        option == .free ? String(localized: "Free") : option.displayName
-    }
-
-    private var caption: LocalizedStringKey {
-        switch option {
-        case .free: "On this computer, offline"
-        case .deepL, .gemini: "With a free key"
-        case .openAI, .claude: "With your own key"
-        case .local: "Ollama or LM Studio, no quota"
-        }
     }
 }
 

@@ -48,6 +48,9 @@ struct CouchSubsApp: App {
             : Self.demoStore().map { PhoneModel(store: $0, packs: library) } ?? PhoneModel(packs: library)
         // Çeviri sürerken ekran kararmaz: iOS kilitlenen ya da arka plana geçen uygulamayı askıya alır.
         model.keepScreenAwake = { UIApplication.shared.isIdleTimerDisabled = $0 }
+        // "Ekranı Karart" (#1584): parlaklık en aza iner, açılınca eski değerine döner.
+        model.readBrightness = { ScreenBrightness.screen.map { Double($0.brightness) } }
+        model.setBrightness = { value in ScreenBrightness.screen?.brightness = CGFloat(value) }
         // PS5 bağlantısı koptuğunda yerel bildirim (Profil'deki tercih; testlerde kapalı).
         if !testing {
             model.requestNotificationPermission = { ConnectionAlert.requestPermission() }
@@ -74,7 +77,12 @@ struct CouchSubsApp: App {
             // Uzun oturum tanısı: önceki oturum durdurulmadan bittiyse (bellek, çökme) raporlanır.
             CrashNotes.enabled = firebase
             model.onDiagnostic = { CrashNotes.log($0) }
-            if let ended = model.takeUnexpectedEnd() { CrashNotes.record(ended) }
+            if let ended = model.takeUnexpectedEnd() {
+                CrashNotes.record(ended)
+                CrashDiagnostics.recordUnexpectedEnd(ended)
+            }
+            // Çökme özetleri (MetricKit; "Günlüğü gönder"in çökme bölümü).
+            CrashDiagnostics.shared.start()
         }
         // Çevrilen son satırlar ("Geçmiş"); testlerde dosyaya dokunulmaz.
         if !testing { model.loadHistory() }
@@ -121,6 +129,8 @@ struct CouchSubsApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                // "Ekranı Karart" (#1584): her şeyin üstünde tam ekran siyah katman.
+                .overlay { if model.screenDimmed { ScreenDimLayer() } }
                 .environmentObject(model)
                 .environmentObject(app)
                 .environmentObject(promo)
@@ -153,6 +163,9 @@ struct CouchSubsApp: App {
                 wasInBackground = false
                 // Ön plana gelince tanıtım popup'ına bakılır (promo.json en çok günde bir yeniden çekilir).
                 Task { await promo.refresh(setupDone: promoSetupDone) }
+            case .inactive:
+                // Denetim Merkezi, gelen arama, kilit: karartılmış ekran açılır, parlaklık geri gelir (#1584).
+                model.resignedActive()
             case .background:
                 wasInBackground = true
                 BackgroundPiP.shared.enteredBackground()
@@ -330,6 +343,8 @@ struct RootView: View {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 await model.startDemo()
             }
+            // COUCHSUBS_LANDSCAPE=1: uygulama yatay açılır (iPad yatay ekran görüntüleri için).
+            if ProcessInfo.processInfo.environment["COUCHSUBS_LANDSCAPE"] == "1" { Orientation.request(.landscape) }
             // COUCHSUBS_SETUP_STEP=hdmi: kurulumun TV girişi adımı (ekran görüntüsü için).
             if ProcessInfo.processInfo.environment["COUCHSUBS_SETUP_STEP"] == "hdmi" {
                 welcomeSeen = true
@@ -338,16 +353,15 @@ struct RootView: View {
             guard let names = ProcessInfo.processInfo.environment["COUCHSUBS_ROUTE"] else { return }
             // Ana ekran yerleşsin; yığın ilk çizimde değişirse gezinme boş kalıyor.
             try? await Task.sleep(nanoseconds: 4_000_000_000)
-            let routes: [String: Route] = ["settings": .settings, "profile": .profile, "packs": .packs, "target": .target,
+            var routes: [String: Route] = ["settings": .settings, "profile": .profile, "packs": .packs, "target": .target,
                                            "ps5": .ps5, "psn": .psn, "about": .about, "history": .history,
-                                           "platform": .platform, "tvInstall": .tvInstall,
-                                           "basics": .settingsPage(.basics), "appearance": .settingsPage(.appearance),
-                                           "advanced": .settingsPage(.advanced), "area": .settingsPage(.area),
-                                           "dubbing": .settingsPage(.dubbing), "outputs": .settingsPage(.outputs),
-                                           "console": .settingsPage(.console)]
+                                           "platform": .platform, "tvInstall": .tvInstall]
+            // Yeni bölümler (translation, subtitles, reading, devices, app, advanced, …) adlarıyla; eski bölüm adları
+            // (basics, appearance, area, outputs, console) yeni yerlerini açar.
+            for section in PhoneSettingsSection.allCases { routes[section.rawValue] = .settingsPage(section) }
             let tabs: [String: PhoneTab] = ["tab:home": .home, "tab:history": .history, "tab:settings": .settings]
             if let first = names.split(separator: ",").first, let chosen = tabs[String(first)] { tab = chosen }
-            path = names.split(separator: ",").compactMap { routes[String($0)] }
+            path = names.split(separator: ",").compactMap { routes[String($0)] ?? PhoneSettingsSection.route(legacy: String($0)) }
         }
         #endif
         // TV'nin eşleştirme isteği: onay penceresi en üstteki ekranda açılır (tam ekran altyazı ya da bir sayfa açıkken de)
@@ -355,28 +369,38 @@ struct RootView: View {
         // görünümden sunuluyordu: başka bir ekran sunulmuşken ya da istek değiştiğinde pencere sessizce düşebiliyor,
         // TV'de kod beklerken telefonda onaylanacak bir şey görünmüyordu (TestFlight, 21 Kas).
         .safeAreaInset(edge: .top, spacing: 0) {
-            if let ticket = model.tvPairingRequest { TVPairingBanner(ticket: ticket) }
+            if let ticket = model.tvPairingRequest, !Self.screenshotMode { TVPairingBanner(ticket: ticket) }
         }
         .animation(.easeOut(duration: 0.2), value: model.tvPairingRequest)
         .task(id: model.tvPairingRequest?.id) {
             // Pencere o an açılamıyorsa (uygulama önde değil, başka bir pencere kapanıyor) açılana kadar yeniden denenir.
-            while !Task.isCancelled {
+            while !Task.isCancelled && !Self.screenshotMode {
                 pairingPrompt.show(model.tvPairingRequest) { ticket, accept in model.resolveTVPairing(ticket, accept: accept) }
                 guard model.tvPairingRequest != nil else { return }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
-        // Ayarlar › Temel › Görünüm: Açık, Koyu (varsayılan, Mac ile aynı) ya da Sisteme Uy; anahtarlar her yerde yeni dilde.
+        // Ayarlar › Uygulama › Tema: Açık, Koyu (varsayılan, Mac ile aynı) ya da Sisteme Uy; anahtarlar her yerde yeni dilde.
         .preferredColorScheme(model.settings.appearance.colorScheme)
         // Tek hareket kapısı: çeviri sürerken, hareketi azaltta, Geçiş Animasyonları kapalıyken ya da uygulama arka
         // plandayken sürekli animasyonlar durur (yalnız kısa geri bildirimler kalır).
         .dsMotionGate(translating: model.isRunning)
-        // Ayarlar › Temel › Geçiş Animasyonları kapalıyken yeni dildeki bileşenler yalnız kısa solma kullanır.
+        // Ayarlar › Uygulama › Gelişmiş › Geçiş Animasyonları kapalıyken yeni dildeki bileşenler yalnız kısa solma kullanır.
         .environment(\.dsMotionOff, !model.settings.transitionAnimations)
         .tint(Mobile.Palette.accent)
         .toggleStyle(DSToggleStyle())
         // Yazılar Dinamik Yazı'yla büyür; en büyük erişilebilirlik boylarında karolar taşmasın diye üst sınır.
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+
+    /// Ekran görüntüsü kipi (yalnız hata ayıklama derlemesinde COUCHSUBS_DEMO=1): aynı ağdaki gerçek bir TV'nin eşleştirme
+    /// isteği görüntünün üstünde pencere açmaz.
+    private static var screenshotMode: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["COUCHSUBS_DEMO"] == "1"
+        #else
+        false
+        #endif
     }
 
     private func finishWelcome() {

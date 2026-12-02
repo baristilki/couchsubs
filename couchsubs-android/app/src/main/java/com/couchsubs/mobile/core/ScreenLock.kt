@@ -293,6 +293,12 @@ class ScreenLock {
         frames = HashMap()
     }
 
+    /** Bellek sınırda ([MemoryGuard]): kayıtlı ekranlar unutulur; ekrandaki kilit ve gösterilenler kalır. */
+    fun dropCache(): Unit = synchronized(gate) {
+        cache.clear()
+        cacheOrder.clear()
+    }
+
     /** Oturum bitti: önbellek de unutulur. */
     fun reset(): Unit = synchronized(gate) {
         release("çeviri durdu")
@@ -440,7 +446,11 @@ class ScreenLock {
                 result[id] = payload
                 continue
             }
-            val keep = items.filter { free(footprint(it)) }
+            // Aynı öncelikteki iki alanın aynı yere düşen öğelerinden yalnız büyüğü çizilir ([shadowed]).
+            val peers = intended.filterKeys { it != id && rank(it) == rank }
+                .flatMap { (other, p) -> p.blocks.orEmpty().map { other to it } }
+                .filter { free(footprint(it.second)) }
+            val keep = items.filter { free(footprint(it)) && !shadowed(id, it, peers) }
             if (keep.size < items.size) hidden[id] = items.size - keep.size
             if (keep.isEmpty()) continue
             boxes += keep.map { rank to footprint(it) }
@@ -490,7 +500,13 @@ class ScreenLock {
             val item = slot.item ?: continue
             if (rank(owner) < rank) above += footprint(item)
         }
-        return all.filter { item -> above.none { clash(it, footprint(item)) } }
+        // Aynı öncelikteki başka alanın yuvasında aynı yere düşen büyük öğe varsa küçük kopya çizilmez ([shadowed]).
+        val peers = slots.mapNotNull { slot ->
+            val owner = slot.id ?: return@mapNotNull null
+            val item = slot.item ?: return@mapNotNull null
+            if (owner != id && rank(owner) == rank) owner to item else null
+        }
+        return all.filter { item -> above.none { clash(it, footprint(item)) } && !shadowed(id, item, peers) }
     }
 
     private fun render(id: String): Send? {
@@ -527,16 +543,21 @@ class ScreenLock {
         fun covers(id: String): Boolean =
             (id.startsWith("auto-") || GameAreaPresets.isPreset(id)) && id != MissionLine.AREA_ID && !ScreenNotices.isNotice(id)
 
-        /** Yolun önceliği (küçük olan kalır): görev kutusu, otomatik ekran yazısı, hazır alan, diğer. */
+        /** Yolun önceliği (küçük olan kalır): görev kutusu ve kenar bildirimi, otomatik ekran yazısı, hazır alan, diğer. */
         fun rank(id: String): Int = when {
-            id == MissionLine.AREA_ID -> 0
+            id == MissionLine.AREA_ID || ScreenNotices.isNotice(id) -> 0
             id.startsWith("auto-") -> 1
             GameAreaPresets.isPreset(id) -> 2
             else -> 3
         }
 
-        /** Kilidin dışında kalıp yine de üstüne çizilmeyecek yol (görev kutusu). */
-        fun blocks(id: String): Boolean = id == MissionLine.AREA_ID
+        /**
+         * Kilidin dışında kalıp yine de üstüne çizilmeyecek yol: görev kutusu ve kenar bildirimi. #1443 (beta.116, günlük
+         * 10:36:06): GTA 6'nın sağ alttaki mesaj kartını hem bildirim alanı hem otomatik ekran yazısı okuyordu; ikisi de kartın
+         * yanına ikiz kutu çiziyor, kutular üst üste biniyordu ("mesaj alanları karışıyor, karakterler birbirine giriyor").
+         * Artık bildirimin kutusuyla çakışan ekran yazısı çizilmez (Windows ve Mac/iPhone aynı).
+         */
+        fun blocks(id: String): Boolean = id == MissionLine.AREA_ID || ScreenNotices.isNotice(id)
 
         /** Öğenin TV'de kapladığı yerler: özgün yazının kutusu, örtüsü, yanına yazılan ya da ikiz kutusu. */
         fun footprint(item: ScreenTranslation.Item): List<TextBox> =
@@ -549,6 +570,39 @@ class ScreenLock {
         }
 
         fun clash(a: List<TextBox>, b: List<TextBox>): Boolean = a.any { x -> b.any { overlap(x, it) >= ROUTE_OVERLAP } }
+
+        /** Kapladığı en büyük dikdörtgenin alanı (örtü, yanına yazılan ya da ikiz kutu). */
+        private fun extent(item: ScreenTranslation.Item): Double =
+            footprint(item).maxOf { maxOf(0.0, it.right - it.left) * maxOf(0.0, it.bottom - it.top) }
+
+        /**
+         * Aynı yolun iki alanı aynı yazıyı aynı yere çiziyor: kutuları küçüğünün en az [SAME_PLACE] kadarıyla örtüşüyor ya da
+         * yazıları aynı/biri ötekinin parçası ve kutuları çakışıyor ([ROUTE_OVERLAP]).
+         */
+        fun sameSpot(a: ScreenTranslation.Item, b: ScreenTranslation.Item): Boolean {
+            val fa = footprint(a)
+            val fb = footprint(b)
+            if (fa.any { x -> fb.any { overlap(x, it) >= SAME_PLACE } }) return true
+            if (!clash(fa, fb)) return false
+            val ka = key(a.source)
+            val kb = key(b.source)
+            return similar(ka, kb) || part(ka, kb)
+        }
+
+        /**
+         * Öğe aynı öncelikteki başka alanın öğesinin kopyası ve o daha büyük (eşitse kimliği önce gelen kalır): aynı yer için
+         * tek örtü. #1391 (beta.115): haritada iki otomatik alan aynı kartı okuyunca ikisi de çiziliyordu; yalnız farklı
+         * öncelikteki yollar ayıklanıyordu, kart Türkçesi kartın içinde ve solunda gri kutuda iki kez görünüyordu. Mac/iPhone
+         * ve Windows aynı.
+         */
+        fun shadowed(id: String, item: ScreenTranslation.Item, peers: List<Pair<String, ScreenTranslation.Item>>): Boolean {
+            val size = extent(item)
+            return peers.any { (peerId, peer) ->
+                if (peerId == id || !sameSpot(peer, item)) return@any false
+                val other = extent(peer)
+                other > size || (other == size && peerId < id)
+            }
+        }
 
         fun key(text: String): String = RegionWatcher.textKey(listOf(IconText.plain(text)))
 

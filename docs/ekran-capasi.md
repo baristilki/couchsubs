@@ -114,7 +114,7 @@ okurken eski davranış.
   kalınlıkta çizilir. Katman yalnız yazı kutularında opaktır; simge, avatar, fotoğraf ve kutuların dışı oyunun canlı
   görüntüsüdür. Kutu başına zemin kararı: çevre şeridinin dokusu ≤ 14 ise tam silme, değilse zemin renginde sıkı kutu
   (günlükte "silindi, yerine çizildi" / "desenli zemin, zemin renginde kutu"). Silme ve çizim yalnız yazı değişince.
-- **Çizim** (mac/CouchSubs/UI/PhoneTwinOverlay.swift): oyun penceresinin tam üstünde tıklama geçiren saydam panel;
+- **Çizim** (mac/CouchSubs/UI/GameWindowOverlay.swift): oyun penceresinin tam üstünde tıklama geçiren saydam panel;
   ikiz her karede `ProjectionTransform` (çapanın 3×3 izdüşüm matrisi) ile telefonun üstüne yansıtılır. Çapa kaybolunca
   ya da kuşak değişince ikiz hemen kalkar. Yayın penceresi de aynı katmanı çizer.
 - **Günlük**: "çapa kuruldu (kuşak N; telefon …)", "çapa kayboldu (kuşak N; neden)" (dakikada en çok 12 satır), 10 sn'de

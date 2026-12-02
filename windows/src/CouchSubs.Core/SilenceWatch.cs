@@ -62,4 +62,22 @@ public sealed class SilenceWatch
         if (text.Any(char.IsDigit) && words < DigitWords) return false;
         return SubtitleStabilizer.EndsSentence(text) || SpeakerPrefix.Parse(text) is not null;
     }
+
+    /// <summary>
+    /// Konuşma satırı (sözcük sınırı yok): küçük harf içerir ve cümle sonu ya da yarım cümle noktalamasıyla (, - — : ;)
+    /// biter ya da konuşan adıyla başlar. "Tabii.", "N'aber, Jay?", "Of, siktir-" geçer; BÜYÜK HARF menü etiketi
+    /// ("RESTORE DEFAULT"), noktalamasız menü/HUD yazısı ("Resume Game", "1.00km") geçmez. Menü sırasında bekletilen
+    /// satırların menü kapanınca gönderilmesi ve okunan altyazının menü algısını bitirmesi bunu kullanır (#1240;
+    /// Mac/iPhone ve Android aynı).
+    /// </summary>
+    public static bool IsSpokenLine(string raw)
+    {
+        var text = raw.Trim();
+        if (!text.Any(char.IsLower)) return false;
+        if (SpeakerPrefix.Parse(text) is not null) return true;
+        var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+        if (text.Any(char.IsDigit) && words < MinWords) return false;
+        var end = text.TrimEnd('"', '\'', '”', '’', '»', ')', ']');
+        return SubtitleStabilizer.EndsSentence(text) || (end.Length > 0 && ",-–—:;".Contains(end[^1]));
+    }
 }

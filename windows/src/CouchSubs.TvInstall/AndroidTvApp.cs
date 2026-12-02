@@ -70,9 +70,19 @@ public static partial class AndroidTvApp
         string keyDirectory, string apkPath, string version, bool openIfInstalled, Action? onApprovalNeeded, Action<string>? log,
         CancellationToken cancellationToken, Func<string, TimeSpan?>? stallLimits)
     {
-        return await LoggedAsync($"TV {host}:{AndroidTvInstaller.DefaultPort}, paket {version}", log, async () =>
+        var port = installer.Port;
+        return await LoggedAsync($"TV {host}:{port}, paket {version}"
+            + (installer.Pairing is { } pairing ? $", eşleme portu {pairing.Port}" : ""), log, async () =>
         {
             installer.Installed = false;
+            if (installer.Pairing is { } code)
+            {
+                // Kablosuz hata ayıklama: önce eşleme kodu ile eşlenir (kod tek kullanımlık, yeniden denemede tekrarlanmaz).
+                // Kod ve anahtar günlüğe yazılmaz.
+                using var key = AndroidTvInstaller.LoadOrCreateKey(keyDirectory);
+                await AdbPairing.PairAsync(host, code.Port, code.Code, key, cancellationToken);
+                log?.Invoke($"Eşleme tamam (port {code.Port}).");
+            }
             if (installer.ReplaceForeign)
                 log?.Invoke($"Android TV: kullanıcı onayladı; {Package} kimliğini kullanan başka imzalı uygulama varsa kaldırılıp CouchSubs kurulacak.");
             var result = await TvStall.RetryOnceAsync(async attempt =>
@@ -83,12 +93,12 @@ public static partial class AndroidTvApp
                 {
                     return await stall.RunAsync(async token =>
                     {
-                        await RemoveLeftoverAsync(host, keyDirectory, onApprovalNeeded, log, stall, token);
+                        await RemoveLeftoverAsync(host, port, keyDirectory, onApprovalNeeded, log, stall, token);
                         var found = await installer.EnsureInstalledAsync(apkPath, version, token);
                         if (!found.Installed && (openIfInstalled || attempt > 1))
                         {
                             stall.Enter("launching");
-                            await using var adb = await ConnectAsync(host, keyDirectory, onApprovalNeeded, token);
+                            await using var adb = await ConnectAsync(host, port, keyDirectory, onApprovalNeeded, token);
                             stall.OnStall(() => _ = adb.DisposeAsync().AsTask().ContinueWith(t => _ = t.Exception, TaskScheduler.Default));
                             // TV "zaten çalışıyor, öne getirildi" derse eski ekran kapatılıp temiz açılır (Samsung'daki gibi).
                             var started = await AndroidTvInstaller.StartFreshAsync(adb, installer.LaunchParams, log, token);
@@ -102,6 +112,8 @@ public static partial class AndroidTvApp
                     installer.Stall = null;
                 }
             }, IsRetryable, log);
+            // Kablosuz hata ayıklama portu hatırlanır: sonraki kurulumda ve bekçinin açmasında kod sorulmaz (AdbWireless).
+            AdbWireless.Remember(keyDirectory, host, port);
             return (result.Version, result.Installed || installer.Installed);
         });
     }
@@ -148,11 +160,11 @@ public static partial class AndroidTvApp
         }
     }
 
-    private static async Task RemoveLeftoverAsync(string host, string keyDirectory, Action? onApprovalNeeded, Action<string>? log,
+    private static async Task RemoveLeftoverAsync(string host, int port, string keyDirectory, Action? onApprovalNeeded, Action<string>? log,
         TvStall stall, CancellationToken cancellationToken)
     {
         stall.Enter("approve");
-        await using var adb = await ConnectAsync(host, keyDirectory, onApprovalNeeded, cancellationToken);
+        await using var adb = await ConnectAsync(host, port, keyDirectory, onApprovalNeeded, cancellationToken);
         stall.OnStall(() => _ = adb.DisposeAsync().AsTask().ContinueWith(t => _ = t.Exception, TaskScheduler.Default));
         stall.Enter("reading");
         var dumpsys = await adb.RunAsync($"shell:dumpsys package {Package}", cancellationToken: cancellationToken);
@@ -174,11 +186,11 @@ public static partial class AndroidTvApp
         log?.Invoke($"Android TV: paket kaydı kalmış ama uygulama kurulu değil; kalıntı kaldırıldı: {removed.Trim()}");
     }
 
-    private static async Task<AdbConnection> ConnectAsync(string host, string keyDirectory, Action? onApprovalNeeded,
+    private static async Task<AdbConnection> ConnectAsync(string host, int port, string keyDirectory, Action? onApprovalNeeded,
         CancellationToken cancellationToken)
     {
         using var key = AndroidTvInstaller.LoadOrCreateKey(keyDirectory);
-        return await AdbConnection.ConnectAsync(host, AndroidTvInstaller.DefaultPort, key, onApprovalNeeded,
+        return await AdbConnection.ConnectAsync(host, port, key, onApprovalNeeded,
             cancellationToken: cancellationToken);
     }
 }

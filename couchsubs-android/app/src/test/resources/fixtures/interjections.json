@@ -1,0 +1,14 @@
+{
+  "_note": "Yalnız ünlemden oluşan satır motora gitmez, aslı gösterilir (#1576). 'only': ünlem (Interjection.isOnly true), 'not': anlamlı söz taşıyan ya da ünlem olmayan satır (normal çevrilir). Mac/iPhone InterjectionTests, Windows InterjectionTests, Android InterjectionTest aynı dosyayı okur.",
+  "only": [
+    "Hey!", "Hey.", "Oh.", "Oh!", "Uh...", "Uh-huh.", "Hmm.", "Huh?", "Ah!", "Ugh.", "Whoa!", "Wow!", "Ow!", "Shh.",
+    "Mm-hmm.", "Oh, hey.", "Lucia: Hey!", "JASON: Uh...", "Ohhh...", "Hmmm?", "Heyyy!", "Hahaha!", "Ha!", "Heh.",
+    "Phew.", "Yikes!", "Aw.", "Argh!", "Psst!", "Oops.", "Aha!", "Ouch!", "Um...", "Eh?", "Mhm.", "Tsk.", "Gah!",
+    "Oh... ah.", "Hey! Hey!", "Uh—", "\"Oh.\"", "Whoa, whoa, whoa!", "Ah-"
+  ],
+  "not": [
+    "Hey, wait!", "Hey, wait up!", "Oh no!", "Oh no, the cops!", "Yeah.", "Yeah?", "What?", "No.", "Okay.",
+    "Ha! You missed.", "Hey you!", "Oh, come on.", "Uh, I think so.", "Hey 2!", "Lucia: Hey, wait!", "Oh my God!",
+    "Hello.", "Hi!", "Hmm, interesting.", "Wow, nice car.", "...", "", "Ah, there you are.", "Uh-oh.", "Uh-uh."
+  ]
+}

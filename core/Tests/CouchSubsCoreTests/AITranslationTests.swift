@@ -13,6 +13,8 @@ private final class FakeAI: URLProtocol {
     nonisolated(unsafe) static var timeout = false
     /// Verilirse hizmetin döndüğü metin bu olur.
     nonisolated(unsafe) static var replyText: String?
+    /// Verilirse yanıtlar sırayla bundan alınır (boşalınca `replyText`).
+    nonisolated(unsafe) static var replyQueue: [String] = []
     /// İstek uçuşta iken oyun değişimini taklit eder; yanıt verilmeden çağrılır.
     nonisolated(unsafe) static var onRequest: (() -> Void)?
     /// Verilirse eski Ollama gibi düşünmeyi kapatan alanı 400 ile reddeder.
@@ -48,7 +50,8 @@ private final class FakeAI: URLProtocol {
         } else if let failure = Self.failure {
             reply = Data(failure.body.utf8)
         } else {
-            let text = Self.replyText ?? Self.echo(Self.userText(body, url: request.url!))
+            let queued = Self.replyQueue.isEmpty ? nil : Self.replyQueue.removeFirst()
+            let text = queued ?? Self.replyText ?? Self.echo(Self.userText(body, url: request.url!))
             reply = try! JSONSerialization.data(withJSONObject: Self.wrap(text, url: request.url!))
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!,
@@ -81,8 +84,8 @@ private final class FakeAI: URLProtocol {
         switch url.host {
         case "generativelanguage.googleapis.com":
             ["candidates": [["content": ["role": "model", "parts": [["text": "thinking…", "thought": true], ["text": text]]]]]]
-        // Yerel model sunucuları (Ollama, LM Studio) OpenAI biçimiyle yanıt verir.
-        case "api.openai.com", "localhost", "127.0.0.1", "192.168.1.20":
+        // Yerel model sunucuları (Ollama, LM Studio) ve DeepSeek OpenAI biçimiyle yanıt verir.
+        case "api.openai.com", "api.deepseek.com", "localhost", "127.0.0.1", "192.168.1.20":
             ["choices": [["index": 0, "message": ["role": "assistant", "content": text], "finish_reason": "stop"]]]
         default:
             ["content": [["type": "thinking", "thinking": "…"], ["type": "text", "text": text]], "stop_reason": "end_turn"]
@@ -112,6 +115,7 @@ final class AITranslationTests: XCTestCase {
         FakeAI.failure = nil
         FakeAI.timeout = false
         FakeAI.replyText = nil
+        FakeAI.replyQueue = []
         FakeAI.onRequest = nil
         FakeAI.rejectThinking = false
         LocalThinking.reset()
@@ -377,6 +381,59 @@ final class AITranslationTests: XCTestCase {
         XCTAssertEqual(FakeAI.requests.count, 4)
     }
 
+    /// Ortak deneme dosyası (Fixtures/mojibake-repair.json): bozuk kodlama onarılır, gerçek Türkçe metne dokunulmaz
+    /// (#1551; Windows MojibakeRepairTests, Android MojibakeRepairTest aynı dosyayı okur).
+    func testSharedMojibakeCases() throws {
+        let url = Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent("mojibake-repair.json")
+        let cases = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [[String: Any]]
+        XCTAssertGreaterThan(cases.count, 10)
+        for item in cases {
+            let input = item["input"] as! String
+            let repaired = MojibakeRepair.repair(input)
+            XCTAssertEqual(repaired, item["repaired"] as? String, item["note"] as? String ?? "")
+            XCTAssertEqual(MojibakeRepair.isBroken(repaired), item["broken"] as? Bool, item["note"] as? String ?? "")
+        }
+    }
+
+    /// #1551: Claude "Sağ ol" yerine "Saƒü ol" döndürdü. Baytlar geri çevrilir, yeniden istek gitmez, önbelleğe
+    /// düzgün hali yazılır; gerçek Türkçe yanıta dokunulmaz.
+    func testBrokenEncodingReplyIsRepaired() async throws {
+        FakeAI.replyText = #"["Saƒü ol. G√∂rd√ºn m√º?"]"#
+        let cache = TranslationCache()
+        let core = make(.claude, cache: cache)
+        let first = try await core.translate("Thanks, you see that?", fallback: local)
+        XCTAssertEqual(first, "Sağ ol. Gördün mü?")
+        XCTAssertEqual(FakeAI.requests.count, 1)
+        let cachedReply = try await core.translate("Thanks, you see that?", fallback: local)
+        XCTAssertEqual(cachedReply, "Sağ ol. Gördün mü?")
+        XCTAssertEqual(FakeAI.requests.count, 1)
+
+        FakeAI.replyText = #"["Ağaç, şöyle; İyi öğle! Çünkü Iğdır ıslak, hâlâ…"]"#
+        let turkish = try await make(.claude).translate("Tree.", fallback: local)
+        XCTAssertEqual(turkish, "Ağaç, şöyle; İyi öğle! Çünkü Iğdır ıslak, hâlâ…")
+        XCTAssertEqual(FakeAI.requests.count, 2)
+    }
+
+    /// Onarılamayan yanıt bağlamsız bir kez yeniden istenir; o da bozuksa cümle ücretsiz motorla çevrilir ve
+    /// önbelleğe yazılmaz (#1551; Windows UnrepairableEncodingIsAskedAgainThenFallsBack).
+    func testUnrepairableEncodingIsAskedAgainThenFallsBack() async throws {
+        let core = make(.claude)
+        _ = try await core.translate("Hello.", fallback: local)
+        FakeAI.replyQueue = [#"["Sa� ol."]"#, #"["Sağ ol."]"#]
+        let again = try await core.translate("Thanks.", fallback: local)
+        XCTAssertEqual(again, "Sağ ol.")
+        XCTAssertEqual(FakeAI.requests.count, 3)
+        XCTAssertTrue(user(1).contains("Previous subtitles"))
+        XCTAssertFalse(user(2).contains("Previous subtitles"))
+
+        FakeAI.replyText = #"["Sa� ol."]"#
+        let fallen = try await core.translate("Bye.", fallback: local)
+        XCTAssertEqual(fallen, "yerel: Bye.")
+        XCTAssertEqual(FakeAI.requests.count, 5)
+        _ = try await core.translate("Bye.", fallback: local)
+        XCTAssertEqual(FakeAI.requests.count, 7)
+    }
+
     func testOpenAIRequest() async throws {
         _ = try await make(.openAI).translate("Run!", fallback: local)
         let (request, body) = FakeAI.requests[0]
@@ -421,6 +478,26 @@ final class AITranslationTests: XCTestCase {
         XCTAssertEqual((body["thinking"] as? [String: Any])?["type"] as? String, "disabled")
     }
 
+    /// DeepSeek OpenAI uyumlu Chat Completions kullanır; düşünme altyazı hızı için kapalı gider.
+    func testDeepSeekRequest() async throws {
+        _ = try await make(.deepSeek).translate("Run!", fallback: local)
+        let (request, body) = FakeAI.requests[0]
+        XCTAssertEqual(request.url?.absoluteString, "https://api.deepseek.com/chat/completions")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(secret)")
+        XCTAssertNil(request.value(forHTTPHeaderField: "x-api-key"))
+        XCTAssertEqual(body["model"] as? String, "deepseek-flash")
+        XCTAssertEqual(body["max_tokens"] as? Int, AIRequest.maxOutputTokens)
+        XCTAssertEqual(body["stream"] as? Bool, false)
+        XCTAssertEqual((body["thinking"] as? [String: Any])?["type"] as? String, "disabled")
+        let messages = body["messages"] as? [[String: Any]] ?? []
+        XCTAssertEqual(messages.map { $0["role"] as? String }, ["system", "user"])
+        XCTAssertEqual(messages[0]["content"] as? String, AIRequest.systemPrompt)
+
+        _ = try await make(.deepSeek, model: "deepseek-v4-pro").translate("Stay close.", fallback: local)
+        XCTAssertEqual(FakeAI.requests[1].body["model"] as? String, "deepseek-v4-pro")
+        XCTAssertEqual((FakeAI.requests[1].body["thinking"] as? [String: Any])?["type"] as? String, "disabled")
+    }
+
     /// Effort ve düşünme ayarı listedeki modelden gelir, adından tahmin edilmez.
     func testPerModelParametersAreSent() async throws {
         _ = try await make(.openAI, model: "gpt-6.1-terra").translate("Run!", fallback: local)
@@ -444,6 +521,7 @@ final class AITranslationTests: XCTestCase {
         XCTAssertEqual(FakeAI.requests[0].body["model"] as? String, "gpt-6-luna")
         XCTAssertEqual(AIProvider.gemini.model("").id, "gemini-3.5-flash-lite")
         XCTAssertEqual(AIProvider.claude.model(nil).id, "claude-haiku-5-5")
+        XCTAssertEqual(AIProvider.deepSeek.model(nil).id, "deepseek-flash")
         XCTAssertEqual(AIProvider.gemini.engineID(model: "gemini-3.5-flash-lite"), "gemini:gemini-3.5-flash-lite")
         XCTAssertEqual(AIProvider.openAI.engineID(model: AIProvider.openAI.defaultModel.id), "openai:gpt-6-luna")
     }
@@ -546,7 +624,7 @@ final class AITranslationTests: XCTestCase {
             case .gemini:
                 return (((json["systemInstruction"] as? [String: Any])?["parts"] as? [[String: Any]])?.first?["text"]) as? String
             case .claude: return json["system"] as? String
-            case .openAI, .local: return (json["messages"] as? [[String: Any]])?.first?["content"] as? String
+            case .openAI, .deepSeek, .local: return (json["messages"] as? [[String: Any]])?.first?["content"] as? String
             }
         }
         for provider in AIProvider.allCases {
@@ -848,6 +926,42 @@ final class AITranslationTests: XCTestCase {
         XCTAssertEqual(AIRequest.failure(status: 504, body: empty), .busy)
         XCTAssertEqual(AIRequest.failure(status: 408, body: empty), .busy)
         XCTAssertEqual(AIRequest.failure(status: 302, body: empty), .unreachable)
+    }
+
+    /// DeepSeek hata kodları (api-docs.deepseek.com/quick_start/error_codes): 401 anahtar, 402 bakiye, 422 parametre,
+    /// 429 her zaman geçici hız sınırı (gövde biçimi belgelenmemiş), 503 yoğunluk. Başka hizmette tanınmayan 429 kota sayılır.
+    func testDeepSeekFailureMapping() {
+        let unknown = Data(#"{"error":{"message":"Rate Limit Reached"}}"#.utf8)
+        XCTAssertEqual(AIRequest.failure(status: 401, body: Data(), provider: .deepSeek), .invalidKey)
+        XCTAssertEqual(AIRequest.failure(status: 402, body: Data(#"{"error":{"message":"Insufficient Balance"}}"#.utf8), provider: .deepSeek), .quotaExceeded)
+        XCTAssertEqual(AIRequest.failure(status: 422, body: Data(), provider: .deepSeek), .modelRejected)
+        XCTAssertEqual(AIRequest.failure(status: 429, body: unknown, provider: .deepSeek), .busy)
+        XCTAssertEqual(AIRequest.failure(status: 503, body: Data(), provider: .deepSeek), .busy)
+        XCTAssertNotNil(AIRequest.rateLimit(status: 429, body: unknown, provider: .deepSeek))
+        XCTAssertNil(AIRequest.rateLimit(status: 402, body: unknown, provider: .deepSeek))
+        XCTAssertEqual(AIRequest.failure(status: 429, body: unknown, provider: .openAI), .quotaExceeded)
+        XCTAssertNil(AIRequest.rateLimit(status: 429, body: unknown, provider: .openAI))
+    }
+
+    /// DeepSeek anahtarı da "sk-" ile başlar: motor anahtardan tahmin edilmez, her motorun kendi kayıt anahtarı vardır;
+    /// seçilen DeepSeek isteği OpenAI'ye gitmez. Eski kayıtta DeepSeek modeli yoksa varsayılan kullanılır.
+    func testDeepSeekKeyIsSeparateFromOpenAI() throws {
+        XCTAssertEqual(TranslationEngine.deepSeek.aiProvider, .deepSeek)
+        XCTAssertEqual(TranslationEngine(.deepSeek), .deepSeek)
+        XCTAssertEqual(TranslationEngine.deepSeek.storeKey, StoreKey.deepSeekKey)
+        XCTAssertNotEqual(TranslationEngine.deepSeek.storeKey, TranslationEngine.openAI.storeKey)
+        let request = AIRequest.make(provider: .deepSeek, key: "sk-0123456789abcdef", model: AIProvider.deepSeek.defaultModel,
+                                     sentences: ["Run!"], context: [])
+        XCTAssertEqual(request.url?.host, "api.deepseek.com")
+        let old = try JSONDecoder().decode(UserSettings.self, from: Data(#"{"openAIModel":"gpt-6-luna"}"#.utf8))
+        XCTAssertEqual(old.deepSeekModel, "deepseek-flash")
+        var settings = UserSettings()
+        settings.translationEngine = .deepSeek
+        settings.setModel("deepseek-v4-pro", for: .deepSeek)
+        let again = try JSONDecoder().decode(UserSettings.self, from: JSONEncoder().encode(settings))
+        XCTAssertEqual(again.translationEngine, .deepSeek)
+        XCTAssertEqual(again.deepSeekModel, "deepseek-v4-pro")
+        XCTAssertEqual(again.openAIModel, UserSettings().openAIModel)
     }
 
     // MARK: - Hata ve yerel çeviri

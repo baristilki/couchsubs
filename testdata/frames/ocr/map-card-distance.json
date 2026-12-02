@@ -1,0 +1,23 @@
+{
+  "note": "Harita kartının solundaki işaretin uzaklığı yazı tanımada kartın satırına katılınca (RegionWatcher.WithoutEdgeDistance). labels: gta6-harita-kart karesinde '4 ft' kutusuna yerleştirilip 'summer wear.' satırına katılan sözcükler (#1391 beta.115: '4 ft', 'km', 'rn'; #1589 beta.118 Windows + Xbox: işaretin çizgisiyle '207m-', simgesinden okunan kırıntıyla 'J 207m', '@ 207 m'). edges: satırın ucundan ayrılan parça; text beklenen satır (değişmeyen satırda okunan metnin kendisi). Windows, Mac/iPhone ve Android aynı veriyle sınanır.",
+  "labels": [
+    ["4", "ft"],
+    ["km"],
+    ["rn"],
+    ["207m-"],
+    ["J", "207m"],
+    ["@", "207", "m"]
+  ],
+  "edges": [
+    { "words": [["1.00km", 0.1, 0.16], ["Vicki", 0.3, 0.36], ["wants", 0.37, 0.43]], "text": "Vicki wants", "left": 0.3 },
+    { "words": [["Kolt", 0.3, 0.35], ["use", 0.36, 0.4], ["1.29", 0.6, 0.64], ["km", 0.645, 0.67]], "text": "Kolt use", "left": 0.3 },
+    { "words": [["207m-", 0.1, 0.16], ["Meet", 0.3, 0.36], ["Dre'Quan", 0.37, 0.45]], "text": "Meet Dre'Quan", "left": 0.3 },
+    { "words": [["J", 0.05, 0.07], ["207m", 0.08, 0.14], ["Meet", 0.3, 0.36], ["Dre'Quan", 0.37, 0.45]], "text": "Meet Dre'Quan", "left": 0.3 },
+    { "words": [["@", 0.04, 0.06], ["207", 0.07, 0.11], ["m", 0.115, 0.14], ["Meet", 0.3, 0.36], ["Dre'Quan", 0.37, 0.45]], "text": "Meet Dre'Quan", "left": 0.3 },
+    { "words": [["discuss", 0.3, 0.38], ["with", 0.39, 0.43], ["you.", 0.44, 0.48], ["-207m", 0.62, 0.68]], "text": "discuss with you.", "left": 0.3 },
+    { "words": [["5", 0.3, 0.31], ["m", 0.315, 0.33], ["away", 0.335, 0.38]], "text": "5 m away", "left": 0.3 },
+    { "words": [["km", 0.28, 0.3], ["left", 0.305, 0.35]], "text": "km left", "left": 0.28 },
+    { "words": [["J", 0.1, 0.115], ["Jason", 0.14, 0.2], ["only", 0.205, 0.25]], "text": "J Jason only", "left": 0.1 },
+    { "words": [["A", 0.1, 0.11], ["4", 0.115, 0.125], ["ft", 0.13, 0.15], ["Wall", 0.3, 0.35]], "text": "A 4 ft Wall", "left": 0.1 }
+  ]
+}

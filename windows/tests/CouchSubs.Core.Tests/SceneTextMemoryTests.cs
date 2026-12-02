@@ -168,4 +168,31 @@ public class SceneTextMemoryTests
         Assert.Equal(["ALL GUN SALES ARE FINAL"], kept.Lines.Select(line => line.Text));
         Assert.Empty(memory.Removed);
     }
+
+    /// <summary>
+    /// Eğik sayılan satırın yatay ölçülen yeniden okunuşu çıkarılmaz; sözcük yeri bilinmeyen ya da yine eğik okunuşu
+    /// çıkarılır (beta.112, Mafia: The Old Country: "me in San Celeste" ×20 zincirleme atılıyordu). Mac/Android aynı.
+    /// </summary>
+    [Fact]
+    public void LevelRereadOfTiltedLineBreaksTheChain()
+    {
+        static TextLine Line(string text, double[] middles)
+        {
+            var words = text.Split(' ').Select((word, index) => new TextWord(word,
+                new TextBox(0.3 + index * 0.1, middles[index] - 0.04, 0.38 + index * 0.1, middles[index] + 0.04))).ToList();
+            return new TextLine(text, new TextBox(0.3, middles.Min() - 0.04, 0.68, middles.Max() + 0.04), Words: words);
+        }
+        var memory = new SceneTextMemory();
+        memory.Remember(["me İn San Celeşteh"], SceneText.TiltedReason, 0);
+        var level = Line("me İn San Celeşte", [0.8, 0.8, 0.8, 0.8]);
+        Assert.Equal(["me İn San Celeşte"], memory.Filter(new Reading([level]), 60).Lines.Select(line => line.Text));
+        Assert.Empty(memory.Removed);
+        var tilted = Line("me İn San Celeşte", [0.8, 0.76, 0.72, 0.68]);
+        Assert.Empty(memory.Filter(new Reading([tilted]), 120).Lines);
+        Assert.Empty(memory.Filter(new Reading([new TextLine("me İn San Celeşte")]), 180).Lines);
+        // Başka nedenle (tabela) hatırlanan satır yatay okunsa da çıkarılır.
+        memory.Remember(["ALL GUN SALES ARE FINAL"], SceneText.SignReason, 200);
+        var sign = Line("ALL GUN SALES ARE FINAL", [0.8, 0.8, 0.8, 0.8, 0.8]);
+        Assert.Empty(memory.Filter(new Reading([sign]), 260).Lines);
+    }
 }

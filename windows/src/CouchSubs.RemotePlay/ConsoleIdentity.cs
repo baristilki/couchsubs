@@ -24,8 +24,10 @@ public static class ConsoleIdentity
 
     /// <summary>Aramaya yanıt veren PS5 kayıtlı PS5 mi: iki tarafta da kimlik varsa kimlik (ad bakılmaz), yoksa ad (boşluk ve
     /// harf büyüklüğü gözetilmez; kayıtta ad yoksa her yanıt kabul edilir).</summary>
+    /// Türü farklı yanıt (kayıtlı PS4 aranırken aynı adlı PS5) kayıtlı konsol sayılmaz.
     public static bool IsRegistered(ConsoleInfo info, RegisteredConsole console) =>
-        console.HostId is { } wanted && info.HostId is { } found ? wanted == found : MatchesName(info, console.Name);
+        info.Kind == console.Kind
+        && (console.HostId is { } wanted && info.HostId is { } found ? wanted == found : MatchesName(info, console.Name));
 
     internal static bool MatchesName(ConsoleInfo info, string name) =>
         name.Trim().Length == 0 || string.Equals(info.Name.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase);
@@ -54,10 +56,11 @@ public static class ConsoleIdentity
     public static string ChangeLine(RegisteredConsole old, RegisteredConsole updated)
     {
         var parts = new List<string>();
+        var kind = updated.Kind.Name();
         if (old.Host != updated.Host)
-            parts.Add($"PS5 yeni adreste bulundu: {old.Host} → {updated.Host} ({(old.HostId is not null ? "host-id ile" : "adıyla")})");
-        if (old.HostId is null && updated.HostId is { } id) parts.Add($"PS5 kimliği kayda yazıldı: {id}");
-        if (old.Name != updated.Name) parts.Add($"PS5'in adı değişmiş: {old.Name} → {updated.Name}");
+            parts.Add($"{kind} yeni adreste bulundu: {old.Host} → {updated.Host} ({(old.HostId is not null ? "host-id ile" : "adıyla")})");
+        if (old.HostId is null && updated.HostId is { } id) parts.Add($"{kind} kimliği kayda yazıldı: {id}");
+        if (old.Name != updated.Name) parts.Add($"{updated.Kind.Genitive()} adı değişmiş: {old.Name} → {updated.Name}");
         return string.Join("; ", parts);
     }
 }
@@ -109,15 +112,16 @@ public sealed class ConsoleFinder(RegisteredConsole console, Func<string?, IRead
 {
     private readonly object gate = new();
     private readonly RelocateSchedule schedule = new();
-    private readonly Func<string?, IReadOnlyList<ConsoleInfo>> discover = discover ?? LiveDiscover;
+    private readonly Func<string?, IReadOnlyList<ConsoleInfo>> discover = discover ?? (host => LiveDiscover(host, console.Kind));
     private RegisteredConsole current = console;
 
     /// <summary>Kaydın değiştiği iş parçacığında çağrılır.</summary>
     public event Action<RegisteredConsole>? Changed;
 
-    /// <summary><c>null</c> tüm ağı, adres yalnız o adresi sorar (bloklar).</summary>
-    public static IReadOnlyList<ConsoleInfo> LiveDiscover(string? host) =>
-        ConsoleDiscovery.Discover(host, TimeSpan.FromSeconds(host is null ? 3 : 2));
+    /// <summary><c>null</c> tüm ağı, adres yalnız o adresi sorar (bloklar). Yalnız kayıtlı konsolun türü aranır (PS5 kaydında
+    /// ağa giden paket değişmez).</summary>
+    public static IReadOnlyList<ConsoleInfo> LiveDiscover(string? host, ConsoleKind kind = ConsoleKind.PS5) =>
+        ConsoleDiscovery.Discover(host, TimeSpan.FromSeconds(host is null ? 3 : 2), [kind]);
 
     public RegisteredConsole Console
     {

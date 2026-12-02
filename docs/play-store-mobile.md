@@ -84,7 +84,7 @@ Yeni yamalar ve düzeltmeler kendiliğinden iner. Listede olmayan oyunlar da ça
 
 ÇEVİRİ MOTORU
 • Ücretsiz: Google ML Kit ile telefonun içinde çeviri. Dil modeli ilk kullanımda bir kez iner, sonra internet gerekmez.
-• İstersen kendi anahtarınla DeepL, Gemini, OpenAI ya da Claude.
+• İstersen kendi anahtarınla DeepL, Gemini, OpenAI, Claude ya da DeepSeek.
 
 NE GEREKİR
 • PS5 ve aynı Wi-Fi ağında bir Android telefon (Android 8 ve üstü, 64 bit).
@@ -128,7 +128,7 @@ New packs and fixes download automatically. Other games work too: lines that are
 
 TRANSLATION ENGINE
 • Free: on-device translation with Google ML Kit. The language model downloads once on first use, then no internet is needed.
-• Or use your own DeepL, Gemini, OpenAI or Claude key.
+• Or use your own DeepL, Gemini, OpenAI, Claude or DeepSeek key.
 
 WHAT YOU NEED
 • A PS5 and an Android phone on the same Wi-Fi (Android 8 or later, 64-bit).
@@ -293,15 +293,15 @@ ML Kit kalır.
 | Uygulama gerekli veri türlerinden birini topluyor ya da paylaşıyor mu? | **Evet** |
 | Toplanan bütün veriler aktarımda şifreleniyor mu? | **Evet** — internete giden her şey HTTPS (Firebase, Meta, ortak havuz `https://couchsubs-pool.enmera.workers.dev`, paket sunucusu, Sony, DeepL/Gemini/OpenAI/Anthropic). Ev ağındaki PS5 bağlantısı Remote Play'in kendi şifrelemesini kullanır; TV'ye giden altyazı ev ağında düz HTTP'dir ama bu "toplama" değildir (cihazdan geliştiriciye ya da üçüncü tarafa gitmez). |
 | Hesap oluşturma | **Uygulamada hesap yok** (PSN girişi Sony'nin hesabıdır, uygulama hesap açmaz). Bu yüzden hesap silme URL'si gerekmez. |
-| Kullanıcılar verilerinin silinmesini isteyebilir mi? | **Evet**: `info@enmera.com.tr` (gizlilik sayfasında yazıyor). Ortak havuz satırları kuruluma özgü rastgele kimlikle tutulur; kullanıcı Profil'den kimliği göremediği için silme ancak kimlik verilirse yapılabilir — kontrol edilmeli (Profil'de kurulum kimliğini gösteren bir satır eklenebilir). |
+| Kullanıcılar verilerinin silinmesini isteyebilir mi? | **Evet**: `info@enmera.com.tr` (gizlilik sayfasında yazıyor). Ortak havuz satırları kuruluma özgü rastgele kimlikle tutulur; kullanıcı uygulamada kimliği göremediği için silme ancak kimlik verilirse yapılabilir — kontrol edilmeli (Ayarlar › Uygulama › Gizlilik'te kurulum kimliğini gösteren bir satır eklenebilir). |
 | Bağımsız güvenlik incelemesi (MASA) | Hayır |
 
 **Toplanan veri türleri**
 
 | Veri türü (Play adı) | Ne | Toplanır | Paylaşılır | İsteğe bağlı mı | Amaç |
 |---|---|---|---|---|---|
-| Uygulama etkinliği › **Uygulama etkileşimleri** | Ekran görüntülemeleri (`screen_view`), olaylar: `onboarding_done` (hedef), `subtitle_session_start` (hedef, motor, paket açık mı), `subtitle_session_stop` (süre, paketten gelen satır sayısı, satır sayısı), `tv_connected` (TV sayısı), `pack_hit` (paket kimliği). Firebase Analytics; Meta'ya yalnız olay adı + uygulamanın açılışı/kurulumu | Evet | **Evet (Meta)** — muhafazakâr cevap, aşağıdaki nota bakın | Evet (Profil › Kullanım verisi; varsayılan açık) | Analiz |
-| Uygulama etkinliği › **Kullanıcının oluşturduğu diğer içerik** | Okunan, hiçbir pakette olmayan İngilizce oyun satırının metni, ondan üretilen anahtar, ilk görüldüğü an (ortak havuz) | Evet | Hayır | Evet (Ayarlar › Ortak havuza katkı; varsayılan açık; kapatınca bekleyenler silinir) | Uygulama işlevi (yeni çeviri paketleri) |
+| Uygulama etkinliği › **Uygulama etkileşimleri** | Ekran görüntülemeleri (`screen_view`), olaylar: `onboarding_done` (hedef), `subtitle_session_start` (hedef, motor, paket açık mı), `subtitle_session_stop` (süre, paketten gelen satır sayısı, satır sayısı), `tv_connected` (TV sayısı), `pack_hit` (paket kimliği). Firebase Analytics; Meta'ya yalnız olay adı + uygulamanın açılışı/kurulumu | Evet | **Evet (Meta)** — muhafazakâr cevap, aşağıdaki nota bakın | Evet (Ayarlar › Uygulama › Gizlilik › Kullanım verisi; varsayılan açık) | Analiz |
+| Uygulama etkinliği › **Kullanıcının oluşturduğu diğer içerik** | Okunan, hiçbir pakette olmayan İngilizce oyun satırının metni, ondan üretilen anahtar, ilk görüldüğü an (ortak havuz) | Evet | Hayır | Evet (Ayarlar › Uygulama › Gizlilik › Ortak havuza gönder; varsayılan açık; kapatınca bekleyenler silinir) | Uygulama işlevi (yeni çeviri paketleri) |
 | Uygulama bilgileri ve performansı › **Kilitlenme günlükleri** | Firebase Crashlytics çökme raporu | Evet | Hayır | Evet (Kullanım verisi) | Analiz |
 | Uygulama bilgileri ve performansı › **Teşhis** | Crashlytics cihaz durumu; Google ML Kit'in API performans/kullanım ölçümleri | Evet | Hayır | ML Kit için hayır, Crashlytics için evet | Analiz, uygulama işlevi |
 | Cihaz veya diğer kimlikler | Firebase uygulama örneği kimliği, Crashlytics kurulum kimliği, Meta'nın anonim kimliği, ortak havuzun kuruluma özgü rastgele UUID'si | Evet | Evet (Meta'nın anonim kimliği; muhafazakâr) | Ortak havuz ve Kullanım verisi kapatılınca gitmez | Analiz, uygulama işlevi |
@@ -319,7 +319,7 @@ e-posta, telefon, kişiler, mesajlar, fotoğraf/video, ses, dosyalar, takvim, sa
   (`SecretStore`), yalnız ev ağındaki PS5'e gider. Geliştiriciye ya da başka üçüncü tarafa gitmediği için
   **toplanmış sayılmaz**. İnceleyici farklı düşünürse "Kişisel bilgiler › Kullanıcı kimlikleri: toplanır, paylaşılmaz,
   zorunlu, uygulama işlevi" eklenir.
-- **Çevrimiçi çeviri motorları:** Kullanıcı kendi DeepL/Gemini/OpenAI/Claude anahtarını girip motoru kendisi seçerse
+- **Çevrimiçi çeviri motorları:** Kullanıcı kendi DeepL/Gemini/OpenAI/Claude/DeepSeek anahtarını girip motoru kendisi seçerse
   okunan İngilizce satır (ve bağlam olarak son üç satır, AI motorlarında çevirileriyle) doğrudan o servise gider
   (`OnlineTranslators.kt`). Kullanıcının başlattığı, beklediği bir aktarım olduğu için Play'in tanımında **paylaşım
   değildir**; veri Enmera'ya gelmez. Muhafazakâr seçenek: "Kullanıcının oluşturduğu diğer içerik" satırında
@@ -371,7 +371,7 @@ Play Console › Uygulama içeriği › **Ön plan hizmeti izinleri**.
 - Diğer ön plan hizmeti türleri: yok (`specialUse`, `mediaProjection`, `dataSync` kullanılmıyor). `mediaProjection`
   telefonun kendi ekranını kaydetmek içindir (burada görüntü PS5/Xbox'tan ağla gelir); `dataSync` Android 15'te 24 saatte
   6 saatle sınırlı ve veri aktarımı içindir. Ağdaki harici cihazla süren oturum `connectedDevice`'a uyar.
-- Kalıcı bildirim: "CouchSubs çeviriyor" + "Çeviriyi durdur" düğmesi. Profil › "Arka planda sürdür (Resim içinde
+- Kalıcı bildirim: "CouchSubs çeviriyor" + "Çeviriyi durdur" düğmesi. Ayarlar › Uygulama › "Arka planda sürdür (Resim içinde
   resim)" yalnız Activity PiP penceresi açar (oyun görüntüsü + canlı altyazı); ön plan hizmetini değiştirmez, ayrı beyan
   gerekmez.
 
@@ -410,7 +410,7 @@ Play Console › Uygulama içeriği › **Ön plan hizmeti izinleri**.
 6. **Açık metin HTTP (`usesCleartextTraffic=true`):** ev ağında TV bulma (SSDP `LOCATION` adresi) ve TV'ye altyazı
    sunucusu için. Play uyarı verebilir, engellemez. İleride `network_security_config` ile yalnız özel ağ adreslerine
    izin verilebilir.
-7. **AGPL ve üçüncü taraf lisansları:** uygulamada kaynak bağlantısı var (Ayarlar › Hakkında). chiaki-ng, OpenSSL,
+7. **AGPL ve üçüncü taraf lisansları:** uygulamada kaynak bağlantısı var (Ayarlar › Uygulama › Hakkında). chiaki-ng, OpenSSL,
    ML Kit lisans metinlerinin gösterildiği bir ekran yok — kontrol edilmeli.
 8. **Kapalı test şartı yok:** Enmera kurumsal hesap; 12 kullanıcı / 14 gün kapalı test gerekmez, doğrudan üretime
    gönderilebilir. Yine de önce **dahili test** kanalında kendi telefonunuzda Play kopyasını denemeniz önerilir (imza

@@ -188,6 +188,26 @@ class Reading(lines: List<TextLine>) {
     /** Yazı tanımanın uydurduğu sözcük çöpleri ("ou$3e") ayıklanmış hali. */
     fun withoutOcrNoise(keepIdentifiers: Boolean = false) = Reading(lines.map { it.copy(text = OcrNoise.clean(it.text, keepIdentifiers)) })
 
+    /**
+     * Satır başındaki konuşma işaretinin okunuşu atılmış hali ([OcrNoise.withoutLeadingMark]). İşaret ayrı bir parça okununca
+     * [joiningRows] onu cümlenin başına yapıştırır; altyazı hattı birleşmiş satırlara uygular (Mac: withoutLeadingMarks,
+     * Windows: WithoutLeadingMarks).
+     */
+    fun withoutLeadingMarks() = Reading(lines.map { it.copy(text = OcrNoise.withoutLeadingMark(it.text)) })
+
+    /**
+     * Latin satırda Latin harfin yerine okunan Kiril/Yunan harfler düzeltilmiş hali ([LatinLookalikes.fold]). Altyazı hattı
+     * okumanın başında uygular (Mac: withLatinLetters, Windows: WithLatinLetters).
+     */
+    fun withLatinLetters() = Reading(lines.map { it.copy(text = LatinLookalikes.fold(it.text)) })
+
+    /**
+     * İki kez okunan konuşan adı teke inmiş hali ([SpeakerPrefix.collapsingRepeatedName]). Renkli ad ayrı parça okunup
+     * [joiningRows] ile cümleye katılabildiğinden altyazı hattı birleşmiş satırlara uygular (Mac: withoutRepeatedNames,
+     * Windows: WithoutRepeatedNames).
+     */
+    fun withoutRepeatedNames() = Reading(lines.map { it.copy(text = SpeakerPrefix.collapsingRepeatedName(it.text)) })
+
     /** Yazının içindeki kumanda simgeleri [ButtonIcons.MARKER] ile işaretlenmiş hali (bkz. [ButtonIcons.mark]). */
     fun withButtonIcons() = Reading(ButtonIcons.joinHints(this).lines.map { ButtonIcons.mark(it) })
 
@@ -655,7 +675,96 @@ object ButtonPrompts {
         if (first == "A" && tokens.size in 2..4 && !SubtitleStabilizer.endsSentence(line) &&
             tokens.drop(1).all { it[0].isUpperCase() } && line.any { it.isLowerCase() }) return true
         if (first.lowercase() in verbs && tokens.size in 2..10 && (isButton(tokens[1]) || tokens[1] in lookalikes)) return true
-        return isIconPrompt(tokens, line)
+        return isIconPrompt(tokens, line) || isGlyphPrompt(line) || isGlyphBar(line)
+    }
+
+    /**
+     * Lies of P (#1576, beta.117): tuş çubuğunda simgeler satırın ortasında da durur; yazı tanıma onları ayraçlı harf/rakam
+     * ("(U) Equip (O Unequip Rotate (e) Charactc", "Unequip IP] R2) Rotate RQ) Characte"), tuş adı ("Rotate R3 Character")
+     * ya da tek harf ("Back D U Next") okuyordu; [isGlyphPrompt] yalnız baştaki/sondaki kalıntıyı tanıdığı için çubuk
+     * altyazı gibi çevriliyordu. Simge sayılan parça: tuş adı, ayraçlı tek karakter ya da ayraçlı iki büyük harf/rakam
+     * ("(U)", "IP]", "R2)"), "A"/"I" dışındaki tek büyük harf ve "•" (bu ikisinden en az iki tane gerekir); tek rakam ve
+     * yalnız noktalama yok sayılır. Öbür bütün sözcükler büyük harfle başlıyor, simgeler arasındaki parça en çok üç, toplam
+     * en çok sekiz sözcükse ve satırda cümle sonu, konuşmacı adı, tırnak yoksa satır tuş çubuğudur. Ayraçlı simgeyle başlayıp
+     * fiille süren en çok beş sözcüklük satır da ipucudur ("(8) Press the button") (Mac: ButtonPrompts.isGlyphBar, Windows:
+     * IsGlyphBar).
+     */
+    internal fun isGlyphBar(line: String): Boolean {
+        if (SubtitleStabilizer.endsSentence(line)) return false
+        val raw = line.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (raw.size < 2) return false
+        var strong = 0
+        var weak = 0
+        var words = 0
+        var run = 0
+        var instruction = false
+        for (token in raw) {
+            val core = token.filter { it.isLetterOrDigit() }
+            if (core.isEmpty()) {
+                if ('•' in token) weak++
+                continue
+            }
+            val bracketed = token.any { it in BRACKETS }
+            if (isButton(core) || bracketed && (core.length == 1 || core.length == 2 && core.none { it.isLowerCase() })) {
+                strong++
+                run = 0
+                continue
+            }
+            if (core.length == 1 && !bracketed) {
+                if (core[0].isDigit()) continue
+                if (core[0].isUpperCase() && core != "A" && core != "I") {
+                    weak++
+                    run = 0
+                    continue
+                }
+            }
+            if (token.any { it in "!?\"“”:" }) return false
+            if (words == 0 && strong > 0 && weak == 0 && core.lowercase() in verbs) instruction = true
+            if (!instruction && !token[0].isUpperCase()) return false
+            words++
+            run++
+            if (if (instruction) words > 5 else run > 3 || words > 8) return false
+        }
+        return words > 0 && (strong > 0 || weak >= 2)
+    }
+
+    /**
+     * Tuş simgesinin yazı tanımada kalan tek karakterlik okunuşu: ayraçlı tek karakter ("(8)", "(8", "x)", "(A)"), ✕/○
+     * benzeri ("X'", "8", "0", "o") ya da çubuk/yön tuşu harfi ("R Scroll", "L"). Artikel "A", "I" ve öteki tek rakamlar
+     * ("1 can do that": I okunuşu) kalıntı sayılmaz (Mac: ButtonPrompts.isGlyphRemnant).
+     */
+    /** Sözcük kumanda düğmesinin adı ya da simgesi mi ("R2", "✕", "(L1)"). */
+    internal fun isButtonName(token: String) = isButton(token.trim { it in BRACKETS })
+
+    internal fun isGlyphRemnant(token: String): Boolean {
+        val bracketed = token.any { it in BRACKETS }
+        val core = token.trim { it in BRACKETS || it in "'’‘`.,;" }
+        if (core.isEmpty()) return bracketed
+        if (core.length != 1) return false
+        val c = core[0]
+        return bracketed || c in "08xXoORL" || (c == 'i' && token.length == 1)
+    }
+
+    /**
+     * Lies of P (#1576): "✕ Investigate" ipucundaki tuş "(8) Investigate", "X' Investigate", "i x) Investigate" diye
+     * okunuyor, satır altyazı gibi çevriliyor, TV'de tuşun yerinde rakam görünüyordu. Başında en çok iki ya da sonunda
+     * bir ayraçlı ([isGlyphRemnant]) kalıntı, ardından büyük harfle başlayan, fiille başlamayan en çok üç sözcük (ya da
+     * hepsi büyük harfle başlayan en çok altı sözcük: "0 Disagree Language Settings R Scroll") olan, cümle sonu
+     * noktalaması, konuşmacı adı ve tırnak taşımayan satır tuş ipucudur: çevrilmez, üstü örtülmez (Mac:
+     * ButtonPrompts.isGlyphPrompt, Windows: IsGlyphPrompt).
+     */
+    internal fun isGlyphPrompt(line: String): Boolean {
+        if (line.any { it in "!?\"“”:" } || SubtitleStabilizer.endsSentence(line)) return false
+        val raw = line.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (raw.size < 2) return false
+        var lead = 0
+        while (lead < minOf(2, raw.size - 1) && isGlyphRemnant(raw[lead])) lead++
+        val trail = if (lead == 0 && raw.last().any { it in "()[]" } && isGlyphRemnant(raw.last())) 1 else 0
+        if (lead + trail == 0) return false
+        val words = raw.subList(lead, raw.size - trail).filter { t -> t.any { it.isLetter() } }
+        if (words.isEmpty() || raw[lead].none { it.isLetter() } || !words[0][0].isUpperCase() || words[0].lowercase() in verbs)
+            return false
+        return words.size <= 3 || (words.size <= 6 && words.all { it[0].isUpperCase() })
     }
 
     private val connectors = setOf("and", "or")

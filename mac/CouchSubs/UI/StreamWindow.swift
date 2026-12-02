@@ -196,7 +196,7 @@ struct StreamWindowView: View {
             .padding(.vertical, 6 * scale)
             .padding(.horizontal, 14 * scale)
             // Ayrık gösterim: altyazı kutusundan farklı, zeminsiz ve koyu gölgeli.
-            .background(Color.black.opacity(model.settings.setTextApart ? 0 : 1), in: RoundedRectangle(cornerRadius: 8 * scale))
+            .background(Color.black.opacity(model.settings.setTextApart ? 0 : 1), in: RoundedRectangle(cornerRadius: style.corner(8 * scale)))
             .shadow(color: .black.opacity(model.settings.setTextApart ? 1 : 0), radius: 3 * scale)
             .frame(maxWidth: .infinity, alignment: alignment)
     }
@@ -218,7 +218,7 @@ struct StreamWindowView: View {
         let alignment: TextAlignment = line.paragraphs ? .leading : .center
         let vertical: CGFloat = (current ? 10 : 6) * scale
         let horizontal: CGFloat = (current ? 26 : 20) * scale
-        let corner: CGFloat = 10 * scale
+        let corner: CGFloat = style.corner(10 * scale)
         // Soluk üst satırlar kutunun içinde yazı renginden soldurulur; pencere zeminiyle karışan saydamlık olmaz.
         let textOpacity: Double = alpha > 0 ? opacity : 1
         let shadowRadius: CGFloat = alpha > 0 ? 0 : 2 * scale

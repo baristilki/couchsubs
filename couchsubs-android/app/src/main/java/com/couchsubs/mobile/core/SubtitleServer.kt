@@ -31,6 +31,23 @@ enum class SubtitleTextColor { WHITE, YELLOW }
 /** Altyazı kutusunun kapladığı alan: yazı kadar ya da tam genişlikte bant (eski TV uygulamaları alanı tanımaz, FIT gibi davranır). */
 enum class SubtitleBackgroundShape { FIT, BAND }
 
+/**
+ * Altyazı kutusunun köşesi (#1613): yuvarlak (varsayılan) ya da oyunun kendi altyazı zemini gibi düz, sivri köşeli. TV'ye
+ * `corners` ("round"/"square"); eski TV uygulamaları alanı tanımaz, yuvarlak çizer. GTA 6 telefon balonları oyunun kendi
+ * balon şeklini taklit eder, bu seçimden etkilenmez (Mac/iPhone SubtitleCorners, Windows SubtitleCorners ile aynı).
+ */
+enum class SubtitleCorners {
+    ROUND, SQUARE;
+
+    /** Seçime göre köşe: köşeliyse 0, değilse verilen yuvarlak köşe. */
+    fun <T> pick(round: T, square: T): T = if (this == SQUARE) square else round
+
+    companion object {
+        /** Kayıttaki ad ([name]); eski kayıtta yoksa ya da tanınmıyorsa yuvarlak (güncellemeden sonra görünüm değişmez). */
+        fun stored(name: String?): SubtitleCorners = entries.firstOrNull { it.name == name } ?: ROUND
+    }
+}
+
 /** TV'de altyazının görünümü (Windows: SubtitleStyle). fontSize: 36 küçük, 46 orta, 58 büyük, 72 çok büyük. */
 data class SubtitleStyle(
     val fontSize: Int = 46,
@@ -38,6 +55,8 @@ data class SubtitleStyle(
     val placement: SubtitlePlacement = SubtitlePlacement.COVER,
     val background: Int = 90,
     val backgroundShape: SubtitleBackgroundShape = SubtitleBackgroundShape.FIT,
+    /** Kutunun köşesi; eski kayıtta yoktur, yuvarlak kalır. TV'ye `corners`. */
+    val corners: SubtitleCorners = SubtitleCorners.ROUND,
     val bold: Boolean = false,
     val textColor: SubtitleTextColor = SubtitleTextColor.WHITE,
     val displayMode: TvDisplayMode = TvDisplayMode.AUTO,
@@ -418,6 +437,10 @@ class SubtitleServer(
             }
             // Telefon mesajı kendi balonunda: TV çeviriyi balona sığdırır (eski TV yok sayar, özgün stilde çizer).
             if (item.bubble) json["bubble"] = true
+            // OCR kutusu balonun dış kenarını içermez. Köşe, oyun görünüşündeki gibi satır yüksekliğinin 0,6'sı kadar (kare
+            // yüksekliğine oranla, [TextPaint.radius] ile aynı birimde; TV uygulaması 0.9.129); ölçülmemiş kuyruk gönderilmez.
+            if (item.phone?.role?.isBubble == true && !json.containsKey("radius") && item.lineHeight > 0)
+                json["radius"] = Json.Decimal(Math.round((ScreenPhoneCard.BUBBLE_RADIUS * item.lineHeight).coerceIn(0.0, 1.0) * 10000) / 10000.0)
             // Telefonun yanındaki sohbet panelinin parçası: yeni TV paneli akışla çizer; eski TV alanı yok sayar.
             item.panel?.let { json["panel"] = it.wire }
             // Hizalı panel (TV uygulaması 0.9.106): parçalar kutularının yerinde, zeminsiz; eski TV akışla çizer (Mac ile aynı).
@@ -453,6 +476,7 @@ class SubtitleServer(
                 "backgroundShape" to style.backgroundShape.name.lowercase(Locale.ROOT),
                 "bold" to style.bold,
                 "bottomPercent" to style.bottomPercent,
+                "corners" to style.corners.name.lowercase(Locale.ROOT),
                 "displayMode" to when (style.displayMode) {
                     TvDisplayMode.OVERLAY -> "overlay"
                     TvDisplayMode.IN_APP_ONLY -> "inAppOnly"

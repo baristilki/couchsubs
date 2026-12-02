@@ -8,7 +8,7 @@
  {"input": "{\"accountId\":\"1234567890123456789\",\"onlineId\":\"oyuncu42\"}", "expected": "{\"accountId\":\"***\",\"onlineId\":\"***\"}"},
  {"input": "PSN girişi başarısız: https://ca.account.sony.com/api/authz/v3/oauth/authorize?code=v3.AbCdEf&state=xyz&cid=1", "expected": "PSN girişi başarısız: https://ca.account.sony.com/api/authz/v3/oauth/authorize?code=***&state=***&cid=1"},
  {"input": "access_token=eyJhbGciOiJIUzI1NiJ9 refresh_token=abc", "expected": "access_token=*** refresh_token=***"},
- {"input": "Authorization: XBL3.0 x=1234;eyJ0eXAiOiJKV1Qi", "expected": "Authorization: *** ***"},
+ {"input": "Authorization: XBL3.0 x=1234;eyJ0eXAiOiJKV1Qi", "expected": "Authorization: ***"},
  {"input": "header Bearer abc.def.ghi", "expected": "header Bearer ***"},
  {"input": "iletişim: oyuncu.adi+ps@ornek.com.tr yazdı", "expected": "iletişim: ***@*** yazdı"},
  {"input": "Xbox: kanal control: {\"xuid\":\"2533274812345678\",\"gamertag\":\"Oyuncu\"}", "expected": "Xbox: kanal control: {\"xuid\":\"***\",\"gamertag\":\"***\"}"},
@@ -18,5 +18,14 @@
  {"input": "PS5 oturumu: PS5-123 192.168.1.20 dinlenmede, uyandırılıyor", "expected": "PS5 oturumu: PS5-123 192.168.1.20 dinlenmede, uyandırılıyor"},
  {"input": "Xbox: play yanıtı: oturum 1a2b3c4d…", "expected": "Xbox: play yanıtı: oturum 1a2b3c4d…"},
  {"input": "/var/mobile/Containers/Data/Application/Library/Logs/CouchSubs/remoteplay.log", "expected": "/var/mobile/Containers/Data/Application/Library/Logs/CouchSubs/remoteplay.log"},
- {"input": "TV kurulumu: passphrase=A1B2C3 api_key: AIzaSyX x-goog-api-key=abc secret=\"s3\"", "expected": "TV kurulumu: passphrase=*** api_key: *** x-goog-api-key=*** secret=\"***\""}
+ {"input": "TV kurulumu: passphrase=A1B2C3 api_key: AIzaSyX x-goog-api-key=abc secret=\"s3\"", "expected": "TV kurulumu: passphrase=*** api_key: *** x-goog-api-key=*** secret=\"***\""},
+ {"input": "DeepL isteği: Authorization: DeepL-Auth-Key 1a2b3c4d-1111-2222-3333-444455556666:fx", "expected": "DeepL isteği: Authorization: ***"},
+ {"input": "header DeepL-Auth-Key abcdef12:fx", "expected": "header DeepL-Auth-Key ***"},
+ {"input": "{\"authorization\":\"Bearer eyJabc\",\"n\":1}", "expected": "{\"authorization\":\"***\",\"n\":1}"},
+ {"input": "Gemini anahtarı AIzaSyA1b2C3d4E5f6G7h8 reddedildi (400)", "expected": "Gemini anahtarı *** reddedildi (400)"},
+ {"input": "OpenAI: sk-proj-abc123DEF456ghi yanıt 401, Groq gsk_AbCdEf123456789 kota", "expected": "OpenAI: *** yanıt 401, Groq *** kota"},
+ {"input": "npsso=Zx81kQ2 Xbox: Authorization: XBL3.0 x=1234567;eyJhbGciOi", "expected": "npsso=*** Xbox: Authorization: ***"},
+ {"input": "Modül: C:\\Users\\Ahmet Yılmaz\\AppData\\Local\\CouchSubs\\current\\CouchSubs.dll", "expected": "Modül: C:\\Users\\***\\AppData\\Local\\CouchSubs\\current\\CouchSubs.dll"},
+ {"input": "\"procPath\" : \"\\/Users\\/sinan\\/Applications\\/CouchSubs.app\", günlük /Users/sinan/Library/Logs/CouchSubs", "expected": "\"procPath\" : \"\\/Users\\/***\\/Applications\\/CouchSubs.app\", günlük /Users/***/Library/Logs/CouchSubs"},
+ {"input": "yol /home/oyuncu/.config ve %USERPROFILE%\\x, klasör C:\\Users\\deniz", "expected": "yol /home/***/.config ve %USERPROFILE%\\x, klasör C:\\Users\\***"}
 ]

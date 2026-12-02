@@ -4,7 +4,12 @@ package com.couchsubs.mobile
 import com.couchsubs.mobile.core.LinePool
 import com.couchsubs.mobile.core.PackKey
 import com.couchsubs.mobile.core.RunningGame
+import com.couchsubs.mobile.remoteplay.ConsoleInfo
+import com.couchsubs.mobile.remoteplay.ConsoleKind
+import com.couchsubs.mobile.remoteplay.ConsoleSearchLog
+import com.couchsubs.mobile.remoteplay.ConsoleTarget
 import com.couchsubs.mobile.remoteplay.PsnAccount
+import com.couchsubs.mobile.remoteplay.RegistSearch
 import com.couchsubs.mobile.remoteplay.PsnPageProblem
 import com.couchsubs.mobile.remoteplay.RegisteredConsole
 import com.couchsubs.mobile.remoteplay.Registration
@@ -13,6 +18,7 @@ import com.couchsubs.mobile.translation.AiModel
 import com.couchsubs.mobile.translation.AiProvider
 import com.couchsubs.mobile.translation.AiRequest
 import com.couchsubs.mobile.translation.AiTranslator
+import com.couchsubs.mobile.translation.aiProvider
 import com.couchsubs.mobile.translation.DeepLTranslator
 import com.couchsubs.mobile.translation.Http
 import com.couchsubs.mobile.translation.OnlineKeyState
@@ -23,6 +29,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -67,6 +74,42 @@ class RemotePlayLogicTest {
                 RegistrationFailure.WRONG_CODE, RegistrationFailure.NO_REPLY)) {
             assertFalse(failure.name, Registration.shouldRetry(failure, 1))
         }
+    }
+
+    /** PS5'in kayıt araması değişmedi; PS4 doğrudan aramaya yanıt vermezse bağlanmamış soketle, sonra yayınla aranır (#1576). */
+    @Test
+    fun ps4SearchFallsBackToOpenSocketAndBroadcast() {
+        for (attempt in 1..3) assertEquals(RegistSearch.DIRECT, Registration.searchMode(ConsoleKind.PS5, attempt, "192.168.1.20"))
+        assertEquals(RegistSearch.DIRECT, Registration.searchMode(ConsoleKind.PS4, 1, "192.168.100.11"))
+        assertEquals(RegistSearch.OPEN, Registration.searchMode(ConsoleKind.PS4, 2, "192.168.100.11"))
+        assertEquals(RegistSearch.BROADCAST, Registration.searchMode(ConsoleKind.PS4, 3, "192.168.100.11"))
+        assertEquals(RegistSearch.OPEN, Registration.searchMode(ConsoleKind.PS4, 3, "fe80::1"))
+        assertEquals("192.168.100.11", Registration.searchHost("192.168.100.11", RegistSearch.OPEN))
+        assertEquals("255.255.255.255", Registration.searchHost("192.168.100.11", RegistSearch.BROADCAST))
+        assertEquals("PS4 kayıt araması ağa yayınla, 255.255.255.255 (deneme 3)",
+            Registration.searchNote(ConsoleKind.PS4, RegistSearch.BROADCAST, 3))
+    }
+
+    /** Yedek yol konsola ulaşmadan düşerse önceki "yanıt vermedi" gösterilir; konsol kodu reddettiyse o gösterilir. */
+    @Test
+    fun fallbackSendErrorKeepsTheEarlierNoAnswer() {
+        assertTrue(Registration.keepPrevious(RegistrationFailure.NO_ANSWER, RegistrationFailure.NO_FREE_PORT, RegistSearch.BROADCAST))
+        assertTrue(Registration.keepPrevious(RegistrationFailure.NO_ANSWER, RegistrationFailure.FAILED, RegistSearch.BROADCAST))
+        assertTrue(Registration.keepPrevious(RegistrationFailure.NO_ANSWER, RegistrationFailure.NO_ANSWER, RegistSearch.BROADCAST))
+        assertFalse(Registration.keepPrevious(RegistrationFailure.NO_ANSWER, RegistrationFailure.WRONG_CODE, RegistSearch.BROADCAST))
+        assertFalse(Registration.keepPrevious(RegistrationFailure.NO_ANSWER, RegistrationFailure.WRONG_ACCOUNT, RegistSearch.OPEN))
+        assertFalse(Registration.keepPrevious(RegistrationFailure.NO_ANSWER, RegistrationFailure.NO_FREE_PORT, RegistSearch.DIRECT))
+    }
+
+    /** Kurulumdaki arama satırı PS5'e özgü değil; PS4'te kayıt hedefi de yazılır. */
+    @Test
+    fun consoleSearchLineNamesKindAndTarget() {
+        assertEquals("Konsol araması: bulunamadı", ConsoleSearchLog.line(emptyList()))
+        assertEquals("Konsol araması: PS4-106 192.168.100.11 (PS4, hedef 1000), PS5-123 192.168.1.20 (dinlenmede)",
+            ConsoleSearchLog.line(listOf(
+                ConsoleInfo("192.168.100.11", "PS4-106", true, target = ConsoleTarget.PS4_10),
+                ConsoleInfo("192.168.1.20", "PS5-123", false, target = ConsoleTarget.PS5_1),
+            )))
     }
 
     @Test
@@ -181,6 +224,26 @@ class OnlineTranslationTest {
         assertTrue(json.getJSONArray("messages").getJSONObject(0).getString("content").endsWith("[\"Run!\"]"))
     }
 
+    /** DeepSeek OpenAI uyumlu Chat Completions kullanır; düşünme altyazı hızı için kapalı gider. */
+    @Test
+    fun deepSeekRequestShapeAndReply() {
+        val http = FakeHttp(200, "{\"choices\":[{\"message\":{\"content\":\"[\\\"Koş!\\\"]\"}}]}")
+        val translator = AiTranslator(AiProvider.DEEPSEEK, "sk", AiModel("deepseek-flash", "Hızlı", thinking = "disabled"), null, http)
+        assertEquals("Koş!", translator.translate("Run!"))
+        val (url, headers, body) = http.requests.single()
+        assertEquals("https://api.deepseek.com/chat/completions", url)
+        assertEquals("Bearer sk", headers["Authorization"])
+        val json = JSONObject(body!!)
+        assertEquals("deepseek-flash", json.getString("model"))
+        assertEquals(AiRequest.MAX_OUTPUT_TOKENS, json.getInt("max_tokens"))
+        assertFalse(json.getBoolean("stream"))
+        assertEquals("disabled", json.getJSONObject("thinking").getString("type"))
+        val messages = json.getJSONArray("messages")
+        assertEquals("system", messages.getJSONObject(0).getString("role"))
+        assertEquals(AiRequest.SYSTEM_PROMPT, messages.getJSONObject(0).getString("content"))
+        assertEquals("user", messages.getJSONObject(1).getString("role"))
+    }
+
     @Test
     fun aiCacheIsScopedByTheGameAndTheGameGoesToTheModel() {
         val http = FakeHttp(200, "{\"content\":[{\"type\":\"text\",\"text\":\"[\\\"Banka kapalı.\\\"]\"}]}")
@@ -211,7 +274,7 @@ class OnlineTranslationTest {
             return when (provider) {
                 AiProvider.GEMINI -> json.getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text")
                 AiProvider.CLAUDE -> json.getString("system")
-                AiProvider.OPENAI, AiProvider.LOCAL -> json.getJSONArray("messages").getJSONObject(0).getString("content")
+                AiProvider.OPENAI, AiProvider.DEEPSEEK, AiProvider.LOCAL -> json.getJSONArray("messages").getJSONObject(0).getString("content")
             }
         }
         for (provider in AiProvider.entries) {
@@ -334,6 +397,35 @@ class OnlineTranslationTest {
         assertEquals(OnlineKeyState.UNREACHABLE, AiRequest.failure(302, ""))
     }
 
+    /**
+     * DeepSeek hata kodları (api-docs.deepseek.com/quick_start/error_codes): 401 anahtar, 402 bakiye, 422 parametre,
+     * 429 her zaman geçici hız sınırı (gövde biçimi belgelenmemiş). Başka hizmette tanınmayan 429 kota sayılır (Mac ve Windows ile aynı).
+     */
+    @Test
+    fun deepSeekFailureMapping() {
+        val unknown = """{"error":{"message":"Rate Limit Reached"}}"""
+        assertEquals(OnlineKeyState.INVALID, AiRequest.failure(401, "", AiProvider.DEEPSEEK))
+        assertEquals(OnlineKeyState.QUOTA_EXCEEDED, AiRequest.failure(402, """{"error":{"message":"Insufficient Balance"}}""", AiProvider.DEEPSEEK))
+        assertEquals(OnlineKeyState.MODEL_REJECTED, AiRequest.failure(422, "", AiProvider.DEEPSEEK))
+        assertEquals(OnlineKeyState.BUSY, AiRequest.failure(429, unknown, AiProvider.DEEPSEEK))
+        assertEquals(OnlineKeyState.BUSY, AiRequest.failure(503, "", AiProvider.DEEPSEEK))
+        assertNotNull(AiRequest.rateLimit(429, unknown, AiProvider.DEEPSEEK))
+        assertNull(AiRequest.rateLimit(402, unknown, AiProvider.DEEPSEEK))
+        assertEquals(OnlineKeyState.QUOTA_EXCEEDED, AiRequest.failure(429, unknown, AiProvider.OPENAI))
+        assertNull(AiRequest.rateLimit(429, unknown, AiProvider.OPENAI))
+    }
+
+    /** DeepSeek anahtarı da "sk-" ile başlar: motor anahtardan tahmin edilmez; seçilen DeepSeek isteği OpenAI'ye gitmez. */
+    @Test
+    fun deepSeekKeyIsNotTakenForOpenAI() {
+        assertEquals(AiProvider.DEEPSEEK, com.couchsubs.mobile.settings.EngineChoice.DEEPSEEK.aiProvider)
+        val request = AiRequest.build(AiProvider.DEEPSEEK, "sk-0123456789abcdef", AiModel("deepseek-flash", "Hızlı", thinking = "disabled"),
+            listOf("Run!"), emptyList())
+        assertEquals("https://api.deepseek.com/chat/completions", request.url)
+        val openAi = AiRequest.build(AiProvider.OPENAI, "sk-0123456789abcdef", AiModel("gpt-6-luna", "Hızlı"), listOf("Run!"), emptyList())
+        assertEquals("https://api.openai.com/v1/chat/completions", openAi.url)
+    }
+
     @Test
     fun sharedModelListParses() {
         val file = File(File(System.getProperty("couchsubs.glossary") ?: return).parentFile, "ai-models.json")
@@ -363,7 +455,7 @@ class OnlineTranslationTest {
     }
 
     /**
-     * Ayarlar'daki model seçimi OpenAI ve Claude'da da var (Mac ve Windows ile aynı liste): her hizmette en az iki model,
+     * Ayarlar'daki model seçimi OpenAI, Claude ve DeepSeek'te de var (Mac ve Windows ile aynı liste): her hizmette en az iki model,
      * kayıt yoksa ya da listede yoksa ilki (varsayılan), seçilen model kimliğiyle bulunur.
      */
     @Test

@@ -307,6 +307,16 @@ public final class ReadQueue: @unchecked Sendable {
         set { lock.withLock { _rescuer = newValue } }
     }
 
+    /// Yedek yalnız asıl okuyucu kilitliyken (`isPrimaryParked`) kullanılır (iPhone, #1503). Yedeği ayrı süreç olmayan
+    /// cihazda olağan takılmada (yavaş okuma, arka plan okumasının arkasında bekleme) aynı süreçte ikinci Vision isteği
+    /// verilmez (#385); kilitlenince asıl okuyucu zaten okuyamaz, yedek tek yoldur. Eskiden iPhone'da yedek yoktu:
+    /// kilitlenince okumalar uygulama kapatılana dek `stuck` ile dönüyordu.
+    public var rescuesOnlyWhenParked: Bool {
+        get { lock.withLock { _rescuesOnlyWhenParked } }
+        set { lock.withLock { _rescuesOnlyWhenParked = newValue } }
+    }
+    private var _rescuesOnlyWhenParked = false
+
     public var onEvent: (@Sendable (Event) -> Void)? {
         get { lock.withLock { _onEvent } }
         set { lock.withLock { _onEvent = newValue } }
@@ -425,7 +435,9 @@ public final class ReadQueue: @unchecked Sendable {
     }
     private final class RescuerBox { let rescuer: ReadRescuer; init(_ rescuer: ReadRescuer) { self.rescuer = rescuer } }
 
-    private var rescueUsable: Bool { _rescuer != nil && rescueFailures < maxRescueFailures }
+    private var rescueUsable: Bool {
+        _rescuer != nil && rescueFailures < maxRescueFailures && (!_rescuesOnlyWhenParked || parked)
+    }
 
     /// `work`'ü okuma sırasında çalıştırır. Çağıranın thread'i (Swift havuzu) beklerken bloklanmaz.
     /// `detail`: takılırsa günlüğe yazılacak ad ve kare boyutu.

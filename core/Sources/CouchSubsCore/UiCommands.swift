@@ -19,7 +19,7 @@ enum UiCommands {
         "NO": "Hayır", "CONFIRM": "Onayla", "CANCEL": "İptal",
         "GOODBYE": "Hoşça kal", "GREET": "Selamla", "TALK": "Konuş",
         "DEFUSE": "Yatıştır", "PROVOKE": "Kışkırt", "WARN": "Uyar",
-        "OFFER RIDE": "Arabaya çağır", "ENTER": "Gir", "LEAVE": "Ayrıl",
+        "OFFER RIDE": "Arabaya çağır", "ENTER": "Gir", "LEAVE": "Çık",
         "SKIP": "Geç", "CONTINUE": "Devam et", "RETRY": "Tekrar dene",
         "RESTORE ALL": "Hepsini geri yükle", "RESTORE DEFAULT": "Varsayılana döndür", "PREVIEW": "Önizle",
         "PAUSE PREVIEW": "Önizlemeyi durdur", "ADJUST": "Ayarla", "SCROLL": "Kaydır",
@@ -44,6 +44,9 @@ enum UiCommands {
         "HACK": "Hackle", "LOOT": "Yağmala", "COLLECT": "Topla",
         // GTA 6 telefonu ve bar menüsü ("SCROLL / SEND / BACK", "TIP $10 / ORDER / BARTENDER").
         "SEND": "Gönder", "TIP": "Bahşiş ver", "BARTENDER": "Barmen",
+        // GTA 6 duş sahnesinin tuş eylemleri (#1606): kendi ek alanda tek sözcük bağlamsız çevriliyordu ("SCRUB" → "Ezik...",
+        // "LEAVE" → "Defolun."). Tuş eylemi emir kipinde: "LEAVE" her yerde "Çık".
+        "SCRUB": "Ovala", "LEAVE AND DRESS": "Çık ve giyin", "MOVE HANDS": "Ellerini oynat",
     ]
 
     /// Bütün parçalar bilinen büyük harfli komutlarsa çevirir; aralarındaki ve sondaki simgeleri korur.
@@ -153,21 +156,20 @@ enum UiCommands {
         return glyph ? head.joined(separator: " ") : label
     }
 
+    /// Kullanıcının kendi ek alanında `withoutKeyGlyph`: sondaki tuş simgesi harfi yalnız kalanı bilinen bir tuş çubuğu
+    /// komutuysa (`translate`) atılır (#1606: GTA 6 duş sahnesinde sol çubuk simgesi "L" okununca "MOVE HANDS L" sözlükte
+    /// bulunmuyor, tuş istemi sayılmayıp İngilizcenin üstü örtülüyordu). Windows ve Android aynı.
+    static func withoutCommandGlyph(_ label: String) -> String {
+        let stripped = withoutKeyGlyph(label)
+        return stripped != label && translate(stripped) != nil ? stripped : label
+    }
+
     /// Ardındaki tek harf kendisine ait olan sözcükler ("PRESS A", "PLAN B", "BUTTON X").
     private static let glyphOwners: Set<String> = [
         "PRESS", "HOLD", "TAP", "USE", "KEY", "BUTTON", "PLAN", "TYPE", "CLASS", "GRADE", "PART", "SIDE", "VITAMIN",
         "ROUTE", "LEVEL", "ZONE", "AREA", "SECTOR", "GATE", "BLOCK", "TEAM", "GROUP", "OPTION", "CHAPTER", "ACT",
         "STAGE", "SEASON", "EPISODE", "FLOOR", "ROOM", "SLOT", "PLAYER", "MODE", "SECTION",
     ]
-
-    /// Yazı tanımanın Kiril harfle okuduğu Latin harfler ("Мар" → "Map").
-    static func latin(_ text: String) -> String {
-        let map: [Character: Character] = [
-            "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T", "Х": "X",
-            "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y",
-        ]
-        return String(text.map { map[$0] ?? $0 })
-    }
 
     /// `translateLabel`, yazı tanımanın etikete kattığı kırıntıyla da: simge imleriyle ayrılan her parça ayrı aranır;
     /// baştaki ya da sondaki en çok iki harflik kırıntı (simgenin yanlış okunuşu: "pi Settings", "EXIT OR") olduğu gibi
@@ -234,7 +236,7 @@ enum UiCommands {
             .trimmingCharacters(in: CharacterSet(charactersIn: ".,:!?"))
             .trimmingCharacters(in: .whitespaces)
         guard words.contains(where: \.isLetter) else { return nil }
-        let key = latin(words).uppercased(with: Locale(identifier: "en_US_POSIX"))
+        let key = LatinLookalikes.latin(words).uppercased(with: Locale(identifier: "en_US_POSIX"))
         guard let turkish = commands[key] ?? labels[key] ?? commands[nearKey(key) ?? ""] ?? labels[nearKey(key) ?? ""] else { return nil }
         let letters = words.filter(\.isLetter)
         let turkishLocale = Locale(identifier: "tr_TR")
@@ -272,5 +274,42 @@ enum UiCommands {
             else { skipped = true; i += 1 }
         }
         return true
+    }
+
+    /// Haritanın tuş çubuğu komutları: biri okunduysa ekran GTA 6 haritasıdır (`isMapScreen`).
+    private static let mapHints: Set<String> = [
+        "RECENTER", "2D VIEW", "3D VIEW", "ADD MARKER", "ADD WAYPOINT", "SET DESTINATION", "REMOVE DESTINATION",
+    ]
+
+    /// Haritanın görev listesinin bölüm başlıkları: ikisi birlikte okunduysa ekran haritadır (`isMapScreen`).
+    private static let mapSections: Set<String> = [
+        "STORY", "OPTIONAL", "ROBBERIES", "STICK UPS", "TARGETS", "ACTIVITIES", "EXPLORATION",
+    ]
+
+    /// Okunan yazı haritanın yazısı mı (#1385, Android beta.118, CS-2DJKKN): kullanıcının kendi ek alanında harita düzenini
+    /// bulan dedektör yok (otomatik ekran yazısı kapalıyken hiç çalışmıyor); alan haritanın listesini okuyunca liste
+    /// satırları haritanın ortasına dev ikiz panele yazılıyordu. Simge imleriyle ve " / " ile ayrılan parçalardan biri
+    /// haritanın tuş çubuğu komutuysa ("RECENTER", "2D VIEW", "ADD MARKER") ya da iki ayrı bölüm başlığı ("STORY",
+    /// "OPTIONAL") okunduysa true. Parçanın başında ya da sonunda simgeden okunmuş en çok iki karakterlik kırıntı yok
+    /// sayılır. Windows ve Android (UiCommands.IsMapScreen / isMapScreen) aynı.
+    static func isMapScreen(_ paragraphs: [String]) -> Bool {
+        let posix = Locale(identifier: "en_US_POSIX")
+        var sections = Set<String>()
+        for paragraph in paragraphs {
+            for piece in paragraph.split(whereSeparator: { $0 == ButtonIcons.marker || $0 == "/" }) {
+                let words = piece.uppercased(with: posix).split(separator: " ")
+                    .map { word in String(word.filter { $0.isLetter || $0.isNumber }) }
+                    .filter { !$0.isEmpty }
+                guard !words.isEmpty else { continue }
+                var forms = [words.joined(separator: " ")]
+                if words.count >= 2, words[0].count <= 2 { forms.append(words.dropFirst().joined(separator: " ")) }
+                if words.count >= 2, words[words.count - 1].count <= 2 { forms.append(words.dropLast().joined(separator: " ")) }
+                for form in forms {
+                    if mapHints.contains(form) { return true }
+                    if mapSections.contains(form) { sections.insert(form) }
+                }
+            }
+        }
+        return sections.count >= 2
     }
 }

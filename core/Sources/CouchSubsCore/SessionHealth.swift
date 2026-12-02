@@ -33,6 +33,25 @@ public enum SessionHealth {
         return text
     }
 
+    /// Kare teslimi (#1488, #1490): kareleri işleyen işin ara vermeden aldığı en çok kare ve yetişilemeyip atlanan kare.
+    /// Dizi uzunsa kare işi kareye yetişemiyor demektir (iPhone 1.0.14'te bu yüzden bellek boşalmıyordu). Android aynı metin.
+    public static func frameDelivery(longestRun: Int, dropped: Int) -> String {
+        "kare teslimi ara vermeden en çok \(max(0, longestRun)) kare, atlanan \(max(0, dropped))"
+    }
+
+    /// Bellek artışı bu kadar MB'ı geçince ara satır yazılır (`riseLine`; #1488, #1490, #1492: bellek iki dakikada
+    /// 700 MB'tan 1,7 GB'a çıkıyor, on dakikalık sağlık satırı hiç yazılmadan uygulama kapanıyordu).
+    public static let riseStepMB = 150
+    /// Ara satırın denetim aralığı.
+    public static let riseInterval: TimeInterval = 30
+
+    /// Bellek son yazılan değerden `riseStepMB` kadar arttıysa satır ("bellek 950 MB (son satırdan +250 MB); ..."), yoksa
+    /// nil. `last`: son yazılan bellek (yoksa oturum başı).
+    public static func riseLine(memoryMB: Int, last: Int, extra: String? = nil) -> String? {
+        guard memoryMB - last >= riseStepMB else { return nil }
+        return ["bellek \(memoryMB) MB (son satırdan +\(memoryMB - last) MB)", extra].compactMap { $0 }.joined(separator: "; ")
+    }
+
     /// Çeviri sürerken kalıcı olarak saklanan iz: oturum düzgün durdurulunca silinir. Açılışta hâlâ duruyorsa uygulama
     /// oturum sürerken kapanmıştır (çökme, bellek yetmemesi ya da arka planda sistemin kapatması).
     public struct Mark: Codable, Equatable, Sendable {

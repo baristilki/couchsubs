@@ -221,6 +221,22 @@ final class FakeServices: AppServices {
     }
     func isAndroidDebugOn(host: String) async -> Bool { androidHosts.contains(host) }
     func scanAndroidTVs() async -> [String] { androidHosts }
+    /// Kablosuz hata ayıklama (#1433): mDNS'in bulacağı portlar (sırayla; nil: bulunamaz), yalnız eşleme istekleri ve
+    /// kurulumların kablosuz istekleri.
+    var wirelessPorts: [Int?] = []
+    var androidPairings: [(host: String, pairPort: Int, code: String)] = []
+    var pairingFails = false
+    var wirelessRequests: [AndroidWireless?] = []
+    func findAndroidWirelessPort(host: String) async -> Int? { wirelessPorts.isEmpty ? nil : wirelessPorts.removeFirst() }
+    func pairAndroidTV(host: String, pairPort: Int, code: String) async throws {
+        androidPairings.append((host, pairPort, code))
+        if pairingFails { throw DevModeFailure(.pairingFailed, detail: "kod yanlış") }
+    }
+    func installAndroidApp(host: String, app: BundledTVApp, open: Bool, replaceForeign: Bool, wireless: AndroidWireless?,
+                           onEvent: @escaping @Sendable (TVInstallEvent) -> Void) async throws -> String {
+        wirelessRequests.append(wireless)
+        return try await installAndroidApp(host: host, app: app, open: open, onEvent: onEvent)
+    }
     /// Her Android kurulumunda "güncelse de aç" istendi mi.
     var androidOpenRequests: [Bool] = []
     func installAndroidApp(host: String, app: BundledTVApp, open: Bool, onEvent: @escaping @Sendable (TVInstallEvent) -> Void) async throws -> String {
@@ -377,7 +393,7 @@ final class AppModelTests: XCTestCase {
         model.advance()
         model.useRemotePlayWindow()
         XCTAssertTrue(model.remotePlayMissing)
-        XCTAssertEqual(model.ps5StatusText, String(localized: "The Remote Play app isn't installed on this Mac. Download it in Settings › Picture source."))
+        XCTAssertEqual(model.ps5StatusText, String(localized: "The Remote Play app isn't installed on this Mac. Download it in Settings › Devices › Picture Source."))
         services.remotePlayInstalledResult = true
         XCTAssertFalse(model.remotePlayMissing)
         XCTAssertEqual(model.ps5StatusText, String(localized: "Reads the Remote Play window on this Mac when you start translating."))
@@ -1227,6 +1243,9 @@ final class AppModelRunTests: XCTestCase {
                        String(localized: "The PS5 ended Remote Play. While playing, choose your own main account on the PS5; don't play with the second account CouchSubs uses."))
         XCTAssertEqual(AppModel.statusText(.disconnected(.reconnectGaveUp), running: true),
                        String(localized: "The connection to the PS5 kept dropping, so reconnecting stopped. Make sure the PS5 is on and on the same network, then press Reconnect."))
+        // GitHub #1590, #1592: hızlı denemeler tutmayınca PS5 ağa dönene kadar beklenir; sakin bir not.
+        XCTAssertEqual(AppModel.statusText(.disconnected(.unreachable), running: true),
+                       String(localized: "Can't reach the PS5. It will reconnect on its own when the PS5 is back on the network."))
     }
 
     /// GitHub #519: İngilizce "Remote Play on Console has crashed" yerine yerelleştirilmiş yönlendirme.

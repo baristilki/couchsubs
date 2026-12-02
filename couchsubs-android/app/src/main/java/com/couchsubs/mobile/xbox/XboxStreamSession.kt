@@ -615,6 +615,7 @@ class XboxStreamSession(
                 return
             }
             val text = String(bytes, Charsets.UTF_8)
+            if (name == "message") XboxChannels.serverNotice(text)?.let { answer(it) }
             if (name != "message" || !XboxChannels.isHandshakeAck(text)) {
                 // Xbox'ın kapatma bildirimi gibi iletiler (ör. TransactionStart) burada görünür.
                 log("kanal $name: ${text.take(300)}")
@@ -630,6 +631,26 @@ class XboxStreamSession(
     }
 
     private fun sendText(name: String, text: String) = send(name, text.toByteArray(Charsets.UTF_8), binary = false)
+
+    /**
+     * Xbox'ın oturum sonu bildirimi: işlem yanıtlanır; boşta uyarısında kumandadan küçük bir dokunuş gönderilir ki Xbox
+     * oturumu `KickForBeingIdle` ile kapatmasın (oyuncu Xbox'a bağlı kumandayla oynar, yayına girdi gitmez).
+     */
+    private fun answer(notice: XboxChannels.ServerNotice) {
+        log(XboxChannels.noticeLine(notice))
+        if (notice.id.isNotEmpty()) sendText("message", XboxChannels.transactionComplete(notice.id))
+        if (!notice.isIdleWarning) return
+        // Kare onaylarıyla aynı iş parçacığı ve sıra numarası: Xbox input kanalındaki paketleri sıra numarasıyla izler.
+        runCatching {
+            timers.execute { sendGamepad(XboxChannels.IDLE_PULSE_LEFT_THUMB_X) }
+            timers.schedule({ sendGamepad(0) }, XboxChannels.IDLE_RECENTER_MS, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun sendGamepad(leftThumbX: Short) {
+        val sequence = ++ackSequence
+        send("input", XboxChannels.gamepadPacket(sequence, (SystemClock.elapsedRealtime() - clockStart).toDouble(), leftThumbX), binary = true)
+    }
 
     private fun send(name: String, bytes: ByteArray, binary: Boolean) {
         val channel = synchronized(channels) { channels[name] } ?: return

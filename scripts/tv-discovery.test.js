@@ -70,7 +70,7 @@ function element() {
 // labels: platform.inputLabel'ın verdiği giriş adları. reconnectOnRelaunch: yeniden açılışta bağlantı yeniden kurulur (Samsung).
 function startTv({ saved, alive, localIp, localMask, hasLocalAddress, consolePort, savedHdmi, resolution, closeWhenHidden, reconnectOnRelaunch, panelTips, hello, savedId, params,
                    auth = null, storedKeys = null, identities = null, noPicture = [], noPictureHelp = false, labels = null,
-                   subtitleBand = 0 }) {
+                   subtitleBand = 0, inputs = null }) {
   const clock = makeClock();
   const storage = new Map();
   if (saved) storage.set('couchsubs.server', saved);
@@ -182,6 +182,8 @@ function startTv({ saved, alive, localIp, localMask, hasLocalAddress, consolePor
   if (noPictureHelp) platform.noPictureHelp = true;
   if (labels) platform.inputLabel = (port) => labels[port] || '';
   if (subtitleBand) platform.subtitleBand = subtitleBand;
+  // inputs: platform.inputStatus'un yanıtı (LG giriş listesi; dizi ya da her soruda çağrılan işlev).
+  if (inputs) platform.inputStatus = (cb) => clock.setTimeout(() => cb(typeof inputs === 'function' ? inputs() : inputs), 10);
 
   const document = {
     hidden: false,
@@ -496,6 +498,38 @@ test('kayıtlı kimlik varken iki yabancı CouchSubs arasından tahminle seçilm
   });
   tv.clock.advance(120000);
   assert.strictEqual(tv.saved(), 'http://192.168.1.109:8787');
+});
+
+// Tarama yalnız 8787'yi sorar; bilgisayar başka porttaysa (8787 doluydu) açılıştaki tek yanıtsız /hello TV'yi hiç
+// bağlanmadan bırakıyordu (beta.119 sürüm testinde Windows'ta yük altında görüldü). Verilen adres yeniden sorulur.
+test('başlatma parametresindeki adresin ilk /hello\'su yanıtsız kalırsa aynı adres yeniden sorulur (8787 dışı port)', () => {
+  const server = 'http://192.168.1.20:50123';
+  const alive = new Set();
+  const tv = startTv({ params: { server }, alive, hasLocalAddress: true, localIp: '192.168.1.30' });
+  tv.clock.advance(3000);
+  assert.strictEqual(tv.streamCount(), 0);
+  alive.add(server);
+  tv.clock.advance(12000);
+  assert.strictEqual(tv.lastOpened(), server + '/events');
+  assert.strictEqual(tv.openStreams().length, 1);
+  // TV'nin ağı bilinmiyorsa da (tahmin edilen ağlar dakikalarca taranır) beklenmez.
+  const alive2 = new Set();
+  const tv2 = startTv({ params: { server }, alive: alive2, hasLocalAddress: false });
+  tv2.clock.advance(3000);
+  alive2.add(server);
+  tv2.clock.advance(12000);
+  assert.strictEqual(tv2.lastOpened(), server + '/events');
+});
+
+test('yanıt vermeyen adres bırakılıp taramada bulunan yeni adrese geçilince eski adres yeniden sorulmaz', () => {
+  const moved = 'http://192.168.1.42:8787';
+  const tv = startTv({ saved: 'http://192.168.1.109:8787', alive: new Set([moved]), hasLocalAddress: true, localIp: '192.168.1.30' });
+  tv.clock.advance(60000);
+  assert.strictEqual(tv.lastOpened(), moved + '/events');
+  const before = tv.probed().filter((url) => url.startsWith('http://192.168.1.109:8787/hello')).length;
+  tv.clock.advance(60000);
+  assert.strictEqual(tv.probed().filter((url) => url.startsWith('http://192.168.1.109:8787/hello')).length, before);
+  assert.strictEqual(tv.lastOpened(), moved + '/events');
 });
 
 test('bilgisayarın başlatma parametresiyle verdiği CouchSubs\'ın kimliği kaydedilir', () => {
@@ -1273,6 +1307,122 @@ test('LG: adaylar tükenince giriş kutusu açılır', () => {
   tv.clock.advance(10500);
   assert.strictEqual(tv.element('no-picture').className, '');
   assert.match(tv.element('no-picture-text').textContent, /HDMI 2/);
+});
+
+// #1598 (LG OLED C6) ve X'te bir LG: PS5 HDMI 1'deyken TV uygulaması kayıtlı HDMI 2'yi açıyordu; webOS boş girişte de
+// "ready" bildirdiğinden görüntü gelmiş sayılıyor, ekran siyah kalıyor, TV HDMI 1'e dönüp uygulama 10-12 sn'de bir
+// kapanıp açılıyordu. Kayıtlı girişte konsol yoksa uygulama doğru girişe kendisi geçer, kaydeder ve kısa not gösterer.
+const inputsOf = (...list) => list.map(([port, signal, isConsole]) => ({ port, label: 'HDMI ' + port, signal, console: !!isConsole }));
+const tvLines = (tv) => JSON.parse(tv.stored('tvlog') || '[]').map((l) => l.m);
+
+test('LG #1598: kayıtlı girişte sinyal yok, konsol başka girişte sinyalliyse oraya geçilir, kaydedilir, not çıkar', () => {
+  const tv = startTv({ alive: new Set(), hasLocalAddress: false, savedHdmi: 2, noPictureHelp: true,
+    inputs: inputsOf([1, true, true], [2, false], [3, false]) });
+  tv.clock.advance(1000);
+  assert.deepStrictEqual(tv.shownPorts(), [2]);
+  tv.clock.advance(3000);
+  assert.deepStrictEqual(tv.shownPorts(), [2, 1]);
+  assert.strictEqual(tv.savedHdmi(), '1');
+  assert.strictEqual(tv.element('input-note').className, '');
+  assert.match(tv.element('input-note-title').textContent, /HDMI 2/);
+  assert.match(tv.element('input-note-text').textContent, /HDMI 1 açıldı/);
+  assert.match(tv.element('st-hdmi').textContent, /^1 \(konsol bu girişte bulundu, hatırlanır\)$/);
+  const lines = tvLines(tv);
+  assert.ok(lines.includes('hdmi inputs 1+c 2- 3- (showing 2, timer)'), JSON.stringify(lines));
+  assert.ok(lines.includes('hdmi moved 2>1 (no signal)'), JSON.stringify(lines));
+  // Not kendiliğinden kapanır; doğru girişte bir daha geçilmez.
+  tv.clock.advance(200000);
+  assert.strictEqual(tv.element('input-note').className, 'hidden');
+  assert.deepStrictEqual(tv.shownPorts(), [2, 1]);
+});
+
+test('LG #1598: gösterilen giriş konsol değilken konsol başka girişte sinyalliyse oraya geçilir', () => {
+  const tv = startTv({ alive: new Set(), hasLocalAddress: false, savedHdmi: 2,
+    inputs: inputsOf([1, true, true], [2, true]) });
+  tv.clock.advance(5000);
+  assert.deepStrictEqual(tv.shownPorts(), [2, 1]);
+  assert.ok(tvLines(tv).includes('hdmi moved 2>1 (console elsewhere)'));
+});
+
+test('LG #1598: dinlenmedeki konsolun girişinden ya da tanınmayan sinyalsiz girişten kanıtsız çıkılmaz', () => {
+  // Kayıtlı HDMI 2'deki PS5 dinlenmede (tanınıyor, sinyalsiz), HDMI 1'de uydu alıcısı: geçilmez.
+  const asleep = startTv({ alive: new Set(), hasLocalAddress: false, savedHdmi: 2,
+    inputs: inputsOf([1, true], [2, false, true]) });
+  asleep.clock.advance(200000);
+  assert.deepStrictEqual(asleep.shownPorts(), [2]);
+  // Kayıtlı girişte sinyal yok ama başka girişteki cihaz konsol olarak tanınmıyor: tek başına geçilmez.
+  const unknown = startTv({ alive: new Set(), hasLocalAddress: false, savedHdmi: 2, inputs: inputsOf([1, true], [2, false]) });
+  unknown.clock.advance(200000);
+  assert.deepStrictEqual(unknown.shownPorts(), [2]);
+  // Sinyalli konsol gösteriliyorsa başka sinyalli cihaz için geçilmez.
+  const right = startTv({ alive: new Set(), hasLocalAddress: false, savedHdmi: 1, inputs: inputsOf([1, true, true], [2, true]) });
+  right.clock.advance(200000);
+  assert.deepStrictEqual(right.shownPorts(), [1]);
+});
+
+test('LG #1598: bekçi TV\'nin başka girişe geçtiğini bildirince (seenInput) doğru girişe geçilir', () => {
+  // Kayıtlı HDMI 2 sinyalsiz, HDMI 1'deki cihaz tanınmıyor: bekçinin bir kez görmesi yeter.
+  const empty = startTv({ alive: new Set(), hasLocalAddress: false, savedHdmi: 2, inputs: inputsOf([1, true], [2, false]) });
+  empty.clock.advance(5000);
+  empty.relaunch({ seenInput: 1 });
+  empty.clock.advance(100);
+  assert.deepStrictEqual(empty.shownPorts(), [2, 1]);
+  assert.strictEqual(empty.savedHdmi(), '1');
+  assert.ok(tvLines(empty).includes('hdmi seen 1 (showing 2)'));
+  // İki girişte de sinyal var, hiçbiri tanınmıyor: bir kez görülmesi (kullanıcı da geçmiş olabilir) yetmez, iki kez yeter.
+  const both = startTv({ alive: new Set(), hasLocalAddress: false, savedHdmi: 2, inputs: inputsOf([1, true], [2, true]) });
+  both.clock.advance(5000);
+  both.relaunch({ seenInput: '1' });
+  both.clock.advance(100);
+  assert.deepStrictEqual(both.shownPorts(), [2]);
+  both.clock.advance(15000);
+  both.relaunch({ seenInput: '1' });
+  both.clock.advance(100);
+  assert.deepStrictEqual(both.shownPorts(), [2, 1]);
+  assert.ok(tvLines(both).includes('hdmi moved 2>1 (tv went there)'));
+  // Giriş listesi okunamayan TV'de de (Tizen) iki görülme yeter; gösterilen girişe dönüş (PS tuşu) sayılmaz.
+  const plain = startTv({ alive: new Set(), hasLocalAddress: false, savedHdmi: 2 });
+  plain.clock.advance(1000);
+  plain.relaunch({ seenInput: 2 });
+  plain.relaunch({ seenInput: 3 });
+  assert.deepStrictEqual(plain.shownPorts(), [2]);
+  plain.relaunch({ seenInput: 3 });
+  assert.deepStrictEqual(plain.shownPorts(), [2, 3]);
+});
+
+test('LG #1598: sinyalli konsol gösterilirken bekçi başka girişi iki kez görse de geçilmez', () => {
+  const tv = startTv({ alive: new Set(), hasLocalAddress: false, savedHdmi: 1, inputs: inputsOf([1, true, true], [3, true]) });
+  tv.clock.advance(5000);
+  tv.relaunch({ seenInput: 3 });
+  tv.relaunch({ seenInput: 3 });
+  tv.clock.advance(1000);
+  assert.deepStrictEqual(tv.shownPorts(), [1]);
+});
+
+test('LG #1598: bekçinin gördüğü giriş iki dakikada unutulur; uygulama yeniden başlasa da sayılır', () => {
+  const first = startTv({ alive: new Set(), hasLocalAddress: false, savedHdmi: 2, inputs: inputsOf([1, true], [2, true]) });
+  first.clock.advance(1000);
+  first.relaunch({ seenInput: 1 });
+  first.clock.advance(130000);
+  first.relaunch({ seenInput: 1 });
+  first.clock.advance(100);
+  assert.deepStrictEqual(first.shownPorts(), [2]);
+});
+
+test('LG #1598: kullanıcı bırakılan girişi kumandayla yeniden seçerse oradan bir daha kendiliğinden çıkılmaz; 0 unutur', () => {
+  const tv = startTv({ alive: new Set(), hasLocalAddress: false, savedHdmi: 2, inputs: inputsOf([1, true, true], [2, false]) });
+  tv.clock.advance(5000);
+  assert.deepStrictEqual(tv.shownPorts(), [2, 1]);
+  tv.key(50);
+  assert.strictEqual(tv.savedHdmi(), '2');
+  tv.setHidden(true);
+  tv.setHidden(false);
+  tv.clock.advance(200000);
+  assert.deepStrictEqual(tv.shownPorts(), [2, 1, 2]);
+  // Elle seçilen başka giriş bu korumayı almaz: ilk denetimde (30 sn sessizlikten sonra) konsola dönülür.
+  tv.key(51);
+  tv.clock.advance(200000);
+  assert.deepStrictEqual(tv.shownPorts(), [2, 1, 2, 3, 1]);
 });
 
 // #761: Tizen 2.3'te HDMI penceresi sayfanın önünde, ekranın üst %75'inde; çeviri alttaki şeritte kalmalı.

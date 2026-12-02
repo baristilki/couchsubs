@@ -44,10 +44,54 @@ class GamePhoneDarkTest {
             val search = GamePhoneGeometry.search(frame)
             assertNotNull("$name: ${search.probe}", search.pose)
             if (item.optBoolean("gain")) assertTrue("$name: ${search.probe}", search.probe.gain > 256)
+            assertEquals(name, item.optBoolean("screen"), search.probe.screen)
+            item.optJSONArray("pose")?.let { expected ->
+                val pose = search.pose!!
+                val got = doubleArrayOf(pose.topX, pose.topY, pose.bottomX, pose.bottomY)
+                for (k in 0 until 4) assertEquals("$name: ${got.toList()}", expected.getDouble(k), got[k], 0.02)
+            }
             // İzleyici de iki gözlemde açar.
             val tracker = GamePhoneTracker()
             assertNull(name, tracker.sample(frame, 0).pose)
             assertNotNull(name, tracker.sample(frame, 330).pose)
+        }
+    }
+
+    /** Ekranıyla aramada telefon ekranına benzemeyen aydınlık dikdörtgenler (kapı, pano, kart) telefon sayılmaz. */
+    @Test
+    fun screenSearchIgnoresOtherBrightRectangles() {
+        val items = vectors.getJSONArray("screenNoPhone")
+        for (i in 0 until items.length()) {
+            val item = items.getJSONObject(i)
+            val name = item.getString("name")
+            val rect = item.getJSONArray("rect").let { a -> DoubleArray(4) { a.getDouble(it) } }
+            val image = panel(rect, item.getInt("tone"), item.getInt("background"), item.getInt("frame"), item.getInt("lines"))
+            assertNull(name, GamePhoneGeometry.screenLocate(image))
+            assertNull(name, GamePhoneGeometry.search(image).pose)
+        }
+    }
+
+    /**
+     * `screenNoPhone` karesi: 1920x1080 düz zemin; dikdörtgenin çevresinde siyah kasa, içinde eşit aralıklı koyu yazı
+     * satırları (satır yüksekliği 14 piksel, dikdörtgen eninin ortadaki %70'i). Mac/iPhone ve Windows ile aynı.
+     */
+    private fun panel(rect: DoubleArray, tone: Int, background: Int, frame: Int, lines: Int): PhoneImage {
+        val width = 1920
+        val height = 1080
+        val l = (rect[0] * width).toInt()
+        val t = (rect[1] * height).toInt()
+        val r = (rect[2] * width).toInt()
+        val b = (rect[3] * height).toInt()
+        val rows = IntArray(lines) { t + (b - t) * (it + 1) / (lines + 1) }
+        return TestPhoneImage(width, height) { x, y ->
+            var value = background
+            if (x >= l - frame && x < r + frame && y >= t - frame && y < b + frame) value = 0
+            if (x in l until r && y in t until b) {
+                value = tone
+                val inLine = rows.any { y >= it - 7 && y < it + 7 }
+                if (inLine && x >= l + (r - l) * 15 / 100 && x < r - (r - l) * 15 / 100) value = 40
+            }
+            TestPhoneImage.gray(value)
         }
     }
 
@@ -123,6 +167,24 @@ class GamePhoneDarkTest {
                 val pair = expected.getJSONArray(j)
                 assertEquals("$name: ${pair.getInt(0)}", pair.getInt(1), map[pair.getInt(0)])
             }
+        }
+    }
+
+    /** Ton eşitleme simsiyaha yakın karede denenmez ([GamePhoneGeometry.equalizable]): her platformda aynı. */
+    @Test
+    fun equalizationNeedsABrightEnd() {
+        val items = vectors.getJSONArray("equalizable")
+        for (i in 0 until items.length()) {
+            val item = items.getJSONObject(i)
+            val counts = IntArray(1021)
+            var total = 0
+            val pairs = item.getJSONArray("counts")
+            for (j in 0 until pairs.length()) {
+                val pair = pairs.getJSONArray(j)
+                counts[pair.getInt(0)] += pair.getInt(1)
+                total += pair.getInt(1)
+            }
+            assertEquals(item.getString("name"), item.getBoolean("equalizable"), GamePhoneGeometry.equalizable(counts, total))
         }
     }
 

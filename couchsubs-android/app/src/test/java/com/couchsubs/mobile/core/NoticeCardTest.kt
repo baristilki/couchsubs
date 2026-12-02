@@ -109,6 +109,67 @@ class NoticeCardTest {
         assertTrue("$checked", checked > 30)
     }
 
+    /**
+     * #1443 (beta.116, günlük 09:28:35 ve 11:03:20): kartı bulunamayan sağ kenar blokları (kayan uzun mesajın alanın kestiği
+     * parçaları) altyazıya girmez; aynı karedeki ortalı konuşma kalır (ortak dosyanın "side" bölümü).
+     */
+    @Test
+    fun sideBlocksWithoutACardAreNotSubtitles() {
+        val side = vectors.getJSONObject("side")
+        val area = box(side.getJSONArray("area"))
+        val aw = area.right - area.left
+        val ah = area.bottom - area.top
+        val cases = side.getJSONArray("cases")
+        for (i in 0 until cases.length()) {
+            val item = cases.getJSONObject(i)
+            val name = item.getString("name")
+            val lines = item.getJSONArray("lines")
+            val reading = Reading((0 until lines.length()).map {
+                val line = lines.getJSONObject(it)
+                val b = box(line.getJSONArray("box"))
+                TextLine(line.getString("text"),
+                    TextBox((b.left - area.left) / aw, (b.top - area.top) / ah, (b.right - area.left) / aw, (b.bottom - area.top) / ah),
+                    confidence = 1f)
+            })
+            val result = NoticeCard.withoutSide(reading, area)
+            val kept = item.getJSONArray("kept")
+            assertEquals(name, (0 until kept.length()).map { kept.getString(it) }, result.kept.lines.map { it.text })
+            val want = item.getJSONArray("side")
+            assertEquals(name, (0 until want.length()).map { b -> want.getJSONArray(b).let { a -> (0 until a.length()).map { a.getString(it) } } },
+                result.side.map { block -> block.lines.map { it.text } })
+        }
+    }
+
+    /**
+     * Kayıtlı okuması olan bütün gerçek karelerde sağ kenar kuralı ortalı altyazıyı değiştirmez ("Tam ekran" alan kurala
+     * girmez). Seçilen blok kendisi sağ kenardaysa (telefon sohbeti gta6-telefon-sohbet-1; altyazı hattında telefon yolu
+     * zaten atar) kuralla atılır.
+     */
+    @Test
+    fun sideRuleKeepsEveryRealSubtitle() {
+        val real = vectors.getJSONArray("real")
+        val cards = (0 until real.length()).map { real.getJSONObject(it).getString("frame") }.toSet()
+        var checked = 0
+        val sideNames = mutableListOf<String>()
+        for (file in frames.listFiles { f -> f.name.endsWith(".jpg") }!!.sortedBy { it.name }) {
+            val name = file.name.removeSuffix(".jpg")
+            if (name in cards) continue
+            val (reading, area) = recorded(name) ?: continue
+            if (ScreenNotices.isWholeScreen(area)) continue
+            val before = reading.subtitleBlock(area)
+            val after = NoticeCard.withoutSide(reading, area).kept.subtitleBlock(area)
+            val box = before.box
+            if (box != null && box.placedIn(area).left >= NoticeCard.SIDE_LEFT) {
+                sideNames.add(name)
+                continue
+            }
+            assertEquals(name, before.text, after.text)
+            checked++
+        }
+        assertTrue("$checked", checked > 20)
+        assertEquals(listOf("gta6-telefon-sohbet-1"), sideNames)
+    }
+
     /** Sentetik parlaklık (ortak dosyadaki formül). */
     private fun luma(x: Int, y: Int, shift: Double, invert: Boolean): Int {
         val fx = (x + 0.5) / width - shift

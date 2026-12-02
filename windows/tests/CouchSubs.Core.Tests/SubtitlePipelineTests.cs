@@ -180,6 +180,27 @@ public class SubtitlePipelineTests
         Assert.Equal(1.0, box.Bottom, 9);
     }
 
+    /// <summary>
+    /// #1240: altyazı alanından okunup çevrilen adsız konuşma satırı ("Yeah." gibi) gönderilirken dedektöre bildirilir
+    /// (DialogueRead): ara sahnede ekran yazıları menü sanılsa da menü biter, satır bekletilmez. Satır TV'ye ondan önce
+    /// gitmez (bildirim gönderimden önce).
+    /// </summary>
+    [Fact]
+    public async Task SentDialogueLineEndsTheMenu()
+    {
+        var sender = new FakeSender();
+        var reading = new Reading([new TextLine("Yeah. Alright.", new TextBox(0.25, 0.5, 0.75, 1))]);
+        var sentBefore = -1;
+        var pipeline = new SubtitlePipeline(new LinesReader(reading), new FakeTranslator(), sender)
+        {
+            DialogueRead = () => sentBefore = sender.Sent.Count,
+        };
+        await pipeline.ProcessAsync(Image, new CropRegion(Top: 0.6, Bottom: 1.0, Left: 0.1, Right: 0.9));
+        await pipeline.WaitForTranslationsAsync();
+        Assert.Equal(["TR: Yeah. Alright."], sender.Sent);
+        Assert.Equal(0, sentBefore);
+    }
+
     [Fact]
     public void CenterStripLinesAreReportedInRegionCoordinates()
     {

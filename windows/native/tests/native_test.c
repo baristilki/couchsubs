@@ -4,6 +4,16 @@
 
 #include "../couchsubs_native.c"
 
+#include <chiaki/sock.h>
+#ifndef _WIN32
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+/* libchiaki regist.c REGIST_PORT (kayıt araması UDP, istek TCP). */
+#define REGIST_PORT_TEST 9295
+
 static int failures = 0;
 
 #define CHECK(cond) do { \
@@ -478,6 +488,180 @@ static int crash_main(const char *directory, int kind)
 }
 #endif
 
+/* PS4 oturumu da (H.264, 1080p isteği; düz PS4'te libchiaki 720p'ye indirir) açılır ve hemen durdurulabilir. */
+static void test_stop_right_after_start_ps4(void)
+{
+	uint8_t key[16] = { 0 }, morning[16] = { 0 }, account[8] = { 0 };
+	cs_session *session = cs_session_start_console("127.0.0.1", key, morning, account, 15, 1080, 0, NULL, NULL, NULL, NULL);
+	CHECK(session != NULL);
+	cs_session_stop(session);
+}
+
+static void count_console_kind(const char *host, const char *name, int awake, const char *titleid, const char *app,
+		const char *host_id, int kind, const char *system_version, void *user)
+{
+	(void)host;
+	(void)name;
+	(void)awake;
+	(void)titleid;
+	(void)app;
+	(void)host_id;
+	(void)kind;
+	(void)system_version;
+	(*(int *)user)++;
+}
+
+/* PS5 ve PS4 araması (iki kapıya ayrı paket) süre dolunca döner; tür verilmezse ya da geri çağrı yoksa başlamaz. */
+static void test_discover_kind_returns_after_timeout(void)
+{
+	const char *targets[] = { "127.0.0.1" };
+	int found = 0;
+	CHECK(cs_discover_kind(targets, 1, 600, CS_KIND_PS5 | CS_KIND_PS4, count_console_kind, &found) == 0);
+	CHECK(cs_discover_kind(targets, 1, 300, CS_KIND_PS4, count_console_kind, &found) == 0);
+	CHECK(found == 0);
+	CHECK(cs_discover_kind(targets, 1, 100, 0, count_console_kind, &found) != 0);
+	CHECK(cs_discover_kind(targets, 1, 100, CS_KIND_PS4, NULL, &found) != 0);
+}
+
+/* --- Kayıt araması: sahte konsol 127.0.0.1:9295 ---
+ * Gerçek PS4 olmadan libchiaki'nin kayıt akışını doğrular: arama paketi (PS4 "SRC2", PS5 "SRC3") UDP 9295'e gider,
+ * yanıt ("RES2"/"RES3") hem bağlı (broadcast 0) hem bağlanmamış soketle (broadcast 1) alınır, kayıt isteği yanıt
+ * veren adrese TCP 9295 ile ve konsol türünün yoluyla (PS4 8.0+ /sie/ps4/rp/sess/rgst) gider. Sahte konsol isteği
+ * yanıtsız kapatır; kayıt "yanıt yok" hatasıyla biter. */
+
+typedef struct {
+	int target;
+	chiaki_socket_t udp;
+	chiaki_socket_t tcp;
+	char search[16];
+	size_t search_size;
+	char request[512];
+	bool answered;
+	bool requested;
+} fake_console;
+
+static bool fake_wait_readable(chiaki_socket_t sock, int timeout_ms)
+{
+	fd_set fds;
+	FD_ZERO(&fds);
+	FD_SET(sock, &fds);
+	struct timeval tv = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
+	return select((int)sock + 1, &fds, NULL, NULL, &tv) > 0;
+}
+
+static void *fake_console_thread(void *user)
+{
+	fake_console *fake = user;
+	if(!fake_wait_readable(fake->udp, 5000))
+		return NULL;
+	struct sockaddr_in from;
+	socklen_t from_size = sizeof(from);
+	CHIAKI_SSIZET_TYPE n = recvfrom(fake->udp, (CHIAKI_SOCKET_BUF_TYPE)fake->search, sizeof(fake->search), 0,
+			(struct sockaddr *)&from, &from_size);
+	if(n <= 0)
+		return NULL;
+	fake->search_size = (size_t)n;
+	const char *res = chiaki_target_is_ps5((ChiakiTarget)fake->target) ? "RES3" : "RES2";
+	sendto(fake->udp, (CHIAKI_SOCKET_BUF_TYPE)res, 4, 0, (struct sockaddr *)&from, from_size);
+	fake->answered = true;
+
+	if(!fake_wait_readable(fake->tcp, 5000))
+		return NULL;
+	chiaki_socket_t client = accept(fake->tcp, NULL, NULL);
+	if(CHIAKI_SOCKET_IS_INVALID(client))
+		return NULL;
+	size_t got = 0;
+	while(got < sizeof(fake->request) - 1 && fake_wait_readable(client, 2000))
+	{
+		CHIAKI_SSIZET_TYPE r = recv(client, (CHIAKI_SOCKET_BUF_TYPE)(fake->request + got), (int)(sizeof(fake->request) - 1 - got), 0);
+		if(r <= 0)
+			break;
+		got += (size_t)r;
+		if(strstr(fake->request, "\r\n\r\n"))
+			break;
+	}
+	fake->request[got] = '\0';
+	fake->requested = true;
+	CHIAKI_SOCKET_CLOSE(client);
+	return NULL;
+}
+
+static bool fake_console_open(fake_console *fake, int target)
+{
+	memset(fake, 0, sizeof(*fake));
+	fake->target = target;
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(REGIST_PORT_TEST);
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	fake->udp = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	fake->tcp = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if(CHIAKI_SOCKET_IS_INVALID(fake->udp) || CHIAKI_SOCKET_IS_INVALID(fake->tcp))
+		return false;
+	const int reuse = 1;
+	setsockopt(fake->tcp, SOL_SOCKET, SO_REUSEADDR, (const CHIAKI_SOCKET_BUF_TYPE)&reuse, sizeof(reuse));
+	if(bind(fake->udp, (struct sockaddr *)&addr, sizeof(addr)) < 0)
+		return false;
+	if(bind(fake->tcp, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(fake->tcp, 1) < 0)
+		return false;
+	return true;
+}
+
+static void fake_console_close(fake_console *fake)
+{
+	if(!CHIAKI_SOCKET_IS_INVALID(fake->udp))
+		CHIAKI_SOCKET_CLOSE(fake->udp);
+	if(!CHIAKI_SOCKET_IS_INVALID(fake->tcp))
+		CHIAKI_SOCKET_CLOSE(fake->tcp);
+}
+
+static void print_log(int level, const char *message, void *user)
+{
+	(void)user;
+	fprintf(stderr, "[%d] %s\n", level, message);
+}
+
+static void check_regist_flow(int target, int broadcast, const char *search, const char *path)
+{
+	fake_console fake;
+	if(!fake_console_open(&fake, target))
+	{
+		/* 9295 bu makinede kullanılıyorsa test yapılamaz; sessizce geçmek yerine söylenir. */
+		fprintf(stderr, "SKIP regist flow (target %d): 127.0.0.1:%d açılamadı\n", target, REGIST_PORT_TEST);
+		fake_console_close(&fake);
+		return;
+	}
+	ChiakiThread thread;
+	CHECK(chiaki_thread_create(&thread, fake_console_thread, &fake) == CHIAKI_ERR_SUCCESS);
+	uint8_t account[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	cs_registered_console out;
+	uint32_t reason = 0;
+	int result = cs_register_search("127.0.0.1", account, 12345678, target, broadcast, &out, &reason,
+			getenv("CS_TEST_VERBOSE") ? print_log : NULL, NULL);
+	chiaki_thread_join(&thread, NULL);
+	fake_console_close(&fake);
+
+	CHECK(fake.search_size == strlen(search) + 1);
+	CHECK(fake.search_size > 0 && memcmp(fake.search, search, strlen(search) + 1) == 0);
+	CHECK(fake.answered);
+	CHECK(fake.requested);
+	char expected[128];
+	snprintf(expected, sizeof(expected), "POST %s HTTP/1.1\r\n", path);
+	CHECK(strncmp(fake.request, expected, strlen(expected)) == 0);
+	CHECK(result == 1);
+	CHECK(reason == 0);
+}
+
+/* PS4 (8.0+) ve PS5 kaydı chiaki'nin akışını izler; PS4'te aramanın iki yolu (bağlı ve bağlanmamış soket) da yanıtı alır. */
+static void test_regist_search_flow(void)
+{
+	check_regist_flow(CHIAKI_TARGET_PS4_10, 0, "SRC2", "/sie/ps4/rp/sess/rgst");
+	check_regist_flow(CHIAKI_TARGET_PS4_10, 1, "SRC2", "/sie/ps4/rp/sess/rgst");
+	check_regist_flow(CHIAKI_TARGET_PS4_9, 1, "SRC2", "/sce/rp/regist");
+	check_regist_flow(CHIAKI_TARGET_PS5_1, 0, "SRC3", "/sie/ps5/rp/sess/rgst");
+}
+
 int main(int argc, char **argv)
 {
 #ifdef _WIN32
@@ -512,9 +696,12 @@ int main(int argc, char **argv)
 	test_discover_returns_after_timeout();
 	test_discover_ex_returns_after_timeout();
 	test_discover_id_returns_after_timeout();
+	test_discover_kind_returns_after_timeout();
 	test_session_to_closed_port_quits_and_stops();
 	test_stop_right_after_start();
 	test_stop_right_after_start_720p();
+	test_stop_right_after_start_ps4();
+	test_regist_search_flow();
 	if(failures)
 	{
 		fprintf(stderr, "%d check(s) failed\n", failures);

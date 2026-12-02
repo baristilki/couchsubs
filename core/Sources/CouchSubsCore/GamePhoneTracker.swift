@@ -6,6 +6,8 @@ import CoreGraphics
 /// yerinde gevşek doğrulama / yanları zayıf aday, ya da üç zayıf gözlem. Tek menü ya da altyazı karesi telefon açmaz.
 public final class GamePhoneTracker {
     public static let intervalMs = 330
+    /// Aramanın aralık katsayısı: bellek sınırdayken birkaç saniye seyrekleşir (`MemoryGuard.phoneFactor`; 1 olağan).
+    public var slowdown = 1
     /// Gözlem: bulunan yer, sıkı aramayla mı bulundu ve sıkı aramanın sonucu (gerçek aramada; denemelerde nil).
     typealias Sighting = (pose: GamePhoneGeometry.Pose?, strict: Bool, probe: GamePhoneGeometry.Probe?)
     private let sight: (CGImage, GamePhoneGeometry.Pose?) -> Sighting
@@ -83,7 +85,7 @@ public final class GamePhoneTracker {
     private let status = PhoneSearchStatus()
 
     public func sample(_ image: CGImage, now: Int) -> (sampled: Bool, pose: GamePhoneGeometry.Pose?) {
-        if let lastTime, now >= lastTime, now - lastTime < Self.intervalMs { return (false, shown) }
+        if let lastTime, now >= lastTime, now - lastTime < Self.intervalMs * max(1, slowdown) { return (false, shown) }
         lastTime = now
         clock = now
         let wasShown = shown != nil
@@ -128,7 +130,7 @@ public final class GamePhoneTracker {
         if glows, found == nil, let current = shown, let glow {
             if Self.elapsed(since: lastSeen, now) < PhoneGlow.holdMs {
                 lastGlow = GamePhoneGeometry.glow(image, current)
-                glowHeld = lastGlow.map { PhoneGlow.holds(glow, $0) } ?? false
+                glowHeld = lastGlow.map { PhoneGlow.holds(glow, $0, print: lastSimilarity) } ?? false
             } else {
                 glowExpired = true
             }
@@ -235,10 +237,10 @@ public final class GamePhoneTracker {
     }
 
     /// Açık telefonun ekran ışığını gerçek gözlemden alır (en çok `printRefreshMs`'de bir): karanlık sahnede ışıklı ekran
-    /// (`PhoneGlow.lit`) değilse nil.
+    /// (`PhoneGlow.lit`). Yenilemede ışıklı ölçülmezse önceki ışıklı kayıt kalır (`PhoneGlow.refreshed`).
     private func keepGlow(_ image: CGImage, _ pose: GamePhoneGeometry.Pose, now: Int) {
         guard glows, glowAt.map({ now < $0 || now - $0 >= Self.printRefreshMs }) ?? true else { return }
-        glow = GamePhoneGeometry.glow(image, pose).flatMap { PhoneGlow.lit($0) ? $0 : nil }
+        glow = PhoneGlow.refreshed(glow, GamePhoneGeometry.glow(image, pose))
         glowAt = now
     }
 
@@ -499,6 +501,8 @@ public enum GamePhoneGeometry {
         /// Üst şeridin ortanca tonu (0–255; -1: ölçülmedi) ve sonucu veren aramanın kazancı (256 = 1×; `darkGain`).
         var level = -1
         var gain = 256
+        /// Telefon ekranıyla bulundu (`screenPicture`).
+        var screen = false
 
         static func missed(_ step: Step) -> Probe { Probe(step: step) }
 
@@ -607,7 +611,7 @@ public enum GamePhoneGeometry {
         for gain in darkGains(level: level) {
             if let pose = confirmPass(whole.with(gain: gain), near: near) { return pose }
         }
-        guard level < darkLevel else { return nil }
+        guard level < darkLevel, equalizable(whole) else { return nil }
         return confirmPass(equalize(whole), near: near)
     }
 
@@ -653,7 +657,13 @@ public enum GamePhoneGeometry {
     static let darkLevel = 56
     /// Kazançlı aramada üst şeridin ortanca tonunun en çok taşındığı ton; denenen kazançlar (256 = 1×).
     static let darkTarget = 96
-    static let gainSteps = [384, 640, 1024]
+    /// Denenen kazançlar (×1,5–×12). Önceden en çok ×4'tü (1024): gece sahnesinde (beta-107 günlüğü, üst şerit 2–9/255)
+    /// kasa ile hoparlör yarığı arasındaki fark birkaç tonda kalıyor, ×4'te de yarık eşiğinin (14 ton) altında kalıp sıkı
+    /// arama "hoparlör yarığı yok"ta, "ön kamera yok"ta ve "alt çentik yok"ta takılıyordu; ton eşitleme ise geniş koyu
+    /// alanlardaki tek tonluk kıpırtıyı onlarca tona büyütüp kasayı düz göstermiyordu ("kasa kenarı düz değil"). ×7 yalnız
+    /// üst şerit 13/255, ×12 yalnız 8/255 ya da daha koyuyken denenir (`darkTarget`); telefonsuz kareler bu
+    /// karanlıkta da telefon açmıyor (Windows ve Android ile aynı).
+    static let gainSteps = [384, 640, 1024, 1792, 3072]
 
     /// Kazanç yerine ton eşitleme (`equalization`): `Probe.gain`'de ve kazanç listesinde bu değer.
     static let equalized = 0
@@ -666,14 +676,44 @@ public enum GamePhoneGeometry {
     /// ve kapalı yerde çevrilmiyor; günlükte parlaklık 7–60/255). Karanlık sahnede kazançlardan sonra denenir (Windows ve
     /// Android ile aynı).
     private static func equalization(_ grid: Grid) -> [UInt8] {
-        var counts = [Int](repeating: 0, count: 1021), total = 0
+        let counts = toneCounts(grid)
+        return equalization(counts: counts, total: counts.reduce(0, +))
+    }
+
+    /// Ton eşitleme denenir mi (`equalizable(counts:total:)`).
+    private static func equalizable(_ grid: Grid) -> Bool {
+        let counts = toneCounts(grid)
+        return equalizable(counts: counts, total: counts.reduce(0, +))
+    }
+
+    /// Izgaranın her iki noktasında bir ham ton (çeyrek ton adımıyla, 0–1020) sayıları.
+    private static func toneCounts(_ grid: Grid) -> [Int] {
+        var counts = [Int](repeating: 0, count: 1021)
         for y in stride(from: 0, to: 225, by: 2) {
-            for x in stride(from: 0, to: 400, by: 2) {
-                counts[min(1020, grid.raw(x, y) >> 8)] += 1
-                total += 1
-            }
+            for x in stride(from: 0, to: 400, by: 2) { counts[min(1020, grid.raw(x, y) >> 8)] += 1 }
         }
-        return equalization(counts: counts, total: total)
+        return counts
+    }
+
+    /// Ton eşitlemenin denendiği en koyu "parlak uç": ızgaranın en parlak %1'i (`brightShare`) en az bu tonda (0–255) olmalı.
+    /// Karenin tamamı simsiyaha yakınsa (parlak uç 2–7/255; kararan geçiş, gece sahnesinin en koyusu) ton eşitleme bir iki
+    /// tonluk sıkıştırma kıpırtısını 0–255'e yayıp telefonsuz karede telefon kuruyordu (Android'de gta6-n4-bildirim × 0,04:
+    /// telefon açıldı). Ton eşitlemenin bulduğu gerçek telefonlarda (gamayla koyulaşmış, karanlık oda) ekran aydınlık kalır,
+    /// parlak uç 22/255 ve üstü; bundan koyu karede telefonu ×7 ve ×12 kazanç bulur (`gainSteps`; Windows ve Android ile aynı).
+    static let equalizeFloor = 16
+
+    /// Parlak ucun ölçüldüğü pay: ızgara örneklerinin en parlak yüzde biri (`equalizeFloor`).
+    static let brightShare = 100
+
+    /// Ton eşitleme denenir mi (`equalizeFloor`): ham ton sayılarında (`counts`, çeyrek ton adımıyla, toplam `total`) en
+    /// parlak 1/`brightShare`'ün en koyu tonu taban tonun (çeyrek ton adımıyla 4 × `equalizeFloor`) altında değilse true.
+    static func equalizable(counts: [Int], total: Int) -> Bool {
+        var brighter = 0
+        for tone in counts.indices.reversed() {
+            brighter += counts[tone]
+            if brighter * brightShare >= total { return tone >= 4 * equalizeFloor }
+        }
+        return false
     }
 
     /// `counts`: ham ton (dört noktanın toplamı / 256, 0–1020) sayıları.
@@ -712,12 +752,13 @@ public enum GamePhoneGeometry {
         probe.level = level
         guard pose == nil else { return (pose, probe) }
         var passes = darkGains(level: level)
-        if level < darkLevel { passes.append(equalized) }
+        // Kare simsiyaha yakınsa ton eşitleme denenmez (`equalizeFloor`).
+        let whole = level < darkLevel ? Grid(image, columns: 0..<400, height: 225) : nil
+        if let whole, equalizable(whole) { passes.append(equalized) }
         var equalizedTop: Grid?
         for gain in passes {
-            if gain == equalized {
+            if gain == equalized, let whole {
                 // Ton eşitleme ızgaranın tamamından (`equalization`); üst şerit aynı eşlemeyle okunur.
-                guard let whole = Grid(image, columns: 0..<400, height: 225) else { break }
                 var top = topBand
                 top.map = equalization(whole)
                 equalizedTop = top
@@ -730,7 +771,214 @@ public enum GamePhoneGeometry {
             if darkProbe.step > probe.step { (probe.step, probe.gain) = (darkProbe.step, gain) }
             if darkProbe.side > probe.side { (probe.side, probe.candidate) = (darkProbe.side, darkProbe.candidate) }
         }
+        if level < screenLevel, let lit = (whole ?? Grid(image, columns: 0..<400, height: 225)).flatMap(screenPicture) {
+            var found = Probe(step: .found)
+            found.level = level
+            found.screen = true
+            return (lit, found)
+        }
         return (nil, probe)
+    }
+
+    /// Ekranıyla aranan telefonda denenen parlaklık eşikleri (0–255; küçükten büyüğe). Karanlık sahnede ekran 70–130,
+    /// aydınlıkta 200'ün üstünde.
+    static let screenThresholds = [64, 96, 128, 176]
+    /// Ekranıyla yalnız karanlık ya da loş sahnede aranır: üst şeridin ortanca tonu (`darkLevel` gibi) bundan az. Aydınlık
+    /// sahnede kasa zeminden ayrılır, sıkı arama telefonu bulur (#1616, #1621 gece ve araba karelerinde 14–72).
+    static let screenLevel = 100
+    /// Satırdaki aydınlık parçalar arasında bu kadar (ızgara noktası) koyu boşluk ekranın içi sayılır (yazı, simge, avatar).
+    static let screenGap = 14
+    /// Ekran satırının eni (ızgara noktası; 400 genişlikte).
+    static let screenWidths = 50...120
+    /// Ekranın yüksekliği (ilk ve son satır arası, ızgara noktası; 225 yükseklikte).
+    static let screenSpans = 96...160
+    /// Zincirin (iki yanı kasada biten aydınlık parçalar) en az satırı.
+    static let screenMinRows = 60
+    /// Ekranın eninin yüksekliğine oranı (GTA 6 telefonu 0,52–0,57).
+    static let screenAspect = 0.45...0.70
+    /// Hoparlör yarığı ekranın üstünden, alt çentik ekranın altından ekran yüksekliğinin bu kadarı uzakta (#1616 gece
+    /// karelerinde sıkı aramanın da bulduğu telefonlarla ölçüldü).
+    static let screenTopReach = 0.04, screenBottomReach = 0.04
+
+    /// Yalnız ekranıyla arama (`screenPicture`), karenin tamamına göre; sıkı arama denenmez (denemeler için).
+    static func screenLocate(_ image: CGImage) -> Pose? {
+        guard let view = PictureView(image), let grid = Grid(view.image, columns: 0..<400, height: 225) else { return nil }
+        return screenPicture(grid).map(view.outside)
+    }
+
+    /// Izgaranın 400×225 kazançsız tonları (`Grid.raw` / 1024), satır satır.
+    private static func screenPicture(_ grid: Grid) -> Pose? {
+        var tones = [UInt8](repeating: 0, count: 400 * 225)
+        let pixels = grid.pixels
+        if grid.left == 0, pixels.width == 800, pixels.height == 450 {
+            // `Grid.raw` ile aynı toplam, doğrudan baytlardan (her noktada fonksiyon çağrısı yok).
+            pixels.bytes.withUnsafeBufferPointer { bytes in
+                tones.withUnsafeMutableBufferPointer { out in
+                    let stride = 800 * 4
+                    for y in 0..<225 {
+                        for x in 0..<400 {
+                            let p = (2 * y * 800 + 2 * x) * 4
+                            let a = 77 * Int(bytes[p]) + 150 * Int(bytes[p + 1]) + 29 * Int(bytes[p + 2])
+                            let b = 77 * Int(bytes[p + 4]) + 150 * Int(bytes[p + 5]) + 29 * Int(bytes[p + 6])
+                            let c = 77 * Int(bytes[p + stride]) + 150 * Int(bytes[p + stride + 1]) + 29 * Int(bytes[p + stride + 2])
+                            let d = 77 * Int(bytes[p + stride + 4]) + 150 * Int(bytes[p + stride + 5]) + 29 * Int(bytes[p + stride + 6])
+                            out[y * 400 + x] = UInt8((a + b + c + d) >> 10)
+                        }
+                    }
+                }
+            }
+        } else {
+            for y in 0..<225 {
+                for x in 0..<400 { tones[y * 400 + x] = UInt8(grid.raw(x, y) >> 10) }
+            }
+        }
+        return screenPicture(tones: tones)
+    }
+
+    /// Ekranıyla telefon: sıkı arama (hoparlör yarığı, ön kamera, alt çentik) bulamazsa aydınlık ekranın kendisi aranır.
+    /// #1616 ve #1621 (Windows, beta.119, GTA 6; gece sokakta, araba içinde, capture card): siyah kasa karanlık zemine
+    /// karışınca hoparlör yarığı da kamera da görünmüyor, sıkı arama dakikalarca "hoparlör yarığı yok"ta kalıyor, telefon
+    /// hiç açılmıyordu (günlüklerde 30 sn'de 60–80 arama, 0 bulundu; telefonun mesajları sağ kenardaki bildirim kartı sanılıp
+    /// atılıyordu). Ekran ise aydınlıktır: her satırda, içindeki yazı ve simge boşluklarıyla birleşen, iki yanı koyu kasa
+    /// olan aydınlık bir parça; bu parçalar yukarıdan aşağı düz kenarlarla (eğik tutulmuş telefonda da) telefon ekranı
+    /// boyunda ve oranında sürer, üstünde koyu kasa, içinde yazı vardır. Ekrandan hoparlör yarığının ve alt çentiğin yeri
+    /// çıkarılır; boy ve eğiklik kuralları sıkı aramayla aynı. `raw`: görüntünün 400×225 ızgarasının kazançsız ham
+    /// tonları / 1024 (`Grid.raw`), satır satır. Windows ve Android ile birebir aynı.
+    static func screenPicture(tones: [UInt8]) -> Pose? {
+        tones.withUnsafeBufferPointer { buffer in
+            var best: (pose: Pose, rows: Int)?
+            for bright in screenThresholds {
+                guard let found = screenPass(buffer, bright: bright), found.rows > (best?.rows ?? 0) else { continue }
+                best = found
+            }
+            return best?.pose
+        }
+    }
+
+    private static func screenPass(_ tones: UnsafeBufferPointer<UInt8>, bright: Int) -> (pose: Pose, rows: Int)? {
+        func tone(_ x: Int, _ y: Int) -> Int { Int(tones[min(224, max(0, y)) * 400 + min(399, max(0, x))]) }
+        let dark = bright / 2
+        func darkSide(_ y: Int, _ from: Int, _ to: Int) -> Bool {
+            var count = 0
+            for x in from...to where tone(x, y) <= dark { count += 1 }
+            return 2 * count >= to - from + 1
+        }
+        // Her satırda iki yanı kasada biten aydınlık parçalar (satırın parçaları `first[y]..<first[y + 1]`).
+        var lefts: [Int] = [], rights: [Int] = [], first = [Int](repeating: 0, count: 226)
+        for y in 0..<225 {
+            first[y] = lefts.count
+            guard y >= 8, y < 217 else { continue }
+            let row = y * 400
+            var x = 6
+            while x < 394 {
+                guard Int(tones[row + x]) >= bright else { x += 1; continue }
+                let l = x
+                var r = x, gap = 0, k = x + 1
+                while k < 394 {
+                    if Int(tones[row + k]) >= bright {
+                        r = k
+                        gap = 0
+                    } else {
+                        gap += 1
+                        if gap > screenGap { break }
+                    }
+                    k += 1
+                }
+                x = r + 1
+                guard screenWidths.contains(r - l + 1), darkSide(y, l - 5, l - 2), darkSide(y, r + 2, r + 5) else { continue }
+                lefts.append(l)
+                rights.append(r)
+            }
+        }
+        first[225] = lefts.count
+        // En uzun zincir: satırdan satıra kenarları en çok 3 nokta (atlanan satır başına 1 daha) oynayan parçalar; arada en çok
+        // 6 satır eksik olabilir (koyu resim, kalın yazı). Bir zincire giren parçadan başlayan zincir onun kuyruğudur, yeniden
+        // kurulmaz.
+        var used = [Bool](repeating: false, count: lefts.count)
+        var chain: [(y: Int, l: Int, r: Int)] = []
+        for start in 8..<217 {
+            for index in first[start]..<first[start + 1] where !used[index] {
+                var rows = [(y: start, l: lefts[index], r: rights[index])]
+                var y = start + 1
+                while y < 217, y - rows[rows.count - 1].y <= 7 {
+                    let last = rows[rows.count - 1], reach = 3 + (y - last.y - 1)
+                    for next in first[y]..<first[y + 1] where abs(lefts[next] - last.l) <= reach && abs(rights[next] - last.r) <= reach {
+                        rows.append((y, lefts[next], rights[next]))
+                        used[next] = true
+                        break
+                    }
+                    y += 1
+                }
+                if rows.count > chain.count { chain = rows }
+            }
+        }
+        guard chain.count >= screenMinRows else { return nil }
+        // Kenarlar düz: her kenarın doğrusundan ortalama sapması en çok 1,5 nokta.
+        func fit(_ value: ((y: Int, l: Int, r: Int)) -> Double) -> (a: Double, b: Double, error: Double) {
+            let n = Double(chain.count)
+            var my = 0.0, mv = 0.0
+            for row in chain {
+                my += Double(row.y)
+                mv += value(row)
+            }
+            my /= n
+            mv /= n
+            var sxy = 0.0, sxx = 0.0
+            for row in chain {
+                sxy += (Double(row.y) - my) * (value(row) - mv)
+                sxx += (Double(row.y) - my) * (Double(row.y) - my)
+            }
+            let b = sxx > 0 ? sxy / sxx : 0, a = mv - b * my
+            var error = 0.0
+            for row in chain { error += abs(value(row) - (a + b * Double(row.y))) }
+            return (a, b, error / n)
+        }
+        let left = fit { Double($0.l) }, right = fit { Double($0.r) }
+        guard left.error <= 1.5, right.error <= 1.5 else { return nil }
+        // Ekranın üst ve alt ucundaki satırlar (yanındaki zemin de aydınlıksa parça kasada bitmez, zincire girmez): kenar
+        // doğruları arasında içi çoğunlukla aydınlık olan satırlar da ekrandandır.
+        func lit(_ y: Int) -> Bool {
+            let l = Int((left.a + left.b * Double(y)).rounded()) + 3, r = Int((right.a + right.b * Double(y)).rounded()) - 3
+            guard l < r else { return false }
+            var count = 0, total = 0
+            for x in stride(from: l, through: r, by: 2) {
+                total += 1
+                if tone(x, y) >= bright { count += 1 }
+            }
+            return 2 * count >= total
+        }
+        var top = chain[0].y, bottom = chain[chain.count - 1].y
+        while top > 8, lit(top - 1) { top -= 1 }
+        while bottom < 216, lit(bottom + 1) { bottom += 1 }
+        let span = bottom - top
+        let covered = chain.count + (chain[0].y - top) + (bottom - chain[chain.count - 1].y)
+        guard screenSpans.contains(span), 100 * covered >= 85 * (span + 1) else { return nil }
+        let widths = chain.map { $0.r - $0.l + 1 }.sorted()
+        let width = widths[widths.count / 2]
+        guard screenAspect.contains(Double(width) / Double(span)) else { return nil }
+        let a = (left.a + right.a) / 2, b = (left.b + right.b) / 2
+        // Ekranın üstünde koyu kasa: üstündeki beş satırın ortadaki %60'ının en az %60'ı koyu.
+        let inset = width / 5
+        var above = 0, aboveCount = 0
+        for y in (top - 6)...(top - 2) {
+            let center = Int((a + b * Double(y)).rounded())
+            for x in stride(from: center - width / 2 + inset, through: center + width / 2 - inset, by: 2) {
+                aboveCount += 1
+                if tone(x, y) <= dark { above += 1 }
+            }
+        }
+        guard aboveCount > 0, 10 * above >= 6 * aboveCount else { return nil }
+        // İçinde yazı: zincir satırlarının en az dörtte birinde ekranın içinde koyu nokta (düz aydınlık kapı, pencere değil).
+        var written = 0
+        for row in chain where row.r - row.l > 10 {
+            if (row.l + 4...row.r - 4).contains(where: { tone($0, row.y) < bright }) { written += 1 }
+        }
+        guard 4 * written >= chain.count else { return nil }
+        let topY = Double(top) - screenTopReach * Double(span), bottomY = Double(bottom) + screenBottomReach * Double(span)
+        let topX = a + b * topY, bottomX = a + b * bottomY
+        let h = bottomY - topY
+        guard (115...179).contains(h), abs(bottomX - topX) <= h * 0.24 else { return nil }
+        return (Pose(topX: topX / 400, topY: topY / 225, bottomX: bottomX / 400, bottomY: bottomY / 225), covered)
     }
 
     private static func strictPass(_ image: CGImage, topBand whole: Grid, gain: Int) -> (pose: Pose?, probe: Probe) {

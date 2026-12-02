@@ -449,12 +449,49 @@ final class ScreenPhoneCardTests: XCTestCase {
         // Punto alt sınırı: küçük altyazıda yazı 13 pikselin altına inmez.
         let tiny = ScreenPhoneCard.stacked(panel, width: 1600, height: 400, font: 6)
         XCTAssertEqual(tiny.card.lineHeight * 400 * 0.85, ScreenPhoneCard.stackedMinFont, accuracy: 1e-9)
-        // Alan dolarsa yazı küçülmez, en eski mesajlar düşer; son mesaj görünür.
+        // Alan dolarsa en eski mesajlar düşer; son mesaj görünür.
         let short = ScreenPhoneCard.stacked(panel, width: 1600, height: 90, font: 20)
-        XCTAssertEqual(short.card.lineHeight * 90 * 0.85, 20, accuracy: 1e-9)
         XCTAssertEqual(short.messages.last?.translation, "Tamam")
         XCTAssertLessThan(short.messages.count, 3)
         XCTAssertLessThanOrEqual(short.messages.last!.box.bottom, 1 + 1e-9)
+    }
+
+    /// #1616 (Windows, beta.119, GTA 6, saydam pencere 1200x242): Lucia sohbeti (başlık, 5 balon, 2 seçenek) hiçbir düzene
+    /// tam sığmayınca dar sütunda 20 piksel yazıyla yalnız 3/7 mesaj çiziliyordu; aynı sohbetin başlıksız okunuşu ise geniş
+    /// sütunda 6/6 sığıyordu, panel her okumada dar ve geniş sütun arasında gidip geliyordu. Artık sığmayan sohbette en çok
+    /// mesajı gösteren düzen seçilir (Windows StackedPanelThatDoesNotFitKeepsTheMostMessages, Android
+    /// stackedPanelThatDoesNotFitKeepsTheMostMessages aynı durum).
+    func testStackedPanelThatDoesNotFitKeepsTheMostMessages() {
+        func part(_ text: String, _ panel: ScreenPhoneCard.PanelPart, top: Double, bottom: Double) -> ScreenTranslation.Item {
+            var item = ScreenTranslation.Item(source: text, translation: text, box: TextBox(left: 0.4, top: top, right: 0.6, bottom: bottom),
+                                              lineHeight: 0.03)
+            item.panel = panel
+            return item
+        }
+        var card = part(ScreenPhoneCard.backdropText, .card, top: 0.1, bottom: 0.9)
+        card.aligned = true
+        let items = [card,
+                     part("Lucia", .title, top: 0.1, bottom: 0.13),
+                     part("Aile kasasına 1.500 $ yatırdım", .theirs, top: 0.15, bottom: 0.22),
+                     part("Harika!!! Tommy üniversiteye gidiyor... ya da en azından liseyi bitiriyor. lol", .mine, top: 0.24, bottom: 0.34),
+                     part("Hey. Bize bir iş buldum.", .theirs, top: 0.36, bottom: 0.42),
+                     part("Güzel. Biraz para kazanalım.", .mine, top: 0.44, bottom: 0.50),
+                     part("Para.", .mine, top: 0.51, bottom: 0.54),
+                     part("Kesinlikle.", .mine, top: 0.70, bottom: 0.74),
+                     part("Akıllıca davrandığımız sürece.", .mine, top: 0.76, bottom: 0.80)]
+        let panel = ScreenPhoneCard.panel(items)!
+        let stacked = ScreenPhoneCard.stacked(panel, width: 1200, height: 242, font: 20)
+        // Eski düzen (dar sütun, 20 piksel) 3/7 gösteriyordu; şimdi geniş sütunda küçük yazıyla 5/7.
+        XCTAssertEqual(ScreenPhoneCard.stackedPanel(panel, width: 1200, height: 242, font: 20, column: 400.0 / 1200).messages.count, 3)
+        XCTAssertEqual(ScreenPhoneCard.stackedLog(panel, stacked: stacked, width: 1200, height: 242, font: 20),
+                       "telefon saydam pencerede: alan 1200x242, yazı 15 (istenen 20), sütun %90, 5/7 mesaj")
+        XCTAssertEqual(stacked.messages.last?.translation, "Akıllıca davrandığımız sürece.")
+        XCTAssertLessThanOrEqual(stacked.messages.last!.box.bottom, 1 + 1e-9)
+        // Daha alçak alanda da en çok mesajı gösteren düzen seçilir.
+        let tight = ScreenPhoneCard.stacked(panel, width: 1200, height: 120, font: 20)
+        XCTAssertLessThan(tight.messages.count, panel.messages.count)
+        XCTAssertGreaterThan(tight.messages.count,
+                             ScreenPhoneCard.stackedPanel(panel, width: 1200, height: 120, font: 20, column: 400.0 / 1200).messages.count)
     }
 
     /// Telefonun ana ekranı sohbet değildir; uygulama adı ("WhatUp") çevrilmez. Bileşen (başlık + sayaç: "Reminders /

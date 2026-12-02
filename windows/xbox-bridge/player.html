@@ -231,6 +231,45 @@
     pipe.mainMs += spent;
     pipe.mainMax = Math.max(pipe.mainMax, spent);
   }
+  // Xbox'ın oturum sonu bildirimi (/streaming/sessionLifetimeManagement/serverInitiatedDisconnect). WarningForBeingIdle:
+  // yayına secondsUntilKick sn içinde kumanda girdisi gelmezse Xbox oturumu KickForBeingIdle ile kapatır (#1432, #1488:
+  // oyuncu Xbox'a bağlı kendi kumandasıyla oynar, yayına girdi gitmez; 15-70 dk'da bir kopuyordu). İşlem yanıtlanır ve
+  // sol çubukta oyunların ölü bölgesinde kalan küçük bir itiş (~%12,5) 32 ms sonra ortaya döner; Xbox bunu yayından
+  // gelen kullanıcı girdisi sayar. Paket telefonlardaki gamepadPacket ile aynı (38 bayt, tür 2 = Gamepad).
+  const IDLE_PULSE_LEFT_THUMB_X = 4096, IDLE_RECENTER_MS = 32;
+  function answerNotice(text) {
+    let message, content = {};
+    try { message = JSON.parse(text); } catch { return; }
+    if (!String(message?.target || '').endsWith('/serverInitiatedDisconnect')) return;
+    try { content = JSON.parse(message.content || '{}') || {}; } catch { /* boş içerik */ }
+    const reason = content.reason || '?';
+    const idle = reason === 'WarningForBeingIdle';
+    log(idle ? 'Xbox boşta uyarısı (' + (content.secondsUntilKick || 0) + ' sn sonra kapatacak): yanıtlandı, kumandadan küçük bir dokunuş gönderildi'
+      : reason === 'KickForBeingIdle' ? 'Xbox oturumu boşta kaldı diye kapattı (KickForBeingIdle)' : 'Xbox oturumu kapatıyor (' + reason + ')');
+    try { if (message.id) player.getChannelProcessor('message').sendTransaction(message.id, ''); } catch (error) { log('işlem yanıtı: ' + error); }
+    if (!idle) return;
+    sendGamepad(IDLE_PULSE_LEFT_THUMB_X);
+    setTimeout(() => sendGamepad(0), IDLE_RECENTER_MS);
+  }
+  function sendGamepad(leftThumbX) {
+    try {
+      const input = player?.getChannelProcessor('input');
+      if (!input || player.getDataChannel('input')?.readyState !== 'open') return;
+      // Oynatıcının kendi paketleriyle (kare onayları) aynı sıra numarası.
+      input._inputSequenceNum++;
+      const view = new DataView(new ArrayBuffer(38));
+      view.setUint16(0, 2, true);
+      view.setUint32(2, input._inputSequenceNum >>> 0, true);
+      view.setFloat64(6, performance.now(), true);
+      view.setUint8(14, 1);
+      view.setUint8(15, 0);
+      view.setUint16(16, 0, true);
+      view.setInt16(18, leftThumbX, true);
+      view.setUint32(30, 1, true);
+      view.setUint32(34, 1, false);
+      input.send(view.buffer);
+    } catch (error) { log('kumanda dokunuşu: ' + error); }
+  }
   async function start() {
     if (player) return;
     player = new xCloudPlayer.default('stream', {
@@ -261,6 +300,7 @@
       player.getDataChannel(name)?.addEventListener('message', event => {
         if (typeof event.data !== 'string') return;
         log(event.data.includes('"HandshakeAck"') ? 'kanal message: HandshakeAck' : 'kanal ' + name + ': ' + event.data.slice(0, 300));
+        if (name === 'message') answerNotice(event.data);
       });
     }
     // input kanalının ikili iletileri telefonlardaki gibi günlüğe girer (#1416): 16 = ServerMetadata baytlarıyla; 128

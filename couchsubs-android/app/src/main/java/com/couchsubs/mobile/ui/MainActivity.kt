@@ -50,6 +50,11 @@ object Routes {
     const val PACKS = "packs"
     const val PROFILE = "profile"
     const val SETTINGS = "settings"
+    /** Ayarlar; isteğe bağlı açılacak sayfa (settings?page=TRANSLATION). */
+    const val SETTINGS_PAGE = "settings?page={page}"
+
+    /** Ayarlar'ın bir sayfasına giden yol. */
+    fun settings(page: SettingsPageId) = "settings?page=${page.name}"
     const val TV_INSTALL = "tvinstall"
     const val HISTORY = "history"
     const val PLATFORM = "platform"
@@ -127,7 +132,13 @@ class MainActivity : ComponentActivity() {
                 }
                 LaunchedEffect(status.running) {
                     if (status.running && settings.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    else if (!ScreenDim.dimmed) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    // "Ekranı Karart" (#1584): çeviri durunca ekran açılır.
+                    if (!status.running) ScreenDim.wake(this@MainActivity, com.couchsubs.mobile.core.ScreenDimmer.WakeReason.TRANSLATION_STOPPED)
+                }
+                // "Çeviri Başlayınca Ekranı Karart": görüntü ilk geldiğinde (oturumda bir kez) ekran kendiliğinden kararır.
+                LaunchedEffect(status.streaming) {
+                    if (status.streaming) ScreenDim.streamingStarted(this@MainActivity, LiveState.status.value)
                 }
                 // "Arka planda sürdür": çeviri sürerken uygulamadan çıkınca küçük pencere açılır (Android 12+'da sistem açar).
                 LaunchedEffect(status.running) { BackgroundPip.update(this@MainActivity, BackgroundPip.wanted(this@MainActivity, status)) }
@@ -137,7 +148,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(tvConnected) { TvAppUpdate.check(applicationContext) }
                 DisposableEffect(navigation) {
                     val listener = androidx.navigation.NavController.OnDestinationChangedListener { _, destination, _ ->
-                        destination.route?.let { Telemetry.screen(it.substringBefore('/')) }
+                        destination.route?.let { Telemetry.screen(it.substringBefore('/').substringBefore('?')) }
                     }
                     navigation.addOnDestinationChangedListener(listener)
                     onDispose { navigation.removeOnDestinationChangedListener(listener) }
@@ -192,11 +203,7 @@ class MainActivity : ComponentActivity() {
                         AppPage(null) {
                         when (tab) {
                         PhoneTab.HISTORY -> HistoryScreen(onBack = null)
-                        PhoneTab.SETTINGS -> SettingsScreen(onBack = null, onPacks = { navigation.navigate(Routes.PACKS) },
-                            onTarget = { navigation.navigate(Routes.TARGET) }, onPairing = { pairing(navigation) },
-                            onTvInstall = { navigation.navigate(Routes.TV_INSTALL) },
-                            onPlatform = { navigation.navigate(Routes.PLATFORM) }, onDemo = { startDemo(navigation) },
-                            onPsn = { psn(navigation) })
+                        PhoneTab.SETTINGS -> SettingsScreen(onBack = null, actions = settingsActions(navigation))
                         PhoneTab.HOME -> MainScreen(
                             status = status,
                             onStart = ::startTranslation,
@@ -208,7 +215,8 @@ class MainActivity : ComponentActivity() {
                             onPairing = { pairing(navigation) },
                             onPacks = { navigation.navigate(Routes.PACKS) },
                             onProfile = { navigation.navigate(Routes.PROFILE) },
-                            onSettings = { navigation.navigate(Routes.SETTINGS) },
+                            // Ana ekrandaki "Çeviri" satırı doğrudan Ayarlar › Çeviri'yi açar.
+                            onSettings = { navigation.navigate(Routes.settings(SettingsPageId.TRANSLATION)) },
                             onHistory = { navigation.navigate(Routes.HISTORY) },
                             onTvUpdate = { tv ->
                                 TvAppUpdate.pending = tv
@@ -220,16 +228,20 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     composable(Routes.PACKS) {
-                        AppPage(null) { PacksScreen(onBack = { pop(navigation) }, packInUse = status.packInUse) }
+                        AppPage(null) {
+                            PacksScreen(onBack = { pop(navigation) }, packInUse = status.packInUse,
+                                onSettings = { navigation.navigate(Routes.settings(SettingsPageId.TRANSLATION)) })
+                        }
                     }
-                    // Profil Ayarlar'a katıldı (hesap kartları, cihazlar, bildirimler); eski bağlantılar Ayarlar'ı açar.
-                    for (route in listOf(Routes.PROFILE, Routes.SETTINGS)) composable(route) {
+                    // Profil Ayarlar'a katıldı; eski bağlantılar Ayarlar'ı açar. "settings?page=X" doğrudan bir sayfayı açar (yeni
+                    // sayfa adı ya da eski bölüm adı; SettingsPageId.named).
+                    for (route in listOf(Routes.PROFILE, Routes.SETTINGS_PAGE)) composable(route,
+                        arguments = if (route == Routes.SETTINGS_PAGE) listOf(androidx.navigation.navArgument("page") {
+                            type = androidx.navigation.NavType.StringType; nullable = true; defaultValue = null
+                        }) else emptyList()) { entry ->
                         AppPage(PhoneTab.SETTINGS) {
-                            SettingsScreen(onBack = { pop(navigation) }, onPacks = { navigation.navigate(Routes.PACKS) },
-                                onTarget = { navigation.navigate(Routes.TARGET) }, onPairing = { pairing(navigation) },
-                                onTvInstall = { navigation.navigate(Routes.TV_INSTALL) },
-                                onPlatform = { navigation.navigate(Routes.PLATFORM) }, onDemo = { startDemo(navigation) },
-                                onPsn = { psn(navigation) })
+                            SettingsScreen(onBack = { pop(navigation) }, actions = settingsActions(navigation),
+                                initialPage = entry.arguments?.getString("page"))
                         }
                     }
                     composable(Routes.HISTORY) { AppPage(PhoneTab.HISTORY) { HistoryScreen(onBack = { pop(navigation) }) } }
@@ -248,6 +260,8 @@ class MainActivity : ComponentActivity() {
                 TvPairingPrompt(status.pairing)
                 // Küçük pencerede (Resim içinde resim) yalnız oyun görüntüsü ve canlı altyazı; gezinme yığını altta durur.
                 if (inPip) PipSubtitleView(status)
+                // "Ekranı Karart" (#1584): her şeyin üstünde tam ekran siyah katman.
+                else if (ScreenDim.dimmed) ScreenDimLayer()
             }
         }
     }
@@ -258,6 +272,8 @@ class MainActivity : ComponentActivity() {
         val settings = Services.settings
         TargetScreen(onBack = back(navigation), onTvInstall = { navigation.navigate(Routes.TV_INSTALL) }) {
             if (onboarding) Telemetry.event(Telemetry.ONBOARDING_DONE, "target" to settings.target.name.lowercase())
+            // Kurulumu yeni bitiren yeni Ayarlar düzenini zaten görür: "Ayarlar yenilendi" notu çıkmaz.
+            if (onboarding) settings.settingsLayoutNoticeSeen = true
             // Kurulumda TV seçildiyse (Android TV değil) TV girişi sorulur (Mac ve iPhone ile aynı adım).
             if (onboarding && settings.asksTvInput) navigation.navigate(Routes.HDMI) { popUpTo(0) { inclusive = true } }
             else advance(navigation)
@@ -266,6 +282,34 @@ class MainActivity : ComponentActivity() {
 
     /** Ana ekrana dönerken (TV kurulumu bitti, deneme modu açıldı) Ana Ekran sekmesini seçer. */
     private var homeTab: () -> Unit = {}
+
+    /** Ayarlar'dan açılan sayfalar. */
+    private fun settingsActions(navigation: NavHostController) = SettingsActions(
+        onPacks = { navigation.navigate(Routes.PACKS) }, onTarget = { navigation.navigate(Routes.TARGET) },
+        onPairing = { pairing(navigation) }, onTvInstall = { navigation.navigate(Routes.TV_INSTALL) },
+        onPlatform = { navigation.navigate(Routes.PLATFORM) }, onDemo = { startDemo(navigation) }, onPsn = { psn(navigation) },
+        onSetupAgain = { setupAgain(navigation) },
+    )
+
+    /**
+     * Ayarlar › Uygulama › Yeniden Kur (iPhone resetSetup ile aynı): çeviri durur; PSN hesabı, konsol ve TV eşleşmeleri bu
+     * telefondan silinir, kurulum baştan başlar. Çeviri ve görünüm ayarları korunur.
+     */
+    private fun setupAgain(navigation: NavHostController) {
+        val settings = Services.settings
+        TranslationService.stop(this)
+        settings.accountId = null
+        settings.console = null
+        settings.loginPasscode = null
+        settings.xboxConsole = null
+        if (Services.xboxAuth.signedIn) Services.xboxAuth.signOut()
+        settings.platformChoice = null
+        com.couchsubs.mobile.tv.TvRelocation.removeTvPairing(this)
+        settings.onboarded = false
+        settings.setupSkipped = false
+        homeTab()
+        navigation.navigate(Routes.next()) { popUpTo(0) { inclusive = true } }
+    }
 
     /** Ayarlar'daki PSN hesabı kartı: giriş sayfası (Xbox seçiliyse Microsoft girişi). */
     private fun psn(navigation: NavHostController) {
@@ -279,6 +323,12 @@ class MainActivity : ComponentActivity() {
         com.couchsubs.mobile.service.TvAwayAlert.returned(this)
         // Arka planda geçen süre ve şimdiki ısı günlüğe (telefon ısınması tanısı; iPhone ile aynı).
         com.couchsubs.mobile.service.TranslationService.appReturned()
+    }
+
+    /** Uygulama öndeki etkin pencere olmaktan çıktı (ana ekran, küçük pencere, başka uygulama): karartılmış ekran açılır. */
+    override fun onPause() {
+        super.onPause()
+        if (!isChangingConfigurations) ScreenDim.wake(this, com.couchsubs.mobile.core.ScreenDimmer.WakeReason.BACKGROUND)
     }
 
     override fun onStop() {
@@ -304,6 +354,8 @@ class MainActivity : ComponentActivity() {
     /** Öne gelen ekran, gösterilemeyen (ya da arka plandayken gelen) eşleştirme isteğini yeniden gösterir. */
     override fun onResume() {
         super.onResume()
+        // Döndürmede pencere yeniden kurulur: karartma sürüyorsa parlaklık ve çubuklar yeni pencereye de uygulanır.
+        ScreenDim.reapply(this)
         TranslationService.syncPairing()
         // Profil'de "Arka planda sürdür" değişmiş olabilir.
         BackgroundPip.update(this, BackgroundPip.wanted(this, LiveState.status.value))

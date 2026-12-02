@@ -806,13 +806,21 @@ public enum ScreenTextNoise {
         guard letters > 0 else { return false }
         let odd = words.filter { word in
             let body = word.trimmingCharacters(in: CharacterSet(charactersIn: ".,:;!?()[]'\u{2019}\"/"))
-            let tail = body.dropFirst().filter(\.isLetter)
-            let mixedCase = tail.contains(where: \.isUppercase) && tail.contains(where: \.isLowercase)
+            let mixedCase = body.split(separator: "-").contains { isMixedCase(String($0)) }
             let mixedSymbols = body.contains(where: \.isLetter)
                 && body.contains(where: { !$0.isLetter && !$0.isNumber && !"-'\u{2019}&".contains($0) })
             return mixedCase || mixedSymbols
         }.reduce(0) { $0 + $1.filter(\.isLetter).count }
         return Double(odd) > 0.3 * Double(letters)
+    }
+
+    /// İlk harften sonra büyük ve küçük harf karışık ("MelFaming"): yazı tanımanın uydurduğu sözcük. Tireli sözcüğün her
+    /// parçasına ayrı bakılır ("In-World"), "Mc"/"Mac" ile başlayan ad olağandır ("McKittrick", "MacDonald"). Kayıt (GTA 6
+    /// Ayarlar ve harita): "In-World Marker Size" ve "Check Out McKittrick Farm" bozuk sayılıp hiç çevrilmiyordu.
+    static func isMixedCase(_ part: String) -> Bool {
+        let tail = part.dropFirst().filter(\.isLetter)
+        guard tail.contains(where: \.isUppercase), tail.contains(where: \.isLowercase) else { return false }
+        return part.range(of: #"^Ma?c\p{Lu}\p{Ll}+(['’]s)?$"#, options: .regularExpression) == nil
     }
 
     /// Menüde güveni düşük okuma (#1365): yazı tanıma satırdan en çok `unsureConfidence` kadar emin ve satır arayüz
@@ -825,10 +833,19 @@ public enum ScreenTextNoise {
         return UiCommands.translateLabelLoosely(IconText.plain(line.text).trimmingCharacters(in: .whitespaces)) == nil
     }
 
+    /// Ayar değerinin sonundaki sayaç ("On 3 / 3", "Off 1 / 4": seçeneğin sırası) atılmış hali; sayacın önünde en az iki
+    /// harf yoksa ("1 / 4") metin olduğu gibi. Kayıt (GTA 6 Ayarlar): sayaç yüzünden "On" ve "Off" saat sayılıyor, ayar
+    /// değerleri hiç çevrilmiyordu (Windows: WithoutCounter, Android: ScreenTextNoise.withoutCounter).
+    static func withoutCounter(_ text: String) -> String {
+        guard let range = text.range(of: #"\s+\d+\s*/\s*\d+\s*$"#, options: .regularExpression),
+              text[..<range.lowerBound].filter(\.isLetter).count >= 2 else { return text }
+        return String(text[..<range.lowerBound])
+    }
+
     /// `menu`: menü durumunda (`ExtraArea.menu`) kısa etiketler de çevrilir ("OFF", "ON", "OUTFITS"): yalnız harfsiz
     /// (sayı, simge, noktalama: "40", "100%") ve sayısı ağır basan ("x3") etiketler gürültüdür.
     public static func isNoise(_ text: String, menu: Bool = false) -> Bool {
-        let plain = IconText.plain(text)
+        let plain = withoutCounter(IconText.plain(text))
         let letters = plain.filter(\.isLetter).count
         let digits = plain.filter(\.isNumber).count
         if letters == 0 || digits * 2 > letters { return true }

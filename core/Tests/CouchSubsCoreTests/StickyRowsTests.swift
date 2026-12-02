@@ -20,6 +20,34 @@ final class StickyRowsTests: XCTestCase {
         XCTAssertEqual(rows.filter(Reading(text: "Get in the sea plane"), at: 9500).text, "Get in the sea plane")
     }
 
+    /// Lies of P (#1576, beta.117 günlüğü): kenardan kesilen HUD yazısı ("rm of Steel") konuşmanın yanında sabit sayıldıktan
+    /// sonra tek başına yeniden belirince (başka okunuşlarla da) altyazı gibi çevrilip TV'de asılı kalmaz. Görev satırı
+    /// (kırıntı değil) ve konuşma hatırlanmaz; oturum sıfırlanınca hatırlanan yazı unutulur.
+    func testRememberedHudLabelIsDroppedWhenAlone() {
+        var rows = StickyRows()
+        XCTAssertEqual(rows.filter(Reading(text: "rm of Steel"), at: 0).text, "rm of Steel")
+        XCTAssertEqual(rows.filter(Reading(text: "Gemini will restart soon.\nrm of Steel"), at: 3000).text, "Gemini will restart soon.")
+        XCTAssertEqual(rows.filter(Reading(text: "Gemini will restart soon.\nrm of Steel"), at: 6000).text, "Gemini will restart soon.")
+        XCTAssertEqual(rows.newlySticky, ["rm of Steel"])
+        XCTAssertEqual(rows.filter(Reading(text: ""), at: 9000).text, "")
+        XCTAssertEqual(rows.filter(Reading(text: "rm of Stccl"), at: 20_000).text, "")
+        XCTAssertEqual(rows.newlyHud, ["rm of Stccl"])
+        XCTAssertEqual(rows.filter(Reading(text: "Arm of Steel"), at: 20_500).text, "")
+        XCTAssertEqual(rows.filter(Reading(text: "of Steel"), at: 21_000).text, "")
+        let line = "Arm yourself with one of the weapons over there."
+        XCTAssertEqual(rows.filter(Reading(text: line), at: 22_000).text, line)
+        rows.reset()
+        XCTAssertEqual(rows.filter(Reading(text: "rm of Steel"), at: 30_000).text, "rm of Steel")
+
+        var mission = StickyRows()
+        _ = mission.filter(Reading(text: objective), at: 0)
+        _ = mission.filter(Reading(text: "Yeah!\n" + objective), at: 3000)
+        _ = mission.filter(Reading(text: "Yeah!\n" + objective), at: 6000)
+        XCTAssertEqual(mission.newlySticky, [objective])
+        _ = mission.filter(Reading(text: ""), at: 9000)
+        XCTAssertEqual(mission.filter(Reading(text: objective), at: 20_000).text, objective)
+    }
+
     /// Konuşan adıyla başlayan satır uzun süre ekranda kalsa da görev/HUD sayılmaz (Windows, Android ile aynı).
     func testSpeakerLineIsNeverSticky() {
         var rows = StickyRows()

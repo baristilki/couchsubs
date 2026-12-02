@@ -56,6 +56,7 @@ public enum SceneText {
         // Plaka ve tabela altyazının yerinde de atılır (GitHub #1052).
         if isSign(block) { return signReason }
         if isNumber(block.text) { return numberReason }
+        if isCounter(block) { return counterReason }
         // Plaka numarası ("HV85.", "BN25 32."; #1411) altyazının yerinde de atılır.
         if isPlateNumber(block.text) { return plateNumberReason }
         // Bu oturumda altyazının okunduğu yükseklik: yalnız eğik tabela ve tuş simgeli menü eylemi atılır.
@@ -79,6 +80,7 @@ public enum SceneText {
     static let menuItemReason = "menü/mağaza satırı (tuş simgeli eylem ya da rakamlı büyük harfli ad)"
     static let signReason = "plaka/tabela (kısa büyük harfli satırlar)"
     static let numberReason = "harfsiz sayı"
+    static let counterReason = "harfsiz sayılı kısa gösterge"
     static let plateNumberReason = "plaka numarası (harfli rakamlı kısa yazı)"
     static let tiltedReason = "eğik satır (tabela)"
 
@@ -122,18 +124,42 @@ public enum SceneText {
     }
 
     /// Sözcük yerleri biliniyorsa satır eğik mi (perspektifli tabela, yan duran tişört). Altyazı yatay yazılır.
+    ///
+    /// Eğiklik tek sözcükten gelmez: perspektifli tabelada her sözcük bir öncekinden kaydığı için kayma en az iki ardışık
+    /// sözcük çiftinde görülür, uzun kutu da tek uzun sözcük çıkarılınca uzun kalır. Araçta ya da at üstünde arka plan
+    /// kayarken yazı tanıma yatay altyazı satırının ucuna zemin lekesini sözcük diye ekliyor ("me in San Celeste" →
+    /// "me İn San Celeş e ı"), tek sözcüğün kayması ya da boyu bütün satırı eğik gösteriyor, altyazı "eğik satır (tabela)"
+    /// sayılıp atılıyordu (Windows beta.112, Mafia: The Old Country). Windows ve Android aynı.
     static func isTilted(_ line: TextLine) -> Bool {
         guard let words = line.words, words.count >= 3, let box = line.box else { return false }
         let heights = words.map { $0.box.bottom - $0.box.top }.sorted()
         let median = heights[heights.count / 2]
         guard median > 0 else { return false }
-        if box.bottom - box.top > tiltedLineHeight * median { return true }
+        if box.bottom - box.top > tiltedLineHeight * median {
+            // En uzun sözcük çıkarılınca kalan sözcükler de o boyu kaplıyor mu.
+            var rest = words
+            rest.remove(at: rest.indices.max { rest[$0].box.bottom - rest[$0].box.top < rest[$1].box.bottom - rest[$1].box.top }!)
+            let span = rest.map(\.box.bottom).max()! - rest.map(\.box.top).min()!
+            if span > tiltedLineHeight * median { return true }
+        }
         let middles = words.sorted { $0.box.left < $1.box.left }.map { ($0.box.top + $0.box.bottom) / 2 }
         let shift = middles.last! - middles.first!
         guard abs(shift) > tiltShift * median else { return false }
         // Tek yöne kayma: aradaki sözcükler geri dönmez (yazı tanımanın kutu oynaması sözcük boyunun %15'i kadar).
         let direction: Double = shift > 0 ? 1 : -1
-        return zip(middles, middles.dropFirst()).allSatisfy { ($1 - $0) * direction >= -0.15 * median }
+        let steps = zip(middles, middles.dropFirst()).map { ($1 - $0) * direction }
+        guard steps.allSatisfy({ $0 >= -tiltJitter * median }) else { return false }
+        return steps.filter { $0 > tiltJitter * median }.count >= 2
+    }
+
+    /// Yazı tanımanın aynı satırda sözcük kutusu oynaması (sözcük boyuna oranla).
+    static let tiltJitter = 0.15
+
+    /// Satır sözcük yerleriyle ölçülüp yatay bulundu mu (en az üç sözcük, eğik değil). Az önce eğik sayılan satırın
+    /// yeniden okunuşu yatay ölçülürse eğik tabela değildir (`SceneTextMemory`).
+    static func isLevel(_ line: TextLine) -> Bool {
+        guard let words = line.words, words.count >= 3, line.box != nil else { return false }
+        return !isTilted(line)
     }
 
     /// Plaka ya da tabela: en az iki satır ve her satır `isSignLine`; noktalama yalnız son satırın sonunda ve o satır tek
@@ -184,6 +210,24 @@ public enum SceneText {
     static func isNumber(_ text: String) -> Bool {
         !text.contains(where: \.isLetter) && text.contains(where: \.isNumber)
     }
+
+    /// Harfsiz sayı satırı taşıyan kısa blok bir göstergedir (para, sayaç, nitelik çubuğu, telefonun arama ekranı): GTA 6'da
+    /// telefon ya da para göstergesi altyazının yerine düşünce kesik ad ve sayı birlikte okunup ("Tyr or. / $118*",
+    /// "Yasm / 00•.0€") çevriliyor, TV'de anlamsız satır çıkıyordu (#1443 beta.116; RDR2 "Stren / + 110%", "60 MPH / 40").
+    /// Harfli satırlar birlikte en çok `counterWords` sözcükse ve ya konuşma izi taşımıyor ya da sayı satırında rakam ve
+    /// noktalamadan başka im (`$`, `%`, `*`, `•`) varsa atılır. Uzun cümle ("…his destiny, / • 55") ve kısa cevap
+    /// ("How many? / 19.") altyazı kalır. Windows (SceneText.IsCounter) ve Android (isCounter) aynı.
+    static func isCounter(_ block: Reading) -> Bool {
+        let numbers = block.lines.filter { isNumber($0.text) }
+        guard block.lines.count >= 2, !numbers.isEmpty, numbers.count < block.lines.count else { return false }
+        let worded = block.lines.filter { !isNumber($0.text) }.map(\.text)
+        guard worded.map(wordCount).reduce(0, +) <= counterWords else { return false }
+        let marked = numbers.contains { $0.text.contains { !$0.isNumber && !$0.isWhitespace && !".,:?!".contains($0) } }
+        return marked || !worded.contains(where: looksSpoken)
+    }
+
+    /// Sayı satırının yanındaki harfli satırların en çok sözcüğü (`isCounter`).
+    static let counterWords = 2
 
     static func isCentered(_ box: TextBox) -> Bool { abs((box.left + box.right) / 2 - 0.5) <= centerTolerance }
 

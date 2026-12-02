@@ -529,7 +529,9 @@ fun AccountCards(onPsn: () -> Unit, onConsole: () -> Unit) {
                 if (signedIn) null else stringResource(R.string.perde_sign_in), modifier, onPsn)
         },
         { modifier ->
-            AccountTile(if (xbox) "XB" else "PS5", CouchIcons.Gamepad, consoleName?.ifEmpty { null } ?: if (xbox) "Xbox" else "PS5",
+            // Kayıtlı konsolun türü (PS5 ya da PS4).
+            val kind = settings.console?.kind?.displayName ?: "PS5"
+            AccountTile(if (xbox) "XB" else kind, CouchIcons.Gamepad, consoleName?.ifEmpty { null } ?: if (xbox) "Xbox" else kind,
                 if (xbox) settings.xboxConsole?.model else settings.console?.host, paired,
                 stringResource(if (paired) R.string.perde_paired else R.string.perde_not_set_up),
                 if (paired) null else stringResource(if (xbox) R.string.perde_choose_xbox else R.string.perde_pair_ps5), modifier, onConsole)
@@ -553,25 +555,26 @@ private fun TopAlignedColumns(left: @Composable (Modifier) -> Unit, right: @Comp
     }
 }
 
-/** Ayarlar bölümünün simgesi (iPhone PhoneSettingsSection.icon). */
-val SettingsSection.icon: ImageVector
+/** Ayarlar sayfasının simgesi (iPhone PhoneSettingsSection.icon). */
+val SettingsPageId.icon: ImageVector
     get() = when (this) {
-        SettingsSection.BASICS -> CouchIcons.Sliders
-        SettingsSection.APPEARANCE -> CouchIcons.TextSize
-        SettingsSection.ADVANCED -> Icons.Filled.Settings
-        SettingsSection.AREA -> CouchIcons.Viewfinder
-        SettingsSection.PACKS -> CouchIcons.Package
-        SettingsSection.DUBBING -> CouchIcons.Waveform
-        SettingsSection.OUTPUTS -> CouchIcons.Tv
-        SettingsSection.CONSOLE -> CouchIcons.Gamepad
+        SettingsPageId.TRANSLATION -> CouchIcons.Sliders
+        SettingsPageId.SUBTITLES -> CouchIcons.TextSize
+        SettingsPageId.READING -> CouchIcons.Viewfinder
+        SettingsPageId.DEVICES -> CouchIcons.Tv
+        SettingsPageId.APP -> Icons.Filled.Settings
+        SettingsPageId.ADVANCED -> Icons.Filled.Settings
+        SettingsPageId.DUBBING -> CouchIcons.Waveform
+        SettingsPageId.EXTRA_AREAS -> CouchIcons.Viewfinder
+        SettingsPageId.GAME_PROFILES -> CouchIcons.Gamepad
     }
 
-/** Ayarlar bölümünün rengi (iPhone PhoneSettingsSection.tint). */
-fun SettingsSection.tint(): Color = when (this) {
-    SettingsSection.BASICS, SettingsSection.AREA -> Tokens.Color.accent
-    SettingsSection.APPEARANCE, SettingsSection.CONSOLE -> Tokens.Color.peach
-    SettingsSection.ADVANCED -> Tokens.Color.live
-    SettingsSection.PACKS -> Tokens.Color.olive
-    SettingsSection.DUBBING -> Tokens.Color.plum
-    SettingsSection.OUTPUTS -> Tokens.Color.teal
+/** Ayarlar sayfasının rengi (iPhone PhoneSettingsSection.tint). */
+fun SettingsPageId.tint(): Color = when (this) {
+    SettingsPageId.TRANSLATION, SettingsPageId.READING -> Tokens.Color.accent
+    SettingsPageId.SUBTITLES, SettingsPageId.DEVICES -> Tokens.Color.peach
+    SettingsPageId.APP, SettingsPageId.GAME_PROFILES -> Tokens.Color.olive
+    SettingsPageId.ADVANCED -> Tokens.Color.live
+    SettingsPageId.DUBBING -> Tokens.Color.plum
+    SettingsPageId.EXTRA_AREAS -> Tokens.Color.teal
 }

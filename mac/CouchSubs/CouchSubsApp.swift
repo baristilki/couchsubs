@@ -22,8 +22,10 @@ struct CouchSubsApp: App {
     @State private var overlay = SubtitleOverlayController()
     /// Yayın programlarının yakaladığı düz zeminli altyazı penceresi (Ayarlar > OBS'ten açılır).
     @State private var stream = StreamWindowController()
-    /// Oyun penceresinin üstünde GTA 6 telefonunun yerinde Türkçe çizimi ("Ekranı yerinde Türkçe çiz").
-    @State private var phoneTwin = PhoneTwinOverlayController()
+    /// Oyun penceresinin üstündeki katman: telefonun yerinde Türkçe çizimi ve yerinde çevrilen öğeler (#1479).
+    @State private var gameWindowLayer = GameWindowOverlayController()
+    /// "Ekranı Karart" (#1584): CouchSubs'ın ekranını örten siyah pencere.
+    @State private var dim = ScreenDimWindowController()
     #if !APP_STORE
     /// Sparkle: her açılışta ve uygulama açıkken saatte bir GitHub'daki son sürüme bakar; testlerde başlamaz.
     private let updater = SPUStandardUpdaterController(
@@ -59,7 +61,8 @@ struct CouchSubsApp: App {
                 .task {
                     overlay.attach(model)
                     stream.attach(model)
-                    phoneTwin.attach(model)
+                    gameWindowLayer.attach(model)
+                    dim.attach(model)
                     CrashNotice.shared.checkOnce()
                     AppUpdateNotice.shared.checkOnce()
                     #if !APP_STORE

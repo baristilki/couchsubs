@@ -401,6 +401,33 @@ public class TvKeeperTests
     }
 
     [Fact]
+    public async Task KeeperTellsTheTvAppWhichOtherHdmiInputTheTvWentTo()
+    {
+        // #1598 (LG OLED C6): PS5 HDMI 1'de, TV uygulaması kayıtlı HDMI 2'yi açıyordu; TV HDMI 1'e dönünce uygulama girişi
+        // bildirerek (seenInput) açılır, kayıtlı giriş yanlışsa TV uygulaması doğru girişe geçer. Gösterilen girişe dönüş
+        // (PS tuşu) ve yayın ekranı bildirilmez.
+        var control = new FakeControl("com.couchsubs.tv", "com.webos.app.hdmi1", "com.webos.app.hdmi2", "com.webos.app.livetv");
+        var time = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        var keeper = new TvKeeper(() => Task.FromResult<ITvControl>(control), "com.couchsubs.tv",
+            new Dictionary<string, string> { ["server"] = "http://1.2.3.4:8787" }, clock: () => time, consolePort: () => 2);
+        await keeper.TickAsync();
+        for (var i = 0; i < 4; i++)
+        {
+            time += TimeSpan.FromSeconds(10);
+            await keeper.TickAsync();
+        }
+        Assert.Equal(4, control.Launches.Count);
+        Assert.Equal("1", control.Launches[1].Params["seenInput"]);
+        Assert.Equal("http://1.2.3.4:8787", control.Launches[1].Params["server"]);
+        Assert.False(control.Launches[2].Params.ContainsKey("seenInput"));
+        Assert.False(control.Launches[3].Params.ContainsKey("seenInput"));
+        Assert.Equal(3, TvKeeper.SeenInput("com.webos.app.hdmi3", null));
+        Assert.Null(TvKeeper.SeenInput("com.webos.app.hdmi2", 2));
+        Assert.Null(TvKeeper.SeenInput("com.webos.app.hdmi7", 2));
+        Assert.Null(TvKeeper.SeenInput("com.webos.app.externalinput.av1", 2));
+    }
+
+    [Fact]
     public async Task EndlessConsoleBounceStandsDown()
     {
         // TV her geri getirmede konsol girişine dönüyorsa (bitmeyen CEC döngüsü) bekçi bir dakikada sınırda çekilir.

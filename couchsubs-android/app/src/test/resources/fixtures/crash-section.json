@@ -1,0 +1,72 @@
+[
+ {
+  "note": "hiç özet yok",
+  "now": "2026-11-30 12:00:00",
+  "maxCount": 5,
+  "maxBytes": 65536,
+  "summaries": [],
+  "expected": "=== çökme özetleri ===\n\n(son 7 günde çökme özeti yok)"
+ },
+ {
+  "note": "7 günden eski alınmaz, en yeni başta, CRLF düzelir, sondaki boş satır atılır",
+  "now": "2026-11-30 12:00:00",
+  "maxCount": 5,
+  "maxBytes": 65536,
+  "summaries": [
+   {
+    "name": "cokme-20261122-100000-11.txt",
+    "date": "2026-11-22 10:00:00",
+    "text": "eski\r\n"
+   },
+   {
+    "name": "cokme-20261129-100000-12.txt",
+    "date": "2026-11-29 10:00:00",
+    "text": "İstisna kodu: 0xC0000005\r\nModül: C:\\Users\\Ahmet Yılmaz\\AppData\\Local\\CouchSubs\\current\\x.dll\r\n\r\n"
+   },
+   {
+    "name": "cokme-20261130-113000-13.txt",
+    "date": "2026-11-30 11:30:00",
+    "text": "İstisna kodu: 0xC0000409 (Windows'un kaydından)\nİşlenmedi: evet\n"
+   }
+  ],
+  "expected": "=== çökme özetleri ===\n\n--- cokme-20261130-113000-13.txt (2026-11-30 11:30) ---\nİstisna kodu: 0xC0000409 (Windows'un kaydından)\nİşlenmedi: evet\n\n--- cokme-20261129-100000-12.txt (2026-11-29 10:00) ---\nİstisna kodu: 0xC0000005\nModül: C:\\Users\\***\\AppData\\Local\\CouchSubs\\current\\x.dll"
+ },
+ {
+  "note": "en çok maxCount özet; e-posta ve kullanıcı klasörleri maskelenir",
+  "now": "2026-11-30 12:00:00",
+  "maxCount": 2,
+  "maxBytes": 65536,
+  "summaries": [
+   {
+    "name": "a",
+    "date": "2026-11-28 09:00:00",
+    "text": "a"
+   },
+   {
+    "name": "b",
+    "date": "2026-11-30 09:00:00",
+    "text": "\"procPath\" : \"\\/Users\\/sinan\\/Applications\\/CouchSubs.app\", hesap ali@example.com\n/home/oyuncu/.config ve /Users/mehmet"
+   },
+   {
+    "name": "c",
+    "date": "2026-11-29 09:00:00",
+    "text": ""
+   }
+  ],
+  "expected": "=== çökme özetleri ===\n\n--- b (2026-11-30 09:00) ---\n\"procPath\" : \"\\/Users\\/***\\/Applications\\/CouchSubs.app\", hesap ***@***\n/home/***/.config ve /Users/***\n\n--- c (2026-11-29 09:00) ---\n(boş)"
+ },
+ {
+  "note": "büyük özet: baştan 5/8, sondan 1/4 bayt kadar satır kalır, arası atlanır",
+  "now": "2026-11-30 12:00:00",
+  "maxCount": 5,
+  "maxBytes": 120,
+  "summaries": [
+   {
+    "name": "buyuk",
+    "date": "2026-11-30 10:00:00",
+    "text": "satır 01 ğ\nsatır 02 ğ\nsatır 03 ğ\nsatır 04 ğ\nsatır 05 ğ\nsatır 06 ğ\nsatır 07 ğ\nsatır 08 ğ\nsatır 09 ğ\nsatır 10 ğ\nsatır 11 ğ\nsatır 12 ğ\nsatır 13 ğ\nsatır 14 ğ\nsatır 15 ğ\nsatır 16 ğ\nsatır 17 ğ\nsatır 18 ğ\nsatır 19 ğ\nsatır 20 ğ"
+   }
+  ],
+  "expected": "=== çökme özetleri ===\n\n--- buyuk (2026-11-30 10:00) ---\nsatır 01 ğ\nsatır 02 ğ\nsatır 03 ğ\nsatır 04 ğ\nsatır 05 ğ\n… (13 satır atlandı) …\nsatır 19 ğ\nsatır 20 ğ"
+ }
+]

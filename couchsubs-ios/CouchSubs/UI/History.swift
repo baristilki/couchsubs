@@ -253,14 +253,15 @@ struct GameProfilesTile: View {
     }
 }
 
-/// Ayarlar › Altyazı alanı: hazır seçimler, son kareyle canlı önizleme (çerçeve sürüklenir), Özel'de kaydırıcılar.
+/// Ayarlar › Okuma › Okuma Alanı: hazır seçimler, son kareyle canlı önizleme (çerçeve sürüklenir), Özel'de kaydırıcılar.
 struct AreaTile: View {
     @EnvironmentObject private var model: PhoneModel
     var resetTitle: LocalizedStringKey?
 
     var body: some View {
         Tile {
-            Text("Subtitle area").font(Mobile.TypeScale.headline)
+            Text("Reading Area").font(Mobile.TypeScale.headline)
+            Text("The part of the picture where the game shows its subtitles.").dsMuted()
             SegmentedTabs(options: [AreaPreset.bottom: "Bottom area", .top: "Top area", .full: "Full screen", .custom: "Custom"],
                           selection: Binding(get: { model.settings.areaPreset }, set: { model.settings.selectAreaPreset($0) }))
             PhoneRegionPreview(settings: $model.settings, preview: model.framePreview)

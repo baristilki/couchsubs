@@ -51,8 +51,9 @@ function validPack(value: unknown): value is PackInfo {
     && Number.isSafeInteger(pack.entries) && (pack.entries as number) > 0;
 }
 
-/** Bir IP'nin bir saatte indirebileceği paket dosyası. */
-export const RATE_LIMIT = 30;
+/** Bir IP'nin bir saatte indirebileceği paket dosyası (200 yanıtı; 304 sayılmaz). Sunucudaki paket sayısının birkaç
+ * katı: aynı evde (aynı IP) 3-4 cihaz "Paketleri şimdi güncelle" ile tüm paketleri ilk seferde indirebilsin. */
+export const RATE_LIMIT = 200;
 /** İmzasız istekler bu ana kadar kabul edilir (eski uygulama sürümleri güncellensin diye), sonra 403. */
 export const UNSIGNED_UNTIL = Date.parse("2026-11-29T23:59:00Z");
 /** İmzadaki zamanın sunucu saatinden en çok sapması. */

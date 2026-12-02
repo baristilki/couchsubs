@@ -765,6 +765,26 @@ final class SubtitleServerTests: XCTestCase {
         XCTAssertEqual(unknown.backgroundShape, .fit)
     }
 
+    /// Köşe (#1613): varsayılan ve eski kayıt yuvarlak, köşeli TV'ye "square" gider; tanınmayan değer öbür ayarları sıfırlamaz.
+    func testCornersAreSentAndOldStyleDefaultsToRound() throws {
+        var style = SubtitleStyle(background: 100)
+        XCTAssertEqual(style.corners, .round)
+        XCTAssertEqual(style.json["corners"] as? String, "round")
+        XCTAssertEqual(style.corner(10), 10)
+        style.corners = .square
+        XCTAssertEqual(style.json["corners"] as? String, "square")
+        XCTAssertEqual(style.corner(10), 0)
+        let decoded = try JSONDecoder().decode(SubtitleStyle.self, from: JSONEncoder().encode(style))
+        XCTAssertEqual(decoded.corners, .square)
+        let old = try JSONDecoder().decode(SubtitleStyle.self, from: Data(#"{"fontSize":58,"backgroundShape":"band"}"#.utf8))
+        XCTAssertEqual(old.corners, .round)
+        XCTAssertEqual(old.fontSize, 58)
+        XCTAssertEqual(old.backgroundShape, .band)
+        let unknown = try JSONDecoder().decode(SubtitleStyle.self, from: Data(#"{"fontSize":58,"corners":"yeni"}"#.utf8))
+        XCTAssertEqual(unknown.corners, .round)
+        XCTAssertEqual(unknown.fontSize, 58)
+    }
+
     func testDisplayModeIsSavedAndRestored() throws {
         var style = SubtitleStyle()
         style.displayMode = .overlay

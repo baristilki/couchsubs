@@ -53,6 +53,7 @@ import com.couchsubs.mobile.R
 import com.couchsubs.mobile.Services
 import com.couchsubs.mobile.remoteplay.ConsoleDiscovery
 import com.couchsubs.mobile.remoteplay.ConsoleInfo
+import com.couchsubs.mobile.remoteplay.ConsoleSearchLog
 import com.couchsubs.mobile.remoteplay.Registration
 import com.couchsubs.mobile.remoteplay.RegistrationException
 import com.couchsubs.mobile.remoteplay.RegistrationFailure
@@ -166,6 +167,8 @@ fun PairScreen(onBack: (() -> Unit)? = null, onSkip: (() -> Unit)? = null, onDon
     val failures = registrationErrors()
     LaunchedEffect(Unit) {
         consoles = withContext(Dispatchers.IO) { ConsoleDiscovery.discover(null, 3000) }
+        // Eşleştirme olmazsa günlükte konsolun (PS5/PS4) bulunup bulunmadığı da görünsün (Windows/Mac ile aynı satır).
+        runCatching { android.util.Log.i("CouchSubsSession", ConsoleSearchLog.line(consoles.orEmpty())) }
         if (host.isEmpty()) consoles?.firstOrNull()?.let { host = it.host }
         if (consoles.isNullOrEmpty()) manual = true
     }
@@ -190,7 +193,9 @@ fun PairScreen(onBack: (() -> Unit)? = null, onSkip: (() -> Unit)? = null, onDon
             problem = null
             scope.launch {
                 try {
-                    val console = withContext(Dispatchers.IO) { Registration.register(address, accountId, pin!!) }
+                    // Aramada bulunan konsolun türü (PS5/PS4) biliniyorsa kayıt onunla yapılır; elle yazılan adres sorulur.
+                    val target = consoles?.firstOrNull { it.host == address }?.target
+                    val console = withContext(Dispatchers.IO) { Registration.register(address, accountId, pin!!, target) }
                     settings.console = console
                     paired = console.name.ifEmpty { address }
                     kotlinx.coroutines.delay(CELEBRATION_MS + 100)

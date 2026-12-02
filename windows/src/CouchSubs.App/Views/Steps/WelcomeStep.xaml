@@ -33,7 +33,7 @@
             <TextBlock x:Name="Requirements" TextWrapping="Wrap" Style="{StaticResource HintText}" />
             <!-- Kullanım verisi ilk açılışta bir kez söylenir (telefonlardaki karşılama ekranıyla aynı anlam). -->
             <TextBlock TextWrapping="Wrap" Style="{StaticResource HintText}"
-                       Text="{t:T 'CouchSubs measures how the app is used without linking it to you; no subtitle text, picture or account data is sent. You can turn this off in Settings › Game packs › Usage data.'}"
+                       Text="{t:T 'CouchSubs measures how the app is used without linking it to you; no subtitle text, picture or account data is sent. You can turn this off in Settings › App › Privacy.'}"
                        Visibility="{Binding ShowsUsageNotice, Converter={StaticResource VisibleIf}}" />
         </c:SpacedStack>
     </c:StepLayout>

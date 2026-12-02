@@ -54,4 +54,20 @@ public struct SilenceWatch: Equatable {
         if text.contains(where: \.isNumber), words < digitWords { return false }
         return SubtitleStabilizer.endsSentence(text) || SpeakerPrefix.split(text) != nil
     }
+
+    /// Konuşma satırı (sözcük sınırı yok): küçük harf içerir ve cümle sonu ya da yarım cümle noktalamasıyla (, - — : ;)
+    /// biter ya da konuşan adıyla başlar. "Tabii.", "N'aber, Jay?", "Of, siktir-" geçer; BÜYÜK HARF menü etiketi
+    /// ("RESTORE DEFAULT"), noktalamasız menü/HUD yazısı ("Resume Game", "1.00km") geçmez. Menü sırasında bekletilen
+    /// satırların menü kapanınca gönderilmesi ve okunan altyazının menü algısını bitirmesi bunu kullanır (#1240; Windows
+    /// ve Android aynı).
+    public static func isSpokenLine(_ raw: String) -> Bool {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.contains(where: \.isLowercase) else { return false }
+        if SpeakerPrefix.split(text) != nil { return true }
+        let words = text.split(whereSeparator: \.isWhitespace).count
+        if text.contains(where: \.isNumber), words < minWords { return false }
+        var end = Substring(text)
+        while let last = end.last, "\"'”’»)]".contains(last) { end = end.dropLast() }
+        return SubtitleStabilizer.endsSentence(text) || (end.last.map { ",-–—:;".contains($0) } ?? false)
+    }
 }

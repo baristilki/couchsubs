@@ -279,6 +279,35 @@ final class XboxProtocolTests: XCTestCase {
         XCTAssertEqual(Double(bitPattern: bits), 1234.5)
     }
 
+    func testIdleWarningIsAnsweredWithTransactionAndGamepadPulse() {
+        // #1432/#1488 günlüklerindeki ileti: yanıtsız kalınca Xbox 120 sn sonra KickForBeingIdle ile kapatıyordu.
+        let warning = "{\"content\":\"{\\\"reason\\\":\\\"WarningForBeingIdle\\\",\\\"secondsUntilKick\\\":120}\",\"cv\":\"a.1\","
+            + "\"id\":\"{1B2C}\",\"target\":\"/streaming/sessionLifetimeManagement/serverInitiatedDisconnect\",\"type\":\"TransactionStart\"}"
+        let notice = XboxChannels.serverNotice(warning)
+        XCTAssertEqual(notice, XboxChannels.ServerNotice(id: "{1B2C}", reason: "WarningForBeingIdle", secondsUntilKick: 120))
+        XCTAssertTrue(notice?.isIdleWarning == true)
+        XCTAssertTrue(XboxChannels.noticeLine(notice!).hasPrefix("Xbox boşta uyarısı (120 sn sonra kapatacak)"))
+        let complete = try? parseJSON(XboxChannels.transactionComplete(id: "{1B2C}"))
+        XCTAssertEqual(complete?["type"] as? String, "TransactionComplete")
+        XCTAssertEqual(complete?["id"] as? String, "{1B2C}")
+        XCTAssertEqual(complete?["content"] as? String, "\"\"")
+
+        let kick = "{\"content\":\"{\\\"reason\\\":\\\"KickForBeingIdle\\\"}\",\"id\":\"x\",\"target\":\"/streaming/sessionLifetimeManagement/serverInitiatedDisconnect\",\"type\":\"TransactionStart\"}"
+        XCTAssertEqual(XboxChannels.serverNotice(kick)?.isIdleWarning, false)
+        XCTAssertEqual(XboxChannels.noticeLine(XboxChannels.serverNotice(kick)!), "Xbox oturumu boşta kaldı diye kapattı (KickForBeingIdle)")
+        XCTAssertNil(XboxChannels.serverNotice("{\"content\":\"{}\",\"target\":\"/streaming/properties/titleinfo\",\"type\":\"Message\"}"))
+        XCTAssertNil(XboxChannels.serverNotice("{\"type\":\"HandshakeAck\"}"))
+
+        // Input/Packet.ts: 14 bayt başlık + 1 bayt sayı + 23 bayt kumanda karesi; tür 2 = Gamepad.
+        let packet = XboxChannels.gamepadPacket(sequence: 9, timestampMs: 50, leftThumbX: XboxChannels.idlePulseLeftThumbX)
+        XCTAssertEqual(packet.count, 38)
+        XCTAssertEqual(Array(packet[0..<6]), [2, 0, 9, 0, 0, 0])
+        XCTAssertEqual(Array(packet[14..<20]), [1, 0, 0, 0, 0x00, 0x10])
+        XCTAssertEqual(Array(packet[20..<30]), [UInt8](repeating: 0, count: 10))
+        XCTAssertEqual(Array(packet[30..<38]), [1, 0, 0, 0, 0, 0, 0, 1])
+        XCTAssertEqual(Array(XboxChannels.gamepadPacket(sequence: 10, timestampMs: 82)[18..<20]), [0, 0])
+    }
+
     func testFrameAckPacketMatchesPlayer() {
         // Input/Packet.ts: 14 bayt başlık + 1 bayt sayı + kare başına 28 bayt; tür 1 = Metadata.
         let frames = [XboxFrameAck(serverDataKey: 5, arrivalMs: 100, decodedMs: 104), XboxFrameAck(serverDataKey: 3000, arrivalMs: 116, decodedMs: 120)]

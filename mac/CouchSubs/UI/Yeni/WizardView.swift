@@ -398,7 +398,7 @@ private struct ConsoleChoiceStep: View {
             }
         }
         if model.showsUsageNotice {
-            Text("CouchSubs measures how the app is used without linking it to you; no subtitle text, picture or account data is sent. You can turn this off in Settings › Game packs › Usage data.")
+            Text("CouchSubs measures how the app is used without linking it to you; no subtitle text, picture or account data is sent. You can turn this off in Settings › App › Privacy.")
                 .dsMuted().padding(.top, DS.space("l"))
         }
     }
@@ -570,7 +570,7 @@ private struct ConnectPS5Step: View {
                     .frame(width: 56, height: 56)
                 }
                 VStack(alignment: .leading, spacing: DS.space("xxs")) {
-                    Text(consoles.isEmpty ? "Searching for the PS5" : "PS5 Found").font(.dsH3)
+                    Text(consoles.isEmpty ? "Searching for the PS5 / PS4" : "Console Found").font(.dsH3)
                     Text(consoles.isEmpty ? "Scanning devices on the same network." : "Choose the one you want to connect to.").dsMuted()
                 }
                 Spacer()
@@ -621,7 +621,7 @@ private struct ConnectPS5Step: View {
             let chosen: LocalizedStringKey? = selected.map { host in
                 LocalizedStringKey(String(format: String(localized: "%@ selected."), consoles.first { $0.host == host }?.name ?? host))
             }
-            let foundTitle: LocalizedStringKey = found ? "PS5 Found" : "Searching for the PS5"
+            let foundTitle: LocalizedStringKey = found ? "Console Found" : "Searching for the PS5 / PS4"
             let steps: [DSStepTimeline.Step] = [
                 DSStepTimeline.Step(title: "PlayStation Account", detail: "Signed in with the second account.",
                                     state: stepPhase(done: account, current: true)),
@@ -632,6 +632,8 @@ private struct ConnectPS5Step: View {
             DSStepTimeline(steps: steps)
             Text("Turn on the PS5. As the second user, open Settings › System › Remote Play › Pair Device and enter the 8-digit code shown there.")
                 .dsMuted().padding(.top, DS.space("xs"))
+            // PS4'te eşleştirme menüsü başka yerde.
+            Text("On a PS4: Settings › Remote Play Connection Settings › Add Device, with the second account.").dsMuted()
             TextField("8-digit code", text: Binding(get: { pin }, set: { pin = $0; if !$0.isEmpty { paired = false } }), prompt: Text(verbatim: "12345678"))
                 .textFieldStyle(DSTextFieldStyle(mono: true))
                 .onSubmit { Task { await register() } }
@@ -901,7 +903,7 @@ private struct HDMIStep: View {
                             .buttonStyle(DSButtonStyle(kind: .secondary, fullWidth: true))
                     }
                 }
-                Text("The choice is remembered. You can change it later in Settings › Consoles.").dsMuted()
+                Text("The choice is remembered. You can change it later in Settings › Devices.").dsMuted()
             }
             .frame(width: 340)
         }

@@ -40,17 +40,22 @@ internal sealed class ScreenLock
     /// <summary>Hazır alanlar kilide girer ve yollar arası çakışma çözülür (#1391). false yalnız denemelerde (beta.108).</summary>
     internal bool Routes { get; set; } = true;
 
-    /// <summary>Yolun önceliği (küçük olan kalır): görev kutusu, otomatik ekran yazısı, hazır alan, diğer.</summary>
+    /// <summary>Yolun önceliği (küçük olan kalır): görev kutusu ve kenar bildirimi, otomatik ekran yazısı, hazır alan, diğer.</summary>
     internal static int Rank(string id)
     {
-        if (id == MissionLine.AreaId) return 0;
+        if (id == MissionLine.AreaId || ScreenNotices.IsNotice(id)) return 0;
         if (ScreenTextAreas.IsAuto(id)) return 1;
         if (GameAreaPresets.IsPreset(id)) return 2;
         return 3;
     }
 
-    /// <summary>Kilidin dışında kalıp yine de üstüne çizilmeyecek yol (görev kutusu).</summary>
-    internal static bool Blocks(string id) => id == MissionLine.AreaId;
+    /// <summary>
+    /// Kilidin dışında kalıp yine de üstüne çizilmeyecek yol: görev kutusu ve kenar bildirimi. #1443 (beta.116, günlük
+    /// 10:36:06): GTA 6'nın sağ alttaki mesaj kartını hem bildirim alanı hem otomatik ekran yazısı okuyordu; ikisi de kartın
+    /// yanına ikiz kutu çiziyor, kutular üst üste biniyordu ("mesaj alanları karışıyor, karakterler birbirine giriyor").
+    /// Artık bildirimin kutusuyla çakışan ekran yazısı çizilmez (Mac/iPhone ve Android aynı).
+    /// </summary>
+    internal static bool Blocks(string id) => id == MissionLine.AreaId || ScreenNotices.IsNotice(id);
 
     /// <summary>Başka yolun kutusuyla (küçüğünün alanına oranla) en az bu kadar örtüşen kutu çakışır.</summary>
     internal const double RouteOverlap = 0.1;
@@ -638,8 +643,47 @@ internal sealed class ScreenLock
         return old with { Style = style, Paint = paint };
     }
 
+    /// <summary>Aynı öncelikteki öbür alanların öğeleri.</summary>
+    private static List<(string Id, ScreenTranslation.Item Item)> SameRank(
+        string id, IEnumerable<(string Id, IReadOnlyList<ScreenTranslation.Item> Items)> areas)
+    {
+        var rank = Rank(id);
+        return [.. areas.Where(area => area.Id != id && Rank(area.Id) == rank).SelectMany(area => area.Items.Select(item => (area.Id, item)))];
+    }
+
+    /// <summary>Kapladığı en büyük dikdörtgenin alanı (örtü, yanına yazılan ya da ikiz kutu).</summary>
+    private static double Extent(ScreenTranslation.Item item) =>
+        Footprint(item).Max(box => Math.Max(0, box.Right - box.Left) * Math.Max(0, box.Bottom - box.Top));
+
+    /// <summary>
+    /// Aynı yolun iki alanı aynı yazıyı aynı yere çiziyor: kutuları küçüğünün en az <see cref="SamePlace"/> kadarıyla örtüşüyor
+    /// ya da yazıları aynı/biri ötekinin parçası ve kutuları çakışıyor (<see cref="RouteOverlap"/>).
+    /// </summary>
+    internal static bool SameSpot(ScreenTranslation.Item a, ScreenTranslation.Item b)
+    {
+        var (fa, fb) = (Footprint(a), Footprint(b));
+        if (fa.Any(x => fb.Any(y => Overlap(x, y) >= SamePlace))) return true;
+        if (!Clash(fa, fb)) return false;
+        var (ka, kb) = (Key(a.Source), Key(b.Source));
+        return Similar(ka, kb) || Part(ka, kb);
+    }
+
+    /// <summary>
+    /// Öğe aynı öncelikteki başka alanın öğesinin kopyası ve o daha büyük (eşitse kimliği önce gelen kalır): aynı yer için tek
+    /// örtü. #1391 (beta.115): haritada iki otomatik alan aynı kartı okuyunca (günlük 13:29:34, aynı anda "ROB VICKI'S BOSS"
+    /// iki okuma) ikisi de çiziliyordu; yalnız farklı öncelikteki yollar ayıklanıyordu, kart Türkçesi kartın içinde ve
+    /// solunda gri kutuda iki kez görünüyordu. Mac/iPhone ve Android aynı.
+    /// </summary>
+    internal static bool Shadowed(string id, ScreenTranslation.Item item, IEnumerable<(string Id, ScreenTranslation.Item Item)> peers)
+    {
+        var size = Extent(item);
+        return peers.Any(peer => peer.Id != id && SameSpot(peer.Item, item)
+            && (Extent(peer.Item) > size || (Extent(peer.Item) == size && string.CompareOrdinal(peer.Id, id) < 0)));
+    }
+
     /// <summary>İzleyicinin istediği, yollar arası çakışması çözülmüş hâli: alanlar öncelik sırasıyla yerleşir; daha öncelikli
-    /// yolun kutusuyla çakışan öğe çizilmez, bütün öğeleri çakışan alan hiç gönderilmez.</summary>
+    /// yolun kutusuyla çakışan öğe çizilmez, bütün öğeleri çakışan alan hiç gönderilmez. Aynı öncelikteki iki alanın aynı yere
+    /// düşen öğelerinden yalnız büyüğü çizilir (<see cref="Shadowed"/>).</summary>
     private Dictionary<string, Payload> Resolved()
     {
         var result = new Dictionary<string, Payload>();
@@ -664,7 +708,9 @@ internal sealed class ScreenLock
                 result[id] = payload;
                 continue;
             }
-            var keep = items.Where(item => Free(Footprint(item))).ToList();
+            var peers = SameRank(id, intended.Select(pair => (pair.Key, pair.Value.Blocks ?? [])))
+                .Where(peer => Free(Footprint(peer.Item))).ToList();
+            var keep = items.Where(item => Free(Footprint(item)) && !Shadowed(id, item, peers)).ToList();
             if (keep.Count < items.Count) hidden[id] = items.Count - keep.Count;
             if (keep.Count == 0) continue;
             boxes.AddRange(keep.Select(item => (rank, Footprint(item))));
@@ -722,7 +768,10 @@ internal sealed class ScreenLock
         {
             if (slot.Id is { } owner && Rank(owner) < rank && slot.Item is { } item) above.Add(Footprint(item));
         }
-        return [.. all.Where(item => !above.Any(a => Clash(a, Footprint(item))))];
+        // Aynı öncelikteki başka alanın yuvasında aynı yere düşen büyük öğe varsa küçük kopya çizilmez (Shadowed).
+        var peers = slots.Where(s => s.Id is { } owner && owner != id && Rank(owner) == rank && s.Item is not null)
+            .Select(s => (s.Id!, s.Item!)).ToList();
+        return [.. all.Where(item => !above.Any(a => Clash(a, Footprint(item))) && !Shadowed(id, item, peers))];
     }
 
     private Send? Render(string id)

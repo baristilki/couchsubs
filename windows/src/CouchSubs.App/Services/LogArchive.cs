@@ -33,7 +33,7 @@ public static class LogArchive
         string zip;
         try
         {
-            zip = await Task.Run(() => LogShare.MakeZip(LogsFolder, Path.Combine(Path.GetTempPath(), "CouchSubs"), header, DateTime.Now));
+            zip = await Task.Run(() => LogShare.MakeZip(LogsFolder, Path.Combine(Path.GetTempPath(), "CouchSubs"), header, DateTime.Now, CrashRecords.DefaultDirectory));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {

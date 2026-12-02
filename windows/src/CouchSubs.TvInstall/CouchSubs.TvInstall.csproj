@@ -11,6 +11,8 @@
 
   <ItemGroup>
     <PackageReference Include="TizenSdb.Core" Version="1.1.9" />
+    <!-- Kablosuz hata ayıklamanın (Android 11+) TLS 1.3'ü ve anahtar dışa aktarımı (AdbTls.cs); SSH.NET de aynı sürümü kullanır. -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
   </ItemGroup>
 
   <ItemGroup>
@@ -20,6 +22,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="CouchSubs.TvInstall.Tests" />
+    <!-- self-test: kablosuz hata ayıklamanın SPAKE2'si ve TLS sertifikası yayın (AOT) derlemesinde de çalışıyor mu. -->
+    <InternalsVisibleTo Include="couchsubs-tv-helper" />
   </ItemGroup>
 
 </Project>

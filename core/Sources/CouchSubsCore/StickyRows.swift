@@ -51,6 +51,32 @@ public struct StickyRows {
         /// çıkınca konuşma çevrilmiyordu; `lingerMs` kuralı konuşmayı (eski satır) görev sanıp atıyor, görevi altyazı
         /// olarak gönderiyordu.
         var joined = false
+        /// Daha önce sabit sayılmış HUD etiketinin yeniden okunuşu (`rememberedHudLimit`).
+        var hud = false
+    }
+
+    /// Sabit sayılan kırıntı satırlar (`OcrNoise.isCrumb`: kenardan kesilmiş HUD etiketi) oturum boyunca hatırlanır. Lies of
+    /// P (#1576, beta.117): sol alttaki "Arm of Steel" HUD yazısı alanın kenarından kesilip "rm of Steel" okunuyor; yanında
+    /// konuşma varken sabit sayılıyor ama konuşma bitip tek başına kalınca (ya da HUD solup yeniden belirince) altyazı gibi
+    /// çevriliyor, Türkçesi ("Çelik Oda") TV'de yarım dakika asılı kalıyordu (12 dakikada 30'dan fazla kez). Hatırlanan
+    /// etikete benzeyen (`hudSimilarity`), en çok dört sözcüklü, cümle sonu ve konuşan adı taşımayan satır tek başına da
+    /// altyazı sayılmaz. Kırıntı görev satırı olamadığı (`MissionLine.isCandidate`) için görev satırları bundan etkilenmez;
+    /// konuşma (büyük harfle başlayan cümle) kırıntı olmadığı için hatırlanmaz (Windows: StickyRows, Android: StickyRows).
+    private var rememberedHud: [String] = []
+    /// Kenardan kesilen etiketin okunuşları çok oynar ("rm of Stccl", "Irm of Steel", "of Steel").
+    public static let hudSimilarity = 0.7
+    /// En çok bu kadar HUD etiketi hatırlanır (en eskisi düşer).
+    public static let rememberedHudLimit = 12
+    /// Son `filter` çağrısında hatırlanan HUD etiketi diye yeni çıkarılan satırlar (günlük için).
+    public private(set) var newlyHud: [String] = []
+
+    private static func isLabel(_ line: String) -> Bool {
+        line.split(whereSeparator: \.isWhitespace).filter { $0.contains(where: \.isLetter) }.count <= 4
+            && !SubtitleStabilizer.endsSentence(line) && SpeakerPrefix.split(line) == nil
+    }
+
+    private func isRememberedHud(_ text: String, _ line: String) -> Bool {
+        Self.isLabel(line) && rememberedHud.contains { TextMatch.isSimilar(text, $0, threshold: Self.hudSimilarity) }
     }
 
     private var rows: [Row] = []
@@ -66,6 +92,8 @@ public struct StickyRows {
     /// Okumanın sabit (HUD) satırları çıkarılmış hali. `time`: milisaniye saati.
     public mutating func filter(_ reading: Reading, at time: Int) -> Reading {
         newlySticky = []
+        newlyHud = []
+        var hud = [Bool](repeating: false, count: reading.lines.count)
         var matched: [Int?] = []
         var used = Set<Int>()
         var created: [Int] = []
@@ -81,12 +109,26 @@ public struct StickyRows {
                     rows[index].grown = time
                 }
                 used.insert(index)
-                matched.append(index)
+                if rows[index].hud || !rows[index].sticky && isRememberedHud(text, line.text) {
+                    if !rows[index].hud { newlyHud.append(line.text) }
+                    rows[index].hud = true
+                    hud[matched.count] = true
+                    matched.append(nil)
+                } else {
+                    matched.append(index)
+                }
             } else {
                 rows.append(Row(text: text, raw: line.text, since: time, lastSeen: time, grown: time))
                 used.insert(rows.count - 1)
-                created.append(matched.count)
-                matched.append(rows.count - 1)
+                if isRememberedHud(text, line.text) {
+                    newlyHud.append(line.text)
+                    rows[rows.count - 1].hud = true
+                    hud[matched.count] = true
+                    matched.append(nil)
+                } else {
+                    created.append(matched.count)
+                    matched.append(rows.count - 1)
+                }
             }
         }
         let present = matched.compactMap { $0 }
@@ -97,7 +139,13 @@ public struct StickyRows {
             // parçası ya da HUD kırıntısı yüzünden görev/HUD sayılmasın (GitHub #854).
             if present.contains(where: { rows[$0].since - since >= Self.youngerByMs && !OcrNoise.isCrumb(rows[$0].raw) }) {
                 rows[index].sticky = true
-                newlySticky.append(reading.lines[matched.firstIndex(of: index)!].text)
+                let label = reading.lines[matched.firstIndex(of: index)!].text
+                newlySticky.append(label)
+                if OcrNoise.isCrumb(rows[index].raw), Self.isLabel(label), TextMatch.normalize(label).count >= 6,
+                   !rememberedHud.contains(where: { TextMatch.isSimilar(rows[index].text, $0) }) {
+                    rememberedHud.append(rows[index].text)
+                    if rememberedHud.count > Self.rememberedHudLimit { rememberedHud.removeFirst() }
+                }
             }
         }
         // Konuşan adıyla başlayan satır ("JASON: …") her zaman altyazıdır: görev/HUD sayılıp atılmaz (Windows, Android
@@ -106,7 +154,9 @@ public struct StickyRows {
         let spoken = reading.lines.map { SpeakerPrefix.split($0.text) != nil }
         newlySticky.removeAll { SpeakerPrefix.split($0) != nil }
         let kept = zip(reading.lines, matched).enumerated()
-            .filter { position, pair in spoken[position] || !lingering[position] && (pair.1.map { !rows[$0].sticky } ?? true) }
+            .filter { position, pair in
+                !hud[position] && (spoken[position] || !lingering[position] && (pair.1.map { !rows[$0].sticky } ?? true))
+            }
             .map(\.element.0)
         removed = zip(reading.lines, matched).enumerated()
             .filter { position, pair in !spoken[position] && (lingering[position] || (pair.1.map { rows[$0].sticky } ?? false)) }
@@ -199,6 +249,8 @@ public struct StickyRows {
         rows.removeAll()
         previous = []
         newlySticky = []
+        newlyHud = []
         removed = []
+        rememberedHud.removeAll()
     }
 }

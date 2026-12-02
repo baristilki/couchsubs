@@ -25,12 +25,21 @@ public enum SamsungSdbOpen
 /// uygulaması 0.9.104'ten beri öne gelince akışı yeniden kurar), bağlanmazsa uygulama sdb ile kapatılıp yeniden açılır
 /// (sayfa temiz yüklenir). Mac, iPhone ve Android ile aynı.
 /// </para>
+/// <para>
+/// TV'nin adresi değişince (modem TV'ye yeni adres verdi; Samsung 55QN70F, 30 Kas): sdb kayıtlı eski adrese gidip
+/// açamıyor, uzaktan kumanda yolu (<c>connectRemote</c>, TV'yi ağda yeniden bulur) TV'yi yeni adreste bulup açma komutunu
+/// 8002'den gönderiyordu; Tizen 9.0 bu komutu sessizce yok sayıyor (#412), uygulama açılmıyordu. Bekçi de sdb'yi çeviri
+/// bitene kadar eski adrese yöneltiyordu: kullanıcı TV'yi elle yeniden eklemek zorunda kalıyordu. Artık
+/// <c>connectRemote</c> TV'yi yeni adreste bulduysa (<c>currentHost</c> değişti) 8002'den önce sdb yeni adreste bir kez
+/// daha denenir.
+/// </para>
 /// </summary>
 /// <param name="openWithSdb">sdb ile açar; argüman true ise önce kapatır (<c>was_kill</c>).</param>
 /// <param name="appConnected">TV uygulaması bilgisayara bağlı mı (altyazı akışı açık).</param>
+/// <param name="currentHost">TV'nin şu an bilinen adresi (bekçinin yeniden bulucusundaki kayıt); sdb de bu adrese gitmeli.</param>
 public sealed class SamsungLauncher(Func<bool, Task<SamsungSdbOpen>> openWithSdb, Func<bool> appConnected,
                                     Func<Task<ITvControl>> connectRemote, TimeSpan? resumeWait = null, TimeSpan? poll = null,
-                                    Action<string>? log = null) : ITvControl
+                                    Action<string>? log = null, Func<string>? currentHost = null) : ITvControl
 {
     /// <summary>"resumed"dan sonra TV uygulamasının kendiliğinden bağlanması için beklenen süre.</summary>
     public static readonly TimeSpan ResumeWait = TimeSpan.FromSeconds(10);
@@ -38,24 +47,38 @@ public sealed class SamsungLauncher(Func<bool, Task<SamsungSdbOpen>> openWithSdb
     private readonly TimeSpan wait = resumeWait ?? ResumeWait;
     private readonly TimeSpan every = poll ?? TimeSpan.FromMilliseconds(500);
     private readonly Action<string> write = log ?? SubtitleLog.Write;
+    private readonly Func<string> host = currentHost ?? (() => "");
 
     public async Task LaunchAsync(string appId, IReadOnlyDictionary<string, string> parameters, CancellationToken cancellationToken = default)
+    {
+        var before = host();
+        if (await OpenWithDeveloperConnectionAsync(cancellationToken)) return;
+        using var remote = await connectRemote();
+        var now = host();
+        if (now != before)
+        {
+            write($"Samsung: TV yeni adreste bulundu ({before} → {now}); geliştirici bağlantısı (sdb) yeni adreste deneniyor");
+            if (await OpenWithDeveloperConnectionAsync(cancellationToken)) return;
+        }
+        await remote.LaunchAsync(appId, parameters, cancellationToken);
+    }
+
+    /// <summary>sdb ile açar. Açıldıysa ya da uygulama zaten çalışıyorsa ("resumed") true: uzaktan kumanda yolu denenmez.</summary>
+    private async Task<bool> OpenWithDeveloperConnectionAsync(CancellationToken cancellationToken)
     {
         switch (await openWithSdb(false))
         {
             case SamsungSdbOpen.Launched:
-                return;
+                return true;
             case SamsungSdbOpen.Resumed:
-                if (await WaitForConnectionAsync(cancellationToken)) return;
+                if (await WaitForConnectionAsync(cancellationToken)) return true;
                 write($"Samsung: TV uygulaması çalışıyordu (resumed) ama {wait.TotalSeconds:0} sn'de bağlanmadı; kapatılıp yeniden açılıyor");
                 var restarted = await openWithSdb(true);
                 if (restarted != SamsungSdbOpen.Launched)
                     write($"Samsung: TV uygulaması kapatılıp açılamadı ({restarted.ToString().ToLowerInvariant()}); uzaktan kumanda yolu denenmiyor, bekçi yeniden dener");
-                return;
+                return true;
             default:
-                using (var remote = await connectRemote())
-                    await remote.LaunchAsync(appId, parameters, cancellationToken);
-                return;
+                return false;
         }
     }
 

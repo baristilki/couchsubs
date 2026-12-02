@@ -155,4 +155,30 @@ class SceneTextMemoryTest {
         val (requested, log) = run(recorded("gta6-01-lucia"), top, chat)
         assertEquals((requested + log).joinToString("\n"), listOf("Could I have another ice water, please?"), requested)
     }
+
+    /**
+     * Eğik sayılan satırın yatay ölçülen yeniden okunuşu çıkarılmaz; sözcük yeri bilinmeyen ya da yine eğik okunuşu
+     * çıkarılır (beta.112, Mafia: The Old Country: "me in San Celeste" ×20 zincirleme atılıyordu). Mac/Windows aynı.
+     */
+    @Test
+    fun levelRereadOfTiltedLineBreaksTheChain() {
+        fun line(text: String, middles: List<Double>): TextLine {
+            val words = text.split(" ").mapIndexed { index, word ->
+                TextWord(word, TextBox(0.3 + index * 0.1, middles[index] - 0.04, 0.38 + index * 0.1, middles[index] + 0.04))
+            }
+            return TextLine(text, TextBox(0.3, middles.min() - 0.04, 0.68, middles.max() + 0.04), words = words)
+        }
+        val memory = SceneTextMemory()
+        memory.remember(listOf("me İn San Celeşteh"), SceneText.TILTED_REASON, 0)
+        val level = line("me İn San Celeşte", listOf(0.8, 0.8, 0.8, 0.8))
+        assertEquals(listOf("me İn San Celeşte"), memory.filter(Reading(listOf(level)), 60).lines.map { it.text })
+        assertTrue(memory.removed.isEmpty())
+        val tilted = line("me İn San Celeşte", listOf(0.8, 0.76, 0.72, 0.68))
+        assertTrue(memory.filter(Reading(listOf(tilted)), 120).lines.isEmpty())
+        assertTrue(memory.filter(Reading(listOf(TextLine("me İn San Celeşte"))), 180).lines.isEmpty())
+        // Başka nedenle (tabela) hatırlanan satır yatay okunsa da çıkarılır.
+        memory.remember(listOf("ALL GUN SALES ARE FINAL"), SceneText.SIGN_REASON, 200)
+        val sign = line("ALL GUN SALES ARE FINAL", listOf(0.8, 0.8, 0.8, 0.8, 0.8))
+        assertTrue(memory.filter(Reading(listOf(sign)), 260).lines.isEmpty())
+    }
 }

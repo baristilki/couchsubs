@@ -1,0 +1,57 @@
+{
+  "about": "Hazır alanın kenarından taşan yazı (#1385, Android beta.111, GTA 6 haritası › Hikâye, görev kartı 'Behind on Payments'). Sentetik yerleşim, kullanıcının TV fotoğrafındaki satırların yerinden; oyun karesi değildir. Kutular alana oranlı [sol, üst, sağ, alt]. 'messages': GTA 6'nın hazır 'Messages' alanında okunan satırlar; kartın açıklaması alanın sol kenarından kesiliyor ('motel room.' sözcük arasından kesildiği için kenara değmiyor, 'cklace as' değiyor); 'cut': RegionWatcher.presetCut sonucu (aynı paragrafın satırları da kesik). 'help': hazır 'Help' alanında okunan satırlar; 'list': RegionWatcher.listCutAtAreaBottom (alanın alt kenarının dışına süren liste). Mac/iPhone PresetEdgeTests.swift, Windows PresetEdgeTests.cs ve Android PresetEdgeTest.kt aynı dosyayı okur.",
+  "messages": [
+    {
+      "name": "görev kartı alanın soluna taşıyor",
+      "lines": [
+        {"text": "motel room.", "box": [0.0407, 0.1143, 0.437, 0.1943], "cut": true},
+        {"text": "cklace as", "box": [0.0019, 0.2114, 0.2963, 0.2914], "cut": true},
+        {"text": "CENTER", "box": [0.74, 0.9286, 0.9259, 0.9857], "cut": false}
+      ]
+    },
+    {
+      "name": "kesik satır yok, kenara yakın mesaj çevrilir",
+      "lines": [
+        {"text": "Meet me at the motel.", "box": [0.06, 0.3, 0.7, 0.38], "cut": false},
+        {"text": "Bring the cash.", "box": [0.06, 0.39, 0.5, 0.47], "cut": false}
+      ]
+    },
+    {
+      "name": "kesik parçanın altındaki ayrı mesaj çevrilir",
+      "lines": [
+        {"text": "nd", "box": [0.0, 0.34, 0.035, 0.45], "cut": true},
+        {"text": "Just saw Moses. Thx", "box": [0.2, 0.5, 0.8, 0.58], "cut": false}
+      ]
+    }
+  ],
+  "help": [
+    {
+      "name": "Hikâye listesi alanın altından taşıyor",
+      "list": true,
+      "lines": [
+        {"text": "STORY", "box": [0.0286, 0.2692, 0.1714, 0.3654]},
+        {"text": "Tow the Ambulance", "box": [0.2571, 0.4423, 0.6571, 0.5385]},
+        {"text": "Look After Jason", "box": [0.2571, 0.6731, 0.6429, 0.7692]},
+        {"text": "Behind on Payments", "box": [0.2571, 0.9038, 0.6857, 0.9885]}
+      ]
+    },
+    {
+      "name": "liste alanın içinde bitiyor",
+      "list": false,
+      "lines": [
+        {"text": "Tow the Ambulance", "box": [0.2571, 0.1, 0.6571, 0.19]},
+        {"text": "Look After Jason", "box": [0.2571, 0.3, 0.6429, 0.39]},
+        {"text": "Behind on Payments", "box": [0.2571, 0.5, 0.6857, 0.59]}
+      ]
+    },
+    {
+      "name": "yardım kutusunun bitişik satırları",
+      "list": false,
+      "lines": [
+        {"text": "Press R1 to take cover behind", "box": [0.05, 0.62, 0.9, 0.71]},
+        {"text": "objects. Cover will protect you", "box": [0.05, 0.74, 0.92, 0.83]},
+        {"text": "from enemy fire.", "box": [0.05, 0.86, 0.5, 0.95]}
+      ]
+    }
+  ]
+}

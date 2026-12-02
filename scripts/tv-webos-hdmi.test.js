@@ -1169,6 +1169,23 @@ test('webOS findConsolePort: seçilen giriş, adı ve görüntü gelmezse sıray
   assert.deepStrictEqual(result, [null, null, null, []]);
 });
 
+// #1598: app.js kayıtlı girişte konsol yoksa doğru girişe geçmek için girişlerin sinyalini ve konsol olup olmadığını sorar.
+test('webOS inputStatus: girişler sıralı, sinyal ve konsol bilgisiyle; HDMI listesi yoksa boş', () => {
+  const reply = { devices: inputs([1, 'PS5', true], [2, 'HDMI 2', false], [3, 'Soundbar', true], [4, 'Xbox', false]) };
+  const tv = startTv({ luna: (uri) => (uri.endsWith('/getAllInputStatus') ? reply : null) });
+  let result = 'none';
+  tv.platform.inputStatus((list) => { result = JSON.parse(JSON.stringify(list)); });
+  assert.deepStrictEqual(result, [
+    { port: 1, label: 'PS5', signal: true, console: true },
+    { port: 4, label: 'Xbox', signal: false, console: true },
+    { port: 3, label: 'Soundbar', signal: true, console: false },
+    { port: 2, label: 'HDMI 2', signal: false, console: false }
+  ]);
+  reply.devices = 'bozuk';
+  tv.platform.inputStatus((list) => { result = JSON.parse(JSON.stringify(list)); });
+  assert.deepStrictEqual(result, []);
+});
+
 // LG siyah ekran (X, 27 Kas; LG C6 2026, webOS 26 ve güncellemeden sonra başka LG'ler; günlük yoktu): HDMI katmanının
 // durumu, TV'nin sürümü/modeli ve görüntü modu bilgisayarın/telefonun günlüğüne gider.
 test('webOS HDMI günlüğü: açılışta TV satırı (webOS, model, mod), ilk kare, hata, görüntüsüz giriş ve arkaya düşme yazılır', () => {

@@ -373,6 +373,50 @@ test('TV: "Zeminsiz"de her yerleşimde altyazı kutuları saydam', { skip }, () 
   }
 });
 
+// #1613: "Köşe: Köşeli" (style.corners = 'square') altyazı kutusunu, önceki satırları, örtüyü ve bizim çizdiğimiz ekran yazısı
+// ve ek alan kutularını düz dikdörtgen çizer. GTA 6 telefonunun balonu oyunun şeklini taklit eder, yuvarlak kalır. Alanı
+// göndermeyen eski bilgisayar ve "round" yuvarlak.
+test('TV: Köşeli seçilince altyazı, örtü ve ekran yazısı kutuları köşesiz; telefon balonu yuvarlak', { skip }, () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'couchsubs-corners-'));
+  try {
+    const screenItem = { text: 'Görevi tamamla', box: { left: .1, top: .05, right: .4, bottom: .09 }, line: .03 };
+    const phone = { text: 'Neredesin?', box: { left: .62, top: .4, right: .76, bottom: .44 }, line: .025,
+      surface: { background: '#2575A4', foreground: '#FFFFFF' } };
+    const scene = (corners) => `__send('style', ${JSON.stringify(Object.assign(tvStyle('cover'), { stackPrevious: true },
+      corners ? { corners } : {}))});
+      __send('subtitle', ${JSON.stringify({ text: 'Lucia: ' + SHORT, duration: 8000, box: ENGLISH })});
+      __send('subtitle', ${JSON.stringify({ text: 'Jason: ' + MEDIUM, duration: 8000, box: ENGLISH })});
+      __send('screen', ${JSON.stringify({ items: [screenItem], duration: 20000 })});
+      __send('region', ${JSON.stringify({ id: 'q', text: 'Demirciyi bul', box: { left: .7, top: .05, right: .95, bottom: .09 } })});
+      __send('region', ${JSON.stringify({ id: 'game-phone', text: 'Neredesin?', box: phone.box, blocks: [phone] })});`;
+    const events = `var out = {};
+      function radius(selector) { var el = document.querySelector(selector);
+        return el ? getComputedStyle(el).borderTopLeftRadius : 'yok'; }
+      function measure() { return { text: radius('#subtitle-text'), prev: radius('#subtitle-prev-text'),
+        cover: radius('#subtitle-cover'), screen: radius('#screen .item'), region: radius('#regions .region'),
+        phone: radius('#regions .region-blocks .item.phone'), square: document.body.className.indexOf('square') >= 0 }; }
+      ${scene(null)} out.old = measure();
+      ${scene('square')} out.square = measure();
+      ${scene('round')} out.round = measure();
+      var pre = document.createElement('pre'); pre.id = 'result';
+      pre.textContent = btoa(JSON.stringify(out)); document.body.appendChild(pre);`;
+    const m = result(run(['--virtual-time-budget=31000', '--dump-dom', tvPage(temp, events)], temp));
+    const detail = JSON.stringify(m);
+    for (const key of ['text', 'prev', 'cover', 'screen', 'region']) {
+      assert.notEqual(m.old[key], 'yok', key + ' ' + detail);
+      assert.notEqual(m.old[key], '0px', key + ' ' + detail);
+      assert.equal(m.square[key], '0px', key + ' ' + detail);
+      assert.equal(m.round[key], m.old[key], key + ' ' + detail);
+    }
+    assert.equal(m.square.square, true, detail);
+    assert.equal(m.round.square, false, detail);
+    assert.notEqual(m.square.phone, 'yok', detail);
+    assert.notEqual(m.square.phone, '0px', 'telefon balonu oyunun şeklini korumalı: ' + detail);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
 test('TV: örtüde yazı boyu sabit, uzun satırda da küçülmez', { skip }, () => {
   const fonts = tvFonts();
   // Seçilen boy 46: 3 satıra sığmayan satır da 46 (daha çok satıra bölünür); boy ayarı değişince yeni boy.

@@ -163,6 +163,33 @@ public static class NoticeCard
         return (kept, cards.Select(entry => (new Reading(entry.Lines.OrderBy(line => order[line])).PlacedIn(area), entry.Card)).ToList());
     }
 
+    /// <summary>Bloğun sol kenarı (karede) en az bu kadar sağdaysa blok kartın yerindedir: GTA 6'nın altyazısı ortalıdır,
+    /// sol kenarı karenin ortasını geçmez; kartlar 0,68–0,81'den başlar.</summary>
+    public const double SideLeft = 0.6;
+
+    /// <summary>Kart bulunamayan sağ kenar bloğunun günlükteki nedeni.</summary>
+    public const string SideReason = "sağ kenardaki bildirim kartının yeri, kart henüz bulunamadı";
+
+    /// <summary>
+    /// GTA 6'da (kart araması açıkken) kartı bulunamayan sağ kenar blokları (<see cref="SideLeft"/>) altyazı değildir.
+    /// #1443 (beta.116, günlük 09:28:35 ve 11:03:20): uzun mesaj kartın içinde kayarken (ya da karanlık sahnede) kart 6–10 sn
+    /// bulunamadı; alanın kestiği parçalar ("Hey, hope y, / of", "off the stuff / Felipe, he se", "Felipe, he s / trash
+    /// Brian'") altyazı diye art arda çevrilip birer saniye gösterildi ("telefon mesajları gelip kaçıyor, okunmuyor"). Kart
+    /// bulununca kart kendi yerinde çevrilir; o zamana dek parçalar altyazıya girmez. Kalan satırlar okumadaki sırasıyla;
+    /// atılan bloklar alana oranlı (Mac/iPhone ve Android aynı).
+    /// </summary>
+    public static (Reading Kept, List<Reading> Side) WithoutSide(Reading reading, TextBox area)
+    {
+        if (reading.Lines.Count == 0 || reading.Lines.Any(line => line.Box is null)) return (reading, []);
+        var side = Reading.Blocks(reading.Lines, area)
+            .Where(block => block.Select(line => line.Box!.Value.PlacedIn(area)).Aggregate((a, c) => a.Union(c)).Left >= SideLeft)
+            .ToList();
+        if (side.Count == 0) return (reading, []);
+        var taken = new HashSet<TextLine>(side.SelectMany(block => block), ReferenceEqualityComparer.Instance);
+        return (new Reading(reading.Lines.Where(line => !taken.Contains(line))),
+                [.. side.Select(block => new Reading(reading.Lines.Where(line => block.Any(b => ReferenceEquals(b, line)))))]);
+    }
+
     /// <summary>Kutu kartın içinde mi (yazı tanımanın kutu payıyla).</summary>
     internal static bool Contains(TextBox card, TextBox box)
     {

@@ -473,7 +473,8 @@ struct AndroidTVInstallSection: View {
     }
 
     private func install(allowReplace: Bool = false, replaceForeign: Bool = false) {
-        guard let initial = AndroidTvInstaller.parseAddress(address, defaultPort: wireless ? 0 : AdbConnection.defaultPort), initial.1 > 0 else {
+        // Kablosuz hata ayıklamada port yazılmazsa (0) ağda aranır (#1433; aşağıda AdbDiscovery.resolvePort).
+        guard let initial = AndroidTvInstaller.parseAddress(address, defaultPort: wireless ? 0 : AdbConnection.defaultPort), wireless || initial.1 > 0 else {
             phase = .failed(text: TVText.androidNeedPort)
             return
         }
@@ -514,13 +515,51 @@ struct AndroidTVInstallSection: View {
                     address = host
                 }
             }
-            let target = resolved
+            var found = resolved
+            var installPairing = selectedPairing
+            if usedWireless, resolved.1 == 0 {
+                // Formda bağlantı portu yok: ağda (mDNS) aranır; bulunamazsa kod varsa yalnız eşlenir (kod boşa gitmesin) ve
+                // port istenir. Windows, Mac ve Android'le aynı sıra (AdbDiscovery.resolvePort).
+                let host = resolved.0
+                let pairing = selectedPairing
+                do {
+                    let resolution = try await AdbDiscovery.resolvePort(port: 0, pairs: pairing != nil, discover: {
+                        let port = await AdbDiscovery.findConnectPort(host: host)
+                        InstallLog.shared.write("TV kurulumu (Android TV): formda port yok; ağda (mDNS) " + (port.map { "bulundu: \(host):\($0)" } ?? "bulunamadı"))
+                        return port
+                    }, pair: {
+                        try await Task.detached { try AndroidTvInstaller(host: host, port: 0, pairing: pairing).pairOnly() }.value
+                    })
+                    switch resolution {
+                    case .needPort:
+                        phase = .failed(text: TVText.androidNeedPort)
+                        return
+                    case .pairedNeedPort:
+                        pairCode = ""
+                        phase = .failed(text: TVText.androidPairedNeedPort)
+                        return
+                    case .port(let port, let pairs):
+                        found = (host, UInt16(port))
+                        installPairing = pairs ? pairing : nil
+                        if !pairs { pairCode = "" }
+                        address = "\(host):\(port)"
+                    }
+                } catch let failure as AndroidInstallFailure {
+                    phase = .failed(text: failureText(failure))
+                    return
+                } catch {
+                    phase = .failed(text: TVText.androidErrPairing)
+                    return
+                }
+            }
+            let target = found
+            let chosenPairing = installPairing
             do {
                 guard TVPackages.androidVersion != nil else { throw AndroidInstallFailure(error: .packageMissing) }
                 // Uygulama telefonun adresiyle açılır: TV telefonu ağda aramadan bağlanır.
                 let launchParams = await model.androidLaunchParams(host: target.0)
                 let result = try await runInstall({ progress in
-                    let installer = AndroidTvInstaller(host: target.0, port: target.1, pairing: selectedPairing, progress: progress)
+                    let installer = AndroidTvInstaller(host: target.0, port: target.1, pairing: chosenPairing, progress: progress)
                     installer.launchParams = launchParams
                     return try installer
                         .ensureInstalled(apk: { try TVPackages.androidPackage() }, version: TVPackages.androidVersion, allowReplace: allowReplace,

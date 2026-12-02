@@ -6,7 +6,7 @@
   'use strict';
 
   // TV uygulamasının sürümü: appinfo.json, tv-tizen/config.xml ve tv-android/app/build.gradle ile aynı tutulur.
-  var APP_VERSION = '0.9.131';
+  var APP_VERSION = '0.9.135';
   var t = window.t;
   var config = window.COUCHSUBS_CONFIG || {};
   var platform = window.COUCHSUBS_PLATFORM;
@@ -408,6 +408,8 @@
   // Parametrelerdeki sunucu ve HDMI tercihini uygular; sunucu değiştiyse yeniden bağlanır.
   function applyParams(params) {
     if (params.hdmi >= 1 && params.hdmi <= 4) chooseHdmiFromComputer(Number(params.hdmi));
+    // Bekçi TV'nin başka HDMI girişine geçtiğini görüp uygulamayı yeniden açtı (#1598).
+    if (Number(params.seenInput) >= 1 && Number(params.seenInput) <= 4) noteSeenInput(Number(params.seenInput));
     if (params.server) {
       var address = params.server.replace(/\/+$/, '');
       var oldKey = serverKey(address);
@@ -436,10 +438,15 @@
   }
 
   // Kullanıcı girişi kendisi seçti (sayı tuşu, ◀▶, giriş kutusu): seçim saklanır, otomatik deneme sırası bırakılır.
+  // Uygulamanın az önce kendiliğinden bıraktığı giriş yeniden seçildiyse (geçişi geri aldı) o giriş için bir daha
+  // kendiliğinden geçilmez (#1598, aşağıda). Bekçinin gördüğü eski girişler unutulur.
   function chooseHdmi(port) {
     autoQueue = [];
     hdmiPort = port;
     save('hdmi', hdmiPort);
+    if (load('hdmiMovedFrom') === String(port)) save('hdmiPinned', port);
+    save('hdmiSeen', '[]');
+    userChoiceAt = Date.now();
     showHdmi(hdmiPort);
   }
 
@@ -469,6 +476,7 @@
       sourceError: ['sourceError', 'bad']
     };
     watchPicture(port);
+    scheduleInputChecks();
     platform.showHdmi(port, $('video-host'), function (kind) {
       setStatus('st-video', t(statuses[kind][0]), statuses[kind][1]);
       // Giriş değişince çözünürlük de değişir; görüntü gelince yeniden okunur.
@@ -542,6 +550,7 @@
       if (pictureOk || (platform.hasPicture && platform.hasPicture())) return;
       if (tryNextInput(port)) return;
       showNoPicture(port, false);
+      checkInput('no picture');
     }, NO_PICTURE_MS);
   }
 
@@ -733,6 +742,167 @@
       setStatus('st-hdmi', port + ' — ' + label + ' (' + t('auto') + ')');
       if (guessed) askConsoleInput(port);
     });
+  }
+
+  // --- Yanlış kayıtlı giriş (#1598) ---
+  // LG OLED C6 (webOS 43.22.38) ve X'te bir LG: PS5 HDMI 1'deyken TV uygulaması kayıtlı HDMI 2'yi açıyordu (kurulumda ya
+  // da önceden seçilmiş). webOS boş girişte de "1920x1080 ready" bildirdiğinden görüntü gelmiş sayılıyor, ekran siyah
+  // kalıyordu; TV (HDMI-CEC) HDMI 1'e dönüyor, telefonun bekçisi bunu "kullanıcı başka girişe geçti" sayıp CouchSubs'ı
+  // yeniden öne getiriyor, uygulama 10-12 sn'de bir kapanıp açılıyordu. Kayıt kalıcı olduğundan yalnız iki uygulamayı
+  // kaldırıp kurmak düzeltiyordu. Artık iki kanıtla doğru girişe geçilir:
+  // 1. TV'nin giriş listesi (platform.inputStatus, yalnız LG): gösterilen girişte sinyal yok, başka girişte sinyal var ve
+  //    orası konsol olarak tanınıyor (ya da bekçi TV'nin oraya geçtiğini gördü); ya da gösterilen giriş konsol değilken
+  //    konsol başka girişte sinyalli. Dinlenmedeki konsolun (tanınan ama sinyalsiz) girişinden çıkılmaz.
+  // 2. Bilgisayar/telefon bekçisi TV'nin gösterilenden başka bir HDMI girişine geçtiğini görüp uygulamayı yeniden açınca
+  //    o girişi bildirir (başlatma parametresi seenInput). İki dakikada iki kez aynı giriş görülürse (bir kez kullanıcı da
+  //    geçmiş olabilir) oraya geçilir; giriş listesi oranın sinyalsiz olduğunu ya da gösterilenin sinyalli konsol
+  //    olduğunu söylüyorsa geçilmez.
+  // Giriş, gösterildikten sonra 3 dk boyunca 20 sn'de bir, öne gelişte, yeniden açılışta ve görüntü gelmeyince denetlenir.
+  // Geçilen giriş kaydedilir, TV'de kısa not çıkar, günlüğe "hdmi moved 2>1 (...)" yazılır. Kullanıcı bırakılan girişi
+  // kumandayla yeniden seçerse o giriş için bir daha kendiliğinden geçilmez (0 tuşu bunu da unutur).
+  var SEEN_WINDOW_MS = 120000;
+  var SEEN_REPEAT = 2;
+  var INPUT_CHECK_FIRST_MS = 3000;
+  var INPUT_CHECK_MS = 20000;
+  var INPUT_CHECK_FOR_MS = 180000;
+  var USER_CHOICE_QUIET_MS = 30000;
+  var INPUT_NOTE_MS = 9000;
+  var inputCheckTimer = null;
+  var inputCheckUntil = 0;
+  var inputCheckBusy = false;
+  var inputListLogged = 0;
+  var inputNoteTimer = null;
+  var userChoiceAt = 0;
+
+  function seenList() {
+    try {
+      var list = JSON.parse(load('hdmiSeen') || '[]');
+      return Object.prototype.toString.call(list) === '[object Array]' ? list : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function freshSeen() {
+    var now = Date.now();
+    return seenList().filter(function (s) {
+      return s && s.at <= now && now - s.at < SEEN_WINDOW_MS && s.port >= 1 && s.port <= 4;
+    });
+  }
+
+  function noteSeenInput(port) {
+    if (port === hdmiPort || demoRunning()) return;
+    var list = freshSeen();
+    list.push({ from: hdmiPort, port: port, at: Date.now() });
+    save('hdmiSeen', JSON.stringify(list.slice(-8)));
+    tvLog('hdmi seen ' + port + ' (showing ' + hdmiPort + ')');
+    checkInput('seen');
+  }
+
+  // Gösterilen girişten (from) en çok görülen giriş: {port, count} ya da null.
+  function seenFrom(from) {
+    var list = freshSeen();
+    var counts = {};
+    var best = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].from !== from || list[i].port === from) continue;
+      var count = counts[list[i].port] = (counts[list[i].port] || 0) + 1;
+      if (!best || count > best.count) best = { port: list[i].port, count: count };
+    }
+    return best;
+  }
+
+  // Karar: geçilecek giriş {port, why} ya da null. inputs: platform.inputStatus'un listesi (sıralı; yoksa null).
+  function inputVerdict(current, inputs, seen) {
+    if (load('hdmiPinned') === String(current)) return null;
+    var here = null, other = null, target = null, i;
+    for (i = 0; inputs && i < inputs.length; i++) {
+      var d = inputs[i];
+      if (d.port === current) here = d;
+      else if (d.signal && !other) other = d;
+      if (seen && d.port === seen.port) target = d;
+    }
+    if (seen && seen.count >= SEEN_REPEAT) {
+      var blocked = (target && !target.signal) || (here && here.signal && here.console && !(target && target.console));
+      if (!blocked) return { port: seen.port, why: 'tv went there' };
+    }
+    if (!other) return null;
+    if (!here) return { port: other.port, why: 'input missing' };
+    if (here.signal) return !here.console && other.console ? { port: other.port, why: 'console elsewhere' } : null;
+    if (here.console) return null;
+    if (other.console || (seen && seen.port === other.port)) return { port: other.port, why: 'no signal' };
+    return null;
+  }
+
+  function inputListText(inputs) {
+    var parts = [];
+    for (var i = 0; i < inputs.length; i++) {
+      parts.push(inputs[i].port + (inputs[i].signal ? '+' : '-') + (inputs[i].console ? 'c' : ''));
+    }
+    return parts.join(' ');
+  }
+
+  function checkInput(why) {
+    if (inputCheckBusy || demoRunning() || platform.pickPort || document.hidden || leaving) return;
+    if (Date.now() - userChoiceAt < USER_CHOICE_QUIET_MS) return;
+    var port = hdmiPort;
+    function decide(inputs) {
+      inputCheckBusy = false;
+      if (port !== hdmiPort || demoRunning()) return;
+      // Giriş listesi her gösterilen giriş için bir kez günlüğe gider ("hdmi inputs 1+c 2-": + sinyal, c konsol).
+      if (inputs && inputListLogged !== port) {
+        inputListLogged = port;
+        tvLog('hdmi inputs ' + inputListText(inputs) + ' (showing ' + port + ', ' + why + ')');
+      }
+      var verdict = inputVerdict(port, inputs, seenFrom(port));
+      if (verdict) moveInput(port, verdict.port, verdict.why);
+    }
+    if (typeof platform.inputStatus !== 'function') return decide(null);
+    inputCheckBusy = true;
+    try {
+      platform.inputStatus(decide);
+    } catch (e) {
+      inputCheckBusy = false;
+    }
+  }
+
+  function scheduleInputChecks() {
+    if (typeof platform.inputStatus !== 'function' || platform.pickPort) return;
+    inputCheckUntil = Date.now() + INPUT_CHECK_FOR_MS;
+    clearTimeout(inputCheckTimer);
+    inputCheckTimer = setTimeout(nextInputCheck, INPUT_CHECK_FIRST_MS);
+  }
+
+  function nextInputCheck() {
+    inputCheckTimer = null;
+    checkInput('timer');
+    if (Date.now() + INPUT_CHECK_MS <= inputCheckUntil) inputCheckTimer = setTimeout(nextInputCheck, INPUT_CHECK_MS);
+  }
+
+  function moveInput(from, to, why) {
+    if (to === hdmiPort) return;
+    autoQueue = [];
+    hdmiPort = to;
+    save('hdmi', to);
+    save('hdmiMovedFrom', from);
+    save('hdmiSeen', '[]');
+    tvLog('hdmi moved ' + from + '>' + to + ' (' + why + ')');
+    showHdmi(to);
+    setStatus('st-hdmi', hdmiText(to, 'movedInput'));
+    showInputNote(from, to);
+  }
+
+  function showInputNote(from, to) {
+    $('input-note-title').textContent = t('inputMovedTitle').replace('%1', from);
+    $('input-note-text').textContent = t('inputMovedText').replace('%2', to);
+    $('input-note').className = '';
+    clearTimeout(inputNoteTimer);
+    inputNoteTimer = setTimeout(hideInputNote, INPUT_NOTE_MS);
+  }
+
+  function hideInputNote() {
+    clearTimeout(inputNoteTimer);
+    $('input-note').className = 'hidden';
   }
 
   // --- Altyazı ---
@@ -1689,6 +1859,12 @@
   // Panel ve mesajları yerinde güncellenir (TV uygulaması 0.9.78; X, 22 Kas: "yazılar sürekli oynuyor"): aynı mesajın satırı
   // (anahtarı: parçası, yazısı, aynı yazının kaçıncı tekrarı) yeniden yaratılmaz, yeni mesaj alta eklenir, düşen mesaj
   // kalkar. Panel gerçekten yer değiştirince CSS geçişiyle bir kerede kayar.
+  function phoneRadius(el, item, height) {
+    // Satır ve yarıçap tüm ekranın yüksekliğine oranlıdır. Yeniden kullanılan balon eski göndericinin CSS değerine dönebilir.
+    var radius = typeof item.radius === 'number' && item.radius >= 0 ? (item.radius * height) + 'px' : '';
+    if (el.style.borderRadius !== radius) el.style.borderRadius = radius;
+  }
+
   function placePanel(host, items, card, width, height, panel) {
     var box = validBox(card.box);
     if (!panel) {
@@ -1787,6 +1963,7 @@
         row.couchsubsKey = rowKey;
         row.couchsubsPaint = paint;
       }
+      phoneRadius(bubble, message, height);
       rows.push(row);
     }
     // Sıra yalnız değiştiyse taşınır; yerinde kalan satıra dokunulmaz.
@@ -1917,6 +2094,7 @@
         row.couchsubsPaint = paint;
       }
       if (row.className !== rowClass) row.className = rowClass;
+      if (!listing) phoneRadius(row.firstChild, item, height);
       var left = Math.round((at.left - box.left) * width), top = Math.round((at.top - box.top) * height);
       var rowWidth = Math.max(1, Math.round((at.right - at.left) * width));
       // Kart en az telefondaki satır boyunda (bilgisayarın kutusu); Türkçe uzunsa kart uzar, alttakiler itilir.
@@ -2012,6 +2190,7 @@
       var styled = false;
       if (phone) {
         el.className += ' phone';
+        phoneRadius(el, item, height);
         var surface = item.surface;
         if (surface && phoneColor(surface.background) && phoneColor(surface.foreground)) {
           el.style.backgroundColor = surface.background;
@@ -2025,6 +2204,7 @@
         // (setApart: false) bunlar da altyazı gibi siyah kutuda.
         styled = applyLook(el, item);
       }
+      if (!phone && item.bubble === true) phoneRadius(el, item, height);
       fillText(el, item.text, item.icons);
       // Yandaki kenar payı bilgisayarın verdiği alanda kalır (room): tuş simgesinin üstüne binmez (#1203).
       var room = !phone && validBox(item.room);
@@ -3427,6 +3607,9 @@
     // "Ekran yazılarını altyazıdan ayır" (alanı göndermeyen eski bilgisayarda açık).
     setApart = style.setApart !== false;
     setBodyClass('band', bandShape);
+    // Köşe (TV uygulaması 0.9.132, #1613): "Köşeli"de altyazı kutusu, örtü ve bizim çizdiğimiz ekran yazısı kutuları düz
+    // dikdörtgen (style.css body.square). Alanı göndermeyen eski bilgisayarda yuvarlak kalır.
+    setBodyClass('square', style.corners === 'square');
     if (typeof style.background === 'number') {
       var alpha = Math.max(0, Math.min(100, style.background)) / 100;
       // Zemin saydamsa yazıya sert kontur eklenir (style.css, body.thin-bg).
@@ -3532,6 +3715,11 @@
   // tamamlanmadı, Tamam'a basın"da kalıyor, yeni istek göndermiyordu; telefonda çeviri sürse de onay penceresi hiç
   // çıkmıyordu.
   var PAIR_RETRY_MS = 3000;
+  // Verilen adresin /hello'su yanıtsız kalınca (TV'nin ağı açılışta henüz hazır değil, bilgisayar o an meşgul) aynı adres
+  // bu aralıkla yeniden sorulur; ağ taraması da sürer. Eskiden yalnız taranıyordu: tarama yalnız 8787'yi ve TV'nin ağını
+  // sorduğu için bilgisayar başka porttaysa (8787 doluydu, Linux'ta elle seçilen port) ya da TV'nin ağı bilinmiyorsa
+  // (tahmin edilen ağlar dakikalarca taranır) tek bir geç yanıt yüzünden TV bağlanmadan kalıyordu.
+  var HELLO_RETRY_MS = 5000;
   // Art arda yanıtsız kalan (ya da bozuk yanıt alan) eşleştirme isteği sayısı. GitHub #1058 (LG UK6470, iPhone): istek
   // telefona ulaşmadığında TV birkaç saniyede bir sessizce yeniden deniyor, bu arada kod olmadan "Bu kodu telefon/
   // bilgisayarda karşılaştırıp onaylayın" yazıyordu; kullanıcı olmayan kodu arıyordu. Artık kod gelene kadar "kod
@@ -3603,6 +3791,7 @@
         var asking = $('pairing').textContent;
         if (asking && asking !== t('pairRetry') && asking !== t('pairClosed')) notePairMiss('hello ' + status);
         scanForServer();
+        if (!hello) pairingTimer = setTimeout(function () { if (generation === connectionGeneration) connect(address); }, HELLO_RETRY_MS);
         return;
       }
       // Do not restart discovery while waiting for human approval.
@@ -4552,6 +4741,7 @@
     } else {
       if (!resumeAfterHidden()) reviveStream();
       noteVisible();
+      checkInput('visible');
     }
   }
   // Ekranın görünmez olduğunu document.hidden'dan başka yoldan bilen platform (Android TV: Activity onStop/onStart) çağırır.
@@ -4702,6 +4892,8 @@
       runNoPicture(noPictureActions[noPictureFocus]);
     } else if (code === 48) { // 0: elle seçimi unut, konsolu yeniden ara
       save('hdmi', '');
+      save('hdmiPinned', '');
+      save('hdmiMovedFrom', '');
       autoSelectConsole(function () {
         setStatus('st-hdmi', hdmiPort + ' (' + t('consoleNotFound') + ')', 'bad');
       });

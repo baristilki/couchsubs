@@ -1,0 +1,141 @@
+{
+  "_": "Sadeleştirilmiş Ayarlar'ın seçimleri: eski kayıt alanları → seçim (read) ve seçim → yazılan eski alanlar (write). Mac/iPhone SettingsChoicesTests.swift, Windows SettingsChoicesTests.cs ve Android SettingsChoicesTest.kt aynı dosyayı okur (Android kopyası app/src/test/resources/fixtures). Alan adları Mac/iPhone UserSettings adlarıdır (Windows PascalCase, Android packsEnabled = gamePacks, nameColorMode style içinde). 'fields'/'from' varsayılan ayarların üstüne yazılır; 'expect' yazmadan sonraki değerlerdir. 'inPlaceAvailable': true olan ya da drawScreenInPlace geçen vakalar yalnız Mac'te koşar (öbür platformlarda bu ayar yok).",
+  "screenText": {
+    "read": [
+      { "name": "varsayılan: kapalı", "fields": {}, "choice": "off" },
+      { "name": "otomatik kapalı, türler ne olursa olsun kapalı", "fields": { "autoScreenText": false, "gameAreaPresets": false, "screenTextMenus": true, "screenTextOther": true }, "choice": "off" },
+      { "name": "otomatik açık, varsayılan türler: görev ve ipuçları", "fields": { "autoScreenText": true }, "choice": "missionAndHelp" },
+      { "name": "otomatik açık, hazır alan kapalı da görev ve ipuçları", "fields": { "autoScreenText": true, "gameAreaPresets": false, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": false, "screenTextOther": false }, "choice": "missionAndHelp" },
+      { "name": "telefon türü seçimi etkilemez", "fields": { "autoScreenText": true, "screenTextPhone": false, "autoReadGamePhone": false }, "choice": "missionAndHelp" },
+      { "name": "dört tür açık: hepsi", "fields": { "autoScreenText": true, "gameAreaPresets": true, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": true, "screenTextOther": true }, "choice": "all" },
+      { "name": "dört tür açık, hazır alan kapalı: hepsi", "fields": { "autoScreenText": true, "gameAreaPresets": false, "screenTextMenus": true, "screenTextOther": true }, "choice": "all" },
+      { "name": "özel: otomatik kapalı, hazır alan açık", "fields": { "autoScreenText": false, "gameAreaPresets": true }, "choice": "custom" },
+      { "name": "özel: yalnız diğer açık", "fields": { "autoScreenText": true, "screenTextMission": false, "screenTextHelp": false, "screenTextMenus": false, "screenTextOther": true }, "choice": "custom" },
+      { "name": "özel: menüler açık, diğer kapalı", "fields": { "autoScreenText": true, "screenTextMenus": true, "screenTextOther": false }, "choice": "custom" },
+      { "name": "özel: görev kapalı", "fields": { "autoScreenText": true, "screenTextMission": false }, "choice": "custom" }
+    ],
+    "write": [
+      { "name": "hepsinden kapalıya", "from": { "autoScreenText": true, "gameAreaPresets": true, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": true, "screenTextOther": true },
+        "choice": "off",
+        "expect": { "autoScreenText": false, "gameAreaPresets": false, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": true, "screenTextOther": true, "screenTextPhone": true, "autoReadGamePhone": true } },
+      { "name": "kapalıdan görev ve ipuçlarına (hazır alanlar da açılır)", "from": {},
+        "choice": "missionAndHelp",
+        "expect": { "autoScreenText": true, "gameAreaPresets": true, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": false, "screenTextOther": false, "screenTextPhone": true, "autoReadGamePhone": true } },
+      { "name": "özelden görev ve ipuçlarına", "from": { "autoScreenText": true, "screenTextMission": false, "screenTextHelp": false, "screenTextMenus": true, "screenTextOther": true },
+        "choice": "missionAndHelp",
+        "expect": { "autoScreenText": true, "gameAreaPresets": true, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": false, "screenTextOther": false } },
+      { "name": "hepsi; telefon türüne dokunulmaz", "from": { "screenTextPhone": false, "autoReadGamePhone": false },
+        "choice": "all",
+        "expect": { "autoScreenText": true, "gameAreaPresets": true, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": true, "screenTextOther": true, "screenTextPhone": false, "autoReadGamePhone": false } },
+      { "name": "özel yazmak hiçbir şeyi değiştirmez", "from": { "autoScreenText": false, "gameAreaPresets": true, "screenTextOther": true },
+        "choice": "custom",
+        "expect": { "autoScreenText": false, "gameAreaPresets": true, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": false, "screenTextOther": true } }
+    ]
+  },
+  "gamePhone": {
+    "read": [
+      { "name": "varsayılan: yanda panel", "fields": {}, "choice": "panel" },
+      { "name": "telefon kapalı", "fields": { "autoReadGamePhone": false, "screenTextPhone": false }, "choice": "off" },
+      { "name": "telefon kapalı, panel değeri önemsiz", "fields": { "autoReadGamePhone": false, "screenTextPhone": false, "phoneMessagesPanel": false }, "choice": "off" },
+      { "name": "balonların üstünde", "fields": { "phoneMessagesPanel": false }, "choice": "bubbles" },
+      { "name": "otomatik ekran yazısındaki telefon türüyle de okunur", "fields": { "autoReadGamePhone": false, "screenTextPhone": true, "autoScreenText": true, "phoneMessagesPanel": false }, "choice": "bubbles" },
+      { "name": "Mac: yerinde çiz", "inPlaceAvailable": true, "fields": { "drawScreenInPlace": true }, "choice": "inPlace" },
+      { "name": "Mac: yerinde çiz, panel kapalı da yerinde", "inPlaceAvailable": true, "fields": { "drawScreenInPlace": true, "phoneMessagesPanel": false }, "choice": "inPlace" },
+      { "name": "Mac: telefon kapalıyken yerinde çiz değil kapalı", "inPlaceAvailable": true, "fields": { "drawScreenInPlace": true, "autoReadGamePhone": false, "screenTextPhone": false }, "choice": "off" },
+      { "name": "iPhone: yerinde çiz ayarı okunmaz", "inPlaceAvailable": false, "fields": { "drawScreenInPlace": true }, "choice": "panel" }
+    ],
+    "write": [
+      { "name": "kapalı: panel değeri korunur", "from": { "phoneMessagesPanel": false },
+        "choice": "off",
+        "expect": { "autoReadGamePhone": false, "screenTextPhone": false, "phoneMessagesPanel": false } },
+      { "name": "kapalıdan panele", "from": { "autoReadGamePhone": false, "screenTextPhone": false, "phoneMessagesPanel": false },
+        "choice": "panel",
+        "expect": { "autoReadGamePhone": true, "screenTextPhone": true, "phoneMessagesPanel": true } },
+      { "name": "balonlara", "from": {},
+        "choice": "bubbles",
+        "expect": { "autoReadGamePhone": true, "screenTextPhone": true, "phoneMessagesPanel": false } },
+      { "name": "ekran yazısı seçimine dokunmaz", "from": { "autoScreenText": true, "screenTextMenus": true, "screenTextOther": true },
+        "choice": "off",
+        "expect": { "autoReadGamePhone": false, "screenTextPhone": false, "autoScreenText": true, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": true, "screenTextOther": true } },
+      { "name": "Mac: yerinde çiz", "inPlaceAvailable": true, "from": { "autoReadGamePhone": false, "screenTextPhone": false },
+        "choice": "inPlace",
+        "expect": { "autoReadGamePhone": true, "screenTextPhone": true, "phoneMessagesPanel": true, "drawScreenInPlace": true } },
+      { "name": "Mac: yerinde çizden balonlara (yerinde çizim kapanır)", "inPlaceAvailable": true, "from": { "drawScreenInPlace": true },
+        "choice": "bubbles",
+        "expect": { "autoReadGamePhone": true, "screenTextPhone": true, "phoneMessagesPanel": false, "drawScreenInPlace": false } },
+      { "name": "Mac: kapalı, yerinde çiz ayarı korunur", "inPlaceAvailable": true, "from": { "drawScreenInPlace": true },
+        "choice": "off",
+        "expect": { "autoReadGamePhone": false, "screenTextPhone": false, "drawScreenInPlace": true } }
+    ]
+  },
+  "gamePacks": {
+    "read": [
+      { "name": "varsayılan: açık", "fields": {}, "choice": "on" },
+      { "name": "kapalı", "fields": { "gamePacks": false }, "choice": "off" },
+      { "name": "kapalı, yalnız paket açık kalsa da kapalı", "fields": { "gamePacks": false, "packOnlySubtitles": true }, "choice": "off" },
+      { "name": "yalnız paket", "fields": { "gamePacks": true, "packOnlySubtitles": true }, "choice": "packOnly" }
+    ],
+    "write": [
+      { "name": "yalnız paketten kapalıya (yalnız paket değeri korunur)", "from": { "packOnlySubtitles": true }, "choice": "off", "expect": { "gamePacks": false, "packOnlySubtitles": true } },
+      { "name": "yalnız paketten açığa", "from": { "packOnlySubtitles": true }, "choice": "on", "expect": { "gamePacks": true, "packOnlySubtitles": false } },
+      { "name": "kapalıdan yalnız pakete", "from": { "gamePacks": false }, "choice": "packOnly", "expect": { "gamePacks": true, "packOnlySubtitles": true } }
+    ]
+  },
+  "pace": {
+    "read": [
+      { "name": "varsayılan: dengeli", "fields": {}, "choice": "balanced" },
+      { "name": "hızlı", "fields": { "misreadWaitMs": 400, "partialWaitMs": 0 }, "choice": "fast" },
+      { "name": "doğru", "fields": { "misreadWaitMs": 1000, "partialWaitMs": 800 }, "choice": "accurate" },
+      { "name": "özel: kaydırıcıyla başka değer", "fields": { "misreadWaitMs": 600, "partialWaitMs": 300 }, "choice": "custom" },
+      { "name": "özel: yalnız biri eşleşiyor", "fields": { "misreadWaitMs": 400, "partialWaitMs": 300 }, "choice": "custom" }
+    ],
+    "write": [
+      { "name": "özelden hızlıya", "from": { "misreadWaitMs": 600, "partialWaitMs": 100 }, "choice": "fast", "expect": { "misreadWaitMs": 400, "partialWaitMs": 0 } },
+      { "name": "dengeli", "from": { "misreadWaitMs": 1000, "partialWaitMs": 800 }, "choice": "balanced", "expect": { "misreadWaitMs": 800, "partialWaitMs": 300 } },
+      { "name": "doğru", "from": {}, "choice": "accurate", "expect": { "misreadWaitMs": 1000, "partialWaitMs": 800 } },
+      { "name": "özel yazmak hiçbir şeyi değiştirmez", "from": { "misreadWaitMs": 600, "partialWaitMs": 100 }, "choice": "custom", "expect": { "misreadWaitMs": 600, "partialWaitMs": 100 } }
+    ]
+  },
+  "nameColor": {
+    "read": [
+      { "name": "varsayılan: karaktere göre", "fields": {}, "choice": "speaker" },
+      { "name": "konuşan rengi kapalı: yazıyla aynı", "fields": { "speakerColors": false, "nameColorMode": "speaker" }, "choice": "text" },
+      { "name": "konuşan rengi kapalı, tek renk de yazıyla aynı", "fields": { "speakerColors": false, "nameColorMode": "single" }, "choice": "text" },
+      { "name": "tek renk", "fields": { "speakerColors": true, "nameColorMode": "single" }, "choice": "single" },
+      { "name": "tüm satır", "fields": { "speakerColors": true, "nameColorMode": "line" }, "choice": "line" },
+      { "name": "eski kayıt: yazıyla aynı ama renk açık → karaktere göre", "fields": { "speakerColors": true, "nameColorMode": "text" }, "choice": "speaker" }
+    ],
+    "write": [
+      { "name": "yazıyla aynı: konuşan rengi kapanır", "from": {}, "choice": "text", "expect": { "nameColorMode": "text", "speakerColors": false } },
+      { "name": "yazıyla aynıdan tek renge: konuşan rengi açılır", "from": { "speakerColors": false, "nameColorMode": "text" }, "choice": "single", "expect": { "nameColorMode": "single", "speakerColors": true } },
+      { "name": "karaktere göre", "from": { "speakerColors": false }, "choice": "speaker", "expect": { "nameColorMode": "speaker", "speakerColors": true } },
+      { "name": "tüm satır", "from": {}, "choice": "line", "expect": { "nameColorMode": "line", "speakerColors": true } }
+    ]
+  },
+  "sections": {
+    "basics": "translation",
+    "appearance": "subtitles",
+    "advanced": "advanced",
+    "area": "reading",
+    "packs": "translation",
+    "dubbing": "translation",
+    "outputs": "subtitles",
+    "shortcuts": "reading",
+    "console": "devices"
+  },
+  "mainSections": ["translation", "subtitles", "reading", "devices", "app"],
+  "advancedDefaults": {
+    "from": { "misreadWaitMs": 600, "partialWaitMs": 100, "fastSubtitleDetection": true, "setTextApart": false, "screenTextBeside": true,
+              "autoScreenText": true, "screenTextMenus": true, "gamePacks": false, "speakerColors": false, "nameColorMode": "single", "phoneMessagesPanel": false },
+    "expect": { "misreadWaitMs": 800, "partialWaitMs": 300, "fastSubtitleDetection": false, "setTextApart": true, "screenTextBeside": false,
+                "autoScreenText": true, "screenTextMenus": true, "gamePacks": false, "speakerColors": false, "nameColorMode": "single", "phoneMessagesPanel": false }
+  },
+  "legacyFile": {
+    "_": "Eski sürümün kaydı: yükle → seçimleri oku → kaydet; bu alanlar aynı kalmalı (Özel seçimler dahil).",
+    "fields": { "autoScreenText": true, "gameAreaPresets": false, "screenTextPhone": true, "autoReadGamePhone": true, "screenTextMission": false,
+                "screenTextHelp": true, "screenTextMenus": false, "screenTextOther": true, "phoneMessagesPanel": false, "gamePacks": true,
+                "packOnlySubtitles": true, "misreadWaitMs": 650, "partialWaitMs": 250, "speakerColors": true, "nameColorMode": "text",
+                "fastSubtitleDetection": true, "setTextApart": false, "screenTextBeside": true },
+    "choices": { "screenText": "custom", "gamePhone": "bubbles", "gamePacks": "packOnly", "pace": "custom", "nameColor": "speaker" }
+  }
+}

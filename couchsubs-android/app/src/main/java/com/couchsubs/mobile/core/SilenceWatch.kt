@@ -26,6 +26,23 @@ class SilenceWatch {
             if (text.any { it.isDigit() } && words < DIGIT_WORDS) return false
             return SubtitleStabilizer.endsSentence(text) || SpeakerPrefix.split(text) != null
         }
+
+        /**
+         * Konuşma satırı (sözcük sınırı yok): küçük harf içerir ve cümle sonu ya da yarım cümle noktalamasıyla (, - — : ;)
+         * biter ya da konuşan adıyla başlar. "Tabii.", "N'aber, Jay?", "Of, siktir-" geçer; BÜYÜK HARF menü etiketi
+         * ("RESTORE DEFAULT"), noktalamasız menü/HUD yazısı ("Resume Game", "1.00km") geçmez. Menü sırasında bekletilen
+         * satırların menü kapanınca gönderilmesi ve okunan altyazının menü algısını bitirmesi bunu kullanır (#1240;
+         * Windows ve Mac/iPhone aynı).
+         */
+        fun isSpokenLine(raw: String): Boolean {
+            val text = raw.trim()
+            if (text.none { it.isLowerCase() }) return false
+            if (SpeakerPrefix.split(text) != null) return true
+            val words = text.split(Regex("\\s+")).count { it.isNotEmpty() }
+            if (text.any { it.isDigit() } && words < MIN_WORDS) return false
+            val end = text.trimEnd('"', '\'', '”', '’', '»', ')', ']')
+            return SubtitleStabilizer.endsSentence(text) || (end.isNotEmpty() && end.last() in ",-–—:;")
+        }
     }
 
     private var since: Long? = null

@@ -129,9 +129,8 @@ public sealed class LiveServices : IAppServices
     public async Task<IReadOnlyList<ConsoleInfo>> DiscoverConsolesAsync()
     {
         var found = await ConsoleDiscovery.DiscoverAsync();
-        // Eşleştirme olmazsa remoteplay.log'da PS5'in bulunup bulunmadığı da görünsün.
-        RemotePlayLog.Note("PS5 araması: " + (found.Count == 0 ? "bulunamadı"
-            : string.Join(", ", found.Select(c => $"{c.Name} {c.Host}{(c.IsAwake ? "" : " (dinlenmede)")}"))));
+        // Eşleştirme olmazsa remoteplay.log'da konsolun (PS5/PS4) bulunup bulunmadığı da görünsün.
+        RemotePlayLog.Note(ConsoleSearchLog.Line(found));
         return found;
     }
 
@@ -245,9 +244,11 @@ public sealed class LiveServices : IAppServices
             }, () => SamsungDiscovery.SearchAsync(), onMoved, log: new TvInstall.InstallLog(TvInstallLogPath).Write);
             // Önce geliştirici bağlantısı (sdb) denenir; uzaktan kumanda bağlantısıyla açma bazı TV'lerde sessizce çalışmıyordu.
             // "resumed" (uygulama çalışıyor ama bağlı değil) 8002'ye düşmez; bağlanmazsa sdb ile kapatılıp açılır (#1248).
-            var host = tv.Host;
-            return new Keeper(new TvKeeper(() => Task.FromResult<ITvControl>(new SamsungLauncher(restart => OpenSamsungAppAsync(host, restart),
-                    appConnected, samsungLocator.ConnectAsync)),
+            // sdb yeniden bulucunun o anki adresine gider: TV yeni adreste bulununca eskiden çeviri bitene kadar eski adrese
+            // gidiyordu (Samsung 55QN70F, 30 Kas; Tizen 9.0 8002'den açmayı yok saydığı için uygulama hiç açılmıyordu).
+            return new Keeper(new TvKeeper(() => Task.FromResult<ITvControl>(new SamsungLauncher(
+                    restart => OpenSamsungAppAsync(samsungLocator.Current.Host, restart),
+                    appConnected, samsungLocator.ConnectAsync, currentHost: () => samsungLocator.Current.Host)),
                 SamsungClient.AppId, parameters, appConnected, onOpenResult: onOpenResult));
         }
         var locator = new TvLocator(tv, async target =>
@@ -456,7 +457,26 @@ public sealed class LiveServices : IAppServices
         _ => DevModeError.InstallFailed,
     };
 
-    public Task<bool> IsAndroidDebugOnAsync(string host) => AndroidTvInstaller.IsReachableAsync(host);
+    /// <summary>5555 ya da bu TV'nin hatırlanan kablosuz hata ayıklama portu yanıt veriyor (AdbWireless).</summary>
+    public Task<bool> IsAndroidDebugOnAsync(string host) => AdbWireless.IsDebugOnAsync(host, DataDirectory("adb"));
+
+    /// <summary>Kablosuz hata ayıklamanın bağlantı portu mDNS ile (formda yalnız IP yazılınca, #1433).</summary>
+    public Task<int?> FindAndroidWirelessPortAsync(string host) => AdbDiscovery.FindConnectPortAsync(host);
+
+    /// <summary>Yalnız eşleme (bağlantı portu bilinmiyor; kod boşa gitmesin, #1433).</summary>
+    public async Task PairAndroidTvAsync(string host, int pairPort, string code)
+    {
+        var log = new TvInstall.InstallLog(TvInstallLogPath);
+        try
+        {
+            await Task.Run(() => AdbWireless.PairOnlyAsync(host, new AdbPairingCode(pairPort, code), DataDirectory("adb"), log.Write));
+        }
+        catch (AndroidInstallException error)
+        {
+            StartupGuard.Log("Android TV eşlemesi", error);
+            throw new DevModeException(DevModeError.PairingFailed, error.Message);
+        }
+    }
 
     public Task<IReadOnlyList<string>> ScanAndroidTvsAsync() => AndroidTvInstaller.ScanAsync();
 
@@ -467,12 +487,20 @@ public sealed class LiveServices : IAppServices
                                                Action<TvInstallEvent> onEvent) =>
         InstallAndroidAppAsync(host, app, openIfInstalled, launchParams, replaceForeign: false, onEvent);
 
+    public Task<string> InstallAndroidAppAsync(string host, BundledTvApp app, bool openIfInstalled, string? launchParams,
+                                               bool replaceForeign, Action<TvInstallEvent> onEvent) =>
+        InstallAndroidAppAsync(host, app, openIfInstalled, launchParams, replaceForeign, null, onEvent);
+
     public async Task<string> InstallAndroidAppAsync(string host, BundledTvApp app, bool openIfInstalled, string? launchParams,
-                                                     bool replaceForeign, Action<TvInstallEvent> onEvent)
+                                                     bool replaceForeign, AndroidWireless? wireless, Action<TvInstallEvent> onEvent)
     {
         void Approve() => onEvent(new TvInstallEvent(TvInstallEventKind.ApproveOnTv));
-        var installer = new AndroidTvInstaller(host, DataDirectory("adb"))
+        // Kablosuz hata ayıklama (Android 11+): TV'de yazan port ve ilk kurulumda eşleme kodu; yoksa 5555 ya da bu TV'nin
+        // hatırlanan kablosuz hata ayıklama portu.
+        var port = wireless?.Port ?? await AdbWireless.PortForAsync(host, DataDirectory("adb"));
+        var installer = new AndroidTvInstaller(host, DataDirectory("adb"), port)
         {
+            Pairing = wireless is { Pairs: true } ? new AdbPairingCode(wireless.PairPort!.Value, wireless.Code!) : null,
             OnApprovalNeeded = Approve,
             LaunchParams = launchParams,
             ReplaceForeign = replaceForeign,
@@ -496,6 +524,8 @@ public sealed class LiveServices : IAppServices
                 AndroidInstallError.Unreachable => DevModeError.Unreachable,
                 AndroidInstallError.NotApproved => DevModeError.NotApproved,
                 AndroidInstallError.ForeignApp => DevModeError.ForeignApp,
+                AndroidInstallError.NotPaired => DevModeError.NotPaired,
+                AndroidInstallError.PairingFailed => DevModeError.PairingFailed,
                 _ => DevModeError.InstallFailed,
             }, error.Message);
         }
@@ -709,13 +739,18 @@ public sealed class DpapiAppStore : IAppStore
 /// <summary>Sıradan ayarlar: %LOCALAPPDATA%\CouchSubs\settings.json.</summary>
 public sealed class FileSettingsStore : ISettingsStore
 {
-    private static readonly string FilePath = Path.Combine(AppPaths.Data, "settings.json");
-
-    public UserSettings Load()
+    /// <summary>
+    /// Atomik kayıt, .bak yedeği, kilitli dosyada yeniden deneme, bozuk dosyayı yana alma ve tanınmayan değerde alan
+    /// bazlı varsayılan (<see cref="SettingsFile"/>; #1598). Ayar dosyasıyla ilgili her durum hem hata.log'a hem altyazı
+    /// günlüğüne yazılır ("Günlüğü gönder" ile gelir).
+    /// </summary>
+    private readonly SettingsFile file = new(Path.Combine(AppPaths.Data, "settings.json"), line =>
     {
-        try { return ExtraAreaMigration.Load(File.ReadAllText(FilePath)); }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { return new UserSettings(); }
-    }
+        StartupGuard.Log(line, null);
+        SubtitleLog.Write(line);
+    });
+
+    public UserSettings Load() => file.Load();
 
     /// <summary>
     /// Dosya o an yazılamıyorsa (antivirüs ya da eşitleme kilitlemiş) ayar bellekte geçerli kalır ve sonraki kayıtta
@@ -725,8 +760,7 @@ public sealed class FileSettingsStore : ISettingsStore
     {
         try
         {
-            Directory.CreateDirectory(AppPaths.Data);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(settings));
+            file.Save(settings);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

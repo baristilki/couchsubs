@@ -105,6 +105,8 @@ final class RemotePlayWindowStream: NSObject, StreamControlling, SCStreamOutput,
 
     /// Okunan pencerenin kimliği (yerinde çizim katmanı onun üstüne konur).
     var windowID: CGWindowID? { lock.withLock { window?.id } }
+    /// Okumanın kurulduğu pencere boyu (nokta; boy değişince en geç bir saniyede yenilenir). Kare bu oranda gelir.
+    var capturedSize: CGSize? { lock.withLock { window?.size } }
 
     /// Yakalama hızı: yerinde çizimde saniyede 30, yoksa 10. Yakalama sürüyorsa hemen uygulanır.
     func setFastFrames(_ on: Bool) {

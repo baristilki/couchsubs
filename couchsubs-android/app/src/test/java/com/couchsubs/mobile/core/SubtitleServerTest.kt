@@ -57,7 +57,7 @@ class SubtitleServerTest {
     fun clearAndStyleFrames() {
         assertEquals("event: clear\ndata: {}\n\n", SubtitleServer.clearFrame())
         assertEquals(
-            "event: style\ndata: {\"background\":90,\"backgroundColor\":\"#101014\",\"backgroundShape\":\"fit\",\"bold\":false,\"bottomPercent\":7,\"displayMode\":\"inApp\",\"fontSize\":46," +
+            "event: style\ndata: {\"background\":90,\"backgroundColor\":\"#101014\",\"backgroundShape\":\"fit\",\"bold\":false,\"bottomPercent\":7,\"corners\":\"round\",\"displayMode\":\"inApp\",\"fontSize\":46," +
                 "\"nameOnly\":false,\"placement\":\"cover\",\"setApart\":true,\"stackPrevious\":true,\"textColor\":\"white\",\"wholeLine\":false}\n\n",
             SubtitleServer.styleFrame(SubtitleStyle()),
         )
@@ -68,6 +68,8 @@ class SubtitleServerTest {
         assertTrue(SubtitleServer.styleFrame(SubtitleStyle()).contains("\"displayMode\":\"inApp\""))
         val band = SubtitleServer.styleFrame(SubtitleStyle(background = 100, backgroundShape = SubtitleBackgroundShape.BAND))
         assertTrue(band.contains("\"background\":100") && band.contains("\"backgroundShape\":\"band\""))
+        // Köşe (#1613): varsayılan yuvarlak, Köşeli seçilince "square" gider (Mac/iPhone ve Windows ile aynı).
+        assertTrue(SubtitleServer.styleFrame(SubtitleStyle(corners = SubtitleCorners.SQUARE)).contains("\"corners\":\"square\""))
         // "Önceki satırları üstte tut" kapalıysa TV'ye false gider (Windows ve Mac ile aynı).
         assertTrue(SubtitleServer.styleFrame(SubtitleStyle(stackPrevious = false)).contains("\"stackPrevious\":false"))
         // "Ekran yazılarını altyazıdan ayır" kapalıysa TV'ye false gider (yoksa açık sayılır).
@@ -444,5 +446,17 @@ class SubtitleServerTest {
         assertEquals("", SubtitleServer.guarded("y", TextBox(0.0, 0.0, 0.5, 1.0), many).first)
         assertEquals("Görev" to null, SubtitleServer.guarded("Görev", TextBox(0.7, 0.05, 0.95, 0.1), null))
         assertFalse(SubtitleServer.regionFrame("auto-1", "Selam", TextBox(0.0, 0.0, 1.0, 1.0), 0.03).contains("Selam"))
+    }
+
+    /** Köşe ayarının kaydı (#1613): eski kayıtta anahtar yok ya da tanınmayan değer → yuvarlak; yazılan ad geri okunur. */
+    @Test
+    fun cornersMigrateToRoundAndRoundTrip() {
+        assertEquals(SubtitleCorners.ROUND, SubtitleStyle().corners)
+        assertEquals(SubtitleCorners.ROUND, SubtitleCorners.stored(null))
+        assertEquals(SubtitleCorners.ROUND, SubtitleCorners.stored("OVAL"))
+        assertEquals(SubtitleCorners.ROUND, SubtitleCorners.stored("square"))
+        SubtitleCorners.entries.forEach { assertEquals(it, SubtitleCorners.stored(it.name)) }
+        assertEquals(0, SubtitleCorners.SQUARE.pick(6, 0))
+        assertEquals(6, SubtitleCorners.ROUND.pick(6, 0))
     }
 }

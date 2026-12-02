@@ -46,7 +46,7 @@ enum XboxText {
     /// Kurulum ekranlarında: anlaşılır neden; beklenmedik yanıtta teknik ayrıntı parantez içinde.
     static func problem(_ error: XboxError) -> String {
         switch error.kind {
-        case .signInRequired, .signInDeclined: return String(localized: "Your Microsoft sign-in expired. Sign in again in Settings › Console.")
+        case .signInRequired, .signInDeclined: return String(localized: "Your Microsoft sign-in expired. Sign in again in Settings › Devices › Console.")
         case .codeExpired: return String(localized: "The code expired. Try again.")
         case .noXboxAccount: return String(localized: "This Microsoft account has no Xbox profile. Sign in with the account you use on your Xbox.")
         case .network: return String(localized: "Couldn't connect to the internet. Check your connection and try again.")
@@ -82,7 +82,7 @@ enum XboxText {
     static func session(_ kind: XboxErrorKind) -> String {
         switch kind {
         case .signInRequired, .codeExpired, .signInDeclined:
-            return String(localized: "Your Microsoft sign-in expired. Sign in again in Settings › Console.")
+            return String(localized: "Your Microsoft sign-in expired. Sign in again in Settings › Devices › Console.")
         case .noXboxAccount: return String(localized: "This Microsoft account has no Xbox profile. Sign in with the account you use on your Xbox.")
         case .consoleUnavailable:
             return String(localized: "Can't reach your Xbox. Is it on, and is remote play enabled in Settings › Devices & connections › Remote features? Retrying…")

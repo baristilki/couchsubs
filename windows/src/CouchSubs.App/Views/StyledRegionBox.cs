@@ -17,8 +17,8 @@ internal static class StyledRegionBox
     private static readonly FontFamily Condensed = new("Arial Narrow, Segoe UI");
     private static readonly FontFamily Normal = new("Segoe UI");
 
-    /// <summary>Stili bilinen blok yoksa null (eski kutu çizilir).</summary>
-    public static Border? Make(IReadOnlyList<ScreenTranslation.Item>? blocks, double size, double scale)
+    /// <summary>Stili bilinen blok yoksa null (eski kutu çizilir). <paramref name="square"/>: Köşeli kutu seçili (#1613).</summary>
+    public static Border? Make(IReadOnlyList<ScreenTranslation.Item>? blocks, double size, double scale, bool square = false)
     {
         if (blocks is null || !blocks.Any(block => block.Look is not null)) return null;
         var stack = new StackPanel();
@@ -32,7 +32,7 @@ internal static class StyledRegionBox
             stack.Children.Add(new Border
             {
                 Background = new SolidColorBrush(background),
-                CornerRadius = new CornerRadius(look.Flat ? 2 * scale : 6 * scale),
+                CornerRadius = new CornerRadius(square ? 0 : look.Flat ? 2 * scale : 6 * scale),
                 Padding = new Thickness(10 * scale, 0.15 * size, 10 * scale, 0.15 * size),
                 Margin = new Thickness(0, 0, 0, 4 * scale),
                 HorizontalAlignment = look.Align switch { "center" => HorizontalAlignment.Center, "right" => HorizontalAlignment.Right, _ => HorizontalAlignment.Left },

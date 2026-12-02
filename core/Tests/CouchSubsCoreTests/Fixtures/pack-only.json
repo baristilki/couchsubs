@@ -1,0 +1,63 @@
+{
+  "about": "Ayarlar › Oyun Paketleri › Yalnızca Oyun Paketi (#1431). Anahtar açıkken (ve oyun paketleri İngilizce→Türkçe kullanılırken) pakette eşleşmeyen altyazı okuması canlı çeviriye gitmez, bekletilmez, ekrandaki altyazı temizlenir; paket eşleşmeleri gösterilir. Altyazı bölgesine düşen tabela ve menü satırları diyalog arasında görünmesin. Mac/iPhone PackOnlyTests.swift, Windows PackOnlyTests.cs ve Android PackOnlyTest.kt bu dosyayı okur. modes: ayarlardan anahtarın etkili olup olmadığı (PackOnlyMode). pipeline: settings'ten hat kurulur (packOnly = PackOnlyMode; paketler kullanılıyorsa pack sözlüğü paket araması olur, kullanılmıyorsa paket araması yoktur). reads: okumalar sırayla (her biri times kez, okumalar arası frameMs). Çeviri motoru hemen döner: 'TR: ' + metnin harfleri ROT13 ile kaydırılmış hali; shown'da motor çevirileri kaynağa geri çevrilmiş yazılır. Beklenen: engineCalls (motora giden metinler), shown (TV'ye giden altyazılar), minClears (en az temizleme), skippedLog (günlükte 'pakette yok, atlandı').",
+  "modes": [
+    { "gamePacks": true, "source": "en", "target": "tr", "packOnly": true, "active": true },
+    { "gamePacks": true, "source": "en", "target": "tr", "packOnly": false, "active": false },
+    { "gamePacks": false, "source": "en", "target": "tr", "packOnly": true, "active": false },
+    { "gamePacks": true, "source": "ja", "target": "tr", "packOnly": true, "active": false },
+    { "gamePacks": true, "source": "en", "target": "de", "packOnly": true, "active": false }
+  ],
+  "pipeline": [
+    {
+      "name": "anahtar açık: pakette eşleşmeyen tabela canlı çeviriye gitmez, önceki altyazı temizlenir",
+      "settings": { "gamePacks": true, "source": "en", "target": "tr", "packOnly": true },
+      "pack": { "Let's get to the car.": "Arabaya gidelim.", "We should go now.": "Artık gitmeliyiz." },
+      "frameMs": 100,
+      "reads": [
+        { "text": "Let's get to the car.", "times": 4 },
+        { "text": "This sign is not in the pack.", "times": 4 },
+        { "text": "We should go now.", "times": 4 }
+      ],
+      "expect": {
+        "engineCalls": [],
+        "shown": ["Arabaya gidelim.", "Artık gitmeliyiz."],
+        "minClears": 1,
+        "skippedLog": true
+      }
+    },
+    {
+      "name": "anahtar kapalı: pakette eşleşmeyen satır canlı çeviriye gider",
+      "settings": { "gamePacks": true, "source": "en", "target": "tr", "packOnly": false },
+      "pack": { "Let's get to the car.": "Arabaya gidelim.", "We should go now.": "Artık gitmeliyiz." },
+      "frameMs": 100,
+      "reads": [
+        { "text": "Let's get to the car.", "times": 4 },
+        { "text": "This sign is not in the pack.", "times": 4 },
+        { "text": "We should go now.", "times": 4 }
+      ],
+      "expect": {
+        "engineCalls": ["This sign is not in the pack."],
+        "shown": ["Arabaya gidelim.", "This sign is not in the pack.", "Artık gitmeliyiz."],
+        "minClears": 0,
+        "skippedLog": false
+      }
+    },
+    {
+      "name": "paketler kapalı: anahtar etkisiz, bütün satırlar çevrilir",
+      "settings": { "gamePacks": false, "source": "en", "target": "tr", "packOnly": true },
+      "pack": { "Let's get to the car.": "Arabaya gidelim.", "We should go now.": "Artık gitmeliyiz." },
+      "frameMs": 100,
+      "reads": [
+        { "text": "Let's get to the car.", "times": 4 },
+        { "text": "This sign is not in the pack.", "times": 4 },
+        { "text": "We should go now.", "times": 4 }
+      ],
+      "expect": {
+        "engineCalls": ["Let's get to the car.", "This sign is not in the pack.", "We should go now."],
+        "shown": ["Let's get to the car.", "This sign is not in the pack.", "We should go now."],
+        "minClears": 0,
+        "skippedLog": false
+      }
+    }
+  ]
+}

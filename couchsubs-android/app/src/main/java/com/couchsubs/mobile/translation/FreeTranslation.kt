@@ -345,8 +345,11 @@ class Glossary private constructor(
     fun plain(text: String): String {
         var result = text
         for ((pattern, plain) in phrasePatterns) {
+            // Anahtar düzenli ifade: boş eşleşebilen biri ("x*") her sözcük sınırında eşleşir ve yazacak sözcüğü yoktur;
+            // metne dokunulmaz (eskiden karşılık her sınıra ekleniyordu; Windows: Glossary.Plain).
             result = pattern.replace(result) { match ->
-                if (match.value.firstOrNull()?.isUpperCase() == true) plain.replaceFirstChar { it.uppercaseChar() } else plain
+                if (match.value.isEmpty()) ""
+                else if (match.value.first().isUpperCase()) plain.replaceFirstChar { it.uppercaseChar() } else plain
             }
         }
         return result

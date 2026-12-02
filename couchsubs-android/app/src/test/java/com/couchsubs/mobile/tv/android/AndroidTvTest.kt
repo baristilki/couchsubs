@@ -561,6 +561,25 @@ class AndroidTvTest {
         assertNull(Spake2(true, "1".toByteArray()).finish(ByteArray(31)))
     }
 
+    /**
+     * Sabit rastgelelikle bilinen sonuç: masaüstündeki (AdbPairingTests.Spake2KnownAnswerIsTheSameOnEveryPlatform, Windows ve
+     * Mac) ve iPhone'daki (AdbPairingTests.testSpake2KnownAnswerIsTheSameOnEveryPlatform) testlerde aynı değerler var. Masaüstü
+     * SPAKE2'si gerçek adb aracının `adb pair`ıyla da eşleşiyor (COUCHSUBS_ADB ile çalışan test).
+     */
+    @Test
+    fun spake2KnownAnswerIsTheSameOnEveryPlatform() {
+        fun fixed(start: Int) = ByteArray(64) { (start + it * 7).toByte() }
+        fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+        val password = "482913".toByteArray()
+        val alice = Spake2(alice = true, password = password, random64 = fixed(1))
+        val bob = Spake2(alice = false, password = password, random64 = fixed(2))
+        assertEquals("d1ed638cd9b0bfb8b1dc1fa61c4d47183db47b412df512c3468ddf7833a0f390", hex(alice.message))
+        assertEquals("0155228786f88ac174f992f7371b1192cf4791e1e4c0c96c7c254a6bc7218455", hex(bob.message))
+        val key = "7aca324d91796bc054ae97f5d3aa697cde6d68f398a0e856e71fb1ef7f75edf4ae9a96d7a59bf8c389f64f86dd0b86ec09ca452feba2691c9e37c48fd9384fc2"
+        assertEquals(key, hex(alice.finish(bob.message)!!))
+        assertEquals(key, hex(bob.finish(alice.message)!!))
+    }
+
     @Test
     fun pairingCipherMatchesBothDirections() {
         val material = ByteArray(64) { it.toByte() }

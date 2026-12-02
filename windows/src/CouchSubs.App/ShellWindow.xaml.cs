@@ -63,6 +63,8 @@ public partial class ShellWindow : Window
         {
             hotkeys = new GlobalHotkeys(new WindowInteropHelper(this).Handle, OnHotkey);
             ApplyHotkeys();
+            // İkinci kopya açılınca (Services.SingleInstance) bu pencere öne gelir; tepside gizliyse gösterilir.
+            HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(OnSecondInstance);
         };
         // Bilgisayarda gösterilecek çeviriler küçük, üstte duran bir kutuda çıkar.
         controller.PcResultReady += PcResultWindow.Display;
@@ -77,6 +79,8 @@ public partial class ShellWindow : Window
             StartupGuard.Log("Altyazı penceresi kurulamadı", error);
             StartupGuard.Show(Application.Current, StartupGuard.OverlayFailedMessage(error));
         }
+        // "Ekranı Karart" (#1584): bu pencerenin ekranını örten siyah pencere (altyazı penceresi üstünde kalır).
+        ScreenDimWindow.Attach(controller, this);
         // Sistem tepsisi simgesi ve açılır penceresi (Mac'teki menü çubuğunun karşılığı).
         var tray = TrayPopup.Attach(controller);
         Closed += (_, _) =>
@@ -96,6 +100,20 @@ public partial class ShellWindow : Window
     }
 
     private bool pairingShown;
+
+    /// <summary>İkinci kopyanın "pencereni göster" iletisi: pencere gösterilir, simge durumundaysa açılır, öne gelir.</summary>
+    private IntPtr OnSecondInstance(IntPtr window, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if ((uint)message != CouchSubs.App.Services.SingleInstance.ShowMessage) return IntPtr.Zero;
+        handled = true;
+        Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        // Windows öndeki pencereyi bırakmazsa üstte tutup bırakmak pencereyi öne alır.
+        Topmost = true;
+        Topmost = false;
+        return IntPtr.Zero;
+    }
 
     /// <summary>
     /// "Bu TV eşleşsin mi?" penceresi. Pencere açıkken gelen yeni istek (TV'de Tamam ile yeniden denendi, TV uygulaması
@@ -207,7 +225,7 @@ public partial class ShellWindow : Window
     }
 
     /// <summary>Yalnız ekran görüntüsü aracı (--render-screens): pencere gösterilmeden sekme ve Ayarlar sayfası seçilir.</summary>
-    internal void ShowForRender(ShellTab chosen, int? settingsPage = null)
+    internal void ShowForRender(ShellTab chosen, SettingsDestination? settingsPage = null)
     {
         if (!showingMain) return;
         SelectTab(chosen, null);
@@ -215,7 +233,7 @@ public partial class ShellWindow : Window
     }
 
     /// <summary>Başka bir yerden sekme açar (ana ekrandaki "Ayarlar › Çeviri" satırı, menüler, kısayollar).</summary>
-    public static void Navigate(ShellTab tab, SettingsSection? section = null)
+    public static void Navigate(ShellTab tab, SettingsDestination? section = null)
     {
         if (current is not { } window) return;
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
@@ -234,7 +252,7 @@ public partial class ShellWindow : Window
     /// Sekmeyi açar. Ana ekran bir kez kurulur ve saklanır (canlı altyazı, oyun durumu kaybolmasın); Geçmiş ve Ayarlar her
     /// açılışta yeniden kurulur (eskiden pencere her açıldığında olduğu gibi güncel ayarlarla).
     /// </summary>
-    private void SelectTab(ShellTab chosen, SettingsSection? section)
+    private void SelectTab(ShellTab chosen, SettingsDestination? section)
     {
         switching = true;
         (chosen switch { ShellTab.History => HistoryTab, ShellTab.Settings => SettingsTab, _ => HomeTab }).IsChecked = true;
@@ -355,6 +373,127 @@ public partial class ShellWindow : Window
     {
         LogCopied.IsOpen = false;
         LogArchive.ShowInExplorer();
+    }
+
+    private string? sentLogCode;
+
+    /// <summary>"Günlüğü Gönder" (Mac LogSendButton): önce altında onay (ne gönderildiği, Gönder / Vazgeç).</summary>
+    private void OnSendLog(object sender, RoutedEventArgs e) => ShowLogSend(confirm: true);
+
+    /// <summary>Ayarlar › Uygulama › Günlüğü Gönder: üst çubuktaki aynı akış (onay, gönderim, kod).</summary>
+    public static void SendLog()
+    {
+        if (current is { } window && window.LogSend.IsEnabled) window.ShowLogSend(confirm: true);
+    }
+
+    private void OnSendLogCancel(object sender, RoutedEventArgs e) => LogSendPopup.IsOpen = false;
+
+    /// <summary>Maskelenmiş günlük (LogShare.Combined) gzip'lenip sunucuya gider; kod ya da açık hata gösterilir.</summary>
+    private async void OnSendLogConfirm(object sender, RoutedEventArgs e)
+    {
+        LogSend.IsEnabled = false;
+        LogSendText.Text = Localizer.Current["Sending…"];
+        ShowLogSend(sending: true);
+        var version = AppVersion.Current(System.Reflection.Assembly.GetEntryAssembly() ?? typeof(ShellWindow).Assembly);
+        var header = $"CouchSubs {version}, Windows {Environment.OSVersion.Version}, {DateTime.Now:yyyy-MM-dd HH:mm}\n" +
+                     $"{SessionSummary.ScreenText(controller.Settings)}, {SessionSummary.ScreenTextKinds(controller.Settings)}";
+        var outcome = await Task.Run(async () =>
+        {
+            string text;
+            try
+            {
+                text = LogShare.Combined(LogArchive.LogsFolder, header, DateTime.Now, CrashRecords.DefaultDirectory);
+            }
+            catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
+            {
+                return LogUploadOutcome.Failed;
+            }
+            return await LogUpload.SendAsync(text, "windows", version);
+        });
+        LogSend.IsEnabled = true;
+        LogSendText.Text = Localizer.Current["Send Log"];
+        sentLogCode = outcome.Code;
+        if (outcome.Status == LogUploadStatus.Sent)
+        {
+            LogSentCode.Text = Localizer.Current.Format("Sent. Your code: %@", outcome.Code!);
+            LogSentCopy.Content = Localizer.Current["Copy"];
+        }
+        else
+        {
+            LogSendFailed.Text = Localizer.Current[outcome.Status switch
+            {
+                LogUploadStatus.RateLimited => "You've sent several logs in the last hour. Try again in an hour.",
+                LogUploadStatus.TooLarge => "The log is too large to send. Attach the log file to your GitHub issue instead.",
+                _ => "The log couldn't be sent. Check your internet connection and try again.",
+            }];
+        }
+        ShowLogSend(sent: outcome.Status == LogUploadStatus.Sent, failed: outcome.Status != LogUploadStatus.Sent);
+    }
+
+    private void OnCopyLogCode(object sender, RoutedEventArgs e)
+    {
+        if (sentLogCode is null) return;
+        try
+        {
+            Clipboard.SetText(sentLogCode);
+            LogSentCopy.Content = Localizer.Current["Copied"];
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            // Pano başka uygulamada kilitliyse kod kutuda seçilip kopyalanabilir.
+        }
+    }
+
+    private void ShowLogSend(bool confirm = false, bool sending = false, bool sent = false, bool failed = false)
+    {
+        LogSendConfirm.Visibility = confirm ? Visibility.Visible : Visibility.Collapsed;
+        LogSending.Visibility = sending ? Visibility.Visible : Visibility.Collapsed;
+        LogSent.Visibility = sent ? Visibility.Visible : Visibility.Collapsed;
+        LogSendFailed.Visibility = failed ? Visibility.Visible : Visibility.Collapsed;
+        LogSendPopup.IsOpen = true;
+    }
+
+    private void OnTopBarSize(object sender, SizeChangedEventArgs e) => FitTopBar();
+
+    /// <summary>
+    /// Üst çubuk üç sütundur (1fr auto 1fr): ortadaki sekmeler hep ortada, yanlara kalan genişliğin yarısı düşer. Pencere dar
+    /// olunca (küçük ekran, %125-150 ölçek, Türkçe "Günlüğü Kopyala"/"Günlüğü Gönder") sağdaki haplar yarıya sığmaz ve
+    /// sekmelerin üstüne biner (#1576). Önce hapların yazıları gizlenir (simge kalır), yine sığmazsa soldaki ad gizlenir.
+    /// Karar tam yazılı genişlikten verilir (gizli yazının son ölçülen genişliği eklenir); pencere genişleyince yazılar geri
+    /// gelir. Ölçüm için görünürlük aç-kapa yapılmaz: düzen sırasında bu, WPF düzenini döngüye sokup yarım bırakıyordu.
+    /// </summary>
+    internal void FitTopBar()
+    {
+        var width = TopBar.ActualWidth;
+        if (width <= 0) return;
+        // Yatay StackPanel çocuklarını sınırsız genişlikle ölçer: çocukların DesiredSize toplamı panelin doğal genişliği
+        // (panelin kendi DesiredSize'ı sütun genişliğiyle kırpılır).
+        static double Natural(System.Windows.Controls.Panel panel) =>
+            panel.Children.Cast<UIElement>().Sum(child => child.DesiredSize.Width);
+        if (LogCopyText.Visibility == Visibility.Visible)
+            hiddenLabelsWidth = LogCopyText.DesiredSize.Width + LogSendText.DesiredSize.Width;
+        if (BrandName.Visibility == Visibility.Visible) hiddenBrandWidth = BrandName.DesiredSize.Width;
+        var labels = LogCopyText.Visibility == Visibility.Visible;
+        var brand = BrandName.Visibility == Visibility.Visible;
+        var compactRight = Natural(RightBar) - (labels ? hiddenLabelsWidth : 0);
+        var compactBrand = Natural(Brand) - (brand ? hiddenBrandWidth : 0);
+        // Sekmelerle yan öğeler arasında en az s (12) boşluk kalsın.
+        var side = (width - Tabs.DesiredSize.Width) / 2 - Sp.V("s");
+        var hideLabels = compactRight + hiddenLabelsWidth > side || compactBrand + hiddenBrandWidth > side;
+        var hideBrand = hideLabels && (compactRight > side || compactBrand + hiddenBrandWidth > side);
+        SetTopBarCompact(hideLabels, hideBrand);
+    }
+
+    private double hiddenLabelsWidth, hiddenBrandWidth;
+
+    /// <summary>Üst çubuk dar mı (testler): hap yazıları gizli, ad gizli.</summary>
+    internal (bool Labels, bool Brand) TopBarCompact =>
+        (LogCopyText.Visibility != Visibility.Visible, BrandName.Visibility != Visibility.Visible);
+
+    private void SetTopBarCompact(bool labels, bool brand)
+    {
+        LogCopyText.Visibility = LogSendText.Visibility = labels ? Visibility.Collapsed : Visibility.Visible;
+        BrandName.Visibility = brand ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// <summary>

@@ -139,6 +139,96 @@ public class CoverInPlaceTests
             if (block.Paint is { } paint) Assert.True(paint.Cover.Left >= cardLeft, $"{paint.Cover.Left} < {cardLeft}");
     }
 
+    /// <summary>
+    /// #1391 (beta.115, Windows): yazı tanıma işaretin uzaklığını kartın satırıyla tek satır okuyordu ("1.00km Vicki wants…",
+    /// "km When ready, pack up and"; rakamı okunamayan "km" de). Satır haritaya uzanıyor, açıklamanın örtüsü kartın 38×7'lik
+    /// yerine 64×10 çiziliyor, Türkçesi kartın solunda haritanın üstünde görünüyordu. Aynı gerçek kart karesi; "4 ft" kartın
+    /// satırına yazı tanımanın tek satırı olarak katılmış (sözcük kutularıyla).
+    /// </summary>
+    /// <summary>Ortak veri (testdata/frames/ocr/map-card-distance.json): Mac/iPhone ve Android aynı dosyayı okur.</summary>
+    private static JsonDocument MapCardDistance() =>
+        JsonDocument.Parse(File.ReadAllText(Path.Combine(Directory(), "ocr", "map-card-distance.json")));
+
+    public static IEnumerable<object[]> MapCardLabels()
+    {
+        using var data = MapCardDistance();
+        return [.. data.RootElement.GetProperty("labels").EnumerateArray()
+            .Select(label => new object[] { string.Join('|', label.EnumerateArray().Select(word => word.GetString())) })];
+    }
+
+    /// <summary>
+    /// #1391 (beta.115, Windows): yazı tanıma işaretin uzaklığını kartın satırıyla tek satır okuyordu ("1.00km Vicki wants…",
+    /// "km When ready, pack up and"; rakamı okunamayan "km" de). Satır haritaya uzanıyor, açıklamanın örtüsü kartın 38×7'lik
+    /// yerine 64×10 çiziliyor, Türkçesi kartın solunda haritanın üstünde görünüyordu. #1589 (beta.118, Windows + Xbox): uzaklık
+    /// işaretin çizgisiyle ("207m-") ya da simgesinden okunan kırıntıyla ("J 207m") okununca ayrılmıyordu; açıklamanın Türkçesi
+    /// kartın sol kenarından taşan, "Sadece Jason"dan iri yazılı bir kutuda çiziliyordu. Aynı gerçek kart karesi; işaretin
+    /// sözcükleri "4 ft" kutusunda, kartın satırına yazı tanımanın tek satırı olarak katılmış (sözcük kutularıyla).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(MapCardLabels))]
+    public void DistanceReadIntoTheCardLineIsCutOff(string joinedLabel)
+    {
+        var shot = Shots().Single(shot => shot.Id == "gta6-harita-kart");
+        var area = shot.Areas[0];
+        var label = area.Reading.Lines.Single(line => line.Text == "4 ft").Box!.Value;
+        var row = area.Reading.Lines.Single(line => line.Text == "summer wear.").Box!.Value;
+        var parts = joinedLabel.Split('|');
+        var step = (label.Right - label.Left) / parts.Length;
+        List<TextWord> words = [.. parts.Select((part, i) =>
+            new TextWord(part, new TextBox(label.Left + i * step, row.Top, label.Left + (i + 1) * step - 0.005, row.Bottom)))];
+        var split = row.Left + 0.45 * (row.Right - row.Left);
+        words.Add(new("summer", new TextBox(row.Left, row.Top, split, row.Bottom)));
+        words.Add(new("wear.", new TextBox(split + 0.02, row.Top, row.Right, row.Bottom)));
+        // İşaretin kutusu satırdan yüksek: birleşik satırın kutusu ikisini de kapsar.
+        var merged = new TextLine(string.Join(' ', words.Select(word => word.Text)),
+                                  new TextBox(label.Left, Math.Min(label.Top, row.Top), row.Right, Math.Max(label.Bottom, row.Bottom)), 0.9, words);
+        var lines = area.Reading.Lines.Where(line => line.Text is not "4 ft" and not "summer wear.").Append(merged)
+            .OrderBy(line => line.Box!.Value.Top).ToList();
+        var made = RegionWatcher.MakeCandidate(new Reading(lines), area.Region, RegionCropper.Crop(shot.Image, area.Region),
+            auto: true, menu: area.Menu, styled: true, kind: area.Menu ? ScreenTextKind.Menu : null, screen: shot.Image, beside: false);
+        Assert.DoesNotContain(made.Paragraphs, paragraph => paragraph.Split(' ').Any(word => parts.Contains(word) || word == "207m"));
+        Assert.Contains(made.Paragraphs, paragraph => paragraph.Contains("summer wear."));
+        var cardLeft = area.Region.Left + 0.12 * (area.Region.Right - area.Region.Left);
+        foreach (var block in made.Blocks ?? [])
+            if (block.Paint is { } paint) Assert.True(paint.Cover.Left >= cardLeft, $"{paint.Cover.Left} < {cardLeft}");
+    }
+
+    [Fact]
+    public void EdgeDistanceIsCutOnlyWhenItStandsApart()
+    {
+        static TextLine L(IReadOnlyList<TextWord> words) =>
+            new(string.Join(' ', words.Select(w => w.Text)), words.Select(w => w.Box).Aggregate((a, b) => a.Union(b)), 0.9, words);
+        using var data = MapCardDistance();
+        // Uzak duran uzaklık (başta ya da sonda; çizgisi, işaret kırıntısıyla) atılır, kutu kalan sözcüklerindir. Cümlenin
+        // içindeki ya da bitişik birim, tek başına harf ("J Jason only", "A 4 ft") atılmaz.
+        foreach (var edge in data.RootElement.GetProperty("edges").EnumerateArray())
+        {
+            var words = edge.GetProperty("words").EnumerateArray().Select(word => new TextWord(word[0].GetString()!,
+                new TextBox(word[1].GetDouble(), 0.5, word[2].GetDouble(), 0.55))).ToList();
+            var line = L(words);
+            var cut = RegionWatcher.WithoutEdgeDistance(line, 16.0 / 9);
+            var expected = edge.GetProperty("text").GetString()!;
+            Assert.Equal(expected, cut.Text);
+            Assert.Equal(edge.GetProperty("left").GetDouble(), cut.Box!.Value.Left, 6);
+            if (expected == line.Text) Assert.Same(line, cut);
+        }
+    }
+
+    [Fact]
+    public void MarkerCrumbIsNotAWord()
+    {
+        Assert.True(ScreenTranslation.IsMarkerCrumb("J"));
+        Assert.True(ScreenTranslation.IsMarkerCrumb("@"));
+        Assert.True(ScreenTranslation.IsMarkerCrumb("(!)"));
+        Assert.False(ScreenTranslation.IsMarkerCrumb("A"));
+        Assert.False(ScreenTranslation.IsMarkerCrumb("I"));
+        Assert.False(ScreenTranslation.IsMarkerCrumb("Jo"));
+        Assert.False(ScreenTranslation.IsMarkerCrumb("207"));
+        Assert.True(ScreenTranslation.IsMapDistance("207m-"));
+        Assert.True(ScreenTranslation.IsMapDistance("- 1.13 km."));
+        Assert.False(ScreenTranslation.IsMapDistance("-"));
+    }
+
     [Fact]
     public void ReadWithUiTextCoversItsLabelsToo()
     {

@@ -258,6 +258,8 @@ public final class RegionWatcher {
     public var skipsTurkish = true
     /// Kısa İngilizce tuş komutlarını Türkçeye çevirir. Yalnız en → tr için açılır.
     public var translatesUiCommands = false
+    /// Bir alanın haritanın yazısını son okuduğu an (`mapText`).
+    private var mapTextAt: Int?
     public var onLog: ((String) -> Void)?
 
     /// Aşama süreleri (`StageTiming`; okuma, çizim ölçümü, tur, telefon okuması, bütün karenin çizimi); 30 sn'de bir
@@ -323,12 +325,20 @@ public final class RegionWatcher {
     public var onAutoHud: ((String) -> Void)?
     /// Her okumanın süresi (ms; ölçüm için).
     public var onReadMs: ((Int) -> Void)?
+    /// Alanda okunan yazı (boş değilse; süzülmeden): konsolun ana ekranı görülünce tanınan oyun bırakılır
+    /// (`GameSense.noteScreenText`, #1576).
+    public var onTextRead: ((String) -> Void)?
     /// Tamamlanan tur sayısı ve okuma sayısı (ölçüm ve testler için).
     public private(set) var passes = 0
     public private(set) var reads = 0
 
     /// Tur aralığının çarpanı (`ReadQueue.backgroundSlowdown`); testler değiştirir.
     public var slowdown: () -> Int = { ReadQueue.shared.backgroundSlowdown }
+
+    /// Bellek sınırda (`MemoryGuard`): ekran kilidinin kayıtlı ekranları unutulur. Gösterilenler, çeviriler ve alanlar kalır.
+    public func trimMemory() {
+        screenLock.dropCache()
+    }
 
     public init(reader: TextReader, translator: TextTranslator, server: RegionSending,
                 intervalMs: Int = RegionWatcher.defaultIntervalMs, clock: @escaping () -> Int = SubtitleStabilizer.uptimeMs) {
@@ -599,6 +609,7 @@ public final class RegionWatcher {
         reads += 1
         onReadMs?(now() - started)
         timing.add(Self.stageRead, milliseconds: now() - started)
+        if !reading.lines.isEmpty { onTextRead?(reading.text) }
         if !reading.lines.isEmpty {
             await screen.prepare()
             guard session == self.session else { return }
@@ -621,12 +632,14 @@ public final class RegionWatcher {
         let painting = DispatchTime.now().uptimeNanoseconds
         var candidate = Self.candidate(own, in: region, frame: crop, auto: area.auto, menu: area.menu,
                                        styled: true, kind: ScreenTextKind.of(area), screen: screen, beside: writesBeside)
+        // Harita düzeninde ikiz kutu yok; kullanıcının kendi alanında da (#1385): harita, okunan yazıdan anlaşılır (`mapText`).
+        let map = area.map || (!area.auto && mapText(candidate.paragraphs))
         if let blocks = candidate.blocks {
             let before = blocks.map { $0.paint?.mode }
             candidate.blocks = Self.steadyPaints(blocks, texts: Self.blockTexts(candidate).map(\.text), memory: &rowPaints,
-                                                 map: area.map, inPlace: !writesBeside)
+                                                 map: map, inPlace: !writesBeside)
             let kept = zip(before, candidate.blocks ?? []).filter { $0.0 != $0.1.paint?.mode }.count
-            if kept > 0 { onLog?("ek alan \(area.name): \(kept) satırın çizim kipi korundu\(area.map ? " (harita düzeni)" : "")") }
+            if kept > 0 { onLog?("ek alan \(area.name): \(kept) satırın çizim kipi korundu\(map ? " (harita düzeni)" : "")") }
         }
         timing.add(Self.stagePaint, nanoseconds: Int64(DispatchTime.now().uptimeNanoseconds - painting))
         if candidate.unsure != state.unsureLogged {
@@ -911,7 +924,9 @@ public final class RegionWatcher {
         let cleaned = (auto && kind != .phone ? PackageText.filter(unpacked, in: place, look: frame.map(PackageText.sampler)).kept
             : unpacked).lines
         // Otomatik alanda aynı satırın yan yana okunan parçaları (simgeden, renkli addan bölünen cümle) tek satırdır.
-        let joined: [TextLine] = auto ? joinedPieces(cleaned, aspect: aspect) : cleaned
+        // Kartın yanındaki harita işaretinin uzaklığı yazı tanımada kartın satırına katılmışsa ayrılır (#1391 beta.115).
+        let joined: [TextLine] = auto
+            ? joinedPieces(cleaned.map { withoutEdgeDistance($0, aspect: aspect) }, aspect: aspect) : cleaned
         // Menü satırının başındaki görev simgesi ("KM", "KK"; daire içinde harfler) yazı değildir (#1365).
         let unbadged: [TextLine] = joined.map { (line: TextLine) -> TextLine in
             screenText ? ScreenTranslation.withoutBadge(line) : line
@@ -933,13 +948,17 @@ public final class RegionWatcher {
             }
             // Ekran yazısında bozuk okuma (düşük güven, tuhaf harfler) atılır.
             if screenText && ScreenTextNoise.isGarbled(line) { return false }
-            // Hazır mesaj alanının sol kenarına değen satır alanın dışından taşan yazının kesik parçasıdır (#1391: harita
-            // kartının "ctibles, like", "nd" parçaları tek başına çevriliyordu, "Hayır!"); çevrilmez.
-            if !auto && kind == .phone && cutAtAreaLeftEdge(line, region: region) { return false }
             if styled && ScreenTranslation.isClock(line.text) { return false }
             return true
         }
         read.sort { (a: TextLine, b: TextLine) -> Bool in (a.box?.top ?? 0) < (b.box?.top ?? 0) }
+        // Hazır alanın kenarından taşan yazı yarım çevrilmez (#1391, #1385): mesaj alanında sol kenara değen kesik satır ve
+        // onunla aynı paragrafın satırları (`presetCut`), yardım alanında alt kenarın dışına süren liste (`listCutAtAreaBottom`).
+        if !auto && kind == .phone {
+            let cut = Self.presetCut(read, region: region)
+            read = zip(read, cut).filter { !$0.1 }.map(\.0)
+        }
+        if !auto && kind == .help && Self.listCutAtAreaBottom(read, region: region) { read = [] }
         // Menüde güveni düşük okunan satır (bozuk okuma: "scarch rol the onuin Ape", "AUD MARNER") çeviri motoruna gitmez;
         // satır bu okumada yok sayılır, gösterilen çevirisi yerinde kalır, temiz okumada çevrilir (#1365).
         var unsure: [String] = []
@@ -953,9 +972,8 @@ public final class RegionWatcher {
         let lines = ScreenTranslation.withoutDuplicateLines(read.map(ScreenTranslation.withoutEdgeMarks)
             .map(ScreenTranslation.withoutEdgeIcons)
             .map { line in
-                guard auto else { return line }
                 var line = line
-                line.text = UiCommands.withoutKeyGlyph(line.text)
+                line.text = auto ? UiCommands.withoutKeyGlyph(line.text) : UiCommands.withoutCommandGlyph(line.text)
                 return line
             })
         var paragraphs = ScreenTranslation.paragraphs(lines)
@@ -1025,7 +1043,9 @@ public final class RegionWatcher {
                                               upper: block.look!.upper, align: block.look!.align,
                                               words: TextPainter.words(joined),
                                               kind: kinds[n],
-                                              prompt: joined.contains(ButtonIcons.marker) || ButtonPrompts.isPrompt(IconText.plain(joined)))
+                                              // Bilinen tuş çubuğu komutu ("MOVE HANDS", simgesi okunmamış; #1606) da tuş istemidir.
+                                              prompt: joined.contains(ButtonIcons.marker) || ButtonPrompts.isPrompt(IconText.plain(joined))
+                                                  || UiCommands.translate(joined) != nil)
                 }
                 // Kare bir kez çizilir (ölçüm ve kişi resmi aynı noktalardan; bütün kare turda bir kez, `ScreenFrame`).
                 let pixels = whole != nil ? whole!.measured() : GamePhonePixels(frame)
@@ -1336,7 +1356,10 @@ public final class RegionWatcher {
         for group in ScreenTranslation.groups(from: rest) {
             let own = rest.filter { inside($0.box!, group.box) }
             if own.allSatisfy(isLabel) {
-                groups += own.map(single)
+                // Kısa satırlara sarılmış cümle tek paragraftır; öbür satırlar satır satır (`wrappedRun`).
+                let run = wrappedRun(own) ?? []
+                groups += own.indices.filter { !run.contains($0) }.map { single(own[$0]) }
+                if !run.isEmpty { groups += ScreenTranslation.groups(from: run.map { own[$0] }) }
                 continue
             }
             // Arayüz yazısı perspektifsizdir: menü dışında satır yükseklikleri ±%15'ten çok farklı paragraf (eğik ya da ölçekli
@@ -1349,6 +1372,47 @@ public final class RegionWatcher {
             else { groups += ScreenTranslation.groups(from: Array(own.dropFirst(titles.count))) }
         }
         return readingOrder(groups)
+    }
+
+    /// `wrappedRun`: sarılmış kısa satırların birlikte en az bu kadar sözcüğü olur.
+    static let wrappedWords = 6
+    /// `wrappedRun`: dizinin iki satırı arasında en çok satır boyunun bu katı boşluk.
+    static let wrappedGap = 1.0
+
+    /// Kısa satırlara sarılmış cümle (#1555, #1385, Android beta.115, GTA 6 haritasının dar kartı): satırların hepsi kısa
+    /// etiket kadar (`labelWords`) olsa da alt alta (yatayda örtüşen, satır aralığından yakın) satırlar cümle bitmeden
+    /// sürüyor, birlikte cümle gibi yazılmış (`MissionCard.sentenceCased`, en az `wrappedWords` sözcük) ve en az bir satır,
+    /// üstündeki bitmemiş cümlenin küçük harfle süren devamı. Kartın başlığı o okumada okunmayınca kart tanınmıyor,
+    /// açıklamanın her satırı menü satırı gibi ayrı blok oluyor, ayrı ayrı çevrilip ("bir bulucu ücreti ödemek", "okyanus
+    /// katında,") dört küçük kutuda çiziliyordu. Dizi cümle bitince, BÜYÜK HARFLİ satırda ya da uzak satırda biter; başlık,
+    /// yandaki sütun ("SOUVENIR") ve alttaki etiket ("STYLE") diziye girmez, satır satır kalır. Menü sütunu ("Retry
+    /// Checkpoint", "Restart Mission") ve tuş etiketleri ("ADD MARKER") cümle değildir. Dizinin satırlarının sırası
+    /// (`lines` içinde); yoksa nil. Windows ve Android aynı; ortak deneme dosyası Fixtures/wrapped-card.json.
+    static func wrappedRun(_ lines: [TextLine]) -> [Int]? {
+        func caps(_ line: TextLine) -> Bool { line.text.contains(where: \.isLetter) && !line.text.contains(where: \.isLowercase) }
+        func height(_ box: TextBox) -> Double { box.bottom - box.top }
+        func trimmed(_ i: Int) -> String { lines[i].text.trimmingCharacters(in: .whitespaces) }
+        let sorted = lines.indices.filter { lines[$0].box != nil }.sorted { lines[$0].box!.top < lines[$1].box!.top }
+        for (position, start) in sorted.enumerated() where !caps(lines[start]) {
+            var run = [start]
+            for next in sorted.dropFirst(position + 1) {
+                let above = lines[run.last!].box!
+                let below = lines[next].box!
+                if SubtitleStabilizer.endsSentence(trimmed(run.last!)) { break }
+                let tall = max(height(above), height(below))
+                if below.top - above.bottom > tall * wrappedGap { break }
+                let overlap = min(below.right, above.right) - max(below.left, above.left)
+                if overlap <= 0 || overlap < 0.5 * min(below.right - below.left, above.right - above.left) { continue }
+                if below.top < above.bottom - 0.5 * height(above) || caps(lines[next])
+                    || tall > min(height(above), height(below)) * 1.6 { break }
+                run.append(next)
+            }
+            guard run.count >= 2, MissionCard.sentenceCased(run.map(trimmed).joined(separator: " "), words: wrappedWords) else { continue }
+            if zip(run, run.dropFirst()).contains(where: { upper, lower in
+                (lines[lower].text.first(where: \.isLetter)?.isLowercase ?? false) && !SubtitleStabilizer.endsSentence(trimmed(upper))
+            }) { return run }
+        }
+        return nil
     }
 
     /// Grupların okuma sırası (#1372): tek satırlık gruplar dikeyde en az yarısı örtüşüyorsa aynı satırdadır, satır içi
@@ -1426,6 +1490,78 @@ public final class RegionWatcher {
         return box.left <= areaEdgeTiles / Double(ScreenTextDetector.columns) / (region.right - region.left)
     }
 
+    /// Hazır mesaj alanında çevrilmeyecek satırlar: sol kenara değen kesik satır (`cutAtAreaLeftEdge`) ve onunla aynı
+    /// paragrafın satırları. #1385 (Android beta.111, GTA 6 haritasının görev kartı "Behind on Payments"): kartın sağ yarısı
+    /// mesaj alanına taşıyor, alan cümleleri kenarından kesiyordu; "cklace as" kesik sayılsa da üstündeki "motel room."
+    /// sözcük arasından kesildiği için kenara değmiyor, tek başına "Motel odası." diye çevrilip açıklamanın ortasına küçük
+    /// bir örtüyle biniyordu, İngilizcenin geri kalanı açıkta kalıyordu. Kesik satırın hemen altında ya da üstünde
+    /// (`cutColumnGap` satır boyu) duran ve alanın sol kenarından en çok `cutColumnIndent` satır boyu içeride başlayan satır
+    /// aynı paragrafın parçasıdır, o da çevrilmez. Windows (PresetCut) ve Android (presetCut) aynı.
+    static func presetCut(_ lines: [TextLine], region: CropRegion) -> [Bool] {
+        var cut = lines.map { cutAtAreaLeftEdge($0, region: region) }
+        guard cut.contains(true) else { return cut }
+        // Satır boyu alanın yüksekliğine oranlı; sol kenardan uzaklık genişliğine. Oran alanın en/boy oranıyla çevrilir.
+        let aspect = (region.right - region.left) * 16 / max(1e-6, (region.bottom - region.top) * 9)
+        var changed = true
+        while changed {
+            changed = false
+            for (i, line) in lines.enumerated() where !cut[i] {
+                guard let box = line.box else { continue }
+                let joins = lines.indices.contains { j in
+                    guard cut[j], let other = lines[j].box else { return false }
+                    let height = max(box.bottom - box.top, other.bottom - other.top)
+                    let gap = max(box.top - other.bottom, other.top - box.bottom)
+                    return gap <= cutColumnGap * height && box.left <= cutColumnIndent * height / aspect
+                }
+                if joins {
+                    cut[i] = true
+                    changed = true
+                }
+            }
+        }
+        return cut
+    }
+
+    /// `presetCut`: kesik satırla aynı paragraf sayılan satırın ona dikey uzaklığı (satır boyu cinsinden).
+    static let cutColumnGap = 1.0
+    /// `presetCut`: aynı paragraf sayılan satırın alanın sol kenarından en çok bu kadar içeride başlaması (satır boyu).
+    static let cutColumnIndent = 2.0
+
+    /// Hazır yardım alanında alanın alt kenarına (karenin kenarı değilse) dayanan liste: en az üç satırlık, aynı sütunda,
+    /// eşit aralıklı (`Reading.listPitch`..`listMaxPitch`, `listSpread`) liste okumanın en alttaki yazısına iniyor ve son
+    /// satırın altında alanın kenarına bir aralıktan az yer kalıyor; liste alanın dışında sürüyor. #1385 (GTA 6 haritası,
+    /// Hikâye listesi): sol üstteki yardım alanı listenin yalnız ilk üç satırını okuyup çeviriyordu ("Ambulansı çek",
+    /// "Ödemeler Gecikmiş"), altındakiler İngilizce kalıyordu. Yarım liste çevrilmez; listenin tamamı otomatik ekran
+    /// yazısında okunur. Yardım kutusunun satırları bitişiktir, liste sayılmaz. Windows ve Android aynı.
+    static func listCutAtAreaBottom(_ lines: [TextLine], region: CropRegion) -> Bool {
+        guard region.bottom < 0.999 else { return false }
+        let rows = lines.filter { $0.box != nil && $0.text.contains(where: \.isLetter) }.sorted { $0.box!.top < $1.box!.top }
+        guard rows.count >= 3, let lowest = rows.map({ $0.box!.bottom }).max() else { return false }
+        let heights = rows.map { $0.box!.bottom - $0.box!.top }.sorted()
+        let height = heights[heights.count / 2]
+        guard height > 0 else { return false }
+        func column(_ a: TextBox, _ b: TextBox) -> Bool {
+            let overlap = min(a.right, b.right) - max(a.left, b.left)
+            return overlap > 0 && overlap >= 0.5 * min(a.right - a.left, b.right - b.left)
+        }
+        for start in rows.indices {
+            var run = [start]
+            var first: Double?
+            while let current = run.last,
+                  let next = rows.indices.first(where: { $0 > current && column(rows[current].box!, rows[$0].box!) }) {
+                let pitch = rows[next].box!.top - rows[current].box!.top
+                guard pitch >= Reading.listPitch * height, pitch <= Reading.listMaxPitch * height else { break }
+                if let first, max(pitch, first) > Reading.listSpread * min(pitch, first) { break }
+                first = first ?? pitch
+                run.append(next)
+            }
+            guard run.count >= 3, let pitch = first else { continue }
+            let last = rows[run.last!].box!
+            if last.bottom >= lowest - 1e-9 && 1 - last.bottom < pitch { return true }
+        }
+        return false
+    }
+
     /// `cutAtAreaEdge` payı (karo genişliği cinsinden).
     static let areaEdgeTiles = 0.25
 
@@ -1457,6 +1593,49 @@ public final class RegionWatcher {
     /// `pieceGap`: parçalar arası boşluk (satır yüksekliğine oranla); satır içi simge ve iki yanındaki boşluklar sığar.
     static let pieceGap = 2.5
 
+    /// `withoutEdgeDistance`: uzaklık ile satırın kalanı arasındaki en dar boşluk (satır yüksekliğine oranla).
+    static let distanceGap = 0.3
+
+    /// `withoutEdgeDistance`: satırın ucunda ayrılan parçanın en çok sözcüğü (uzaklık ve işaret kırıntısı).
+    static let edgeDistanceWords = 3
+
+    /// Satırın başında ya da sonunda, kalanından en az `distanceGap` satır boyu boşlukla ayrı duran harita uzaklığı
+    /// (`ScreenTranslation.isMapDistance`; bir iki sözcük: "1.00km", "402 m", "km") satırdan çıkarılır; kutu kalan sözcüklerin
+    /// kutusudur. #1391 (beta.115, Windows): kartın solundaki işaretin uzaklığı açıklamanın satırıyla aynı hizada durunca
+    /// yazı tanıma ikisini tek satır okuyordu ("km When ready, pack up and"); satır kartın sınırından haritaya uzanıyor,
+    /// açıklama kart sayılmıyor, örtüsü kartın 38×7'lik yerine 64×10 çiziliyordu. Sözcük kutusu yoksa satıra dokunulmaz.
+    /// Windows ve Android aynı. #1589 (beta.118, Windows + Xbox): uzaklık işaretin çizgisiyle ("207m-") ya da simgesinden
+    /// okunan kırıntıyla ("J 207m") okununca ayrılmıyordu; açıklamanın kutusu kartın solundan haritaya uzanıyor, uzaklığın
+    /// yüksek kutusu satır boyunu da büyütüyordu: Türkçesi kartın sol kenarından taşan, "Sadece Jason"dan iri yazılı bir
+    /// kutuda çiziliyor, "Sadece Jason" kimi okumada açıklamanın kutusuna katılıyordu. Çizgi/noktalama ve kırıntı (en çok
+    /// `edgeDistanceWords` sözcük) uzaklıkla birlikte ayrılır; kartın satırları kartın sol kenarında ve aynı satır boyunda kalır.
+    static func withoutEdgeDistance(_ line: TextLine, aspect: Double) -> TextLine {
+        guard let box = line.box, let words = line.words, words.count >= 2 else { return line }
+        let height = box.bottom - box.top
+        guard height > 0 else { return line }
+        func apart(_ left: TextWord, _ right: TextWord) -> Bool { (right.box.left - left.box.right) * aspect >= distanceGap * height }
+        // Uzaklığın yanında işaretin simgesinden okunan kırıntı ("J 207m") da parçanın içindedir (#1589).
+        func distance(_ from: Int, _ to: Int) -> Bool {
+            let piece = IconText.plain(words[from..<to].map(\.text).joined(separator: " ")).split(whereSeparator: \.isWhitespace)
+            let rest = piece.map(String.init).filter { !ScreenTranslation.isMarkerCrumb($0) }
+            return (1...2).contains(rest.count) && ScreenTranslation.isMapDistance(rest.joined(separator: " "))
+        }
+        var start = 0, end = words.count
+        for k in 1...edgeDistanceWords where k < words.count {
+            if distance(0, k) && apart(words[k - 1], words[k]) { start = k; break }
+        }
+        for k in 1...edgeDistanceWords where end - k > start {
+            if distance(end - k, end) && apart(words[end - k - 1], words[end - k]) { end -= k; break }
+        }
+        if start == 0 && end == words.count { return line }
+        let kept = Array(words[start..<end])
+        var result = line
+        result.text = kept.map(\.text).joined(separator: " ")
+        result.box = kept.dropFirst().reduce(kept[0].box) { $0.union($1.box) }
+        result.words = kept
+        return result
+    }
+
     private static func pieceOf(_ next: TextBox, _ text: String, _ row: TextLine, aspect: Double) -> Bool {
         let box = row.box!
         let a = next.bottom - next.top, b = box.bottom - box.top
@@ -1466,7 +1645,7 @@ public final class RegionWatcher {
         // Haritadaki uzaklık ("1.13 km", "4 ft") kartın solundaki işaretin yazısıdır, kartın satırıyla aynı hizada dursa da
         // ona katılmaz (#1391 beta.109: açıklamanın satırına katılıp çeviriye "1,13 km kulübü" diye giriyor, örtüsü kartın
         // dışına, işaretin üstüne taşıyor, açıklama bölünüyordu). Windows ve Android aynı.
-        guard !ScreenTranslation.isDistance(IconText.plain(text)), !ScreenTranslation.isDistance(IconText.plain(row.text)) else {
+        guard !ScreenTranslation.isMapDistance(IconText.plain(text)), !ScreenTranslation.isMapDistance(IconText.plain(row.text)) else {
             return false
         }
         // Tuş çubuğu ("◯ Back  ✕ Select"): her parça kendi başına bir istemse ayrı kalır, ayrı küçük etiket olarak çizilir.
@@ -1646,9 +1825,8 @@ public final class RegionWatcher {
             if let all = candidate.icons, index < all.count { slots += all[index] }
         }
         // Çevirisi aslıyla aynı (ad, sayı, zaten hedef dilde): kutu gösterilmez.
-        let similar = zip(candidate.paragraphs, text).map {
-            TextMatch.isSimilar(TextMatch.normalize(IconText.plain($0)), TextMatch.normalize(IconText.plain($1)), threshold: 0.90)
-        }
+        // Türkçe harfler iki yanda düzleştirilerek karşılaştırılır: yazı tanımanın "Bos alan"ı motorun "Boş alan"ıyla aynıdır (#1443).
+        let similar = zip(candidate.paragraphs, text).map { TurkishText.isUnchanged(IconText.plain($0), IconText.plain($1)) }
         if similar.allSatisfy({ $0 }) {
             drops.note("RegionWatcher", "\(area.name): çevirisi aslıyla aynı, gösterilmedi",
                        IconText.plain(candidate.paragraphs.joined(separator: " ")), log: onLog)
@@ -1710,9 +1888,12 @@ public final class RegionWatcher {
 
     /// Yazı taşıyan bloklar (#1365 beta.105: haritada boş koyu kutular): Türkçesinde harf, rakam ya da kumanda simgesi
     /// olmayan blok (boş çeviri, yalnız görev imi) çizilmez. Windows ve Android aynı.
+    /// Sohbet panelinin zemini (yazısız kart) çizilir: düşünce TV panel yerine balonları köşeli kutu olarak çiziyordu
+    /// (X, 28 Kas, beta.107).
     static func drawable(_ items: [ScreenTranslation.Item]) -> [ScreenTranslation.Item] {
         items.filter { item in
-            !(item.icons ?? []).isEmpty || IconText.plain(item.translation).contains { $0.isLetter || $0.isNumber }
+            item.panel == .card || !(item.icons ?? []).isEmpty
+                || IconText.plain(item.translation).contains { $0.isLetter || $0.isNumber }
         }
     }
 
@@ -1728,6 +1909,23 @@ public final class RegionWatcher {
     /// Satır bundan fazla yana kaydıysa (kareye oranla) eski yanına yazma/ikiz ölçüleri taşınmaz, satır örtülür.
     static let rowPaintShift = 0.02
 
+    /// Haritanın yazısı okunduktan sonra kendi alanlar bu kadar süre harita sayılır (`mapText`; ms).
+    static let mapTextHoldMs = 3000
+
+    /// Kullanıcının kendi alanında harita (#1385): okunan yazı haritanın yazısıysa (`UiCommands.isMapScreen`) ya da son
+    /// `mapTextHoldMs` içinde bir alan haritanın yazısını okuduysa true; ikiz kutu çizilmez, satırın yeri örtülür. Otomatik
+    /// alanın harita düzenini (`ExtraArea.map`) bulan dedektör kendi alanlar için yok (otomatik ekran yazısı kapalıyken hiç
+    /// çalışmıyor). Windows (MapText) ve Android (mapText) aynı.
+    func mapText(_ paragraphs: [String]) -> Bool {
+        let time = now()
+        if UiCommands.isMapScreen(paragraphs) {
+            mapTextAt = time
+            return true
+        }
+        guard let at = mapTextAt else { return false }
+        return time - at <= Self.mapTextHoldMs
+    }
+
     /// Satır başına sabit çizim kipi (#1365 beta.105, #1364'ün satır farkının devamı): kip her okumada boş alana bakılarak
     /// yeniden seçiliyordu; aynı satır art arda okumalarda örtü, yan ya da ikiz oluyordu (bir oturumda 237 yan, 139 örtü,
     /// 37 ikiz). Satırın kipi ilk çiziminde seçilir ve yazısı aynı kaldıkça değişmez:
@@ -1735,7 +1933,8 @@ public final class RegionWatcher {
     /// - Başka kip verdiyse: satır önceden örtülüyorsa yine örtülür (yeni yerinde); yanına yazılıyor ya da ikizdeyse eski
     ///   ölçüler satırın yeni yerine taşınır. Satır yana kaydıysa (`rowPaintShift`) eski ölçüler taşınamaz; satır örtülür ve
     ///   bundan sonra hep örtülür (kip en çok bir kez, örtüye döner).
-    /// - `map`: harita düzeninde ikiz kutu çizilmez (haritanın üstünde yüzen kutular); ikiz seçilen blok örtülür.
+    /// - `map`: harita düzeninde ikiz kutu çizilmez (haritanın üstünde yüzen kutular); ikiz seçilen blok örtülür, düzen
+    ///   bulunmadan önce ikiz saklanan satır da örtülür (saklı ikiz geri taşınmaz).
     /// - `inPlace` (yanına yazma kapalı): yeni ölçüm satırı yerinde örtüyorsa örtü kazanır, saklı yan/ikiz geri taşınmaz;
     ///   satır bundan sonra hep örtülür (#1391 beta.109: bir kez yana düşen kart etiketi kart bütün okununca da yanda
     ///   kalıyor, aynı yazı başka alanda da yanına çiziliyordu).
@@ -1756,7 +1955,9 @@ public final class RegionWatcher {
             let box = result[i].box
             if let kept = memory[key], kept.mode != paint.mode, !(inPlace && paint.mode == .cover) {
                 let dx = box.left - kept.box.left, dy = box.top - kept.box.top
-                if kept.mode == .cover || abs(dx) > rowPaintShift {
+                // Haritada saklı ikiz de geri gelmez (#1385, CS-SF2Y83): harita bulunmadan önce ikiz seçilen satır (tuş çubuğu
+                // "RECENTER", "ADD MARKER") düzen boyunca haritanın üstünde dev ikiz kutuda kalıyordu.
+                if kept.mode == .cover || abs(dx) > rowPaintShift || (map && kept.mode == .twin) {
                     paint = coverOnly(paint)
                 } else {
                     paint = shifted(kept.paint, dx: dx, dy: dy)
@@ -1871,12 +2072,15 @@ public final class RegionWatcher {
         let prepared = paragraphs.map(IconText.protect)
         var result = paragraphs.map { paragraph in
             // Yalnız özel adlardan oluşan yazı ("JASON & LUCIA") çevrilmez (#859).
+            // Tuş çubuğu (#1606) paketten önce sözlükten: paket aynı sözcüğü diyalogdan çevirmiş olabilir ("SCRUB" → "Ezik...").
             ScreenTranslation.keepsNames(paragraph) ? paragraph
-                : packLookup?(IconText.plain(paragraph))?.text ?? (translatesUiCommands ? UiCommands.translate(paragraph) : nil)
+                : (translatesUiCommands ? UiCommands.translate(paragraph) : nil) ?? packLookup?(IconText.plain(paragraph))?.text
         }
         let readyCount = result.compactMap { $0 }.count
-        // Zaten Türkçe olan parça çevrilmez: aslı kalır, tümü öyleyse kutu gösterilmez.
-        for index in result.indices where result[index] == nil && skipsTurkish && TurkishText.isSure(paragraphs[index]) {
+        // Zaten Türkçe olan parça (Türkçe harfleri düzleşmiş okunan PS5 menüsü de: "Bos alan", #1443) çevrilmez: aslı kalır,
+        // tümü öyleyse kutu gösterilmez. Tek başına okunmuş anlamsız kırıntı ("ORY)", "gund") da motora gitmez.
+        for index in result.indices where result[index] == nil
+            && ((skipsTurkish && TurkishText.looksTurkish(paragraphs[index])) || StrayWord.isStray(paragraphs[index])) {
             result[index] = paragraphs[index]
         }
         // Yazı tanımanın bozduğu parça motora gitmez; aslı kalır (gösterilmez), sonraki okuma yeniden denenir (#1293).
@@ -2004,9 +2208,15 @@ public final class RegionWatcher {
             // Yalnız özel adlardan oluşan sekme ("JASON & LUCIA") çevrilmez (#859).
             if ScreenTranslation.keepsNames(core) {
                 known[core] = core
-            } else if let found = (translatesUiCommands ? UiCommands.translateLabelLoosely(core) : nil) ?? terms[core]
-                ?? packLookup?(IconText.plain(core))?.text ?? (skipsTurkish && TurkishText.isSure(core) ? core : nil) {
+            } else if let found = (translatesUiCommands ? UiCommands.translateLabelLoosely(core) : nil)
+                // Zaten Türkçe parça (harfleri düzleşmiş PS5 menüsü de: "EN COK SATANLAR", #1443) terim sözlüğüne ve pakete
+                // bakılmadan aslıyla kalır.
+                ?? (skipsTurkish && TurkishText.looksTurkish(core) ? core : nil) ?? terms[core]
+                ?? packLookup?(IconText.plain(core))?.text {
                 known[core] = found
+            } else if StrayWord.isStray(core) {
+                // Tek başına okunmuş anlamsız kırıntı ("ORY)", "gund"): çevrilmez, yanına çizilmez.
+                known[core] = core
             } else if implausible(IconText.plain(core)) {
                 // Yazı tanımanın bozduğu parça motora gitmez; aslı kalır (#1293).
                 known[core] = core
@@ -2083,6 +2293,7 @@ public final class RegionWatcher {
         worldText.removeAll()
         autoSeen.removeAll()
         rowPaints.removeAll()
+        mapTextAt = nil
         observed.removeAll()
         rejectedKeys.removeAll()
         let lockShown = !screenLock.displayed.isEmpty

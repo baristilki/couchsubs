@@ -1,0 +1,1 @@
+0.9.131: If the console isn't on the saved HDMI input (no signal, or the TV keeps switching to another input), the LG TV app switches to the right input by itself and remembers it.

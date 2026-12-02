@@ -16,6 +16,30 @@ object AdbMode {
     fun offersWireless(wireless: Boolean, error: AndroidInstallError?): Boolean =
         !wireless && error == AndroidInstallError.UNREACHABLE
 
+    /** Formda bağlantı portu yoksa ne yapılacağı (#1433). */
+    sealed interface PortResolution {
+        /** Port belli (formdan ya da ağdan); [pairs]: kurulum eşleme koduyla başlar. */
+        data class Port(val port: Int, val pairs: Boolean) : PortResolution
+        /** Port yok, kod da yok: port istenir. */
+        data object NeedPort : PortResolution
+        /** Eşleme yapıldı ama port bulunamadı: kod bir daha gerekmez, yalnız port istenir. */
+        data object PairedNeedPort : PortResolution
+    }
+
+    /**
+     * Bağlantı portu formda yoksa önce ağda (mDNS, [AdbDiscovery]) aranır. Bulunamazsa ve kod yazıldıysa eşleme yine yapılır
+     * (kod tek kullanımlık; boşa gitmesin), sonra bir kez daha aranır; yine yoksa yalnız port istenir. Eşleme hatası çağırana
+     * fırlar. Windows'taki AndroidWireless.ResolvePortAsync ve Mac/iPhone'daki AdbDiscovery.resolvePort ile aynı sıra.
+     */
+    fun resolvePort(port: Int, pairs: Boolean, discover: () -> Int?, pair: () -> Unit): PortResolution {
+        if (port > 0) return PortResolution.Port(port, pairs)
+        discover()?.takeIf { it > 0 }?.let { return PortResolution.Port(it, pairs) }
+        if (!pairs) return PortResolution.NeedPort
+        pair()
+        discover()?.takeIf { it > 0 }?.let { return PortResolution.Port(it, false) }
+        return PortResolution.PairedNeedPort
+    }
+
     /** Kablosuz sekmeye geçerken adresteki port bırakılır (kablosuz hata ayıklamanın portu farklıdır, TV'den yazılır). */
     fun hostOnly(address: String): String {
         val trimmed = address.trim()

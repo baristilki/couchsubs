@@ -27,9 +27,10 @@ internal sealed class PhoneGlowKeeper
         if (found is { } seen)
         {
             seenAt = now;
-            if (recordedAt is not { } at || now < at || now - at >= GamePhoneTracker.PrintRefreshMs)
+            // Süzgeç telefonu tutmuyorsa (yeni telefon) kayıt baştan; tutuyorsa ışıklı ölçülmeyen yenileme kaydı silmez.
+            if (shown is null || recordedAt is not { } at || now < at || now - at >= GamePhoneTracker.PrintRefreshMs)
             {
-                recorded = measure(seen) is { } fresh && PhoneGlow.Lit(fresh) ? fresh : null;
+                recorded = PhoneGlow.Refreshed(shown is null ? null : recorded, measure(seen));
                 recordedAt = now;
             }
             holding = false;

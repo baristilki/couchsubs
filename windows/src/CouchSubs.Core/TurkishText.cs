@@ -9,7 +9,7 @@ namespace CouchSubs.Core;
 /// Türkçe harf ve bilinen bir Türkçe sözcük birlikte bulunmalı; içinde Türkçe ad geçen İngilizce satır ("Atatürk said...")
 /// çevrilir. Mac'teki CouchSubsCore/TurkishText.swift ve Android'deki TurkishText.kt ile aynı kurallar.
 /// </summary>
-public static class TurkishText
+public static partial class TurkishText
 {
     /// <summary>Türkçe harfler (ü, ö, ç İngilizce satırda ancak yabancı adda geçer; tek başına yetmez).</summary>
     private const string Letters = "ğĞşŞıİüÜöÖçÇ";
@@ -37,9 +37,31 @@ public static class TurkishText
     {
         "yakin", "zamanda", "olusturulanlar", "ipuclari", "cikan", "ogrenin", "kullanmayi", "hikaye", "haberler",
         "oyunlarinizdan", "secenekler", "resmi", "yeni",
+        // PS5'in Türkçe ana ekranı ve PlayStation Store'u (#1443, Windows beta.116): "Boş alan", "EN ÇOK SATANLAR", "Konsol
+        // Depolama Alanı", "Yeni aylık oyunları keşfedin", "Son Oynananlar", "Pil Seviyesi", "Düzenini özelleştirme", "Yeni
+        // pencere öğesi var", "Oyun Kataloğu", "İstek Listesi", "Yakın tarihli bir arkadaş etkinliği yok". İngilizce bir
+        // sözcüğe bir harf yakın olanlar yok ("katalog" ~ "catalog", "planlar" ~ "planner").
+        "bos", "cok", "satanlar", "konsol", "depolama", "alani", "aylik", "oyunlari", "kesfedin", "oynananlar", "seviyesi",
+        "duzenini", "ozellestirme", "pencere", "ogesi", "katalogu", "istek", "liste", "listesi", "etkinlik", "etkinligi",
+        "arkadas", "tarihli", "yok", "arka", "cevrimici", "icerikleri", "baglandi", "tanisma", "toplam", "saat", "pil",
     }.Select(word => string.Concat(PoolFilter.Fold(word))).ToArray();
 
+    /// <summary>
+    /// İngilizcede de sözcük ya da ad olan Türkçe arayüz sözcükleri ("Son Oynananlar", "Boş alan", "Yeni pencere öğesi var"):
+    /// satırda ancak başka bir Türkçe sözcükle birlikte sayılır ("Alan's son" İngilizcedir).
+    /// </summary>
+    internal static readonly string[] WeakWords = new[] { "son", "alan", "var" }
+        .Select(word => string.Concat(PoolFilter.Fold(word))).ToArray();
+
     private static readonly string[] Known = [.. PoolFilter.TurkishWords, .. CommonWords, .. MenuWords];
+
+    /// <summary>
+    /// Türkçe çoğul ve iyelik ekleri (sözcük sonu, harfler düzleşmiş): "Kupalar", "Oyunları" ("oyunlarl": ı → l okunmuş),
+    /// "Haberleri", "sisteminiz", "yükleniyor". -lar/-ler yalnız Türkçede sık ünsüz ya da "a"dan sonra sayılır: İngilizce
+    /// "Popular", "Similar", "Dollar", "Solar", "Controller", "Butler", "Templar" Türkçe sayılmaz.
+    /// </summary>
+    [System.Text.RegularExpressions.GeneratedRegex(@"(?:[arnmsktyzdc]lar|[rnmsk]ler|l[ae]r[il]|l[ae]r[il]n|iyor|iniz|inizi|imiz)$")]
+    private static partial System.Text.RegularExpressions.Regex Suffix();
 
     /// <summary>Satır yüksek güvenle Türkçe mi: en az bir Türkçe harf ve en az bir bilinen Türkçe sözcük.</summary>
     public static bool IsSure(string text)
@@ -49,16 +71,63 @@ public static class TurkishText
     }
 
     /// <summary>
-    /// Türkçe harfleri yazı tanımada düz harfe dönmüş Türkçe satır mı ("Yakin zamanda olu...", "e [Ikan Ipuflari Yakin
-    /// zamanda olu..."): en az iki bilinen Türkçe sözcük, ve iki ya da daha çok harfli sözcüklerin en az yarısı bilinen
-    /// Türkçe sözcük. İçinde tek Türkçe sözcük geçen İngilizce satır çevrilir.
+    /// Türkçe harfleri yazı tanımada düz harfe dönmüş Türkçe satır mı ("Yakin zamanda olu...", "Bos alan", "EN COK
+    /// SATANLAR", "Konsol Depolama Alani", "Yeni ayllk oyunlarl kesfedin"): bilinen Türkçe sözcükler ya da Türkçe ekli
+    /// sözcükler (<see cref="Suffix"/>) iki ve daha çok harfli sözcüklerin en az yarısı, en az ikisi ve en az biri
+    /// İngilizcede olmayan sözcük. Tek sözcüklü satır ("Kupalar", "Haberler") en az beş harfli ve İngilizcede olmayan bilinen
+    /// ya da ekli sözcükse Türkçedir. İçinde tek Türkçe sözcük geçen İngilizce satır çevrilir.
     /// </summary>
     public static bool IsFolded(string text)
     {
-        var words = PoolFilter.Fold(text).Where(word => word.Length >= 2 && word.Any(char.IsLetter)).ToList();
-        var hits = words.Count(word => Known.Any(known => PoolFilter.IsClose(word, known)));
-        return hits >= 2 && hits * 2 >= words.Count;
+        var folded = PoolFilter.Fold(text);
+        var plain = PlainWords(text);
+        int strong = 0, weak = 0, words = 0;
+        string? only = null;
+        for (var i = 0; i < folded.Count; i++)
+        {
+            var word = folded[i];
+            if (word.Length < 2 || !word.Any(char.IsLetter)) continue;
+            words++;
+            only = word;
+            if (WeakWords.Contains(word)) weak++;
+            else if (Known.Any(known => PoolFilter.IsClose(word, known))
+                     || (i < plain.Count && plain[i].Length >= 6 && Suffix().IsMatch(plain[i]))) strong++;
+        }
+        var hits = strong + weak;
+        if (words == 1) return strong == 1 && only!.Length >= 5;
+        return strong >= 1 && hits >= 2 && hits * 2 >= words;
     }
+
+    /// <summary>
+    /// <see cref="PoolFilter.Fold"/> ile aynı sözcükler, harf eşlemesi olmadan (küçük harf, işaretsiz, ı → i): ek denetimi
+    /// gerçek "l" harfine bakar ("Premier", "Carrier" katlanınca "-ier" olur, Türkçe sayılmamalı).
+    /// </summary>
+    private static List<string> PlainWords(string text)
+    {
+        var plain = text.Replace('İ', 'i').ToLowerInvariant().Replace('ı', 'i').Normalize(System.Text.NormalizationForm.FormD);
+        var words = new List<string>();
+        var word = new System.Text.StringBuilder();
+        foreach (var c in plain)
+        {
+            if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.NonSpacingMark) continue;
+            if (char.IsLetterOrDigit(c)) word.Append(c);
+            else if (word.Length > 0) { words.Add(word.ToString()); word.Clear(); }
+        }
+        if (word.Length > 0) words.Add(word.ToString());
+        return words;
+    }
+
+    /// <summary>
+    /// Çeviri aslıyla aynı mı (ad, sayı, zaten Türkçe yazı): iki yan Türkçe harfleri düzleştirilip (ç → c, ğ → g, ı/İ → i,
+    /// ö → o, ş → s, ü → u), büyük/küçük harf ve yazı tanımanın l/ı karışıklığı gözetilmeden karşılaştırılır. Yazı tanımanın
+    /// düzleştirdiği "Bos alan"ı motor "Boş alan" diye döndürünce aynı yazı yanına yeniden çiziliyordu (#1443).
+    /// </summary>
+    public static bool IsUnchanged(string source, string translation) =>
+        TextMatch.IsSimilar(string.Join(' ', PoolFilter.Fold(source)), string.Join(' ', PoolFilter.Fold(translation)), 0.90);
+
+    /// <summary>Tek sözcük bilinen bir Türkçe sözcük mü (harfleri düzleşmiş de olsa: "Bos", "cok", "yok").</summary>
+    public static bool IsTurkishWord(string text) =>
+        PoolFilter.Fold(text) is [var word] && (WeakWords.Contains(word) || Known.Any(known => PoolFilter.IsClose(word, known)));
 
     /// <summary>Satır Türkçe mi (<see cref="IsSure"/> ya da <see cref="IsFolded"/>).</summary>
     public static bool LooksTurkish(string text) => IsSure(text) || IsFolded(text);

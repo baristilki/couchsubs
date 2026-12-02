@@ -1,0 +1,1 @@
+0.9.131: Kayıtlı HDMI girişinde konsol yoksa (sinyal yok ya da TV başka girişe dönüyor) LG TV'de doğru girişe kendiliğinden geçiliyor ve hatırlanıyor.

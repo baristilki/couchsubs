@@ -26,7 +26,7 @@
                         <Button x:Name="Search" DockPanel.Dock="Right" Content="{t:T 'Search Again'}" Style="{StaticResource CompactButton}" VerticalAlignment="Center"
                                 Click="OnSearch" />
                         <StackPanel VerticalAlignment="Center" Margin="{t:Sp '0,0,s,0'}">
-                            <TextBlock x:Name="SearchTitle" Text="{t:T 'Searching for the PS5'}" Style="{StaticResource HeadlineText}" />
+                            <TextBlock x:Name="SearchTitle" Text="{t:T 'Searching for the PS5 / PS4'}" Style="{StaticResource HeadlineText}" />
                             <TextBlock x:Name="Done" Style="{StaticResource HintText}" Margin="{t:Sp '0,xxs,0,0'}" />
                         </StackPanel>
                     </DockPanel>
@@ -53,6 +53,9 @@
             <c:Card Title="{t:T 'Connection'}">
                 <StackPanel>
                     <c:StepTimeline x:Name="Timeline" />
+                    <!-- PS4'te eşleştirme menüsü başka yerde (PS5: Ayarlar › Sistem › Uzaktan Oynatma › Cihazı Eşleştir). -->
+                    <TextBlock Text="{t:T 'On a PS4: Settings › Remote Play Connection Settings › Add Device, with the second account.'}"
+                               Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="{t:Sp '0,l,0,0'}" />
                     <TextBlock Text="{t:T '8-digit code'}" Style="{StaticResource HintText}" Margin="{t:Sp '0,l,0,titleBody'}" />
                     <!-- Enter bağlanır (eskiden kapalı "Devam"a gidip hiçbir şey yapmıyordu); boşluk ve tire için uzunluk payı var. -->
                     <TextBox x:Name="Pin" Width="240" HorizontalAlignment="Left" FontFamily="{StaticResource MonoFont}" FontSize="{DynamicResource codeFontSize}" FontWeight="SemiBold"

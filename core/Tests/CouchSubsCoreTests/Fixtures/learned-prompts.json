@@ -1,0 +1,45 @@
+{
+  "about": "Tuş ipucu sayılmış yazı hatırlanır; simgesiz okunuşu da çevrilmez (GitHub #1576, Lies of P, Windows beta.118 günlükleri). Her durum yeni bir LearnedPrompts ile başlar; her adımda drops(text) beklenen değeri vermeli (true: ipucu, çevrilmez). Mac/iPhone LearnedPromptsTests.swift, Windows LearnedPromptsTests.cs ve Android LearnedPromptsTest.kt bu dosyayı okur.",
+  "cases": [
+    {
+      "name": "hiçbir şey öğrenilmeden simgesiz satır ipucu sayılmaz",
+      "steps": [
+        { "text": "Investigate", "drops": false },
+        { "text": "Switch Display Rotate", "drops": false }
+      ]
+    },
+    {
+      "name": "Investigate: simgeli okunuştan sonra simgesizi de ipucu",
+      "steps": [
+        { "text": "(8) Investigate", "drops": true },
+        { "text": "Investigate", "drops": true },
+        { "text": "X' Investigate", "drops": true },
+        { "text": "Investigate.", "drops": false },
+        { "text": "Investigate the barn, Arthur", "drops": false }
+      ]
+    },
+    {
+      "name": "Open the door: konuşan adlı ve ünlemli replik dokunulmaz",
+      "steps": [
+        { "text": "(8) Open the door", "drops": true },
+        { "text": "Open the door", "drops": true },
+        { "text": "Security guard: Open the door!", "drops": false },
+        { "text": "Open the door, Hosea.", "drops": false }
+      ]
+    },
+    {
+      "name": "ekipman tuş çubuğu: simgeleri okunmayan sözcükler",
+      "steps": [
+        { "text": "Equip (U) Unequip Rotate (e) Charactc", "drops": true },
+        { "text": "Switch Display (8) Select", "drops": true },
+        { "text": "Equip Unequip Switch Display", "drops": true },
+        { "text": "Switch Display Rotate", "drops": true },
+        { "text": "Equp Switch Display", "drops": true },
+        { "text": "Equip Unequip L Rotate Characte", "drops": true },
+        { "text": "Switch the display, then rotate", "drops": false },
+        { "text": "Equip Your Weapon Now", "drops": false },
+        { "text": "Display", "drops": false }
+      ]
+    }
+  ]
+}

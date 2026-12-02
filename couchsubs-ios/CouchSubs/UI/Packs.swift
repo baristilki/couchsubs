@@ -20,8 +20,12 @@ struct PacksScreen: View {
         } content: {
             Text("The pack is chosen by itself when the game opens. Lines not in the pack are translated with the engine you chose.")
                 .font(Mobile.TypeScale.body).foregroundStyle(Mobile.Palette.secondary)
-            // Ayarlar › Oyun Paketleri: Mac'teki anahtarlar kartı (aynı ad, sıra ve açıklama).
-            PackSettingsTile()
+            // Paket ayarları (açık/kapalı, Yalnız Paket, hangi oyun sorusu) Ayarlar › Çeviri'de; ortak havuz ve kullanım verisi
+            // Ayarlar › Uygulama › Gizlilik'te. Burada yalnız bağlantı (eski tekrar kart kaldırıldı).
+            NavigationLink(value: Route.settingsPage(.translation)) {
+                Tile { SettingsLinkRow(title: "Pack Settings", hint: "Packs on or off, Pack Only and the game question are in Settings › Translation.") }
+            }
+            .buttonStyle(.plain)
             Text(Self.summary(model.installedPacks) + " · " + String(localized: "offline"))
                 .font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
             switch app.packStatus {

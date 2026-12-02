@@ -129,7 +129,7 @@ final class LivePhoneServices: PhoneServices {
         // bir kez daha aranır.
         var found = await Console.discover()
         if found.isEmpty { found = await Console.discover() }
-        RemotePlayLog.write("PS5 araması: \(found.isEmpty ? "bulunamadı" : found.map { "\($0.name) \($0.host)" }.joined(separator: ", "))")
+        RemotePlayLog.write(ConsoleSearchLog.line(found))
         return found
     }
 
@@ -214,10 +214,12 @@ final class LivePhoneServices: PhoneServices {
             }, search: { await SamsungDiscovery.search() }, onMoved: onMoved, log: { InstallLog.shared.write($0) })
             // Önce geliştirici bağlantısı (sdb) denenir (Mac ve Windows ile aynı): uzaktan kumanda bağlantısıyla açmayı bazı
             // TV'ler sessizce yok sayıyor, kullanıcı CouchSubs'ı kumandayla açmak zorunda kalıyordu (TestFlight build 27).
-            let host = tv.host
             // "resumed" (uygulama çalışıyor ama bağlı değil) 8002'ye düşmez; bağlanmazsa sdb ile kapatılıp açılır (#1248).
-            return TVKeeper(connect: { SamsungLauncher(openWithSdb: { await Self.openSamsungApp(host: host, restart: $0) },
+            // sdb yeniden bulucunun o anki adresine gider; TV yeni adreste bulunduysa 8002'den önce sdb orada denenir
+            // (Tizen 9.0 8002'den açmayı yok sayıyor; Samsung 55QN70F, 30 Kas; Mac ve Windows ile aynı).
+            return TVKeeper(connect: { SamsungLauncher(openWithSdb: { await Self.openSamsungApp(host: locator.current.host, restart: $0) },
                                                        appConnected: appConnected,
+                                                       currentHost: { locator.current.host },
                                                        connectRemote: { try await locator.connect() }) },
                             appId: AppIdentity.samsungAppId, params: params, appConnected: appConnected, onOpenResult: onOpenResult)
         case .lg:

@@ -29,12 +29,13 @@ public enum RegionCropper {
     public static func signature(of image: CGImage) -> [UInt8] {
         let width = ReadScheduler.signatureWidth, height = ReadScheduler.signatureHeight
         var pixels = [UInt8](repeating: 0, count: width * height)
-        pixels.withUnsafeMutableBytes { buffer in
+        // Çizimin geçici nesneleri hemen bırakılır (`GamePhonePixels` gibi, #1488).
+        autoreleasepool { pixels.withUnsafeMutableBytes { buffer in
             guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
                                           space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
             context.interpolationQuality = .low
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        }
+        } }
         return pixels
     }
 }

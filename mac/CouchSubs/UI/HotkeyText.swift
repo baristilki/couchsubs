@@ -23,7 +23,7 @@ enum HotkeyText {
     /// "%@ kısayoluna basın …" cümlesi; kısayol yoksa nereden atanacağı söylenir.
     static func sentence(_ settings: UserSettings, _ action: HotkeyAction, _ format: String) -> String {
         guard let keys = keys(settings, action) else {
-            return String(localized: "No shortcut is set for this. You can set one under Keyboard shortcuts.")
+            return String(localized: "No shortcut is set for this. You can set one in Settings › Reading › Keyboard Shortcuts.")
         }
         return String(format: format, keys)
     }

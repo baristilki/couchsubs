@@ -77,22 +77,21 @@ public sealed class FileAppStore(string path) : IAppStore
     }
 }
 
-/// <summary>Sıradan ayarlar: veri klasöründe settings.json.</summary>
+/// <summary>
+/// Sıradan ayarlar: veri klasöründe settings.json. Atomik kayıt, .bak yedeği, bozuk dosyayı yana alma ve tanınmayan
+/// değerde alan bazlı varsayılan Windows ile ortaktır (<see cref="SettingsFile"/>; #1598).
+/// </summary>
 public sealed class FileSettingsStore : ISettingsStore
 {
-    private static readonly string FilePath = Path.Combine(AppPaths.Data, "settings.json");
-
-    public UserSettings Load()
+    private readonly SettingsFile file = new(Path.Combine(AppPaths.Data, "settings.json"), line =>
     {
-        try { return JsonSerializer.Deserialize<UserSettings>(File.ReadAllText(FilePath)) ?? new UserSettings(); }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { return new UserSettings(); }
-    }
+        Console.Error.WriteLine(line);
+        CouchSubs.Core.SubtitleLog.Write(line);
+    });
 
-    public void Save(UserSettings settings)
-    {
-        Directory.CreateDirectory(AppPaths.Data);
-        File.WriteAllText(FilePath, JsonSerializer.Serialize(settings));
-    }
+    public UserSettings Load() => file.Load();
+
+    public void Save(UserSettings settings) => file.Save(settings);
 }
 
 /// <summary>Sunucu uykuya geçmez; yapılacak bir şey yok.</summary>

@@ -59,9 +59,36 @@ internal static unsafe partial class NativeMethods
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int cs_discover_id(nint* targets, int targetCount, int timeoutMs, nint callback, nint user);
 
+    /// <param name="kinds">CS_KIND_PS5 (1) | CS_KIND_PS4 (2).</param>
+    /// <param name="callback">void (*)(const char *host, const char *name, int awake, const char *running_app_titleid,
+    /// const char *running_app_name, const char *host_id, int kind, const char *system_version, void *user)</param>
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int cs_discover_kind(nint* targets, int targetCount, int timeoutMs, int kinds, nint callback, nint user);
+
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int cs_wake(string host, ulong credential);
+
+    /// <param name="ps5">0: PS4 uyandırılır.</param>
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int cs_wake_kind(string host, ulong credential, int ps5);
+
+    /// <param name="target">libchiaki hedefi (<see cref="ConsoleTarget"/>).</param>
+    /// <param name="log">void (*)(int level, const char *message, void *user)</param>
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int cs_register_target(string host, byte* accountId, uint pin, int target, RegisteredConsoleNative* output,
+                                                   uint* reason, nint log, nint user);
+
+    /// <param name="broadcast">1: kayıt araması bağlanmamış soketten gider, yanıt hangi adresten gelirse alınır
+    /// (<see cref="RegistSearch"/>).</param>
+    /// <param name="log">void (*)(int level, const char *message, void *user)</param>
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int cs_register_search(string host, byte* accountId, uint pin, int target, int broadcast,
+                                                   RegisteredConsoleNative* output, uint* reason, nint log, nint user);
 
     /// <param name="log">void (*)(int level, const char *message, void *user)</param>
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
@@ -82,10 +109,10 @@ internal static unsafe partial class NativeMethods
     /// yüksek bit hızı). Çözünürlük (1080/720) ana projedeki gibi.
     /// </summary>
     /// <param name="audio">void (*)(const int16_t *pcm, int frames, int channels, int rate, void *user); 0: ses kapalı</param>
-    [LibraryImport(Library, EntryPoint = "cs_session_start_ex2", StringMarshalling = StringMarshalling.Utf8)]
+    [LibraryImport(Library, EntryPoint = "cs_session_start_ex3", StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial nint cs_session_start_ex2(string host, byte* registKey, byte* morning, byte* accountId, int maxFps,
-                                                     int videoFps, int videoHeight, int quality, nint frame, nint audio,
+    private static partial nint cs_session_start_ex3(string host, byte* registKey, byte* morning, byte* accountId, int maxFps,
+                                                     int videoFps, int videoHeight, int quality, int ps5, nint frame, nint audio,
                                                      nint eventCallback, nint log, nint user);
 
     internal const int QualityStandard = 0;
@@ -114,33 +141,38 @@ internal static unsafe partial class NativeMethods
         }
     }
 
-    private static bool? hasStartEx2;
+    private static bool? hasStartEx3;
 
     /// <summary>
-    /// Oturumu açar. Yerel kitaplıkta cs_session_start_ex2 yoksa (ana projenin DLL'i) ana projenin cs_session_start_ex'i
+    /// Oturumu açar. Yerel kitaplıkta cs_session_start_ex3 yoksa (ana projenin DLL'i) ana projenin cs_session_start_ex'i
     /// kullanılır: 30 kare, ses yok, standart kalite.
     /// </summary>
     internal static nint SessionStart(string host, byte* registKey, byte* morning, byte* accountId, int maxFps, int videoFps,
                                       int videoHeight, nint frame, nint audio, nint eventCallback, nint log, nint user,
-                                      int quality = QualityStandard)
+                                      int quality = QualityStandard, bool ps5 = true)
     {
-        if (hasStartEx2 != false)
+        if (hasStartEx3 != false)
         {
             try
             {
-                var session = cs_session_start_ex2(host, registKey, morning, accountId, maxFps, videoFps, videoHeight, quality,
-                                                   frame, audio, eventCallback, log, user);
-                hasStartEx2 = true;
+                var session = cs_session_start_ex3(host, registKey, morning, accountId, maxFps, videoFps, videoHeight, quality,
+                                                   ps5 ? 1 : 0, frame, audio, eventCallback, log, user);
+                hasStartEx3 = true;
                 return session;
             }
             catch (EntryPointNotFoundException)
             {
-                hasStartEx2 = false;
+                hasStartEx3 = false;
                 RemotePlayLog.Note("yerel kitaplık eski: oyun sesi, 60 kare ve yüksek kalite yok");
             }
         }
-        return cs_session_start_ex(host, registKey, morning, accountId, maxFps, videoHeight, frame, eventCallback, log, user);
+        return cs_session_start_console(host, registKey, morning, accountId, maxFps, videoHeight, ps5 ? 1 : 0, frame, eventCallback, log, user);
     }
+    /// <summary>cs_session_start_ex ile aynı; <paramref name="ps5"/> 0 ise PS4'e bağlanılır.</summary>
+    [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial nint cs_session_start_console(string host, byte* registKey, byte* morning, byte* accountId, int maxFps,
+                                                          int videoHeight, int ps5, nint frame, nint eventCallback, nint log, nint user);
 
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

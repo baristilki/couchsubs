@@ -230,6 +230,37 @@ Menü adları markaya göre biraz değişebilir.
 
 Kurulumdan sonra hata ayıklamayı kapatabilirsiniz; yeni sürümleri kurmak için CouchSubs onu yeniden açmanızı ister.
 
+### Kablosuz hata ayıklama (Android 11 ve sonrası, eşleştirme kodu)
+
+Yeni Android TV ve Google TV'lerde (Android 11 ve sonrası; ör. TCL, Philips, Sony'nin Google TV'leri) USB/ağ hata
+ayıklamanın eski portu (5555) kapalıdır. TV'de izin sorusu hiç çıkmıyorsa ve CouchSubs "TV, USB/ağ hata ayıklama
+portuna (5555) yanıt vermedi" diyorsa bu yolu kullanın. Bilgisayar, iPhone ve Android telefonda adımlar aynıdır.
+
+1. TV'de **Geliştirici seçenekleri › Kablosuz hata ayıklama**'yı açın ve içine girin. TV ile bilgisayar aynı Wi-Fi
+   ağında olmalı.
+2. Kablosuz hata ayıklama ekranının üstündeki **IP adresi ve bağlantı noktası**'nı (ör. `192.168.1.13:46873`)
+   CouchSubs'ın TV adımındaki **Eşleştirme kodu ile bağlan** bölümünde ilk kutuya yazın. Bağlantı noktası TV'nin
+   **Hakkında** sayfasında yazmaz, yalnız bu ekranda yazar. Yalnız IP adresini yazarsanız CouchSubs portu ağda kendisi
+   arar; bulamazsa bu satırı ister.
+3. İlk kurulumda TV'de **Cihazı eşleme koduyla eşle**'ye basın. Açılan penceredeki **IP adresi ve bağlantı noktası**'nı
+   (bu port ötekinden farklıdır) ikinci kutuya, **Kablosuz eşleme kodu**'nu (6 hane) üçüncü kutuya yazın. Port
+   bulunamasa da eşleşme yapılır; o zaman yalnız portu yazıp kod kutusu boşken yeniden deneyin.
+4. Pencere TV'de açıkken **Eşleştir ve kur**'a basın. CouchSubs TV ile eşleşir, uygulamayı kurar ve açar. TV'nin
+   **Eşlenen cihazlar** listesinde bu bilgisayar görünür.
+
+Bir kez eşlenen TV bir daha kod istemez: sonraki kurulumlarda ve çeviri başlarken CouchSubs son bağlantı portunu
+hatırlar. TV yeniden başlayınca ya da kablosuz hata ayıklama kapatılıp açılınca port değişir; o zaman yalnız yeni
+**IP adresi ve bağlantı noktası**'nı yazıp **Eşleştir ve kur**'a basın (kod kutusu boş kalır).
+
+- **"Eşleme olmadı"**: kod yanlış yazıldı ya da TV'deki eşleme penceresi kapandı. Pencereyi yeniden açın, yeni kodu ve
+  portu yazıp tekrar deneyin.
+- **"TV bu bilgisayarı tanımıyor"**: TV'de eşleme silinmiş (ör. **Tüm cihazların eşlemesini kaldır**). 3. adımdaki gibi
+  yeniden eşleyin.
+
+Eşleştirme, Google'ın `adb pair` aracıyla aynı yöntemdir (SPAKE2 ve TLS 1.3). Kod ve bilgisayarın ADB anahtarı
+günlüğe yazılmaz; anahtar kullanıcı klasöründe durur (Windows: `%LOCALAPPDATA%\CouchSubs\adb`, Mac:
+`~/Library/Application Support/CouchSubs/adb`).
+
 ### Görüntü modu (Android TV): Otomatik, Uygulama içinde, Katman
 
 Varsayılan **Otomatik**'tir (TV uygulaması 0.9.74+): bilgisayarın ya da telefonun kurduğu TV uygulaması **Katman**'da
@@ -332,7 +363,7 @@ CouchSubs TV'yi ağda bulamazsa (bazı TV'ler ağdan hata ayıklamaya izin verme
      ver**'i işaretleyip **İzin ver**'e basın.
    - **Kablosuz hata ayıklama** (Android 11 ve sonrası, ör. Google TV): **Geliştirici seçenekleri › Kablosuz hata
      ayıklama**'yı açıp içine girin. Üstteki **IP adresi ve bağlantı noktası**'nı TV'nin adresine yazın. İlk kurulumda
-     **Cihazı eşleme kodu ile eşle**'ye basın; açılan penceredeki adresi ve 6 haneli kodu telefona yazıp pencere
+     **Cihazı eşleme koduyla eşle**'ye basın; açılan penceredeki adresi ve 6 haneli kodu telefona yazıp pencere
      açıkken **Kur ve aç**'a basın. Sonraki kurulumlarda kod gerekmez, yalnız adres ve port (port her açılışta değişir).
 3. Telefon uygulamayı kurar, "diğer uygulamaların üzerinde göster" iznini verir ve açar.
 

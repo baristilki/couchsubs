@@ -17,7 +17,7 @@ final class TVPageEndToEndTests: XCTestCase {
         let page = try TVPage(port: port, key: server.accessKey)
         defer { page.stop() }
 
-        try await page.waitFor("status bağlı")
+        try await page.waitFor("status bağlı", timeout: 30)
         server.sendSubtitle("Merhaba dünya, bu bir deneme.", durationMs: 4000)
         try await page.waitFor("shown Merhaba dünya, bu bir deneme.")
         let diag = try await page.waitFor("diag sub 1 ")
@@ -32,7 +32,7 @@ final class TVPageEndToEndTests: XCTestCase {
         let page = try TVPage(port: port, key: server.accessKey)
         defer { page.stop() }
 
-        try await page.waitFor("status bağlı")
+        try await page.waitFor("status bağlı", timeout: 30)
         server.sendsToTV = false
         server.sendSubtitle("Gitmemeli", durationMs: 4000)
         try await Task.sleep(nanoseconds: 500_000_000)

@@ -52,6 +52,11 @@ public enum DevModeError: Error, Equatable {
     /// Kayıtlı adreste TV hiç yanıt vermiyor (kapılar zaman aşımında, adreste cihaz yok) ve TV ağda yeniden aranınca da
     /// bulunamadı (`TVReach`). "Geliştirici modu kapalı" ya da "Key Server kapalı" denmez: TV'de ikisi açık olabilir.
     case tvNotResponding
+    /// Android 11+ kablosuz hata ayıklama: TV bu bilgisayarı tanımıyor, önce eşleme kodu ile eşlenmeli (#1433). Windows
+    /// NotPaired, telefonlardaki notPaired / NOT_PAIRED.
+    case notPaired
+    /// Android 11+ kablosuz hata ayıklama: eşleme kodu yanlış ya da TV'deki eşleme penceresi kapandı. Windows PairingFailed.
+    case pairingFailed
 }
 
 /// Kurulum hatası ve TV'nin verdiği sebep (luna yanıtındaki errorText/reason ya da komut çıktısı).

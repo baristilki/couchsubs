@@ -19,6 +19,7 @@ import { accepts } from "./filter.js";
 import { EMPTY_EVIDENCE, cleanPool, decodeEvidence } from "./packclean.js";
 import { STATS_KEY, canon, key } from "./index.js";
 import { EXTRA_SUFFIX, gameKey, gameSlug } from "./games.js";
+import { isOfficialTurkish, officialTurkishTitle } from "./official-tr.js";
 
 /** Bir satırın pakete girmesi için onu okuyan en az farklı kurulum sayısı. */
 export const MIN_INSTALLS = 2;
@@ -648,6 +649,8 @@ export function packTitle(job, packs) {
 
 async function buildPack(env, job, cache, known) {
   const id = jobPackId(job);
+  // Plan bu işi zaten almaz; gece ortasında (eski planla) sıraya kalmış iş de liste girdisi açmasın.
+  if (isOfficialTurkish(job)) return { id, built: false, official: true, entries: 0 };
   const packs = await readIndex(env);
   // Ad gövdede de durduğundan ad değişince (asıl paket eklendi ya da kalktı) içerik özeti de değişir ve paket aynı
   // gece yeniden yazılır; listedeki ad böylece kendiliğinden güncellenir.
@@ -778,23 +781,37 @@ export async function runAutopack(env, now = new Date()) {
   const validState = state && Array.isArray(state.queue) && state.queue.every(validJob)
     && Array.isArray(state.done) && Number.isSafeInteger(state.translated) && state.translated >= 0
     && (state.namedGames == null || (Array.isArray(state.namedGames)
-      && state.namedGames.every((game) => typeof game === "string")));
+      && state.namedGames.every((game) => typeof game === "string")))
+    && (state.officialGames == null || (Array.isArray(state.officialGames)
+      && state.officialGames.every((game) => typeof game === "string")));
   if (state?.night !== night || !validState) {
     const { results } = await env.DB.prepare(
       "SELECT title_id, MAX(game) AS game, COUNT(*) AS lines FROM lines WHERE title_id IS NOT NULL AND installs>=? " +
       "GROUP BY title_id ORDER BY lines DESC LIMIT 50"
     ).bind(MIN_INSTALLS).all();
-    const packs = await readIndex(env);
-    const titles = results.map((r) => ({ titleId: r.title_id, game: r.game, lines: r.lines }));
+    let packs = await readIndex(env);
+    // Resmi Türkçesi olan oyunun otomatik paketi listeden çıkar (dosya kovada kalır); elle paketlere dokunulmaz.
+    const official = packs.filter((p) => p.auto && isOfficialTurkish(p));
+    if (official.length) {
+      packs = packs.filter((p) => !official.includes(p));
+      await putJson(env, "index.json", { packs });
+      console.log(`autopack: resmi Türkçesi olan oyun listeden çıktı ${official.map((p) => p.id).join(", ")}`);
+    }
+    const titles = results.map((r) => ({ titleId: r.title_id, game: r.game, lines: r.lines }))
+      .filter((t) => !isOfficialTurkish(t));
     // Kimliksiz ama adıyla gelen oyunlar: adın anahtarına göre birleşir, en az iki kurulumun oyladığı ayrı iş olur.
     const voted = await allRows(env.DB.prepare(
       "SELECT game_key, COUNT(*) AS installs FROM game_votes GROUP BY game_key HAVING COUNT(*)>=?"
     ).bind(MIN_VOTERS));
     const votes = new Map(voted.map((r) => [r.game_key, r.installs]));
-    const named = votes.size ? nameJobs(await allRows(env.DB.prepare(
+    const nameRows = await allRows(env.DB.prepare(
       "SELECT game, COUNT(*) AS lines FROM lines WHERE title_id IS NULL AND game IS NOT NULL AND installs>=? " +
       "GROUP BY game ORDER BY lines DESC LIMIT 300"
-    ).bind(MIN_INSTALLS)), votes).slice(0, 30) : [];
+    ).bind(MIN_INSTALLS));
+    // Resmi Türkçesi olan adın satırları (oyu yetsin yetmesin) ne kendi paketine ne ortak pakete girer.
+    const officialGames = nameRows.map((r) => r.game).filter((game) => officialTurkishTitle(game));
+    const named = votes.size
+      ? nameJobs(nameRows.filter((r) => !officialTurkishTitle(r.game)), votes).slice(0, 30) : [];
     titles.push(...named);
     const general = await env.DB.prepare("SELECT COUNT(*) AS lines FROM lines WHERE title_id IS NULL AND installs>=?")
       .bind(MIN_INSTALLS).first();
@@ -812,7 +829,7 @@ export async function runAutopack(env, now = new Date()) {
       return listed?.auto && listed.title !== packTitle(t, packs);
     });
     queue = retitle.map((t) => ({ ...t, retitle: true })).concat(queue.filter((t) => !retitle.includes(t)));
-    state = { night, titles, queue, namedGames, translated: 0, done: [] };
+    state = { night, titles, queue, namedGames, officialGames, translated: 0, done: [] };
     await putJson(env, STATE, state);
     // Plan yazıldıktan sonra gecelik özet: ağır sorgu çevirinin önüne geçmez, hatası geceyi düşürmez.
     let summary = null;
@@ -862,7 +879,8 @@ export async function runAutopack(env, now = new Date()) {
   const published = new Set(state.done
     .filter((finished) => finished?.gameKey && (finished.built || finished.unchanged))
     .flatMap((finished) => finished.games?.length ? finished.games : [finished.game]));
-  const separate = new Set((state.namedGames ?? []).filter((name) => published.has(name)));
+  const separate = new Set((state.namedGames ?? []).filter((name) => published.has(name))
+    .concat(state.officialGames ?? []));
   const want = Math.min(limits.linesPerRun, limits.nightly - state.translated, limits.jobNightly - (job.did ?? 0));
   const todo = [];
   let looked = 0;

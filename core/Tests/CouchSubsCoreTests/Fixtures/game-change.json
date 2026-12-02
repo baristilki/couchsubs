@@ -1,0 +1,102 @@
+{
+  "_": "#1576 (Windows beta.116 günlüğü 1576/g1310): oturum GTA 6 ile sürerken oyun okunan satırlardan GTA 6 tanındı (12:34 '(ek satırlar)' paketiyle, 12:51 asıl paketle); kullanıcı 12:58 PS5 ana ekranına dönüp Lies of P'ye geçti, tanınan oyun GTA 6 kaldı, GTA 6'nın Help/Messages alanları ve telefon araması Lies of P'de de çalıştı. 'homes': konsolun ana ekranı sayılan okumalar (ilki günlükteki gerçek okuma, 12:58:31 Help alanı); 'notHomes': günlükteki oyun içi ve ana ekran dışı okumalar. 'scenarios': adımlar sırayla; 'line' [paket kimliği, paket adı] ya da null (motorla çevrilen satır, oy yok), 'screen' okunan ekran yazısı, 'choose' elle seçim; 'at' ms. Her adımdan sonra 'changed' (dönüş), 'game' (GameSense.current adı ya da null) ve değiştiyse 'log' (günlük satırı) beklenir. Windows GameSenseTests.cs, Mac GameSenseTests.swift ve Android GameSenseTest.kt aynı dosyayı okur.",
+  "homes": [
+    "Oyunlar Medya iqerikleri gnand EFE LIES L. RESIDENT METRO auco Grand Theft Auto",
+    "Games Media",
+    "Oyunlar\nMedya",
+    "OYUNLAR MEDYA İÇERİKLERİ",
+    "My games & apps",
+    "Oyunlarım ve uygulamalarım"
+  ],
+  "notHomes": [
+    "Map Game Store Help Photo Studio Settings",
+    "Map Game Store Help Photo Studio",
+    "Gameplay Camera Audio Graphics Graphics Mode",
+    "Lies of P Oynanmaya hanr. MALL RATS Retry Checkpoint Restart Mission Quit Mission",
+    "Store Su And Search and Maqlarda Haberle Bölüm Finali Fortnite I DC",
+    "JASON LUCIA MAP BRIEF PROGRESS",
+    "indirilenler Lies of P Ovuli Ek sürümler Lies of P LIES",
+    "Social media games",
+    ""
+  ],
+  "scenarios": [
+    {
+      "name": "GTA 6 ek paketle tanınır (GTA 6 sayılır), PS5 ana ekranı görülünce bırakılır, Lies of P satırları GTA 6'yı geri getirmez",
+      "steps": [
+        { "at": 0, "line": ["pool-gta-6-ek", "Grand Theft Auto VI (ek satırlar)"], "changed": false, "game": null },
+        { "at": 2000, "line": null, "changed": false, "game": null },
+        { "at": 4000, "line": ["pool-gta-6-ek", "Grand Theft Auto VI (ek satırlar)"], "changed": false, "game": null },
+        { "at": 6000, "line": ["pool-gta-6-ek", "Grand Theft Auto VI (ek satırlar)"], "changed": false, "game": null },
+        { "at": 8000, "line": null, "changed": false, "game": null },
+        { "at": 10000, "line": ["pool-gta-6-ek", "Grand Theft Auto VI (ek satırlar)"], "changed": false, "game": null },
+        { "at": 12000, "line": ["pool-gta-6-ek", "Grand Theft Auto VI (ek satırlar)"], "changed": true, "game": "Grand Theft Auto VI", "log": "oyun okunan satırlardan tanındı: Grand Theft Auto VI" },
+        { "at": 60000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 61000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 62000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 63000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 64000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 70000, "screen": "Map Game Store Help Photo Studio Settings", "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 80000, "screen": "Lies of P Oynanmaya hanr. MALL RATS Retry Checkpoint Restart Mission Quit Mission", "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 90000, "screen": "Oyunlar Medya iqerikleri gnand EFE LIES L. RESIDENT METRO auco Grand Theft Auto", "changed": true, "game": null, "log": "oyun değişti: Grand Theft Auto VI → bilinmiyor (konsolun ana ekranı görüldü)" },
+        { "at": 91000, "screen": "Oyunlar Medya iqerikleri gnand EFE LIES L. RESIDENT METRO auco Grand Theft Auto", "changed": false, "game": null },
+        { "at": 150000, "line": null, "changed": false, "game": null },
+        { "at": 152000, "line": null, "changed": false, "game": null },
+        { "at": 155000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": null },
+        { "at": 160000, "line": null, "changed": false, "game": null }
+      ]
+    },
+    {
+      "name": "60 sn GTA 6 satırı yokken başka oyunun paketine 3 satır düşünce GTA 6 bırakılır, 5 satırda o oyun tanınır",
+      "steps": [
+        { "at": 0, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": null },
+        { "at": 1000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": null },
+        { "at": 2000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": null },
+        { "at": 3000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": null },
+        { "at": 4000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": true, "game": "Grand Theft Auto VI", "log": "oyun okunan satırlardan tanındı: Grand Theft Auto VI" },
+        { "at": 20000, "line": ["rdr-2", "Red Dead Redemption 2"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 30000, "line": ["rdr-2", "Red Dead Redemption 2"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 40000, "line": ["rdr-2", "Red Dead Redemption 2"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 45000, "line": null, "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 50000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 90000, "line": ["lies-of-p", "Lies of P"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 100000, "line": null, "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 105000, "line": ["lies-of-p", "Lies of P"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 111000, "line": ["lies-of-p", "Lies of P"], "changed": true, "game": null, "log": "oyun değişti: Grand Theft Auto VI → bilinmiyor (60 sn'dir Grand Theft Auto VI satırı yok, 3 satır Lies of P paketinde)" },
+        { "at": 115000, "line": ["lies-of-p", "Lies of P"], "changed": false, "game": null },
+        { "at": 120000, "line": ["lies-of-p", "Lies of P"], "changed": true, "game": "Lies of P", "log": "oyun okunan satırlardan tanındı: Lies of P" }
+      ]
+    },
+    {
+      "name": "Başka oyunun paketinden son 20 satırda 5 satır gelince doğrudan ona geçilir",
+      "steps": [
+        { "at": 0, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": null },
+        { "at": 1000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": null },
+        { "at": 2000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": null },
+        { "at": 3000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": null },
+        { "at": 4000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": true, "game": "Grand Theft Auto VI", "log": "oyun okunan satırlardan tanındı: Grand Theft Auto VI" },
+        { "at": 5000, "line": ["lies-of-p", "Lies of P"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 6000, "line": ["lies-of-p", "Lies of P"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 7000, "line": ["lies-of-p", "Lies of P"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 8000, "line": ["lies-of-p", "Lies of P"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 9000, "line": ["lies-of-p", "Lies of P"], "changed": true, "game": "Lies of P", "log": "oyun değişti: Grand Theft Auto VI → Lies of P (okunan satırlar Lies of P paketinde)" }
+      ]
+    },
+    {
+      "name": "Elle seçilen oyun ana ekranda ve başka oyunun satırlarıyla değişmez",
+      "steps": [
+        { "choose": "Grand Theft Auto VI", "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 0, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 1000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 2000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 3000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 4000, "line": ["gta-6", "Grand Theft Auto VI"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 90000, "screen": "Oyunlar Medya iqerikleri gnand EFE LIES L. RESIDENT METRO auco Grand Theft Auto", "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 95000, "line": ["lies-of-p", "Lies of P"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 96000, "line": ["lies-of-p", "Lies of P"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 97000, "line": ["lies-of-p", "Lies of P"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 98000, "line": ["lies-of-p", "Lies of P"], "changed": false, "game": "Grand Theft Auto VI" },
+        { "at": 99000, "line": ["lies-of-p", "Lies of P"], "changed": false, "game": "Grand Theft Auto VI" }
+      ]
+    }
+  ]
+}

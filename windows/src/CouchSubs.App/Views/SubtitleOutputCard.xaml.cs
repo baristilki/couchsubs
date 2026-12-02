@@ -65,13 +65,14 @@ public partial class SubtitleOutputCard : UserControl
         {
             SubtitleOutput.Computer => OutputComputer, SubtitleOutput.Both => OutputBoth, SubtitleOutput.Obs => OutputObs, _ => OutputTv,
         }).IsChecked = true;
-        ComputerPanel.Visibility = controller.ShowsOnComputer ? Visibility.Visible : Visibility.Collapsed;
+        // Ayarlar'da bilgisayar ekranının penceresi ayrı "Altyazı Penceresi" kartında; ana ekranda kartın içinde.
+        ComputerPanel.Visibility = controller.ShowsOnComputer && !Detailed ? Visibility.Visible : Visibility.Collapsed;
         // Kısa etiketlerin anlamı seçicinin altındaki cümlede (Mac outputHint); bilgisayar ekranında açıklamayı alttaki birim verir.
         OutputHint.Text = settings.Output switch
         {
             SubtitleOutput.Tv => CouchSubs.Core.Localizer.Current["Subtitles are shown on the TV."],
-            SubtitleOutput.Computer => CouchSubs.Core.Localizer.Current["Subtitles are shown in a window on this PC's screen."],
-            SubtitleOutput.Both => CouchSubs.Core.Localizer.Current["Subtitles are shown on the TV and on this PC's screen."],
+            SubtitleOutput.Computer => CouchSubs.Core.Localizer.Current["Subtitles are shown in a window on this computer's screen."],
+            SubtitleOutput.Both => CouchSubs.Core.Localizer.Current["Subtitles are shown on the TV and on this computer's screen."],
             SubtitleOutput.Obs => CouchSubs.Core.Localizer.Current["Only for streaming: subtitles go to the OBS overlay."],
             _ => "",
         };

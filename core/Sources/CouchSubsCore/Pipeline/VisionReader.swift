@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import CoreGraphics
+import CoreML
 import Foundation
 import Vision
 
@@ -117,6 +118,51 @@ public struct VisionReader: TextReader {
             try handler.perform([request])
         }
         if !fast, !hasReadAccurately { hasReadAccurately = true }
+        return lines(of: request)
+    }
+
+    /// Asıl okuyucudan ayrı yolda tek Vision isteği (`IsolatedVisionRescuer`): kare işlemci belleğine kopyalanır, istek
+    /// kendi oturumunda (`VNSequenceRequestHandler`, paylaşılan Vision oturumunun önbellekli tanıyıcısı değil) ve yalnız
+    /// işlemcide (Neural Engine ve GPU değil) çalışır.
+    static func recognizeIsolated(_ image: CGImage, language: String, fast: Bool,
+                                  handler: VNSequenceRequestHandler) throws -> Reading {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = fast ? .fast : .accurate
+        request.recognitionLanguages = [language]
+        request.usesLanguageCorrection = true
+        useCPUOnly(request)
+        let copy = cpuCopy(of: image) ?? image
+        if let cancellation = ReadQueue.currentCancellation {
+            try cancellation.run(onCancel: { request.cancel() }) { try handler.perform([request], on: copy) }
+        } else {
+            try handler.perform([request], on: copy)
+        }
+        return lines(of: request)
+    }
+
+    /// İsteğin bütün aşamaları işlemcide çalışır.
+    private static func useCPUOnly(_ request: VNRequest) {
+        if #available(iOS 17, macOS 14, *) {
+            guard let stages = try? request.supportedComputeStageDevices else { return }
+            for (stage, devices) in stages {
+                guard let cpu = devices.first(where: { if case .cpu = $0 { return true } else { return false } }) else { continue }
+                request.setComputeDevice(cpu, for: stage)
+            }
+        } else {
+            request.usesCPUOnly = true
+        }
+    }
+
+    /// Karenin işlemci belleğindeki kopyası (görüntü çözücünün yüzeyine bağlı kalmaz).
+    static func cpuCopy(of image: CGImage) -> CGImage? {
+        guard let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return context.makeImage()
+    }
+
+    private static func lines(of request: VNRecognizeTextRequest) -> Reading {
         let lines = (request.results ?? [])
             .compactMap { observation -> TextLine? in
                 guard let candidate = observation.topCandidates(1).first, candidate.confidence >= 0.5 else { return nil }

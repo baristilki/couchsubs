@@ -1,0 +1,122 @@
+[
+  {
+    "note": "#1551 günlüğü: Mac Roman (UTF-8 baytları Mac Roman okunmuş), ğ = C4 9F = ƒü",
+    "input": "Staff Member: Saƒü ol.",
+    "repaired": "Staff Member: Sağ ol.",
+    "broken": false
+  },
+  {
+    "note": "#1551: ı = C4 B1 = ƒ±, ö = C3 B6 = √∂, ü = C3 BC = √º",
+    "input": "Jason: Ya. Polisler o davulcuya ne yapƒ±yor g√∂rd√ºn m√º? 1. g√∂rd√ºn m√º polisler o adama ne yapƒ±yor",
+    "repaired": "Jason: Ya. Polisler o davulcuya ne yapıyor gördün mü? 1. gördün mü polisler o adama ne yapıyor",
+    "broken": false
+  },
+  {
+    "note": "#1551: Ş = C5 9E = ≈û",
+    "input": "KE≈ûFET!",
+    "repaired": "KEŞFET!",
+    "broken": false
+  },
+  {
+    "note": "#1551: ş = C5 9F = ≈ü",
+    "input": "Cop: Burada i≈üimiz bitti! Ne g√ºzel bir kasaba bu!",
+    "repaired": "Cop: Burada işimiz bitti! Ne güzel bir kasaba bu!",
+    "broken": false
+  },
+  {
+    "note": "#1551",
+    "input": "Lucia'nƒ±n Nola Finery'si, 19",
+    "repaired": "Lucia'nın Nola Finery'si, 19",
+    "broken": false
+  },
+  {
+    "note": "Mac Roman: bütün Türkçe harfler ve noktalama",
+    "input": "ƒ∞yi, ƒû√ú≈û√ñ√á ƒ±ƒü√º≈ü√∂√ß ‚Äî tamam‚Ä¶ ‚Äúevet‚Äù ‚Äô",
+    "repaired": "İyi, ĞÜŞÖÇ ığüşöç — tamam… “evet” ’",
+    "broken": false
+  },
+  {
+    "note": "Windows-1252",
+    "input": "GÃ¶rdÃ¼n mÃ¼? ÅžÃ¼phe Ä°yi, Ä±ÄŸÃ¼ÅŸÃ¶Ã§ â€” â€œtamamâ€",
+    "repaired": "Gördün mü? Şüphe İyi, ığüşöç — “tamam”",
+    "broken": false
+  },
+  {
+    "note": "Latin-1 (0x80-0x9F denetim karakteri olarak)",
+    "input": "SaÄ ol, Åimdi deÄil.",
+    "repaired": "Sağ ol, Şimdi değil.",
+    "broken": false
+  },
+  {
+    "note": "İki kez bozulmuş (Windows-1252)",
+    "input": "SaÃ„Å¸ ol",
+    "repaired": "Sağ ol",
+    "broken": false
+  },
+  {
+    "note": "Düzgün ve bozuk karışık",
+    "input": "Sağ ol, g√∂rd√ºn mü?",
+    "repaired": "Sağ ol, gördün mü?",
+    "broken": false
+  },
+  {
+    "note": "Yanlış pozitif yok: gerçek Türkçe",
+    "input": "Ağaç, şöyle; İyi öğle! Çünkü Iğdır ıslak ve ÖZEL ŞÜPHE ĞÜÇ.",
+    "repaired": "Ağaç, şöyle; İyi öğle! Çünkü Iğdır ıslak ve ÖZEL ŞÜPHE ĞÜÇ.",
+    "broken": false
+  },
+  {
+    "note": "Yanlış pozitif yok: şapkalı harfler",
+    "input": "Hâlâ kâr ediyor, hâlâ… Âşık, millî, Ûlû.",
+    "repaired": "Hâlâ kâr ediyor, hâlâ… Âşık, millî, Ûlû.",
+    "broken": false
+  },
+  {
+    "note": "Yanlış pozitif yok: noktalama ve simgeler",
+    "input": "“Alıntı” – ve… ‘tek’ — €5, %20",
+    "repaired": "“Alıntı” – ve… ‘tek’ — €5, %20",
+    "broken": false
+  },
+  {
+    "note": "Yanlış pozitif yok: matematik simgeleri",
+    "input": "√2 ≈ 1,41",
+    "repaired": "√2 ≈ 1,41",
+    "broken": false
+  },
+  {
+    "note": "Yanlış pozitif yok: Almanca harfler",
+    "input": "Äpfel, Öl, Über.",
+    "repaired": "Äpfel, Öl, Über.",
+    "broken": false
+  },
+  {
+    "note": "Yanlış pozitif yok: büyük harf kısa yazı",
+    "input": "ÇO. ŞŞŞ! ĞĞ",
+    "repaired": "ÇO. ŞŞŞ! ĞĞ",
+    "broken": false
+  },
+  {
+    "note": "Düz ASCII",
+    "input": "Plain English.",
+    "repaired": "Plain English.",
+    "broken": false
+  },
+  {
+    "note": "Boş",
+    "input": "",
+    "repaired": "",
+    "broken": false
+  },
+  {
+    "note": "Onarılamaz: yerine geçen karakter",
+    "input": "Sa� ol.",
+    "repaired": "Sa� ol.",
+    "broken": true
+  },
+  {
+    "note": "Onarılamaz: tek başına denetim karakteri",
+    "input": "Sa ol.",
+    "repaired": "Sa ol.",
+    "broken": true
+  }
+]

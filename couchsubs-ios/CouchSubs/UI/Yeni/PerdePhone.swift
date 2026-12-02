@@ -270,8 +270,10 @@ struct PerdeAccountCards: View {
             Button { path.append(.ps5) } label: {
                 let paired = model.isXbox ? model.xboxConsole != nil : model.console != nil
                 let name = (model.isXbox ? model.xboxConsole?.name : model.console?.name).flatMap { $0.isEmpty ? nil : $0 }
-                PerdeAccountTile(badge: model.isXbox ? "XB" : "PS5", symbol: "gamecontroller",
-                                 title: name ?? (model.isXbox ? "Xbox" : "PS5"),
+                // Kayıtlı konsolun türü (PS5 ya da PS4).
+                let kind = model.console?.kind.displayName ?? "PS5"
+                PerdeAccountTile(badge: model.isXbox ? "XB" : kind, symbol: "gamecontroller",
+                                 title: name ?? (model.isXbox ? "Xbox" : kind),
                                  detail: model.isXbox ? model.xboxConsole?.model : model.console?.host,
                                  on: paired, status: paired ? "Paired" : "Not set up",
                                  call: paired ? nil : model.isXbox ? "Choose your Xbox" : "Pair the PS5")

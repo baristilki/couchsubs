@@ -70,22 +70,29 @@ public class QueuedRevisionTests
     public async Task ConfirmedBlankKeepsTheInterveningShortUtterance()
     {
         var readings = new[] { Full, Short }.Concat(Enumerable.Repeat("", 12)).Append(Full).ToArray();
-        Assert.Equal(new[] { "Hold the gate.", Full, Short }, await Replay(readings));
+        var (requested, sent) = await ReplaySent(readings);
+        Assert.Equal(new[] { "Hold the gate.", Full, Short }, requested);
+        // Kısa satırın çevirisi, tam satır geri gelip ekrandayken gelir; tam satırın yerine gösterilmez.
+        Assert.Contains(Translator.Result(Full), sent);
+        Assert.DoesNotContain(Translator.Result(Short), sent);
     }
 
-    private static async Task<List<string>> Replay(params string[] readings)
+    private static async Task<List<string>> Replay(params string[] readings) => (await ReplaySent(readings)).Requested;
+
+    private static async Task<(List<string> Requested, List<string> Sent)> ReplaySent(string[] readings)
     {
         long clock = 0;
         var translator = new Translator();
+        var sender = new FakeSender();
         var texts = new[] { "Hold the gate." }.Concat(readings).ToArray();
-        var pipeline = new SubtitlePipeline(new FakeReader(texts), translator, new FakeSender(), clock: () => clock)
+        var pipeline = new SubtitlePipeline(new FakeReader(texts), translator, sender, clock: () => clock)
         { HoldWithoutPacks = true, PackWait = 0, CleanWait = 0 };
         try
         {
             foreach (var _ in texts) { await pipeline.ProcessAsync(Frame.Blank(64, 64), new CropRegion()); clock += 100; }
         }
         finally { translator.Open(); await pipeline.WaitForTranslationsAsync(); }
-        return translator.Requested;
+        return (translator.Requested, sender.Sent);
     }
 
 }

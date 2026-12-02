@@ -39,6 +39,9 @@ object ExitReport {
         REASON_EXCESSIVE_RESOURCE_USAGE,
     )
 
+    /** "Günlüğü gönder"in çökme bölümüne giren nedenler: raporlananlar ve Java çökmesi. */
+    val SUMMARIZED: Set<Int> = reported + REASON_CRASH
+
     /** [lastSeen]'den sonraki raporlanacak kapanışlar, eskiden yeniye. */
     fun reportable(records: List<ExitRecord>, lastSeen: Long): List<ExitRecord> =
         records.filter { it.timestamp > lastSeen && it.reason in reported }.sortedBy { it.timestamp }
@@ -74,6 +77,19 @@ object ExitReport {
  */
 object SessionHealth {
     const val INTERVAL_MS = 10 * 60 * 1000L
+
+    /**
+     * Bellek artışı bu kadar MB'ı geçince ara satır yazılır ([riseLine]; #1488, #1490, #1492: iPhone'da bellek iki dakikada
+     * 700 MB'tan 1,7 GB'a çıkıyor, on dakikalık sağlık satırı hiç yazılmadan uygulama kapanıyordu). iPhone ile aynı.
+     */
+    const val RISE_STEP_MB = 150L
+    const val RISE_INTERVAL_MS = 30_000L
+
+    /** Bellek son yazılandan [RISE_STEP_MB] kadar arttıysa "bellek 950 MB (son satırdan +250 MB)"; yoksa null. */
+    fun riseLine(memoryMb: Long, last: Long, extra: String? = null): String? {
+        if (memoryMb - last < RISE_STEP_MB) return null
+        return listOfNotNull("bellek $memoryMb MB (son satırdan +${memoryMb - last} MB)", extra).joinToString("; ")
+    }
 
     /** PowerManager.THERMAL_STATUS_* (0 yok … 6 kapanma) iPhone'un dört basamağına (normal, orta, yüksek, kritik). */
     fun thermalLevel(status: Int): Int = when {

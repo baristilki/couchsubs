@@ -14,7 +14,8 @@ enum Route: Hashable {
     case platform
     /// TV uygulamasını bu telefondan kurmak; `tvUpdate` ana ekrandaki güncellemeyi kendiliğinden başlatır.
     case tvInstall, tvUpdate
-    /// Ayarlar'ın bölümleri (Mac'teki Ayarlar menüsüyle aynı sıra).
+    /// Ayarlar'ın bölümleri ve alt sayfaları (Mac'teki Ayarlar menüsüyle aynı sıra; eski bölüm kimlikleri
+    /// `PhoneSettingsSection.route(legacy:)` ile yeni yere).
     case settingsPage(PhoneSettingsSection)
 }
 
@@ -168,7 +169,7 @@ struct HomeScreen: View {
                     .tourTarget(.packs)
                 // Çeviri motoru ve son oturum durum değil bilgi: iki satırlı tek bilgi karosu (TASARIM.md › Telefon ana ekranı).
                 Tile(spacing: 0) {
-                    Button { path.append(.settings) } label: { MobileInfoRow(title: "Translation", value: engineName) }
+                    Button { path.append(.settingsPage(.translation)) } label: { MobileInfoRow(title: "Translation", value: engineName) }
                     RowDivider()
                     Button { path.append(.history) } label: { MobileInfoRow(title: "Last session", value: lastSession) }
                 }
@@ -340,7 +341,7 @@ struct RunningScreen: View {
                 // Görüntü bir dakikadır geliyor ama hiç altyazı satırı okunmadı (GitHub #503, #566, #572; SubtitleOffTip).
                 // Otomatik ekran yazısı beta.63'te açık geliyordu; bir kez kapatıldı, kullanıcıya söylenir.
                 if model.showsAutoScreenTextNotice {
-                    MobileNote(text: String(localized: "Automatic on-screen text translation was turned off; you can turn it on in Settings › Advanced › On-screen text."),
+                    MobileNote(text: String(localized: "Automatic on-screen text translation was turned off; you can turn it on in Settings › Reading › On-Screen Text."),
                                tone: Mobile.Palette.secondary)
                 }
                 // Telefon çevirisi kapalıyken GTA 6'nın telefon listesi altyazı yolunda atıldı (#1202): oturumda bir kez.
@@ -495,6 +496,8 @@ struct RunningScreen: View {
                     }
                 }
             }
+            // "Ekranı Karart" (#1584): çeviri sürer, ekran siyaha döner; dokununca açılır.
+            if model.canDimScreen { DimScreenButton() }
             Button {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 if model.demoMode { model.exitDemo() } else { model.stop() }
@@ -510,7 +513,13 @@ struct RunningScreen: View {
         }
         .fullScreenCover(isPresented: $showSubtitles) { SubtitleScreen() }
         // Deneme modunda örnek görüntü bu ekranda görünsün diye altyazı ekranı kendiliğinden açılmaz.
-        .onAppear { if model.settings.output == .computer && !model.demoMode { showSubtitles = true } }
+        .onAppear {
+            if model.settings.output == .computer && !model.demoMode { showSubtitles = true }
+            #if DEBUG
+            // Hata ayıklama: COUCHSUBS_SUBTITLES=1 ile altyazı ekranı kendiliğinden açılır (simülatör ekran görüntüleri).
+            if ProcessInfo.processInfo.environment["COUCHSUBS_SUBTITLES"] == "1" { showSubtitles = true }
+            #endif
+        }
     }
 
     private var scale: Double { Double(model.settings.style.fontSize) / Double(SubtitleStyle().fontSize) }
@@ -631,12 +640,14 @@ struct SubtitleScreen: View {
                         .font(Mobile.TypeScale.caption)
                         .foregroundStyle(Mobile.Palette.text)
                         .padding(Mobile.Space.titleToBody)
-                        .background(Color.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 6))
+                        // "Köşeli" seçiliyse kutu düz dikdörtgen (TV ile aynı, #1613).
+                        .background(Color.black.opacity(0.8), in: RoundedRectangle(cornerRadius: model.settings.style.corner(6)))
                         .frame(maxWidth: max(120, proxy.size.width * (box.right - box.left)), alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .position(x: proxy.size.width * (box.left + box.right) / 2, y: proxy.size.height * box.top + 24)
                 }
             }
+            .gameFrame(Self.pad)
             .allowsHitTesting(false)
             // Bloklu ek alanlar (GTA 6 telefonunun mesajları, kendiliğinden bulunan ekran yazısı) ve "Ekranı çevir" sonuçları:
             // her çeviri kendi yazısının yerinde, aynı boyda ve özgün yazının stilinde (zemin ve yazı rengi, kalınlık, hiza;
@@ -677,13 +688,14 @@ struct SubtitleScreen: View {
                         .frame(width: width, alignment: frameAlignment)
                         .frame(minHeight: backdrop ? height : 0)
                         .background((Self.screenColor(item.style?.background) ?? .black).opacity(item.look == nil && item.style == nil ? 0.85 : 1),
-                                    in: RoundedRectangle(cornerRadius: 4))
+                                    in: RoundedRectangle(cornerRadius: model.settings.style.corner(4)))
                         .fixedSize(horizontal: false, vertical: true)
                         .position(x: proxy.size.width * box.left + width / 2,
                                   y: proxy.size.height * (box.top + box.bottom) / 2)
                   }
                 }
             }
+            .gameFrame(Self.pad)
             .allowsHitTesting(false)
             // Hizalı telefon paneli solarak gelir ve gider (TV, Mac, Windows, Android ile aynı).
             .animation(.easeOut(duration: 0.25), value: panel == nil)
@@ -715,10 +727,13 @@ struct SubtitleScreen: View {
         }
         .overlay(alignment: .topTrailing) {
             HStack(spacing: Mobile.Space.inline) {
-                // Telefon kendiliğinden dönmezse (yön kilidi, iOS isteği geri çevirdi) elle döndürülür (#559).
-                IconButton(symbol: "rotate.right", label: "Rotate screen") {
-                    landscape.toggle()
-                    Orientation.request(Orientation.subtitleMask(landscape: landscape))
+                // Telefon kendiliğinden dönmezse (yön kilidi, iOS isteği geri çevirdi) elle döndürülür (#559). iPad'de yok:
+                // çoklu görevi açık iPad uygulamasında iOS yön isteğini yok sayar, tablet elle döndürülür.
+                if !Self.pad {
+                    IconButton(symbol: "rotate.right", label: "Rotate screen") {
+                        landscape.toggle()
+                        Orientation.request(Orientation.subtitleMask(landscape: landscape))
+                    }
                 }
                 if model.sessionState == .streaming {
                     IconButton(symbol: model.screenState == .idle ? "text.viewfinder" : "xmark.circle",
@@ -743,6 +758,11 @@ struct SubtitleScreen: View {
             Orientation.release(orientationToken)
         }
     }
+
+    /// iPad: oyun karesi (16:9) ekranın ortasında, kenarlarda siyah pay; ek alanlar ve ekran yazıları bu çerçevede oyundaki
+    /// yerlerine çizilir. 4:3 iPad ekranında tüm ekrana yayılsalar dikeyde kayarlardı. iPhone'da (yatayda ~19,5:9, 16:9'a
+    /// yakın) eskisi gibi tüm ekran.
+    private static var pad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
     private var statusText: String {
         if model.demoMode { return String(localized: "Demo mode") }
@@ -832,8 +852,8 @@ struct SubtitleScreen: View {
 /// telefonlarda geri çevriliyor, ekran dik kalıyordu (#559).
 @MainActor
 enum Orientation {
-    /// Uygulamanın genelde izin verdiği yönler (Info.plist ile aynı: dik ve iki yatay).
-    static let standard: UIInterfaceOrientationMask = .allButUpsideDown
+    /// Uygulamanın genelde izin verdiği yönler (Info.plist ile aynı): iPhone'da dik ve iki yatay, iPad'de dört yön.
+    static var standard: UIInterfaceOrientationMask { UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown }
     /// AppDelegate `supportedInterfaceOrientationsFor` ile bunu döner.
     static var allowed: UIInterfaceOrientationMask = standard
 
@@ -860,12 +880,13 @@ enum Orientation {
         }
     }
 
-    /// Altyazı ekranı kapandı: uygulama yine her yöne döner, telefon dike geçer. Bu arada yeni altyazı ekranı açıldıysa
-    /// (numara değiştiyse) onun yönüne dokunulmaz.
+    /// Altyazı ekranı kapandı: uygulama yine her yöne döner, telefon dike geçer (iPad olduğu yönde kalır: masada ya da
+    /// standında yatay duran tablet zorla dikeye çevrilmez). Bu arada yeni altyazı ekranı açıldıysa (numara değiştiyse) onun
+    /// yönüne dokunulmaz.
     static func release(_ token: Int) {
         guard token == holder else { return }
         allowed = standard
-        apply(.portrait)
+        apply(UIDevice.current.userInterfaceIdiom == .pad ? standard : .portrait)
     }
 
     private static func apply(_ mask: UIInterfaceOrientationMask) {
@@ -991,5 +1012,16 @@ struct ScreenTranslateButton: View {
             }
         }
         .buttonStyle(MobileButtonStyle(kind: .secondary, compact: true))
+    }
+}
+
+extension View {
+    /// iPad altyazı ekranında oyun karesinin (16:9) çerçevesi: ekranın ortasına sığdırılır. `on` false ise tüm ekran.
+    @ViewBuilder func gameFrame(_ on: Bool) -> some View {
+        if on {
+            aspectRatio(16 / 9, contentMode: .fit).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            self
+        }
     }
 }

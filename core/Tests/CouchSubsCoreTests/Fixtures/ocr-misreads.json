@@ -1,0 +1,30 @@
+{
+  "about": "Yazı tanımanın altyazıda yaptığı iki okuma hatası (GTA 6 kayıtlarından): Latin satırda tek tük Kiril/Yunan harf (\"Cop: С'mon…\", С = Kiril; paket anahtarı tutmuyor, satır motora gidiyordu) ve altyazı değişirken iki kez okunan konuşan adı (\"Dunk: You Dunk: You gotta…\"; TV'de \"Dunk: You Dunk: Uyuklarsam…\" görünüyordu). Mac/iPhone OcrMisreadTests.swift, Windows OcrMisreadTests.cs ve Android OcrMisreadTest.kt bu dosyayı okur. latin: LatinLookalikes.fold (harflerin çoğu Latinse görünüşü aynı Kiril/Yunan harfler Latin karşılığına çevrilir; Rusça/Yunanca altyazıya dokunulmaz); repeatedName: SpeakerPrefix.collapsingRepeatedName; pipeline: altyazı hattına okunan satır ve çevirmene giden cümle.",
+  "latin": [
+    { "in": "Cop: С'mon, move it!", "out": "Cop: C'mon, move it!" },
+    { "in": "Lucia: Gоt it.", "out": "Lucia: Got it." },
+    { "in": "Jason: Check the Мap first.", "out": "Jason: Check the Map first." },
+    { "in": "Cal: Οkay, let's go.", "out": "Cal: Okay, let's go." },
+    { "in": "Привет, как дела?", "out": "Привет, как дела?" },
+    { "in": "Jason: Вот так.", "out": "Jason: Вот так." },
+    { "in": "Καλημέρα", "out": "Καλημέρα" },
+    { "in": "Şimdi gidiyoruz.", "out": "Şimdi gidiyoruz." },
+    { "in": "Yes.", "out": "Yes." }
+  ],
+  "repeatedName": [
+    { "in": "Dunk: You Dunk: You gotta tell me when I'm nodding off.", "out": "Dunk: You gotta tell me when I'm nodding off." },
+    { "in": "Kyle: Dust Kyle: Just keep going.", "out": "Kyle: Just keep going." },
+    { "in": "Cop: Cop: Hands up!", "out": "Cop: Hands up!" },
+    { "in": "Kyl Kyle: Just keep going.", "out": "Kyle: Just keep going." },
+    { "in": "Dunk: You gotta tell me, Kyle: wake up.", "out": "Dunk: You gotta tell me, Kyle: wake up." },
+    { "in": "Lucia: Jason: really?", "out": "Lucia: Jason: really?" },
+    { "in": "Jason Duval: Let's go.", "out": "Jason Duval: Let's go." },
+    { "in": "Al Alvarez: Let's go.", "out": "Al Alvarez: Let's go." },
+    { "in": "Dan Daniels: Move!", "out": "Dan Daniels: Move!" },
+    { "in": "We need to go.", "out": "We need to go." }
+  ],
+  "pipeline": [
+    { "read": "Dunk: You Dunk: You gotta tell me when I'm nodding off.", "requested": "You gotta tell me when I'm nodding off." },
+    { "read": "Cop: С'mon, move it!", "requested": "C'mon, move it!" }
+  ]
+}

@@ -17,6 +17,21 @@ final class SessionHealthTests: XCTestCase {
         XCTAssertEqual(SessionHealth.thermalName(6), "kritik")
     }
 
+    /// #1488/#1490: Sağlık satırına kare teslimi (ana iş parçacığı kareye yetişiyor mu).
+    func testFrameDeliveryText() {
+        XCTAssertEqual(SessionHealth.frameDelivery(longestRun: 412, dropped: 3020),
+                       "kare teslimi ara vermeden en çok 412 kare, atlanan 3020")
+        XCTAssertEqual(SessionHealth.frameDelivery(longestRun: -1, dropped: -2), "kare teslimi ara vermeden en çok 0 kare, atlanan 0")
+    }
+
+    /// Bellek hızla artınca on dakikayı beklemeden ara satır.
+    func testRiseLineOnlyAfterStep() {
+        XCTAssertNil(SessionHealth.riseLine(memoryMB: 700, last: 600))
+        XCTAssertEqual(SessionHealth.riseLine(memoryMB: 950, last: 700, extra: "kare teslimi ara vermeden en çok 3 kare, atlanan 40"),
+                       "bellek 950 MB (son satırdan +250 MB); kare teslimi ara vermeden en çok 3 kare, atlanan 40")
+        XCTAssertNil(SessionHealth.riseLine(memoryMB: 500, last: 900), "düşüş yazılmaz")
+    }
+
     func testMarkLeftBehindIsReportedOnceAndClearedMarkIsNot() throws {
         let defaults = TestDefaults.make("session-health")
         XCTAssertNil(SessionHealth.unexpectedEnd(SessionHealth.loadMark(defaults)))

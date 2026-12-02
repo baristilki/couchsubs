@@ -74,7 +74,30 @@ object PhoneGlow {
     /** Karanlık sahnede ışıklı ekran: çevre koyu, ekran çevreden en az [MIN_GLOW] ton aydınlık. */
     fun lit(glow: Glow): Boolean = glow.ring < DARK_RING && glow.screen >= glow.ring + MIN_GLOW
 
+    /**
+     * Açık telefonun kayıtlı ışığı yeni gerçek gözlemle ([measured]) yenilenir: ışıklıysa o, değilse önceki ışıklı kayıt
+     * kalır. #1443 (beta.111 Mac günlüğü, karanlık sahne): yenileme tek bir gözlemde ışıklı ölçülmeyince kayıt siliniyor,
+     * sonraki ıskalarda telefon ışığıyla tutulamayıp ~1 sn'de kapanıyordu; balonlar telefon yeniden açılana dek (2–4 sn)
+     * gelmiyordu. Tutmak için şimdiki ölçüm de ışıklı olmalı ([holds]): telefon indirilince ya da sahne aydınlanınca eskisi
+     * gibi kapanır. Mac/iPhone (PhoneGlow.swift) ve Windows (PhoneGlow.cs) aynı.
+     */
+    fun refreshed(recorded: Glow?, measured: Glow?): Glow? = measured?.takeIf { lit(it) } ?: recorded
+
     /** Son gerçek gözlemin ışığı ([recorded]) son yerde hâlâ tutuyor mu. */
     fun holds(recorded: Glow, current: Glow): Boolean =
         lit(recorded) && lit(current) && abs(current.screen - recorded.screen) <= SCREEN_SHARE * recorded.screen
+
+    /** Ekran ışığı tutmasa da izin bu kadar benzerliği ([PhonePrint.similarity]) ışıklı ekranla birlikte telefonu tutar. */
+    const val PARTIAL_PRINT = 0.6
+
+    /**
+     * Açık telefonun izi kısmen tutuyorsa ([PARTIAL_PRINT]) ekranın ışığı kayıtlıdan çok sapsa da telefon yerinde sayılır:
+     * #1443 (beta.113 Windows günlüğü, karanlık sahne): oyuncu telefonda uygulama değiştirince ekranın tonu değişiyor (kayıt
+     * ışıklı, son yerde "ekran 128/255, çevresi 20/255" ve "ekran 90/255, çevresi 11/255"), ışık kayıtlıdan %40'tan çok
+     * sapıyor, iz de %77 ve %73 benzerlikle 0,8 eşiğinin altında kalıyordu; telefon ~1 sn'de kapanıyor, balonlar siliniyordu.
+     * Telefon indirilince son yerdeki izin benzerliği günlükte %0–42 (dokuz kapanış): iz kısmen tutmaz, telefon her zamanki
+     * sürede kapanır. Mac/iPhone (PhoneGlow.swift) ve Windows (PhoneGlow.cs) aynı.
+     */
+    fun holds(recorded: Glow, current: Glow, similarity: Double): Boolean =
+        holds(recorded, current) || (lit(recorded) && lit(current) && similarity >= PARTIAL_PRINT)
 }

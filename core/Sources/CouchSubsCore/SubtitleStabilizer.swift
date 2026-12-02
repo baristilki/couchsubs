@@ -148,6 +148,13 @@ public struct SubtitleStabilizer {
 
         // Az önce kalkan satır geri geldiyse okuma birkaç kare kaçmıştır: çevirisi yeniden gösterilir, yeniden çevrilmez.
         if let index = history.lastIndex(where: { time - $0.leftAt <= Self.restoreWithinMs && Self.isSame(text, $0.rows) }) {
+            // Geri gelen, ekrandaki satırın kısa okunuşuysa (ekrandakinin başında konuşan adı ya da konuşma işareti var, ya da
+            // yarım okuma) ekrandaki çeviri kalır: iki okunuş her karede birbirinin yerine geçip TV'de aynı replik saniyede
+            // birkaç kez yeniden çiziliyordu (GitHub #1443, GTA 6: "Let's go!" / "Jit Let's go!", "Hello!" / "Ricky: Hello!").
+            if !sent.isEmpty && Self.isPart(history[index].rows, of: sent) {
+                remember(signature, box)
+                return .none
+            }
             let back = history.remove(at: index)
             leaveScreen(at: time)
             (sent, sentRaw) = (back.rows, back.raw)
@@ -241,6 +248,17 @@ public struct SubtitleStabilizer {
     static func isUnnamedReread(_ raw: String, of sentRaw: String) -> Bool {
         guard !sentRaw.isEmpty, SpeakerPrefix.split(raw) == nil, let named = SpeakerPrefix.split(sentRaw) else { return false }
         return isSame(TextMatch.normalize(raw), TextMatch.normalizeRows(named.body))
+    }
+
+    /// Geçmişteki satır, ekrandaki satırın kısa okunuşu mu: sözcükleri ekrandakinin içinde art arda geçiyor (ekrandakinin
+    /// başında ad ya da işaret var, ya da geçmişteki yarım okuma). Kısa okunuş ekrandakinin yerine geri konmaz; uzun okunuş
+    /// (tam satır, adlı satır) kısa okunuşun yerine her zamanki gibi geri konur (Windows: IsPartOf, Android: isPart).
+    static func isPart(_ rows: String, of sentRows: String) -> Bool {
+        let part = TextMatch.normalize(rows).split(separator: " ").map(String.init)
+        let whole = TextMatch.normalize(sentRows).split(separator: " ").map(String.init)
+        guard part.count < whole.count, part.joined().count >= 3 else { return false }
+        for start in 0...(whole.count - part.count) where Array(whole[start..<start + part.count]) == part { return true }
+        return false
     }
 
     /// Ekrandaki satırı geçmişe yazar (kalktı ya da yerine başkası geldi).

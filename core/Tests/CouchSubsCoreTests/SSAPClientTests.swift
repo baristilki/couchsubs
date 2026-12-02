@@ -263,6 +263,30 @@ final class TVKeeperTests: XCTestCase {
         XCTAssertEqual(control.launches.count, 1 + TVKeeper.standDownAfter)
     }
 
+    func testKeeperTellsTheTvAppWhichOtherHdmiInputTheTvWentTo() async throws {
+        // #1598 (LG OLED C6): PS5 HDMI 1'de, TV uygulaması kayıtlı HDMI 2'yi açıyordu; TV HDMI 1'e dönünce uygulama girişi
+        // bildirerek (seenInput) açılır, kayıtlı giriş yanlışsa TV uygulaması doğru girişe geçer. Gösterilen girişe dönüş
+        // (PS tuşu) ve yayın ekranı bildirilmez.
+        let control = FakeControl(foreground: ["com.couchsubs.tv", "com.webos.app.hdmi1", "com.webos.app.hdmi2", "com.webos.app.livetv"])
+        var time = ContinuousClock.now
+        let keeper = TVKeeper(connect: { control }, appId: "com.couchsubs.tv", params: ["server": "http://1.2.3.4:8787"],
+                              consolePort: { 2 }, now: { time })
+        await keeper.tick()
+        for _ in 0..<4 {
+            time += .seconds(10)
+            await keeper.tick()
+        }
+        XCTAssertEqual(control.launches.count, 4)
+        XCTAssertEqual(control.launches[1].1["seenInput"], "1")
+        XCTAssertEqual(control.launches[1].1["server"], "http://1.2.3.4:8787")
+        XCTAssertNil(control.launches[2].1["seenInput"])
+        XCTAssertNil(control.launches[3].1["seenInput"])
+        XCTAssertEqual(TVKeeper.seenInput("com.webos.app.hdmi3", port: nil), 3)
+        XCTAssertNil(TVKeeper.seenInput("com.webos.app.hdmi2", port: 2))
+        XCTAssertNil(TVKeeper.seenInput("com.webos.app.hdmi7", port: 2))
+        XCTAssertNil(TVKeeper.seenInput("com.webos.app.externalinput.av1", port: 2))
+    }
+
     func testEndlessConsoleBounceStandsDown() async throws {
         let control = FakeControl(foreground: ["com.couchsubs.tv"] + Array(repeating: "com.webos.app.hdmi3", count: 30))
         var time = ContinuousClock.now
@@ -498,6 +522,30 @@ final class TVKeeperTests: XCTestCase {
         XCTAssertTrue(SamsungLauncher.sdbLaunched("launch app CouchSubsT.CouchSubs\napp_id[CouchSubsT.CouchSubs] launched\n"))
         XCTAssertFalse(SamsungLauncher.sdbLaunched("app_id[CouchSubsT.CouchSubs] launch start\napp_id[CouchSubsT.CouchSubs] launch failed"))
         XCTAssertFalse(SamsungLauncher.sdbLaunched(""))
+    }
+
+    /// TV yeni adres aldı (Samsung 55QN70F, 30 Kas): sdb eski adreste açamadı, uzaktan kumanda yolu TV'yi yeni adreste buldu.
+    /// Tizen 9.0 8002'den açmayı yok saydığı için önce sdb yeni adreste bir kez daha denenir. Adres değişmediyse sdb yeniden
+    /// denenmez, açma 8002'den gider (Windows SamsungLauncherTests ile aynı).
+    func testSamsungLauncherRetriesDeveloperConnectionAtMovedAddress() async throws {
+        let remote = FakeControl(foreground: [])
+        var host = "192.168.1.20"
+        var sdbHosts: [String] = []
+        let moved = SamsungLauncher(openWithSdb: { _ in
+            sdbHosts.append(host)
+            return host == "192.168.1.20" ? .failed : .launched
+        }, log: { _ in }, currentHost: { host }, connectRemote: { host = "192.168.1.35"; return remote })
+        try await moved.launch(appId: "x", params: [:])
+        XCTAssertEqual(sdbHosts, ["192.168.1.20", "192.168.1.35"])
+        XCTAssertEqual(remote.launches.count, 0)
+        XCTAssertEqual(remote.closes, 1)
+
+        sdbHosts = []
+        let still = SamsungLauncher(openWithSdb: { _ in sdbHosts.append(host); return .failed }, log: { _ in },
+                                    currentHost: { host }, connectRemote: { remote })
+        try await still.launch(appId: "x", params: [:])
+        XCTAssertEqual(sdbHosts, ["192.168.1.35"])
+        XCTAssertEqual(remote.launches.count, 1)
     }
 
     /// #1248: `was_execute` "resumed" dedi (uygulama çalışıyor, yalnız öne geldi). Başarısızlık sayılıp 8002 yoluna

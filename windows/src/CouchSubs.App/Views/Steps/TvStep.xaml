@@ -95,7 +95,7 @@
                 </c:SpacedStack>
 
                 <!-- Windows'a özgü: ağ izni ve güvenlik duvarı (TV bağlanamazsa en sık neden). -->
-                <c:Callout Text="{t:T 'If the TV cannot connect: Windows Firewall may be blocking CouchSubs. Allow it in Settings › Windows Firewall, and set this network to Private in Windows.'}" />
+                <c:Callout Text="{t:T 'If the TV cannot connect: Windows Firewall may be blocking CouchSubs. Allow it in Settings › App › Advanced › Windows Firewall, and set this network to Private in Windows.'}" />
             </c:SpacedStack>
 
             <c:SpacedStack Grid.Column="2" Gap="l">

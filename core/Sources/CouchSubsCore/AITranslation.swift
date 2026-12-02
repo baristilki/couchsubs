@@ -10,6 +10,7 @@ public enum AIProvider: String, Codable, CaseIterable, Sendable {
     case gemini
     case openAI = "openai"
     case claude
+    case deepSeek = "deepseek"
     case local
 
     /// Bulut hizmetleri: model listesi `ai-models.json`'dan gelir, anahtar gerekir.
@@ -33,6 +34,7 @@ public enum AIProvider: String, Codable, CaseIterable, Sendable {
         case .gemini: "Gemini"
         case .openAI: "OpenAI"
         case .claude: "Claude"
+        case .deepSeek: "DeepSeek"
         case .local: "Local model"
         }
     }
@@ -43,6 +45,7 @@ public enum AIProvider: String, Codable, CaseIterable, Sendable {
         case .gemini: URL(string: "https://aistudio.google.com/apikey")!
         case .openAI: URL(string: "https://platform.openai.com/api-keys")!
         case .claude: URL(string: "https://platform.claude.com/settings/keys")!
+        case .deepSeek: URL(string: "https://platform.deepseek.com/api_keys")!
         case .local: URL(string: "https://ollama.com/download")!
         }
     }
@@ -427,6 +430,19 @@ public enum AIRequest {
             ]
             if let effort = model.effort { body["output_config"] = ["effort": effort] }
             if let thinking = model.thinking { body["thinking"] = ["type": thinking] }
+        case .deepSeek:
+            // https://api-docs.deepseek.com/api/create-chat-completion (OpenAI uyumlu): POST /chat/completions,
+            // "Authorization: Bearer", "system" rolü ve "max_tokens". Düşünme varsayılan olarak açıktır; altyazı için
+            // hız önemli olduğundan listedeki modelle kapatılır ("thinking": {"type": "disabled"}).
+            request = URLRequest(url: URL(string: "https://api.deepseek.com/chat/completions")!)
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            body = [
+                "model": model.id,
+                "messages": [["role": "system", "content": system], ["role": "user", "content": user]],
+                "max_tokens": maxOutputTokens,
+                "stream": false,
+            ]
+            if let thinking = model.thinking { body["thinking"] = ["type": thinking] }
         case .local:
             // Ollama ve LM Studio'nun OpenAI uyumlu Chat Completions'ı: POST {adres}/chat/completions. Yalnız iki
             // sunucunun da tanıdığı alanlar gider ("developer" rolü, reasoning_effort, max_completion_tokens gitmez).
@@ -469,7 +485,7 @@ public enum AIRequest {
             let candidate = (root["candidates"] as? [[String: Any]])?.first
             let parts = (candidate?["content"] as? [String: Any])?["parts"] as? [[String: Any]] ?? []
             text = parts.filter { ($0["thought"] as? Bool) != true }.compactMap { $0["text"] as? String }.joined()
-        case .openAI, .local:
+        case .openAI, .deepSeek, .local:
             let message = ((root["choices"] as? [[String: Any]])?.first?["message"]) as? [String: Any]
             text = message?["content"] as? String
         case .claude:
@@ -578,17 +594,19 @@ public enum AIRequest {
         return type == "rate_limit_error" || code == "slow_down" || code == "rate_limit_exceeded"
     }
 
-    public static func failure(status: Int, body: Data) -> AIFailure {
+    /// DeepSeek'te 429 her zaman geçici hız sınırıdır, bakiye bitmesi 402'dir (api-docs.deepseek.com/quick_start/error_codes);
+    /// hata gövdesinin biçimi belgelenmediği için gövdeye bakılmaz.
+    public static func failure(status: Int, body: Data, provider: AIProvider? = nil) -> AIFailure {
         let message = String(data: body, encoding: .utf8)?.lowercased() ?? ""
         switch status {
         case 401, 403: return .invalidKey
-        case 429 where isTemporaryProviderRateLimit(body): return .busy
+        case 429 where provider == .deepSeek || isTemporaryProviderRateLimit(body): return .busy
         case 402, 429: return .quotaExceeded
         case 400:
             if message.contains("api_key_invalid") || message.contains("api key not valid") { return .invalidKey }
             if message.contains("credit balance") || message.contains("insufficient_quota") { return .quotaExceeded }
             return .modelRejected
-        case 404: return .modelRejected
+        case 404, 422: return .modelRejected
         // Hizmete ulaşıldı ama şu an yoğun ya da arızalı; internet çalışıyor.
         case 408, 500...599: return .busy
         default: return .unreachable
@@ -639,9 +657,9 @@ public enum AIRequest {
     /// olarak ele alınır. Gemini'nin hata gövdesinde error.details[] içinde
     /// google.rpc.QuotaFailure (violations[].quotaId, ör. "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
     /// quotaValue "15") ve google.rpc.RetryInfo (retryDelay "37s") bulunur.
-    public static func rateLimit(status: Int, body: Data) -> AIRateLimit? {
+    public static func rateLimit(status: Int, body: Data, provider: AIProvider? = nil) -> AIRateLimit? {
         guard status == 429 else { return nil }
-        if isTemporaryProviderRateLimit(body) { return AIRateLimit() }
+        if provider == .deepSeek || isTemporaryProviderRateLimit(body) { return AIRateLimit() }
         guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let details = (root["error"] as? [String: Any])?["details"] as? [[String: Any]] else { return nil }
         let violations = details.flatMap { $0["violations"] as? [[String: Any]] ?? [] }
@@ -785,11 +803,16 @@ public final class AITranslationCore: @unchecked Sendable {
         let game = self.game?()?.trimmingCharacters(in: .whitespacesAndNewlines)
         // Bağlam, bu satırdan önce gösterilenlerdir; satırın kendisi bağlama girmez.
         let context = contextBeforeShowing(text, game: game)
-        if let cached = cache.value(for: self.cacheKey(text, game: game)) { return remember(cached, for: text, game: game) }
+        // Önbellekte eski sürümden kalmış bozuk kodlamalı çeviri de onarılarak gösterilir (#1551).
+        if let cached = cache.value(for: self.cacheKey(text, game: game)) {
+            return remember(MojibakeRepair.repair(cached), for: text, game: game)
+        }
         let pieces = SubtitleSegmenter.split(text)
         names.learn(from: pieces)
         // Önbellekte duran cümleler yeniden gönderilmez.
-        var translations: [String?] = pieces.map { $0.translate ? cache.value(for: self.cacheKey($0.text, game: game)) : nil }
+        var translations: [String?] = pieces.map {
+            $0.translate ? cache.value(for: self.cacheKey($0.text, game: game)).map(MojibakeRepair.repair) : nil
+        }
         let missing = pieces.indices.filter { pieces[$0].translate && translations[$0] == nil }
         let sources = missing.map { SubtitleSegmenter.normalizeCase(pieces[$0].text, names: names.all) }
         // Hizmetin beklemesi yalnız eksik çeviriler içindir; önbellekteki parçalar yerel motor istemez. Hata sonrası
@@ -820,7 +843,8 @@ public final class AITranslationCore: @unchecked Sendable {
         let translated: [String]
         do {
             let present = SpeakerNames.occurring(names.protected, in: sources.joined(separator: "\n"), exact: true)
-            translated = sources.isEmpty ? [] : try await request(sources, context: context, game: game, names: present)
+            translated = sources.isEmpty ? [] : try await repairedEncoding(
+                try await request(sources, context: context, game: game, names: present), sources: sources, game: game, names: present)
             if !sources.isEmpty { setFailure(nil) }
         } catch is CancellationError {
             throw CancellationError()
@@ -905,12 +929,12 @@ public final class AITranslationCore: @unchecked Sendable {
     /// Önbellekteki çevirisi (`translateAll` ile aynı anahtar: oynanan oyunla); istek göndermez.
     public func cached(_ text: String) -> String? {
         let game = self.game?()?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return cache.value(for: cacheKey(text, game: game))
+        return cache.value(for: cacheKey(text, game: game)).map(MojibakeRepair.repair)
     }
 
     public func translateAll(_ texts: [String], fallback: (String) async throws -> String) async throws -> [String] {
         let game = self.game?()?.trimmingCharacters(in: .whitespacesAndNewlines)
-        var results: [String?] = texts.map { cache.value(for: self.cacheKey($0, game: game)) }
+        var results: [String?] = texts.map { cache.value(for: self.cacheKey($0, game: game)).map(MojibakeRepair.repair) }
         let missing = texts.indices.filter { results[$0] == nil }
         var failed = Date() < lock.withLock({ pausedUntil })
         for chunk in stride(from: 0, to: missing.count, by: Self.screenBatch).map({ Array(missing[$0..<min($0 + Self.screenBatch, missing.count)]) })
@@ -927,7 +951,14 @@ public final class AITranslationCore: @unchecked Sendable {
                 }
                 setFailure(nil)
                 let limits = AIRequest.screenLimits(sentences)
-                for (offset, (index, translation)) in zip(chunk, translated).enumerated() {
+                for (offset, (index, reply)) in zip(chunk, translated).enumerated() {
+                    // Bozuk kodlama onarılır; onarılamıyorsa parça önbelleğe yazılmaz, ücretsiz motorla çevrilir (#1551).
+                    let translation = MojibakeRepair.repair(reply)
+                    if translation != reply { SubtitleLog.write("çeviri: \(provider.rawValue) bozuk kodlamalı yanıt onarıldı") }
+                    if MojibakeRepair.isBroken(translation) {
+                        SubtitleLog.write("çeviri: \(provider.rawValue) bozuk kodlamalı yanıt onarılamadı, ücretsiz motora düştü")
+                        continue
+                    }
                     if let issue = AIRequest.screenIssue(source: texts[index], translation: translation, limit: limits[offset]) {
                         drops.note("translateAll", issue, texts[index])
                     }
@@ -1004,6 +1035,39 @@ public final class AITranslationCore: @unchecked Sendable {
         return translation
     }
 
+    /// Bozuk kodlamalı yanıt (#1551: "Saƒü ol"): önce baytlar geri çevrilir; yine bozuksa cümle bağlamsız bir kez
+    /// yeniden istenir (bağlamdaki bozuk satır modeli aynı yazıma çekmesin); o da bozuksa boş sayılır ve hat cümleyi
+    /// ücretsiz motorla çevirir (boş yanıt kuralı). Yeniden istekteki hata satırı düşürmez, yalnız ücretsiz motora gider.
+    private func repairedEncoding(_ translated: [String], sources: [String], game: String?, names: [String]) async throws -> [String] {
+        var result = translated
+        for index in result.indices {
+            let fixed = MojibakeRepair.repair(result[index])
+            if fixed != result[index] {
+                SubtitleLog.write("çeviri: \(provider.rawValue) bozuk kodlamalı yanıt onarıldı")
+                result[index] = fixed
+            }
+            guard MojibakeRepair.isBroken(result[index]), index < sources.count else { continue }
+            var again: String?
+            do {
+                again = try await request([sources[index]], context: [], game: game, names: names).first.map(MojibakeRepair.repair)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .cancelled && Task.isCancelled {
+                throw CancellationError()
+            } catch {
+                again = nil
+            }
+            if let again, !MojibakeRepair.isBroken(again), !again.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                SubtitleLog.write("çeviri: \(provider.rawValue) bozuk kodlamalı yanıt yeniden istendi, düzgün geldi")
+                result[index] = again
+            } else {
+                SubtitleLog.write("çeviri: \(provider.rawValue) bozuk kodlamalı yanıt yeniden istendi, yine bozuk; ücretsiz motora düştü")
+                result[index] = ""
+            }
+        }
+        return result
+    }
+
     private func setFailure(_ value: AIFailure?) {
         let changed = lock.withLock { () -> Bool in
             defer { failure = value }
@@ -1061,8 +1125,8 @@ public final class AITranslationCore: @unchecked Sendable {
                     .replacingOccurrences(of: "Bearer ", with: "") ?? ""
                 SubtitleLog.write("çeviri: \(provider.rawValue) hizmet yanıtı: \(AIRequest.errorSummary(status: http.statusCode, body: data, key: key))")
             }
-            if let limit = AIRequest.rateLimit(status: http.statusCode, body: data) { throw AIRateLimited(limit: limit) }
-            throw AIRequest.failure(status: http.statusCode, body: data)
+            if let limit = AIRequest.rateLimit(status: http.statusCode, body: data, provider: provider) { throw AIRateLimited(limit: limit) }
+            throw AIRequest.failure(status: http.statusCode, body: data, provider: provider)
         }
         return try AIRequest.translations(from: AIRequest.text(provider: provider, from: data), count: count)
     }

@@ -106,9 +106,12 @@ class GamePhoneTracker internal constructor(
      * [frame]: platformun kare biçimi, durum satırı için ([PhoneSearchStatus]; Android: çözücü biçimi ve ham Y aralığı).
      * Yalnız satır yazılırken (30 sn'de bir) çağrılır.
      */
+    /** Aramanın aralık katsayısı: bellek sınırdayken birkaç saniye seyrekleşir ([MemoryGuard.phoneFactor]; 1 olağan). */
+    @Volatile var slowdown = 1
+
     @Synchronized
     fun sample(image: PhoneImage, now: Long, frame: (() -> String)? = null): Sample {
-        lastTime?.let { if (now >= it && now - it < INTERVAL_MS) return Sample(false, shown) }
+        lastTime?.let { if (now >= it && now - it < INTERVAL_MS * maxOf(1, slowdown)) return Sample(false, shown) }
         lastTime = now
         clock = now
         val wasShown = shown != null
@@ -160,7 +163,7 @@ class GamePhoneTracker internal constructor(
             if (elapsed(lastSeen, now) < PhoneGlow.HOLD_MS) {
                 val measured = GamePhoneGeometry.glow(image, open)
                 lastGlow = measured
-                glowHeld = measured != null && PhoneGlow.holds(recorded, measured)
+                glowHeld = measured != null && PhoneGlow.holds(recorded, measured, lastSimilarity)
             } else {
                 glowExpired = true
             }
@@ -267,13 +270,14 @@ class GamePhoneTracker internal constructor(
 
     /**
      * Açık telefonun ekran ışığını gerçek gözlemden alır (en çok [PRINT_REFRESH_MS]'de bir): karanlık sahnede ışıklı ekran
-     * ([PhoneGlow.lit]) değilse null.
+     * ([PhoneGlow.lit]); yenilemede ışıklı ölçülmezse önceki ışıklı kayıt kalır ([PhoneGlow.refreshed]).
      */
     private fun keepGlow(image: PhoneImage, pose: GamePhoneGeometry.Pose, now: Long) {
         if (!glows) return
         val taken = glowAt
         if (taken != null && now >= taken && now - taken < PRINT_REFRESH_MS) return
-        glow = GamePhoneGeometry.glow(image, pose)?.takeIf { PhoneGlow.lit(it) }
+        // Işıklı ölçülmeyen yenileme önceki ışıklı kaydı silmez ([PhoneGlow.refreshed], #1443).
+        glow = PhoneGlow.refreshed(glow, GamePhoneGeometry.glow(image, pose))
         glowAt = now
     }
 
@@ -436,15 +440,23 @@ object GamePhoneGeometry {
 
         /** Ton eşitlemeli kopya ([equalization]). */
         fun equalized(): Grid {
+            val counts = toneCounts()
+            return Grid(image, xs, ys, 256, equalization(counts, counts.sum()))
+        }
+
+        /** Ton eşitleme denenir mi ([GamePhoneGeometry.equalizable]). */
+        fun equalizable(): Boolean {
+            val counts = toneCounts()
+            return GamePhoneGeometry.equalizable(counts, counts.sum())
+        }
+
+        /** Izgaranın her iki noktasında bir ham ton (çeyrek ton adımıyla, 0–1020) sayıları. */
+        private fun toneCounts(): IntArray {
             val counts = IntArray(1021)
-            var total = 0
             for (y in 0 until 225 step 2) {
-                for (x in 0 until 400 step 2) {
-                    counts[minOf(1020, raw(x, y) shr 8)]++
-                    total++
-                }
+                for (x in 0 until 400 step 2) counts[minOf(1020, raw(x, y) shr 8)]++
             }
-            return Grid(image, xs, ys, 256, equalization(counts, total))
+            return counts
         }
 
         /** Üst şeridin (satır 0–89, sütun 95–305) ortanca tonu, kazançsız; her üç noktada bir örnek. */
@@ -582,6 +594,8 @@ object GamePhoneGeometry {
         val level: Int = -1,
         /** Sonucu veren aramanın kazancı (256 = 1×; [darkGains]). */
         val gain: Int = 256,
+        /** Telefon ekranıyla bulundu ([screenPicture]). */
+        val screen: Boolean = false,
     ) {
         /** Zayıf gözlem sayılan aday ([WEAK_SIDE]). */
         val weak: Pose? get() = if (side >= WEAK_SIDE) candidate else null
@@ -666,8 +680,9 @@ object GamePhoneGeometry {
         if (first.pose != null) return Search(first.pose, first.probe.copy(level = level))
         var probe = first.probe.copy(level = level)
         val gains = darkGains(level)
-        // Karanlık sahnede kazançlardan sonra ton eşitleme ([equalization]).
-        val passes = if (level < DARK_LEVEL) gains + EQUALIZED else gains
+        // Karanlık sahnede kazançlardan sonra ton eşitleme ([equalization]); kare simsiyaha yakınsa denenmez ([EQUALIZE_FLOOR]).
+        val dim = level < DARK_LEVEL && whole.equalizable()
+        val passes = if (dim) gains + EQUALIZED else gains
         for (gain in passes) {
             val dark = strictPicture(if (gain == EQUALIZED) whole.equalized() else whole.withGain(gain))
             if (dark.pose != null) return Search(dark.pose, dark.probe.copy(level = level, gain = gain))
@@ -675,17 +690,225 @@ object GamePhoneGeometry {
             if (dark.probe.step > probe.step) probe = probe.copy(step = dark.probe.step, gain = gain)
             if (dark.probe.side > probe.side) probe = probe.copy(side = dark.probe.side, candidate = dark.probe.candidate)
         }
+        // Sıkı arama bulamazsa telefonun aydınlık ekranı ([screenPicture]; #1616, #1621).
+        if (level < SCREEN_LEVEL) screenPicture(rawGrid(whole))?.let { return Search(it, Probe(Step.FOUND, level = level, screen = true)) }
         if (near == null) return Search(null, probe)
         val confirmed = confirmPicture(whole, near) ?: gains.firstNotNullOfOrNull { confirmPicture(whole.withGain(it), near) }
-            ?: if (level < DARK_LEVEL) confirmPicture(whole.equalized(), near) else null
+            ?: if (dim) confirmPicture(whole.equalized(), near) else null
         return Search(confirmed, probe)
+    }
+
+    /** Ekranıyla aranan telefonda denenen parlaklık eşikleri (0–255; küçükten büyüğe). Karanlık sahnede ekran 70–130, aydınlıkta 200'ün üstünde. */
+    val SCREEN_THRESHOLDS = intArrayOf(64, 96, 128, 176)
+    /** Ekranıyla yalnız karanlık ya da loş sahnede aranır: üst şeridin ortanca tonu ([DARK_LEVEL] gibi) bundan az. Aydınlık sahnede kasa zeminden ayrılır, sıkı arama telefonu bulur (#1616, #1621 gece ve araba karelerinde 14–72). */
+    const val SCREEN_LEVEL = 100
+    /** Satırdaki aydınlık parçalar arasında bu kadar (ızgara noktası) koyu boşluk ekranın içi sayılır (yazı, simge, avatar). */
+    const val SCREEN_GAP = 14
+    /** Ekran satırının eni (ızgara noktası; 400 genişlikte). */
+    val SCREEN_WIDTHS = 50..120
+    /** Ekranın yüksekliği (ilk ve son satır arası, ızgara noktası; 225 yükseklikte). */
+    val SCREEN_SPANS = 96..160
+    /** Zincirin (iki yanı kasada biten aydınlık parçalar) en az satırı. */
+    const val SCREEN_MIN_ROWS = 60
+    /** Ekranın eninin yüksekliğine oranı (GTA 6 telefonu 0,52–0,57). */
+    const val SCREEN_MIN_ASPECT = 0.45
+    const val SCREEN_MAX_ASPECT = 0.70
+    /** Hoparlör yarığı ekranın üstünden, alt çentik ekranın altından ekran yüksekliğinin bu kadarı uzakta (#1616 gece karelerinde sıkı aramanın da bulduğu telefonlarla ölçüldü). */
+    const val SCREEN_TOP_REACH = 0.04
+    const val SCREEN_BOTTOM_REACH = 0.04
+
+    private fun rawGrid(grid: Grid): IntArray {
+        val raw = IntArray(400 * 225)
+        for (y in 0 until 225) for (x in 0 until 400) raw[y * 400 + x] = grid.raw(x, y)
+        return raw
+    }
+
+    /** Yalnız ekranıyla arama ([screenPicture]), karenin tamamına göre; sıkı arama denenmez (denemeler için). */
+    fun screenLocate(image: PhoneImage): Pose? {
+        val view = view(image) ?: return null
+        return screenPicture(rawGrid(Grid(view.image)))?.let(view::outside)
+    }
+
+    /**
+     * Ekranıyla telefon: sıkı arama (hoparlör yarığı, ön kamera, alt çentik) bulamazsa aydınlık ekranın kendisi aranır.
+     * #1616 ve #1621 (Windows, beta.119, GTA 6; gece sokakta, araba içinde, capture card): siyah kasa karanlık zemine
+     * karışınca hoparlör yarığı da kamera da görünmüyor, sıkı arama dakikalarca "hoparlör yarığı yok"ta kalıyor, telefon
+     * hiç açılmıyordu (günlüklerde 30 sn'de 60–80 arama, 0 bulundu; telefonun mesajları sağ kenardaki bildirim kartı sanılıp
+     * atılıyordu). Ekran ise aydınlıktır: her satırda, içindeki yazı ve simge boşluklarıyla birleşen, iki yanı koyu kasa
+     * olan aydınlık bir parça; bu parçalar yukarıdan aşağı düz kenarlarla (eğik tutulmuş telefonda da) telefon ekranı
+     * boyunda ve oranında sürer, üstünde koyu kasa, içinde yazı vardır. Ekrandan hoparlör yarığının ve alt çentiğin yeri
+     * çıkarılır; boy ve eğiklik kuralları sıkı aramayla aynı. [raw]: görüntünün 400×225 ızgarasının kazançsız ham tonları
+     * ([Grid.raw]), satır satır. Mac/iPhone ve Windows ile birebir aynı.
+     */
+    fun screenPicture(raw: IntArray): Pose? {
+        var best: Pose? = null
+        var bestRows = 0
+        for (bright in SCREEN_THRESHOLDS) {
+            val found = screenPass(raw, bright) ?: continue
+            if (found.second <= bestRows) continue
+            best = found.first
+            bestRows = found.second
+        }
+        return best
+    }
+
+    private class ScreenRow(val y: Int, val l: Int, val r: Int)
+
+    private fun screenPass(raw: IntArray, bright: Int): Pair<Pose, Int>? {
+        fun tone(x: Int, y: Int) = raw[y.coerceIn(0, 224) * 400 + x.coerceIn(0, 399)] shr 10
+        val dark = bright / 2
+        fun darkSide(y: Int, from: Int, to: Int): Boolean {
+            var count = 0
+            for (x in from..to) if (tone(x, y) <= dark) count++
+            return 2 * count >= to - from + 1
+        }
+        // Her satırda iki yanı kasada biten aydınlık parçalar.
+        val runs = Array(225) { ArrayList<IntArray>() }
+        for (y in 8 until 217) {
+            var x = 6
+            while (x < 394) {
+                if (tone(x, y) < bright) {
+                    x++
+                    continue
+                }
+                val l = x
+                var r = x
+                var gap = 0
+                var k = x + 1
+                while (k < 394) {
+                    if (tone(k, y) >= bright) {
+                        r = k
+                        gap = 0
+                    } else if (++gap > SCREEN_GAP) break
+                    k++
+                }
+                x = r + 1
+                if (r - l + 1 !in SCREEN_WIDTHS || !darkSide(y, l - 5, l - 2) || !darkSide(y, r + 2, r + 5)) continue
+                runs[y].add(intArrayOf(l, r))
+            }
+        }
+        // En uzun zincir: satırdan satıra kenarları en çok 3 nokta (atlanan satır başına 1 daha) oynayan parçalar; arada en çok
+        // 6 satır eksik olabilir (koyu resim, kalın yazı). Bir zincire giren parçadan başlayan zincir onun kuyruğudur, yeniden
+        // kurulmaz.
+        val used = HashSet<Long>()
+        var chain: List<ScreenRow> = emptyList()
+        for (start in 8 until 217) {
+            for (run in runs[start]) {
+                if (start.toLong() * 1000 + run[0] in used) continue
+                val rows = arrayListOf(ScreenRow(start, run[0], run[1]))
+                var y = start + 1
+                while (y < 217 && y - rows.last().y <= 7) {
+                    val last = rows.last()
+                    val reach = 3 + (y - last.y - 1)
+                    runs[y].firstOrNull { abs(it[0] - last.l) <= reach && abs(it[1] - last.r) <= reach }?.let {
+                        rows.add(ScreenRow(y, it[0], it[1]))
+                        used.add(y.toLong() * 1000 + it[0])
+                    }
+                    y++
+                }
+                if (rows.size > chain.size) chain = rows
+            }
+        }
+        if (chain.size < SCREEN_MIN_ROWS) return null
+        // Kenarlar düz: her kenarın doğrusundan ortalama sapması en çok 1,5 nokta.
+        fun fit(value: (ScreenRow) -> Double): DoubleArray {
+            val n = chain.size.toDouble()
+            var my = 0.0
+            var mv = 0.0
+            for (row in chain) {
+                my += row.y
+                mv += value(row)
+            }
+            my /= n
+            mv /= n
+            var sxy = 0.0
+            var sxx = 0.0
+            for (row in chain) {
+                sxy += (row.y - my) * (value(row) - mv)
+                sxx += (row.y - my) * (row.y - my)
+            }
+            val b = if (sxx > 0) sxy / sxx else 0.0
+            val a = mv - b * my
+            var error = 0.0
+            for (row in chain) error += abs(value(row) - (a + b * row.y))
+            return doubleArrayOf(a, b, error / n)
+        }
+        val left = fit { it.l.toDouble() }
+        val right = fit { it.r.toDouble() }
+        if (left[2] > 1.5 || right[2] > 1.5) return null
+        fun round(value: Double) = Math.round(value).toInt()
+        // Ekranın üst ve alt ucundaki satırlar (yanındaki zemin de aydınlıksa parça kasada bitmez, zincire girmez): kenar
+        // doğruları arasında içi çoğunlukla aydınlık olan satırlar da ekrandandır.
+        fun lit(y: Int): Boolean {
+            val l = round(left[0] + left[1] * y) + 3
+            val r = round(right[0] + right[1] * y) - 3
+            if (l >= r) return false
+            var count = 0
+            var total = 0
+            var x = l
+            while (x <= r) {
+                total++
+                if (tone(x, y) >= bright) count++
+                x += 2
+            }
+            return 2 * count >= total
+        }
+        var top = chain.first().y
+        var bottom = chain.last().y
+        while (top > 8 && lit(top - 1)) top--
+        while (bottom < 216 && lit(bottom + 1)) bottom++
+        val span = bottom - top
+        val covered = chain.size + (chain.first().y - top) + (bottom - chain.last().y)
+        if (span !in SCREEN_SPANS || 100 * covered < 85 * (span + 1)) return null
+        val widths = chain.map { it.r - it.l + 1 }.sorted()
+        val width = widths[widths.size / 2]
+        val aspect = width.toDouble() / span
+        if (aspect < SCREEN_MIN_ASPECT || aspect > SCREEN_MAX_ASPECT) return null
+        val ca = (left[0] + right[0]) / 2
+        val cb = (left[1] + right[1]) / 2
+        // Ekranın üstünde koyu kasa: üstündeki beş satırın ortadaki %60'ının en az %60'ı koyu.
+        val inset = width / 5
+        var above = 0
+        var aboveCount = 0
+        for (y in (top - 6)..(top - 2)) {
+            val center = round(ca + cb * y)
+            var x = center - width / 2 + inset
+            while (x <= center + width / 2 - inset) {
+                aboveCount++
+                if (tone(x, y) <= dark) above++
+                x += 2
+            }
+        }
+        if (aboveCount == 0 || 10 * above < 6 * aboveCount) return null
+        // İçinde yazı: zincir satırlarının en az dörtte birinde ekranın içinde koyu nokta (düz aydınlık kapı, pencere değil).
+        var written = 0
+        for (row in chain) {
+            if (row.r - row.l <= 10) continue
+            if ((row.l + 4..row.r - 4).any { tone(it, row.y) < bright }) written++
+        }
+        if (4 * written < chain.size) return null
+        val topY = top - SCREEN_TOP_REACH * span
+        val bottomY = bottom + SCREEN_BOTTOM_REACH * span
+        val topX = ca + cb * topY
+        val bottomX = ca + cb * bottomY
+        val h = bottomY - topY
+        if (h < 115 || h > 179 || abs(bottomX - topX) > h * 0.24) return null
+        return Pose(topX / 400, topY / 225, bottomX / 400, bottomY / 225) to covered
     }
 
     /** Karanlık sahne: üst şeridin ortanca tonu bundan azsa (0–255) sıkı arama kazançla da yapılır ([darkGains]). */
     const val DARK_LEVEL = 56
     /** Kazançlı aramada üst şeridin ortanca tonunun en çok taşındığı ton; denenen kazançlar (256 = 1×). */
     const val DARK_TARGET = 96
-    val GAIN_STEPS = intArrayOf(384, 640, 1024)
+    /**
+     * Denenen kazançlar (×1,5–×12). Önceden en çok ×4'tü (1024): gece sahnesinde (beta-107 günlüğü, üst şerit 2–9/255)
+     * kasa ile hoparlör yarığı arasındaki fark birkaç tonda kalıyor, ×4'te de yarık eşiğinin (14 ton) altında kalıp sıkı
+     * arama "hoparlör yarığı yok"ta, "ön kamera yok"ta ve "alt çentik yok"ta takılıyordu; ton eşitleme ise geniş koyu
+     * alanlardaki tek tonluk kıpırtıyı onlarca tona büyütüp kasayı düz göstermiyordu ("kasa kenarı düz değil"). ×7 yalnız
+     * üst şerit 13/255, ×12 yalnız 8/255 ya da daha koyuyken denenir ([DARK_TARGET]); telefonsuz kareler bu
+     * karanlıkta da telefon açmıyor (Windows ve Mac/iPhone ile aynı).
+     */
+    val GAIN_STEPS = intArrayOf(384, 640, 1024, 1792, 3072)
 
     /** Kazanç yerine ton eşitleme ([equalization]): [Probe.gain]'de bu değer. */
     const val EQUALIZED = 0
@@ -707,6 +930,31 @@ object GamePhoneGeometry {
             below += counts[tone]
         }
         return map
+    }
+
+    /**
+     * Ton eşitlemenin denendiği en koyu "parlak uç": ızgaranın en parlak %1'i ([BRIGHT_SHARE]) en az bu tonda (0–255) olmalı.
+     * Karenin tamamı simsiyaha yakınsa (parlak uç 2–7/255; kararan geçiş, gece sahnesinin en koyusu) ton eşitleme bir iki
+     * tonluk sıkıştırma kıpırtısını 0–255'e yayıp telefonsuz karede telefon kuruyordu (Android'de gta6-n4-bildirim × 0,04:
+     * telefon açıldı). Ton eşitlemenin bulduğu gerçek telefonlarda (gamayla koyulaşmış, karanlık oda) ekran aydınlık kalır,
+     * parlak uç 22/255 ve üstü; bundan koyu karede telefonu ×7 ve ×12 kazanç bulur ([GAIN_STEPS]; Windows ve Mac/iPhone ile aynı).
+     */
+    const val EQUALIZE_FLOOR = 16
+
+    /** Parlak ucun ölçüldüğü pay: ızgara örneklerinin en parlak yüzde biri ([EQUALIZE_FLOOR]). */
+    const val BRIGHT_SHARE = 100
+
+    /**
+     * Ton eşitleme denenir mi ([EQUALIZE_FLOOR]): ham ton sayılarında ([counts], çeyrek ton adımıyla, toplam [total]) en
+     * parlak 1/[BRIGHT_SHARE]'ün en koyu tonu taban tonun (çeyrek ton adımıyla 4 × [EQUALIZE_FLOOR]) altında değilse true.
+     */
+    fun equalizable(counts: IntArray, total: Int): Boolean {
+        var brighter = 0
+        for (tone in counts.indices.reversed()) {
+            brighter += counts[tone]
+            if (brighter * BRIGHT_SHARE >= total) return tone >= 4 * EQUALIZE_FLOOR
+        }
+        return false
     }
 
     /**
@@ -765,7 +1013,7 @@ object GamePhoneGeometry {
         val whole = Grid(image)
         val level = whole.level()
         return confirmPicture(whole, near) ?: darkGains(level).firstNotNullOfOrNull { confirmPicture(whole.withGain(it), near) }
-            ?: if (level < DARK_LEVEL) confirmPicture(whole.equalized(), near) else null
+            ?: if (level < DARK_LEVEL && whole.equalizable()) confirmPicture(whole.equalized(), near) else null
     }
 
     /**

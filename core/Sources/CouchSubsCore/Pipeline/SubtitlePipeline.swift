@@ -56,6 +56,10 @@ public final class SubtitlePipeline {
         var read: ReadInfo
     }
     private var held: Held?
+    /// "Yalnızca Oyun Paketi" (#1431, `PackOnlyMode`): pakette eşleşmeyen okuma motora gitmez, bekletilmez; ekrandaki
+    /// altyazı temizlenir. Altyazı bölgesine düşen tabela ve menü satırları diyalog arasında görünmesin. Sessizlik bekçisi
+    /// de satır göndermez. Windows (PackOnly) ve Android (packOnly) aynı.
+    private let packOnly: Bool
     /// Son çevrilen (motora ya da pakete giden) okuma, puanı ve zamanı.
     private var lastSent: (source: String, score: Int, at: Int)?
     private var lastClearAt = Int.min
@@ -171,6 +175,10 @@ public final class SubtitlePipeline {
     /// Son ham OCR. Gri görüntü izi aynı kalırken satırların altındaki panel rengi değişebilir.
     private var lastOcrReading = Reading.empty
     private var stickyRows = StickyRows()
+    /// Tuş ipucu sayılmış yazılar; simgesiz okunuşları da çevrilmez (#1576). Hat sıfırlanınca unutulmaz.
+    private var learnedPrompts = LearnedPrompts()
+    /// Günlüğe son yazılan, hatırlanan ipucu diye atılan satır (her karede yinelenmesin).
+    private var loggedLearnedPrompt = ""
     /// Kamerayla kayan yazı (plaka, tabela) altyazı alanına girse de altyazı sayılmaz (`SceneMotion`).
     private var sceneMotion = SceneMotion()
     /// Az önce sahne yazısı sayılıp atılan satırın başka okunuşu altyazı olmaz (`SceneTextMemory`, #1411).
@@ -236,6 +244,8 @@ public final class SubtitlePipeline {
     /// sahne yazısı süzgeçlerinden önce ayrılır, kartın tamamı "auto-notice-<n>" ek alanı olarak kendi yerinde çevrilir
     /// (#1443). Uygulama oyun GTA 6 iken ve ekran yazısı ya da telefon çevirisi açıkken açar (Windows ve Android aynı).
     public var findsNoticeCards = false
+    /// Telefon aramasının aralık katsayısı: bellek sınırdayken birkaç saniye seyrekleşir (`MemoryGuard.phoneFactor`).
+    public var phoneSlowdown = 1
     /// Günlüğe yazılmış son bildirim kartı (her karede yeniden yazılmasın).
     private var loggedCard = ""
     /// Telefon arandı (bulundu mu); `findsPhone` açıkken `GamePhoneTracker.intervalMs` arayla. Telefon çevirisi kapalıyken
@@ -294,15 +304,16 @@ public final class SubtitlePipeline {
     /// Altyazı alanındaki blok sahne yazısı sayılıp atıldı (`SceneText.reason`); telefon çevirisi kapalıyken telefon
     /// listesi için ipucu (`GamePhoneHint`). Kararları değiştirmez.
     public var onSceneTextDropped: ((String) -> Void)?
-    /// Son gösterilen çevirinin nereden geldiği: "paket" ya da "motor" (günlük ve sayım için).
+    /// Son gösterilen çevirinin nereden geldiği: "paket", "motor" ya da "aslı" (ünlem, çevrilmedi; günlük ve sayım için).
     public private(set) var lastOrigin: String?
     /// Bu hatta paketten gelen satır sayısı.
     public private(set) var packHits = 0
     /// Altyazı günlüğü (`SubtitleLog`): ilk kare, okunan her kararlı satır ve akıbeti (paket, önbellek, çeviri, geç
     /// kaldı, atıldı), çöp sayılıp bırakılan ve yok sayılan yeniden okumalar. Kararları değiştirmez.
     public var onLog: ((String) -> Void)?
-    /// Altyazı alanında konuşan adıyla başlayan bir satır okundu (her okumada). Uygulama ekran yazısı dedektörüne bildirir
-    /// (`ScreenTextDetector.noteDialogue`): konuşma sürerken menü sayılmaz (#1240). Windows ve Android aynı.
+    /// Altyazı alanında konuşan adıyla başlayan bir satır okundu (her okumada) ya da altyazı alanından okunan konuşma
+    /// satırı (`SilenceWatch.isSpokenLine`, adı olmasa da) çevrilip gönderiliyor. Uygulama ekran yazısı dedektörüne
+    /// bildirir (`ScreenTextDetector.noteDialogue`): konuşma sürerken menü sayılmaz (#1240). Windows ve Android aynı.
     public var onDialogue: (() -> Void)?
     /// Altyazı alanında menünün geçmiş listesi okundu (`Reading.isHistoryList`; her okumada). Uygulama ekran yazısı
     /// dedektörüne (`ScreenTextDetector.noteList`) ve menü göndericisine (`MenuHeldSender.forget`) bildirir: liste
@@ -327,12 +338,13 @@ public final class SubtitlePipeline {
     /// `clock`: milisaniye saati; testlerde sahtesi verilir.
     /// `readQueue`: okumaların sırası (süreç genelinde tek); testlerde kısa süreli bir sıra verilir.
     public init(reader: TextReader, translator: TextTranslator, server: SubtitleSending, scheduler: ReadScheduler = .always,
-         clock: @escaping () -> Int = SubtitleStabilizer.uptimeMs, readQueue: ReadQueue = .shared) {
+         clock: @escaping () -> Int = SubtitleStabilizer.uptimeMs, readQueue: ReadQueue = .shared, packOnly: Bool = false) {
         self.reader = reader
         self.readQueue = readQueue
         self.translator = translator
         self.server = server
         self.scheduler = scheduler
+        self.packOnly = packOnly
         self.now = clock
         self.stabilizer = SubtitleStabilizer(clock: clock)
         self.own = OwnSubtitles(clock: clock)
@@ -346,6 +358,9 @@ public final class SubtitlePipeline {
     private func send(_ translation: String, source: String, durationMs: Int, box: TextBox?, replaces: Bool) {
         silence.sent()
         own.record(translation, source: source, durationMs: durationMs)
+        // Altyazı alanından okunup çevrilen konuşma satırı (adı olmasa da) ekranda menü olmadığını gösterir: ara sahnede
+        // ekran yazıları bir an menü sanılınca satır bekletilmesin (#1240). Menü etiketi konuşma satırı sayılmaz.
+        if let onDialogue, SilenceWatch.isSpokenLine(source) { onDialogue() }
         server.sendSubtitle(translation, durationMs: durationMs, box: box, replaces: replaces)
     }
 
@@ -378,12 +393,16 @@ public final class SubtitlePipeline {
         let reader = self.reader
         // Karede GTA 6 telefonu açıksa ekranındaki satırlar altyazı değildir (`findsPhone`); telefon seyrek aranır
         // (`GamePhoneTracker.intervalMs`), bulunan yer sonraki karelere de geçerlidir.
-        let looks = findsPhone && phoneLookedAt.map { captured < $0 || captured - $0 >= GamePhoneTracker.intervalMs } ?? findsPhone
+        let looks = findsPhone && phoneLookedAt.map {
+            captured < $0 || captured - $0 >= GamePhoneTracker.intervalMs * max(1, phoneSlowdown)
+        } ?? findsPhone
         if looks { phoneLookedAt = captured }
         let near = phone ?? phoneCandidate
         let kept = phone
         let keeper = phoneGlow
-        let (area, signature, search, glowing) = await Task.detached(priority: .userInitiated) {
+        // Görev iş parçacığı Core Graphics'in geçici nesnelerini kendiliğinden bırakmıyor: kırpma, iz ve telefon araması
+        // (karanlıkta her kazanç için kare yeniden çiziliyor) kendi havuzunda (#1488, #1490, #1492).
+        let (area, signature, search, glowing) = await Task.detached(priority: .userInitiated) { autoreleasepool {
             let area = RegionCropper.crop(frame, to: region)
             let none: (phone: ScreenPhoneCard.Handset?, candidate: ScreenPhoneCard.Handset?) = (nil, nil)
             let search = looks ? ScreenPhoneCard.search(in: frame, near: near) : none
@@ -392,7 +411,7 @@ public final class SubtitlePipeline {
             let result = looks ? glow.observe(found: search.phone?.pose, shown: kept?.pose, now: captured,
                                               measure: { GamePhoneGeometry.glow(frame, $0) }) : (holds: false, began: nil)
             return (area, RegionCropper.signature(of: area), search, (keeper: glow, holds: result.holds, began: result.began))
-        }.value
+        } }.value
         if looks {
             phoneGlow = glowing.keeper
             if let began = glowing.began {
@@ -482,13 +501,25 @@ public final class SubtitlePipeline {
             log("kendi altyazısı: \(SubtitleLog.excerpt(ownLines.map(\.text).joined(separator: " "))) karede okundu, yok "
                 + "sayıldı (görüntü kaynağı CouchSubs'ın OBS katmanını da içeriyor; OBS'te Kaynak projektörünü seçin)")
         }
-        var joined = seen.withoutButtonPrompts().withoutOcrNoise().joiningRows()
+        var joined = learnedPrompts.filter(seen).withLatinLetters().withoutOcrNoise().joiningRows().withoutLeadingMarks()
+            .withoutRepeatedNames()
+        for prompt in learnedPrompts.removed where prompt != loggedLearnedPrompt {
+            loggedLearnedPrompt = prompt
+            log("tuş ipucu: \(SubtitleLog.excerpt(prompt)) daha önce tuş ipucu sayılan yazının simgesiz okunuşu, çevrilmiyor")
+        }
         // Sağ alttaki bildirim kartı (#1443) görev/HUD, sahne yazısı ve koyu yazı (kâğıt/tabela) süzgeçlerinden önce ayrılır:
         // altyazı alanı kartı kesse de kartın tamamı kendi yerinde çevrilir (`NoticeCard`).
         var cards: [(block: Reading, card: TextBox)] = []
         if findsNoticeCards {
             (joined, cards) = NoticeCard.split(joined, in: place, card: NoticeCard.sampler(frame))
             logCards(cards)
+            // Kartı henüz bulunamayan sağ kenar bloğu (kayan uzun mesaj, karanlık sahne) da altyazı değildir (#1443). "Tam
+            // ekran" alanda kenar bloğu zaten altyazıya girmez, kenar bildirimi olarak izlenir (`ScreenNotices`).
+            if !ScreenNotices.isWholeScreen(place) {
+                let side: [Reading]
+                (joined, side) = NoticeCard.withoutSide(joined, in: place)
+                for block in side { logSceneText(block.text, NoticeCard.sideReason) }
+            }
         }
         // Görev sayılmış satır (kendi kutusunda gösteriliyor) tek başına kalsa ya da ıskadan sonra dönse de altyazı olmaz
         // (`MissionLine.claim`); görev satırı olarak görülmüş sayılır.
@@ -502,6 +533,9 @@ public final class SubtitlePipeline {
         // Kamerayla kayan yazı (plaka, tabela, dükkân adı) altyazı değildir (`SceneMotion`, GitHub #1259).
         let moving = sceneMotion.filter(stickyRows.filter(cleaned, at: now()), in: place, at: now())
         for row in stickyRows.newlySticky { log("sabit satır: \(SubtitleLog.excerpt(row)) görev/HUD yazısı sayıldı, çevrilmiyor") }
+        for row in stickyRows.newlyHud {
+            log("sabit satır: \(SubtitleLog.excerpt(row)) daha önce HUD yazısı sayılan satırın yeniden okunuşu, tek başına da çevrilmiyor")
+        }
         for line in sceneMotion.removed { logSceneText(line.text, SceneMotion.reason) }
         // Hareketsiz ürün/ambalaj yazısı (bira kutusu, süt kartonu) altyazı değildir (`PackageText`, Sinan Bey beta.101).
         let packaged = PackageText.filter(moving, in: place, look: PackageText.sampler(area))
@@ -713,6 +747,7 @@ public final class SubtitlePipeline {
     /// günlüğe yazılır. Kendi altyazımız ve telefon yazısı hiçbir zaman gönderilmez. İlke: fazladan bir HUD çevirisi
     /// kabul, diyaloğun kaybolması kabul değil (Windows, Android ile aynı).
     private func watchSilence(_ raw: Reading, stages: [(String, [TextLine])], place: TextBox) {
+        guard !packOnly else { return }
         guard let candidate = silence.due(raw.lines.map(\.text), at: now()) else { return }
         let key = TextMatch.normalize(candidate)
         func holds(_ lines: [TextLine]) -> Bool {
@@ -801,7 +836,14 @@ public final class SubtitlePipeline {
         if nameRead(source) { return }
         // Bozuk okuma beklemeye de alınmaz: önceki altyazı kalır, satır yeniden okunur.
         if rejectsImplausible(source) { return }
-        if !holdReadings { lineLeft(); return enqueue(source, box: box) }
+        // Başına çöp ya da bozuk ad okunmuş aynı replik (bekletme kapalıyken de) yeni satır değildir (#1443).
+        if let sent = lastSent, sent.at > lastClearAt, now() - sent.at < Self.rereadWithinMs,
+           Self.isPrefixedReread(source, of: sent.source) {
+            lastSent = (sent.source, sent.score, now())
+            log("yeniden-okuma: \(SubtitleLog.excerpt(source)) az önce çevrilen satırın başına işaret ya da bozuk ad okunmuş hali, yeniden çevrilmedi")
+            return
+        }
+        if packOnly || !holdReadings { lineLeft(); return enqueue(source, box: box) }
         let packed = findPack(source) != nil
         let time = now()
         // Az önce çevrilen satırın daha iyi olmayan yeniden okuması yeni satır değildir (TV'de üst üste binmesin).
@@ -887,6 +929,51 @@ public final class SubtitlePipeline {
             && !TextMatch.addsMeaning(unnamed, to: body))
     }
 
+    /// `source`, az önce çevrilen `previous` cümlesinin başına bir iki parça çöp ya da bozuk okunmuş konuşan adı eklenmiş
+    /// hali mi (".1- Text from Raul…", "Kat fill: And we got…", "Jason- That sounds nice.", "Strat-Iger: Ha! Never!" /
+    /// "Stranger: Ha! Never!!"). GitHub #1443 (beta.113, GTA 6): konuşma işareti ve renkli ad her karede başka okunuyor,
+    /// aynı replik yeni satır sayılıp ikinci, üçüncü kez çevriliyor ve TV'de yeniden çiziliyordu. Ek parça en çok iki sözcük
+    /// ve iki nokta, tire, tırnak, madde imi ya da alt çizgiyle biter (ya da hiç harf taşımaz); cümle en az iki sözcük.
+    /// "Okay. Let's go." gibi başına gerçek cümle eklenen satır yenidir. İkisi de geçerli konuşan adı taşıyorsa adlar
+    /// birbirine benzemeli (aynı cümleyi söyleyen iki kişi ayrı satırdır). Windows (IsPrefixedReread) ve Android aynı.
+    static func isPrefixedReread(_ source: String, of previous: String) -> Bool {
+        let before = SpeakerPrefix.split(previous)
+        let body = before?.body ?? previous
+        guard TextMatch.normalize(body).split(separator: " ").count >= 2 else { return false }
+        let tokens = source.split(whereSeparator: \.isWhitespace).map(String.init)
+        var count = 1
+        while count <= 2 && count < tokens.count {
+            defer { count += 1 }
+            let extra = tokens[..<count].joined(separator: " ")
+            guard extra.count <= prefixedRereadChars,
+                  sameSentence(tokens[count...].joined(separator: " "), body) else { continue }
+            if extra.contains(where: \.isLetter), let end = extra.last, !prefixedRereadEnds.contains(end) { continue }
+            if let before, let after = SpeakerPrefix.split(source),
+               !TextMatch.isSimilar(TextMatch.normalize(after.name), TextMatch.normalize(before.name), threshold: 0.6) {
+                return false
+            }
+            return true
+        }
+        // Konuşan adıyla okunan tek satır, az önce adsız çevrilen iki satırlık altyazının bir satırı (Hogwarts Legacy,
+        // #1443 beta.114: "Yes. A powerful magic … that seems / to have been lost to time." ardından "Professor Fig: Yes. A
+        // powerful-magic … that seems"): ad sonradan okunmuş, satırın biri kaçmış; yeni replik değildir.
+        return isNamedRow(source, of: before, body: body)
+    }
+
+    private static func isNamedRow(_ source: String, of before: SpeakerPrefix.Split?, body: String) -> Bool {
+        guard !source.contains("\n"), let after = SpeakerPrefix.split(source),
+              TextMatch.normalize(after.body).split(separator: " ").count >= 3 else { return false }
+        let rows = body.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard rows.count >= 2, rows.contains(where: { sameSentence(after.body, $0) }) else { return false }
+        guard let before else { return true }
+        return TextMatch.isSimilar(TextMatch.normalize(after.name), TextMatch.normalize(before.name), threshold: 0.6)
+    }
+
+    /// Başa eklenen parçanın en çok uzunluğu (`isPrefixedReread`).
+    private static let prefixedRereadChars = 14
+    /// Başa eklenen parçanın bitebileceği imler: ad ayracı ya da işaret çöpü (`isPrefixedReread`).
+    private static let prefixedRereadEnds: Set<Character> = [":", "：", "-", "–", "—", "\"", "“", "”", "•", "_", "|", "/", ")"]
+
     // Paket eşleşmesi tek başına eksik parçayı yeni replik yapmaz. Tam kısa cümleler korunur.
     private func isPackedFragment(_ source: String, of previous: String) -> Bool {
         if Rereads.looksComplete(source) { return false }
@@ -956,11 +1043,26 @@ public final class SubtitlePipeline {
             log(request, "\(SubtitleLog.excerpt(source)) → zaten Türkçe, çevrilmedi")
             return
         }
+        // Yalnız ünlemden oluşan satır ("Hey!", "Oh.", "Lucia: Uh...") motora ve pakete gitmez: aslı gösterilir (#1576).
+        if Interjection.isOnly(source) {
+            showOriginal(request)
+            return
+        }
         if let packed = packMatch(request) {
             showPacked(request, packed)
             return
         }
         onPackMiss?(source)
+        if packOnly {
+            lineOnScreen = nil
+            remember(request.number, source, nil)
+            if lastPair != nil {
+                clearScreen()
+                lastPair = nil
+            }
+            log(request, "\(SubtitleLog.excerpt(source)) → pakette yok, atlandı")
+            return
+        }
         guard let current = inFlight else {
             log(request, "\(SubtitleLog.excerpt(source)) → çeviriye")
             inFlight = request
@@ -1054,6 +1156,31 @@ public final class SubtitlePipeline {
         onSpeech?(packed.spoken)
     }
 
+    /// Yalnız ünlemden oluşan satır (`Interjection`): çeviri motoruna gitmeden, pakete bakılmadan aslı gösterilir (konuşan adı
+    /// ayara göre); motor "Hey!"i her seferinde başka çeviriyordu (#1576). Seslendirilmez. Windows (ShowOriginal) ve Android
+    /// (showOriginal) aynı.
+    private func showOriginal(_ request: Request) {
+        for old in waiting { log(old, "atıldı: sonraki satır ünlem, aslı gösterildi (#\(request.number))") }
+        waiting.removeAll()
+        let source = request.source
+        let shown = present(SpeakerPrefix.split(source)?.body ?? source, request)
+        remember(request.number, source, shown)
+        settled.settle(source, box: request.box, target: false, shown: true, at: now())
+        let metrics = measure(request, translation: nil, origin: .pack)
+        log(request, "\(SubtitleLog.excerpt(source)) → ünlem, aslı gösterildi")
+        lastShown = request.number
+        send(shown, source: source, durationMs: 15000, box: request.box, replaces: revisesShown(source))
+        lastPair = (source, shown)
+        lastBox = request.box
+        lastOrigin = Self.originalOrigin
+        lastMetrics = metrics
+        onMetrics?(metrics)
+        onPair?(source, shown)
+    }
+
+    /// `lastOrigin`: satır çevrilmeden aslıyla gösterildi (ünlem).
+    public static let originalOrigin = "aslı"
+
     /// Az önce kalkıp geri gelen satır: çevirmene gitmeden eski çevirisi yeniden gösterilir.
     private func restore(_ source: String, box: TextBox?) {
         if restoreQueued(source) { return }
@@ -1145,6 +1272,12 @@ public final class SubtitlePipeline {
                 return
             }
             let onScreen = request.number == lineOnScreen
+            // Ekranda daha eski bir satır geri gelip eski çevirisiyle gösterildi: bu geç sonuç onun üstüne yazmaz. Kayıt
+            // (GTA 6): tam satır (#329) geri gelmişken yarım okumasının (#330) çevirisi gelip yerine geçiyordu.
+            if !onScreen, let current = lineOnScreen, current < request.number {
+                log(request, "\(result), atıldı: önceki satır (#\(current)) geri geldi, ekranda")
+                return
+            }
             // Satır ekrandan çoktan kalktıysa çevirisi sonraki sahnenin üstüne düşmesin.
             if !onScreen, let left = request.leftAt, isLate(request, at: now()) {
                 log(request, "\(result), geç: satır \(now() - left) ms önce kalktı, gösterilmedi")
@@ -1204,6 +1337,7 @@ public final class SubtitlePipeline {
                 _ = try? await readQueue.run(priority: .background, detail: "ısınma (ilk okuma, model yükleniyor)") { try reader.read(image) }
             }
         }
+        guard !packOnly else { return }
         let translator = self.translator
         Task { await translator.warmUp() }
     }

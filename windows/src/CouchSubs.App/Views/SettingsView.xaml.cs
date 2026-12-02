@@ -18,9 +18,6 @@ using Microsoft.Win32;
 
 namespace CouchSubs.App.Views;
 
-/// <summary>Ayarların doğrudan açılabilen bölümleri.</summary>
-public enum SettingsSection { Appearance, Translation, PictureSource }
-
 public partial class SettingsView : UserControl
 {
     private static readonly (string Code, string Name)[] Languages =
@@ -42,35 +39,34 @@ public partial class SettingsView : UserControl
         this.controller = controller;
         controller.NoteScreen("settings");
         InitializeComponent();
-        InstalledVersion.Text = Localizer.Current.Format("Installed version: %@", AppVersion.Current(typeof(SettingsView).Assembly));
+        var text = Localizer.Current;
+        InstalledVersion.Text = text.Format("Installed version: %@", AppVersion.Current(typeof(SettingsView).Assembly));
         var settings = controller.Settings;
         DataContext = controller;
         GeminiPaidTier.IsChecked = settings.GeminiPaidTier;
-        TextSize.Value = Math.Clamp(settings.Style.FontSize, TextSize.Minimum, TextSize.Maximum);
-        TextSizeValue.Text = ((int)TextSize.Value).ToString();
         Position.Value = settings.Style.BottomPercent;
-        Placement.SelectedItem = Placement.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == settings.Style.Placement.ToString());
         ShowPlacement(settings.Style.Placement);
-        BackgroundOpacity.Value = settings.Style.Background;
         BackgroundShape.SelectedItem = BackgroundShape.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == settings.Style.BackgroundShape.ToString());
-        Bold.IsChecked = settings.Style.Bold;
         StackPrevious.IsChecked = settings.Style.StackPrevious;
         MisreadWait.Value = settings.MisreadWaitMs / 1000.0;
         PartialWait.Value = settings.PartialWaitMs / 1000.0;
         ShowWaits();
-        TextColor.SelectedItem = TextColor.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == settings.Style.TextColor.ToString());
         DisplayMode.SelectedItem = DisplayMode.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == settings.Style.DisplayMode.ToString());
-        // Yalnız çeviri modeli olan diller listelenir; tek dil varsa seçim gösterilmez.
+        // Yalnız çeviri modeli olan diller listelenir; tek dil varsa seçim yerine dilin adı yazılır.
         foreach (var (code, name) in Languages.Where(l => controller.SupportsLanguage(l.Code)))
-            GameLanguage.Items.Add(new ComboBoxItem { Content = Localizer.Current[name], Tag = code, IsSelected = code == settings.SourceLanguage });
-        LanguageCard.Visibility = GameLanguage.Items.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            GameLanguage.Items.Add(new ComboBoxItem { Content = text[name], Tag = code, IsSelected = code == settings.SourceLanguage });
+        if (GameLanguage.Items.Count <= 1)
+        {
+            GameLanguage.Visibility = Visibility.Collapsed;
+            GameLanguageOnly.Visibility = Visibility.Visible;
+            GameLanguageOnly.Text = GameLanguage.Items.Count == 1 ? (string)((ComboBoxItem)GameLanguage.Items[0]).Content : text["English"];
+        }
         (settings.FreeAreaTarget switch { ResultTarget.Pc => FreePc, ResultTarget.Both => FreeBoth, _ => FreeTv }).IsChecked = true;
         Region.Frame = controller.LastFrame;
         ObsAddress.Text = controller.ObsAddress;
         LegacyTvWarning.Visibility = controller.LegacyTvWarning ? Visibility.Visible : Visibility.Collapsed;
         // Localhost'u kabul etmeyen yayın programları (TikTok LIVE Studio) için aynı adres bilgisayarın ağ adresiyle.
-        if (controller.NetworkObsAddress is { } networkObs) NetworkObsAddress.Text = networkObs;
-        else NetworkObsPanel.Visibility = Visibility.Collapsed;
+        ShowNetworkObs();
         var streamBackground = controller.StreamBackground.ToString();
         StreamBackgroundChoice.SelectedItem = StreamBackgroundChoice.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == streamBackground);
         StreamGameOn.IsChecked = controller.StreamBackground == StreamBackground.Game;
@@ -93,7 +89,7 @@ public partial class SettingsView : UserControl
         Unloaded += (_, _) => controller.PropertyChanged -= OnStreamPlacementChanged;
         ShowArea(0);
         ShowAreaProfile();
-        GameProfilesHint.Text = Localizer.Current["Each game keeps its own subtitle area and extra areas. A game that isn't in the list can be added by typing its name; one profile never overwrites another."];
+        GameProfilesHint.Text = text["Each game keeps its own subtitle area and extra areas. A game that isn't in the list can be added by typing its name; one profile never overwrites another."];
         ShowGameProfiles();
         // Num 8: oyunun o anki görüntüsü önizlemeye alınır.
         controller.SnapshotRequested += OnSnapshot;
@@ -116,56 +112,39 @@ public partial class SettingsView : UserControl
         lastTvClients = controller.TvClients;
         wasInstallingTvApp = controller.TvApp.Kind == TvAppKind.Working;
         ShowTvActions();
-        Engine.SelectedItem = Engine.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == settings.Engine.ToString());
+        engine = settings.Engine;
         TranslationDeviceChoice.SelectedItem = TranslationDeviceChoice.Items.Cast<ComboBoxItem>()
             .First(item => (string)item.Tag == settings.TranslationDevice.ToString());
         foreach (var count in CpuThreadOptions.Available(Environment.ProcessorCount))
             CpuThreadChoice.Items.Add(new ComboBoxItem { Content = count.ToString(), Tag = count });
         CpuThreadChoice.SelectedItem = CpuThreadChoice.Items.Cast<ComboBoxItem>()
             .First(item => (int)item.Tag == CpuThreadOptions.Normalize(settings.CpuTranslationThreads, Environment.ProcessorCount));
-        FastSubtitleDetection.IsChecked = settings.FastSubtitleDetection;
-        AutoReadGamePhone.IsChecked = settings.TranslatesGamePhone;
-        PhoneMessagesPanel.IsChecked = settings.PhoneMessagesPanel;
-        PhoneMessagesBubbles.IsChecked = !settings.PhoneMessagesPanel;
         OcrEngineChoice.SelectedItem = OcrEngineChoice.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == settings.OcrEngine.ToString());
         ShowAdvancedOcr();
         ShowCpuThreads();
         ShowEngine();
-        GamePacks.IsChecked = settings.GamePacks;
+        Instruction.Text = settings.AiInstruction;
+        InstructionPlaceholder.Visibility = Instruction.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         SharePool.IsChecked = settings.SharePool;
         UsageData.IsChecked = settings.UsageData;
-        // Telefonlardaki Profil › Kullanım verisi ile aynı; ölçüm bu derlemede yoksa gizli.
+        // Telefonlardaki Gizlilik › Kullanım verisi ile aynı; ölçüm bu derlemede yoksa gizli.
         UsageDataRow.Visibility = controller.UsageConfigured ? Visibility.Visible : Visibility.Collapsed;
         AskGame.IsChecked = settings.AskGame;
-        SpeakerNames.IsChecked = settings.ShowSpeakerNames;
-        SpeakerColors.IsChecked = settings.SpeakerColors;
-        AutoScreenText.IsChecked = settings.AutoScreenText;
-        ScreenTextMission.IsChecked = settings.ScreenTextMission;
-        ScreenTextHelp.IsChecked = settings.ScreenTextHelp;
-        ScreenTextMenus.IsChecked = settings.ScreenTextMenus;
-        ScreenTextOther.IsChecked = settings.ScreenTextOther;
-        ScreenTextBeside.IsChecked = settings.ScreenTextBeside;
-        ScreenTextKindsPanel.Visibility = settings.AutoScreenText ? Visibility.Visible : Visibility.Collapsed;
-        ShowAutoScreenFullHint(settings);
-        SetTextApart.IsChecked = settings.SetTextApart;
-        GameAreaPresets.IsChecked = settings.GameAreaPresets;
         ShowPacks();
         (settings.Appearance switch { AppAppearance.Light => AppearanceLight, AppAppearance.System => AppearanceSystem, _ => AppearanceDark }).IsChecked = true;
-        StartupSound.IsChecked = settings.StartupSound;
         TransitionAnimations.IsChecked = settings.TransitionAnimations;
-        ShowPace();
-        MiniPreview.Content = new AspectBox { Child = AppearanceEditor.PerdeStage(MiniSubtitle, null) };
-        ShowMiniSubtitle();
-        ShowTvStatus();
+        DimScreenOnStart.IsChecked = settings.DimScreenOnStart;
+        ShowAdvancedSwitches();
+        ShowChoices();
+        ShowClickThrough();
         Sections.SelectedIndex = 0;
         ShowHeading();
-        // Yazı boyutu, koyuluk ve yazı rengi artık düzenleyicide; eski satırlar gizlenir (ayarın kendisi aynı).
+        // Seçim değişmeden (ilk sayfa) açılınca da okuma alanı kartı Okuma'da, alan sekmeleri gizli.
+        PlaceAreaCard();
+        // Görünüm: önizleme, yazı boyutu, zemin, yazı rengi, kalın yazı ve karakter adı (AppearanceEditor).
         AppearanceHost.Content = new AppearanceEditor(controller);
-        foreach (var old in new FrameworkElement[] { TextSizeUnit, BackgroundUnit, TextColorUnit })
-            old.Visibility = Visibility.Collapsed;
         RemotePlayAppChoice.SelectedItem = RemotePlayAppChoice.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == settings.RemotePlayApp.ToString());
         XboxAudioOnComputer.IsChecked = settings.XboxAudioOnComputer;
-        XboxLegacyFrameRate.IsChecked = settings.XboxLegacyFrameRate;
         ShowConsole();
         ShowPasscode();
         BuildShortcuts();
@@ -434,11 +413,13 @@ public partial class SettingsView : UserControl
         if (e.PropertyName is nameof(AppController.ObsAddress) or nameof(AppController.NetworkObsAddress) or nameof(AppController.LegacyTvWarning))
         {
             ObsAddress.Text = controller.ObsAddress;
-            NetworkObsAddress.Text = controller.NetworkObsAddress ?? "";
+            ShowNetworkObs();
             LegacyTvWarning.Visibility = controller.LegacyTvWarning ? Visibility.Visible : Visibility.Collapsed;
         }
         if (e.PropertyName is nameof(AppController.Settings) or nameof(AppController.ShowsOnTv) or nameof(AppController.ShowsOnComputer))
             ShowStyleTitle();
+        if (e.PropertyName is nameof(AppController.Settings) or nameof(AppController.OverlayAdjusting)) ShowClickThrough();
+        if (e.PropertyName == nameof(AppController.Settings)) ShowChoices();
         if (e.PropertyName == nameof(AppController.LastFrame)) ShowLiveFrame();
         if (e.PropertyName == nameof(AppController.InstalledPacks)) ShowPacks();
         if (e.PropertyName is nameof(AppController.Settings) or nameof(AppController.AdvancedOcrInstalled) or nameof(AppController.AdvancedOcrDownloading)
@@ -709,7 +690,7 @@ public partial class SettingsView : UserControl
 
     private void ShowLiveFrame()
     {
-        if (!AreaTab.IsSelected || Region.IsDragging || controller.LastFrame is not { } frame) return;
+        if (!(ReadingPage.IsSelected || ExtraAreasPage.IsSelected) || Region.IsDragging || controller.LastFrame is not { } frame) return;
         var now = Environment.TickCount64;
         if (now - lastPreview < PreviewIntervalMs) return;
         lastPreview = now;
@@ -719,17 +700,51 @@ public partial class SettingsView : UserControl
     /// <summary>Altyazı bilgisayar ekranında da gösteriliyorsa görünüm kartı yalnız TV'ye ait değildir.</summary>
     private void ShowStyleTitle()
     {
-        // Başlıksız kart (Mac AppearanceCard); TV ya da OBS yokken yalnız bilgisayar ekranı yer düğmesi kalır.
-        // Görüntü modu yalnız Android TV uygulamasında var.
+        // Görüntü modu yalnız Android TV uygulamasında var (Gelişmiş).
         DisplayModePanel.Visibility = controller.ShowsOnTv && controller.Tv?.Brand == TvBrand.AndroidTv
             ? Visibility.Visible : Visibility.Collapsed;
-        // Yer ayarları TV içindir; bilgisayar ekranında "ekrandaki konum ayarı işlemiyor" sanılıyordu (Genzo, 2026-11-13).
-        // OBS katmanı da yeri kullanır ("Yalnız OBS (yayın)").
-        TvPlacementPanel.Visibility = controller.Settings.Output.UsesPlacement() ? Visibility.Visible : Visibility.Collapsed;
-        ComputerPlacementPanel.Visibility = controller.ShowsOnComputer ? Visibility.Visible : Visibility.Collapsed;
+        // Türkçenin yeri TV ve OBS içindir; bilgisayar ekranında "ekrandaki konum ayarı işlemiyor" sanılıyordu (Genzo,
+        // 2026-11-13). Bilgisayar ekranındaki pencere Altyazı Penceresi kartında taşınır.
+        PlacementCard.Visibility = controller.Settings.Output.UsesPlacement() ? Visibility.Visible : Visibility.Collapsed;
+        SubtitleWindowCard.Visibility = controller.ShowsOnComputer ? Visibility.Visible : Visibility.Collapsed;
+        // İkisinden biri gizliyken kalan kart tek sütunda kalır (boş sütun yok).
+        Grid.SetColumn(SubtitleWindowCard, PlacementCard.Visibility == Visibility.Visible ? 2 : 0);
     }
 
     private void OnAdjustOverlay(object sender, RoutedEventArgs e) => controller.OverlayAdjusting = true;
+
+    /// <summary>Altyazı Penceresi › Tıklamalar geçsin (açıkken kapatma kısayolu açıklamada).</summary>
+    private void OnClickThrough(object sender, RoutedEventArgs e)
+    {
+        if (loading) return;
+        Update(s => s with { OverlayClickThrough = ClickThrough.IsChecked == true });
+    }
+
+    /// <summary>Altyazı Penceresi › Yerinde çevirileri oyun penceresinin üstünde göster (#1479).</summary>
+    private void OnInPlaceOverGame(object sender, RoutedEventArgs e)
+    {
+        if (loading) return;
+        Update(s => s with { InPlaceOverGameWindow = InPlaceOverGame.IsChecked == true });
+    }
+
+    private void ShowClickThrough()
+    {
+        var settings = controller.Settings;
+        var was = loading;
+        loading = true;
+        ClickThrough.IsChecked = settings.OverlayClickThrough;
+        InPlaceOverGame.IsChecked = settings.InPlaceOverGameWindow;
+        loading = was;
+        // Seçenek yalnız görüntü bir pencereden okunurken anlamlı (chiaki-ng, PS Remote Play, seçilen pencere).
+        var readsWindow = controller.IsXbox ? controller.XboxReadsWindow
+            : settings.FrameSource is FrameSource.CaptureWindow or FrameSource.RemotePlayWindow;
+        InPlaceOverGame.Visibility = readsWindow ? Visibility.Visible : Visibility.Collapsed;
+        ClickThrough.Divider = readsWindow;
+        ClickThrough.Description = HotkeyText.Sentence(settings, HotkeyAction.ClickThrough,
+            "When on, clicks go through to the window below. Press %@ to turn it off.");
+        MoveWindowButton.IsEnabled = !controller.OverlayAdjusting;
+    }
+
     /// <summary>
     /// Kurulu oyun paketleri: iki sütunlu karolar (kısaltma rozeti, ad, satır sayısı) ve üstte "Ücretsiz · n oyun" hapı.
     /// Masaüstünde paketler ücretsizdir.
@@ -979,52 +994,126 @@ public partial class SettingsView : UserControl
             controller.ReloadGamePacks();
     }
 
-    private void OnGamePacks(object sender, RoutedEventArgs e) => Update(s => s with { GamePacks = GamePacks.IsChecked == true });
-
     private void OnSharePool(object sender, RoutedEventArgs e) => Update(s => s with { SharePool = SharePool.IsChecked == true });
 
     private void OnUsageData(object sender, RoutedEventArgs e) => Update(s => s with { UsageData = UsageData.IsChecked == true });
 
     private void OnAskGame(object sender, RoutedEventArgs e) => Update(s => s with { AskGame = AskGame.IsChecked == true });
 
-    private void OnSpeakerNames(object sender, RoutedEventArgs e) => Update(s => s with { ShowSpeakerNames = SpeakerNames.IsChecked == true });
+    private void OnSetTextApart(object sender, RoutedEventArgs e) => Update(s => s with { SetTextApart = SetTextApart.IsChecked == true });
 
-    private void OnSpeakerColors(object sender, RoutedEventArgs e) => Update(s => s with { SpeakerColors = SpeakerColors.IsChecked == true });
+    private void OnScreenTextBeside(object sender, RoutedEventArgs e) => Update(s => s with { ScreenTextBeside = ScreenTextBeside.IsChecked == true });
 
-    private void OnAutoScreenText(object sender, RoutedEventArgs e)
+    // ───── Seçimler (SettingsChoices; dört platformda aynı kurallar) ─────
+
+    /// <summary>Oyun paketleri: Kapalı · Açık · Yalnız Paket.</summary>
+    private void OnGamePacksChoice(object sender, RoutedEventArgs e)
     {
-        // Türler yalnız ayar açıkken görünür.
-        ScreenTextKindsPanel.Visibility = AutoScreenText.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        Update(s => s with { AutoScreenText = AutoScreenText.IsChecked == true });
+        if (loading || sender is not RadioButton { Tag: string tag }) return;
+        var choice = Enum.Parse<GamePacksChoice>(tag);
+        Update(s => s.WithGamePacksChoice(choice));
+    }
+
+    /// <summary>Ekran yazıları: Kapalı · Görev ve İpuçları · Hepsi (Özel yalnız gösterilir).</summary>
+    private void OnScreenTextChoice(object sender, RoutedEventArgs e)
+    {
+        if (loading || sender is not RadioButton { Tag: string tag }) return;
+        var choice = Enum.Parse<ScreenTextChoice>(tag);
+        Update(s => s.WithScreenTextChoice(choice));
+    }
+
+    /// <summary>GTA 6 telefonu: Kapalı · Yanda Panel · Balonların Üstünde.</summary>
+    private void OnGamePhoneChoice(object sender, RoutedEventArgs e)
+    {
+        if (loading || sender is not RadioButton { Tag: string tag }) return;
+        var choice = Enum.Parse<GamePhoneChoice>(tag);
+        Update(s => s.WithGamePhoneChoice(choice));
     }
 
     /// <summary>
-    /// Altyazı alanı Tam ekranken otomatik ekran yazısı çalışmaz (bkz. <see cref="UserSettings.ExtraAreasPausedByFullScreen"/>);
+    /// Seçimlerin işaretleri ve her birinin altındaki açıklama: hız, oyun paketleri, ekran yazıları, GTA 6 telefonu. Eski
+    /// değerler hiçbir seçeneğe uymuyorsa seçilemeyen "Özel (Eski Ayarınız)" görünür ve işaretlidir.
+    /// </summary>
+    private void ShowChoices()
+    {
+        var settings = controller.Settings;
+        var text = Localizer.Current;
+        var was = loading;
+        loading = true;
+
+        var packs = settings.GamePacksChoiceOf();
+        (packs switch { GamePacksChoice.Off => PacksOff, GamePacksChoice.PackOnly => PacksOnly, _ => PacksOn }).IsChecked = true;
+        // Yalnız Paket yalnız İngilizce→Türkçe paketlerde anlamlı (#1431); seçiliyse yine görünür.
+        PacksOnly.Visibility = packs == GamePacksChoice.PackOnly || (settings.SourceLanguage == "en" && settings.TargetLanguage == "tr")
+            ? Visibility.Visible : Visibility.Collapsed;
+        GamePacksHint.Text = text[packs switch
+        {
+            GamePacksChoice.Off => "Every line is translated live.",
+            GamePacksChoice.PackOnly => "Show only subtitles matched in a game pack. Skip lines without a match.",
+            _ => "Known games use their ready translation; other lines are translated live.",
+        }];
+
+        var screen = settings.ScreenTextChoiceOf();
+        ScreenTextCustom.Visibility = screen == ScreenTextChoice.Custom ? Visibility.Visible : Visibility.Collapsed;
+        (screen switch
+        {
+            ScreenTextChoice.Off => ScreenTextOff, ScreenTextChoice.MissionAndHelp => ScreenTextMission, ScreenTextChoice.All => ScreenTextAll, _ => ScreenTextCustom,
+        }).IsChecked = true;
+        ScreenTextHint.Text = text[screen switch
+        {
+            ScreenTextChoice.Off => "Only the subtitles are translated.",
+            ScreenTextChoice.MissionAndHelp => "Objective and help boxes on the screen are translated too.",
+            ScreenTextChoice.All => "Menus and every other text on the screen are translated too.",
+            _ => "Your earlier choice of text types is kept. Pick one above to change it.",
+        }];
+        ShowAutoScreenFullHint(settings);
+
+        var phone = settings.GamePhoneChoiceOf();
+        (phone switch { GamePhoneChoice.Off => PhoneOff, GamePhoneChoice.Bubbles => PhoneBubbles, _ => PhonePanel }).IsChecked = true;
+        GamePhoneHint.Text = text[phone switch
+        {
+            GamePhoneChoice.Off => "Phone messages are not translated.",
+            GamePhoneChoice.Bubbles => "Each message is translated over its own bubble.",
+            _ => "The chat is shown next to the phone: the other person on the left, you on the right.",
+        }];
+        loading = was;
+        ShowPace();
+    }
+
+    /// <summary>
+    /// Okuma alanı Tam Ekran'ken otomatik ekran yazısı çalışmaz (bkz. <see cref="UserSettings.ExtraAreasPausedByFullScreen"/>);
     /// seçenekler tepki vermiyor sanılıyordu (#1385). Not yalnız o sırada görünür; Mac, iPhone ve Android aynı.
     /// </summary>
     private void ShowAutoScreenFullHint(UserSettings settings) =>
         AutoScreenFullHint.Visibility = settings.ExtraAreasPausedByFullScreen ? Visibility.Visible : Visibility.Collapsed;
 
-    /// <summary>Nota tıklanınca Altyazı Alanı sayfası açılır.</summary>
-    private void OnAutoScreenFullHint(object sender, MouseButtonEventArgs e) => Sections.SelectedItem = AreaTab;
-
-    /// <summary>Otomatik ekran yazısının türleri (bkz. <see cref="ScreenTextKind"/>).</summary>
-    private void OnScreenTextKind(object sender, RoutedEventArgs e) => Update(s => s with
+    /// <summary>Gelişmiş'teki anahtarlar kayıttan (açılışta ve "Gelişmiş Ayarları Varsayılana Döndür"den sonra).</summary>
+    private void ShowAdvancedSwitches()
     {
-        ScreenTextMission = ScreenTextMission.IsChecked == true,
-        ScreenTextHelp = ScreenTextHelp.IsChecked == true,
-        ScreenTextMenus = ScreenTextMenus.IsChecked == true,
-        ScreenTextOther = ScreenTextOther.IsChecked == true,
-        ScreenTextBeside = ScreenTextBeside.IsChecked == true,
-    });
+        var settings = controller.Settings;
+        var was = loading;
+        loading = true;
+        FastSubtitleDetection.IsChecked = settings.FastSubtitleDetection;
+        SetTextApart.IsChecked = settings.SetTextApart;
+        ScreenTextBeside.IsChecked = settings.ScreenTextBeside;
+        KeepCentered.IsChecked = settings.KeepAreaCentered;
+        XboxLegacyFrameRate.IsChecked = settings.XboxLegacyFrameRate;
+        MisreadWait.Value = settings.MisreadWaitMs / 1000.0;
+        PartialWait.Value = settings.PartialWaitMs / 1000.0;
+        ShowWaits();
+        loading = was;
+    }
 
-    private void OnSetTextApart(object sender, RoutedEventArgs e) => Update(s => s with { SetTextApart = SetTextApart.IsChecked == true });
+    /// <summary>Uygulama › Gelişmiş › "Gelişmiş Ayarları Varsayılana Döndür" (dört platformda aynı alan listesi).</summary>
+    private void OnAdvancedDefaults(object sender, RoutedEventArgs e)
+    {
+        Update(s => s.RestoringAdvancedDefaults());
+        ShowAdvancedSwitches();
+    }
 
-    private void OnGameAreaPresets(object sender, RoutedEventArgs e) => Update(s => s with { GameAreaPresets = GameAreaPresets.IsChecked == true });
-
-    /// <summary>Seçili motor (ayarlarda ücretsiz ise Free).</summary>
-    private TranslationEngine SelectedEngine =>
-        Engine.SelectedItem is ComboBoxItem { Tag: string tag } ? Enum.Parse<TranslationEngine>(tag) : TranslationEngine.Free;
+    /// <summary>Seçili motor (Çeviri Motoru düğmeleri; kayıttaki motorla başlar).</summary>
+    private TranslationEngine engine;
+    private TranslationEngine SelectedEngine => engine;
 
     private void OnGeminiPaidTier(object sender, RoutedEventArgs e)
     {
@@ -1042,28 +1131,64 @@ public partial class SettingsView : UserControl
         controller.SendTestSubtitle();
     }
 
-    /// <summary>Motor seçenek kartı seçildi: gizli Engine kutusu da aynı motora geçer (OnEngine kaydeder).</summary>
+    /// <summary>
+    /// Çeviri Motoru: Ücretsiz · Gemini · DeepL · Diğer; Diğer'de altında OpenAI · Claude · DeepSeek · Yerel Model. "Diğer" seçilince son
+    /// kullanılan diğer motor (yoksa OpenAI) seçilir.
+    /// </summary>
     private void OnEngineOption(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement { Tag: string tag }) return;
-        var item = Engine.Items.Cast<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == tag);
-        if (item is not null && !ReferenceEquals(Engine.SelectedItem, item)) Engine.SelectedItem = item;
+        if (loading || sender is not FrameworkElement { Tag: string tag }) return;
+        var chosen = tag == "Other"
+            ? IsOtherEngine(engine) ? engine : lastOtherEngine
+            : Enum.Parse<TranslationEngine>(tag);
+        if (chosen != engine)
+        {
+            engine = chosen;
+            Update(s => s.WithEngine(chosen));
+        }
+        ShowEngine();
     }
+
+    /// <summary>"Diğer" yeniden seçilince açılan motor: en son seçilen diğer motor (başta OpenAI).</summary>
+    private TranslationEngine lastOtherEngine = TranslationEngine.OpenAi;
+
+    private static bool IsOtherEngine(TranslationEngine engine) =>
+        engine is TranslationEngine.OpenAi or TranslationEngine.Claude or TranslationEngine.DeepSeek or TranslationEngine.Local;
+
+    /// <summary>Motor düğmelerinin işaretleri: ana sırada seçili motor (diğer motorlardan biriyse Diğer) ve Diğer'in alt sırası.</summary>
+    private void ShowEngineOptions()
+    {
+        var was = loading;
+        loading = true;
+        var other = IsOtherEngine(engine);
+        if (other) lastOtherEngine = engine;
+        foreach (var radio in MainEngineRow.Children.OfType<RadioButton>())
+            radio.IsChecked = (string)radio.Tag == (other ? "Other" : engine.ToString());
+        foreach (var radio in OtherEngineRow.Children.OfType<RadioButton>())
+            radio.IsChecked = (string)radio.Tag == engine.ToString();
+        OtherEnginePanel.Visibility = other ? Visibility.Visible : Visibility.Collapsed;
+        loading = was;
+    }
+
+    /// <summary>Ana motor sırası (Ücretsiz · Gemini · DeepL · Diğer) ve Diğer'in sırası (OpenAI · Claude · DeepSeek · Yerel Model).</summary>
+    private Panel MainEngineRow => (Panel)((Border)((StackPanel)EngineOptions.Children[0]).Children[0]).Child;
+    private Panel OtherEngineRow => (Panel)((Border)OtherEnginePanel.Content).Child;
 
     private void ShowEngine()
     {
         var text = Localizer.Current;
         var engine = SelectedEngine;
-        foreach (var option in EngineOptions.Children.OfType<Controls.OptionCard>())
-            option.IsChecked = (string)option.Tag == engine.ToString();
+        ShowEngineOptions();
         EngineHint.Text = text[engine switch
         {
             TranslationEngine.Free => "Free. The translation model built into CouchSubs runs on this computer; subtitle text never leaves it.",
             TranslationEngine.DeepL => "Optional. With your own free DeepL key, translations read more naturally. Subtitle text is sent to DeepL; when DeepL cannot be reached, the translation model on this computer takes over.",
             TranslationEngine.Gemini => "Google's AI translates with the game's tone and keeps names as they are. Subtitle text is sent to Google with your own key, and any cost is billed to your Google account. When Gemini cannot be reached, the free translation takes over.",
             TranslationEngine.OpenAi => "OpenAI's AI translates with the game's tone and keeps names as they are. Subtitle text is sent to OpenAI with your own key, and any cost is billed to your OpenAI account. When OpenAI cannot be reached, the free translation takes over.",
+            TranslationEngine.DeepSeek => "DeepSeek translates with the game's tone and keeps names as they are. Subtitle text is sent to DeepSeek with your own key, and any cost is billed to your DeepSeek account. When DeepSeek cannot be reached, the free translation takes over.",
+            TranslationEngine.Claude => "Anthropic's Claude translates with the game's tone and keeps names as they are. Subtitle text is sent to Anthropic with your own key, and any cost is billed to your Anthropic account. When Claude cannot be reached, the free translation takes over.",
             TranslationEngine.Local => "Free, with no quota. An AI model on this computer (Ollama or LM Studio) translates; subtitle text never leaves it. Speed depends on your computer. When the model cannot be reached, the free translation takes over.",
-            _ => "Anthropic's Claude translates with the game's tone and keeps names as they are. Subtitle text is sent to Anthropic with your own key, and any cost is billed to your Anthropic account. When Claude cannot be reached, the free translation takes over.",
+            _ => "Free. The translation model built into CouchSubs runs on this computer; subtitle text never leaves it.",
         }];
         EnglishOnlyHint.Visibility = engine != TranslationEngine.Free && controller.Settings.SourceLanguage != "en" ? Visibility.Visible : Visibility.Collapsed;
         KeyPanel.Visibility = engine == TranslationEngine.Free ? Visibility.Collapsed : Visibility.Visible;
@@ -1090,8 +1215,6 @@ public partial class SettingsView : UserControl
             : provider is { } named ? text.Format("Get a %@ API key", named.DisplayName()) : text["Get a free DeepL API key"];
         ModelPanel.Visibility = provider is null || isLocal ? Visibility.Collapsed : Visibility.Visible;
         LocalPanel.Visibility = isLocal ? Visibility.Visible : Visibility.Collapsed;
-        // Ek talimat yalnız yapay zekâ motorlarında (Gemini, OpenAI, Claude, yerel model); DeepL'de yoktur.
-        InstructionPanel.Visibility = provider is null ? Visibility.Collapsed : Visibility.Visible;
         if (!Instruction.IsKeyboardFocusWithin) Instruction.Text = controller.Settings.AiInstruction;
         LocalKeyLabel.Visibility = saved ? Visibility.Collapsed : Visibility.Visible;
         // Yerel modelde geçersiz adres düğmeleri kapatır; başka motora geçince yeniden açılır.
@@ -1199,13 +1322,6 @@ public partial class SettingsView : UserControl
 
     private async Task ShowDeepLUsageAsync() => ShowDeepLStatus(await controller.CheckDeepLKeyAsync());
 
-    private void OnEngine(object sender, SelectionChangedEventArgs e)
-    {
-        if (loading) return;
-        Update(s => s.WithEngine(SelectedEngine));
-        ShowEngine();
-    }
-
     private void OnOcrEngine(object sender, SelectionChangedEventArgs e)
     {
         if (OcrEngineChoice.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
@@ -1261,12 +1377,6 @@ public partial class SettingsView : UserControl
 
     private void OnFastSubtitleDetection(object sender, RoutedEventArgs e) =>
         Update(s => s with { FastSubtitleDetection = FastSubtitleDetection.IsChecked == true });
-
-    private void OnAutoReadGamePhone(object sender, RoutedEventArgs e) =>
-        Update(s => s with { TranslatesGamePhone = AutoReadGamePhone.IsChecked == true });
-
-    private void OnPhoneMessages(object sender, RoutedEventArgs e) =>
-        Update(s => s with { PhoneMessagesPanel = PhoneMessagesPanel.IsChecked == true });
 
     private async void OnKeySave(object sender, RoutedEventArgs e)
     {
@@ -1357,9 +1467,7 @@ public partial class SettingsView : UserControl
     private void OnFreeGemini(object sender, RoutedEventArgs e)
     {
         controller.ChooseFreeGemini();
-        loading = true;
-        Engine.SelectedItem = Engine.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == nameof(TranslationEngine.Gemini));
-        loading = false;
+        engine = TranslationEngine.Gemini;
         ShowEngine();
         Process.Start(new ProcessStartInfo(AiProvider.Gemini.KeyPage().AbsoluteUri) { UseShellExecute = true });
     }
@@ -1376,54 +1484,106 @@ public partial class SettingsView : UserControl
     /// <summary>Ayarlar sekmesini açar.</summary>
     public static void Open(Window? owner, AppController controller) => ShellWindow.Navigate(ShellTab.Settings);
 
-    /// <summary>Ayarları belli bir bölümde açar (ana ekrandaki bilgi karosunun "Çeviri" satırı).</summary>
-    public static void Open(Window? owner, AppController controller, SettingsSection section) => ShellWindow.Navigate(ShellTab.Settings, section);
+    /// <summary>Ayarları belli bir sayfada açar (ana ekrandaki satırlar, uyarı kartları; eski bölümler SettingsDestinations ile).</summary>
+    public static void Open(Window? owner, AppController controller, SettingsDestination page) => ShellWindow.Navigate(ShellTab.Settings, page);
 
-    /// <summary>Kabuk Ayarlar sekmesini açınca istenen bölüm seçilir.</summary>
-    internal void Show(SettingsSection? section)
+    /// <summary>Kabuk Ayarlar sekmesini açınca istenen sayfa seçilir.</summary>
+    internal void Show(SettingsDestination? page)
     {
-        if (section is not { } wanted) return;
-        Sections.SelectedItem = wanted switch
-        {
-            SettingsSection.Appearance => AppearanceSection,
-            SettingsSection.Translation => TranslationSection,
-            SettingsSection.PictureSource => PictureSourceSection,
-            _ => Sections.SelectedItem,
-        };
+        if (page is { } wanted) ShowPage(wanted);
     }
 
     private void Update(Func<UserSettings, UserSettings> change)
     {
         if (loading) return;
         controller.Settings = change(controller.Settings);
-        ShowPace();
-        ShowMiniSubtitle();
+        ShowChoices();
     }
 
-    // ───── Yeni arayüz: gezinme, Temel sayfası ─────
+    // ───── Gezinme: beş bölüm ve alt sayfalar ─────
 
-    /// <summary>Soldaki gezinme satırı seçilince o sayfa açılır.</summary>
-    /// <summary>Menüdeki sırasıyla sayfa açar (0 Temel … 8 Konsol ve Kaynak); ekran görüntüsü aracı için.</summary>
-    public void ShowPage(int index) => Sections.SelectedIndex = index;
+    /// <summary>Sayfayı açar (sekme sırası SettingsDestination sırasıdır; ekran görüntüsü aracı da bunu kullanır).</summary>
+    public void ShowPage(SettingsDestination page) => Sections.SelectedIndex = (int)page;
+
+    /// <summary>Fork: Oyun Görüntüsü sayfasındaki "Altyazı Görünümünü Düzenle": Altyazılar sayfası açılır.</summary>
+    private void OnEditAppearance(object sender, RoutedEventArgs e) => ShowPage(SettingsDestination.Subtitles);
+
+    /// <summary>Eski sayfa sırasıyla (0 Temel … 8 Konsol ve Kaynak) açar: eski bağlantılar yeni yere gider.</summary>
+    public void ShowLegacyPage(int index)
+    {
+        if (SettingsDestinations.OfLegacyPage(index) is { } page) ShowPage(page);
+    }
+
+    private SettingsDestination CurrentPage => (SettingsDestination)Math.Max(0, Sections.SelectedIndex);
 
     private void OnNav(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { Tag: string tag } && int.TryParse(tag, out var index) && Sections.SelectedIndex != index)
+        if (sender is FrameworkElement { Tag: string tag } && int.TryParse(tag, out var index) && (int)CurrentPage.Parent() != index)
             Sections.SelectedIndex = index;
     }
 
-    /// <summary>Sayfa başka yoldan (ana ekrandaki satır, "Altyazı Görünümünü Düzenle") açılınca gezinme de seçilir.</summary>
+    /// <summary>"›" satırı: alt sayfayı açar (Tag: SettingsDestination adı).</summary>
+    private void OnOpenPage(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string tag } && Enum.TryParse<SettingsDestination>(tag, out var page)) ShowPage(page);
+    }
+
+    /// <summary>Alt sayfanın başındaki dönüş düğmesi: üst bölüm.</summary>
+    private void OnBack(object sender, RoutedEventArgs e) => ShowPage(CurrentPage.Parent());
+
+    /// <summary>Sitedeki sayfa (Yardım, Veri ve Gizlilik).</summary>
+    private void OnOpenLink(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string url }) OpenUrl(url);
+    }
+
+    /// <summary>Uygulama › Günlüğü Gönder: üst çubuktaki "Günlüğü Gönder" akışı (onay, kod).</summary>
+    private void OnSendLog(object sender, RoutedEventArgs e) => ShellWindow.SendLog();
+
+    /// <summary>Sayfa başka yoldan açılınca gezinmede üst bölüm seçilir; okuma alanı kartı Ek Alanlar ile Okuma arasında taşınır.</summary>
     private void OnSection(object sender, SelectionChangedEventArgs e)
     {
         if (e.OriginalSource != Sections) return;
+        var parent = ((int)CurrentPage.Parent()).ToString(System.Globalization.CultureInfo.InvariantCulture);
         foreach (var item in Nav.Children.OfType<Controls.NavItem>())
-            item.IsChecked = item.Tag is string tag && tag == Sections.SelectedIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            item.IsChecked = item.Tag is string tag && tag == parent;
+        PlaceAreaCard();
         MoveSelection(true);
         ShowHeading();
         if (Sections.SelectedContent is FrameworkElement page) Theme.Motion.EnterFrom(page, 8, Theme.Motion.Medium);
     }
 
-    private void OnEditAppearance(object sender, RoutedEventArgs e) => Sections.SelectedItem = AppearanceSection;
+    /// <summary>
+    /// Okuma alanı ve ek alanlar aynı çerçeve düzenleyicisini kullanır: Okuma'da kart yalnız altyazı alanını gösterir, Okuma ›
+    /// Ek Alanlar'da aynı kart alan sekmeleri ve "Ek alan ekle" ile oraya taşınır.
+    /// </summary>
+    /// <summary>
+    /// Yayın kartının "Diğer Adres" birimi (başka bilgisayardaki OBS ya da localhost'u kabul etmeyen program, örn.
+    /// TikTok LIVE Studio): ağ adresi bilinmiyorsa birim gizlenir, yerine localhost yerine ağ adresini kullanma notu çıkar.
+    /// </summary>
+    private void ShowNetworkObs()
+    {
+        var network = controller.NetworkObsAddress;
+        NetworkObsAddress.Text = network ?? "";
+        NetworkObsPanel.Visibility = network is null ? Visibility.Collapsed : Visibility.Visible;
+        NoNetworkObsHint.Visibility = network is null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void PlaceAreaCard()
+    {
+        var extras = CurrentPage == SettingsDestination.ExtraAreas;
+        var host = extras ? ExtraAreasHost : ReadingAreaHost;
+        if (!ReferenceEquals(AreaCard.Parent, host))
+        {
+            if (AreaCard.Parent is Border old) old.Child = null;
+            host.Child = AreaCard;
+        }
+        AreaCard.Title = Localizer.Current[extras ? "Extra Areas" : "Reading Area"];
+        ReadingAreaHint.Text = Localizer.Current[extras ? "Other parts of the screen you want translated." : "The part of the picture where the game shows its subtitles."];
+        AreaTabsRow.Visibility = extras ? Visibility.Visible : Visibility.Collapsed;
+        if (extras && area == 0 && controller.Settings.ExtraAreas.Count > 0) ShowArea(1);
+        else if (!extras && area != 0) ShowArea(0);
+    }
 
     /// <summary>Bu genişliğin altında soldaki menü yalnız simgelere iner (ad ipucunda); sağdaki sayfaya yer kalır.</summary>
     private const double CompactNavBelow = 1000;
@@ -1504,14 +1664,20 @@ public partial class SettingsView : UserControl
         PaceFast.IsChecked = match.Tag == "Fast";
         PaceBalanced.IsChecked = match.Tag == "Balanced";
         PaceAccurate.IsChecked = match.Tag == "Accurate";
+        // Gelişmiş'teki kaydırıcılar elle değiştirildiyse seçilemeyen "Özel (Eski Ayarınız)" (SettingsChoices.TranslationPaceOf).
+        PaceCustom.Visibility = match.Tag is null ? Visibility.Visible : Visibility.Collapsed;
+        PaceCustom.IsChecked = match.Tag is null;
         loading = was;
-        PaceHint.Text = match.Tag is null ? "" : Localizer.Current[match.Hint];
-        PaceHint.Visibility = match.Tag is null ? Visibility.Collapsed : Visibility.Visible;
+        PaceHint.Text = Localizer.Current[match.Tag is null
+            ? "The wait times were changed by hand in Advanced. Pick one above to use a ready setting."
+            : match.Hint];
     }
 
-    private void OnStartupSound(object sender, RoutedEventArgs e)
+    private void OnDimScreenOnStart(object sender, RoutedEventArgs e)
     {
-        Update(s => s with { StartupSound = StartupSound.IsChecked == true });
+        if (loading) return;
+        var on = DimScreenOnStart.IsChecked == true;
+        Update(s => s with { DimScreenOnStart = on });
     }
 
     private void OnTransitionAnimations(object sender, RoutedEventArgs e)
@@ -1520,20 +1686,6 @@ public partial class SettingsView : UserControl
         var on = TransitionAnimations.IsChecked == true;
         Update(s => s with { TransitionAnimations = on });
         Theme.Motion.AnimationsEnabled = on;
-    }
-
-    /// <summary>Ekran yazıları kartı varsayılana döner (Mac, iPhone, Android ile aynı alanlar).</summary>
-    private void OnScreenTextDefaults(object sender, RoutedEventArgs e)
-    {
-        var defaults = new UserSettings();
-        AutoScreenText.IsChecked = defaults.AutoScreenText;
-        AutoReadGamePhone.IsChecked = defaults.TranslatesGamePhone;
-        SetTextApart.IsChecked = defaults.SetTextApart;
-        ScreenTextMission.IsChecked = defaults.ScreenTextMission;
-        ScreenTextHelp.IsChecked = defaults.ScreenTextHelp;
-        ScreenTextMenus.IsChecked = defaults.ScreenTextMenus;
-        ScreenTextOther.IsChecked = defaults.ScreenTextOther;
-        ScreenTextBeside.IsChecked = defaults.ScreenTextBeside;
     }
 
     /// <summary>TV durumu noktası: bağlı yeşil, yeniden bağlanıyor amber, bekliyor gri.</summary>
@@ -1589,47 +1741,67 @@ public partial class SettingsView : UserControl
         return stack;
     }
 
-    /// <summary>Temel sayfasındaki küçük altyazı plakası (Perde sahnesinin altında).</summary>
-    private readonly Border MiniSubtitle = new()
-    {
-        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = Sp.T("m"), Padding = Sp.T("s", "xs", "s", "xs"),
-        CornerRadius = new CornerRadius(10), Child = new TextBlock { FontWeight = FontWeights.SemiBold, TextAlignment = TextAlignment.Center },
-    };
-
-    private TextBlock MiniSubtitleText => (TextBlock)MiniSubtitle.Child;
-
-    /// <summary>Bölümlerin başlığı (Mac SectionHeading): simge, ton, ad ve iki kelimelik alt yazı; menü sırasıyla.</summary>
+    /// <summary>Sayfaların başlığı (Mac SectionHeading): simge, ton, ad ve iki kelimelik alt yazı; SettingsDestination sırasıyla.</summary>
     private static readonly (string Glyph, Controls.IconTone Tone, string Title, string Hint)[] Headings =
     [
-        ("\uE9E9", Controls.IconTone.Amber, "Basics", "Translation, Sound"),
-        ("\uE8D2", Controls.IconTone.Peach, "Subtitle Appearance", "Size, Colors"),
-        ("\uE713", Controls.IconTone.Gray, "Advanced", "Engine, On-Screen Text"),
-        ("\uE8B3", Controls.IconTone.Olive, "Subtitle Area", "Frame, Extra Areas"),
-        ("\uE7B8", Controls.IconTone.Olive, "Game Packs", "Ready Translations"),
-        ("\uE8D6", Controls.IconTone.Plum, "Turkish Dubbing", "Voices, Characters"),
-        ("\uE7F4", Controls.IconTone.Teal, "Output Screens", "TV, OBS"),
-        ("\uE765", Controls.IconTone.Sky, "Keyboard Shortcuts", "Translation Keys"),
-        ("\uE7FC", Controls.IconTone.Gray, "Console and Source", "PS5, Xbox"),
+        ("\uE9E9", Controls.IconTone.Amber, "Translation", "Engine, Speed, Packs"),
+        ("\uE8D2", Controls.IconTone.Peach, "Subtitles", "Where, Look"),
+        ("\uE8B3", Controls.IconTone.Olive, "Reading", "Area, On-Screen Text"),
+        ("\uE7FC", Controls.IconTone.Teal, "Devices", "Console, TV, OBS"),
+        ("\uE713", Controls.IconTone.Gray, "App", "Theme, Privacy, Help"),
+        ("\uE713", Controls.IconTone.Gray, "Advanced", "Technical Settings"),
+        ("\uE7B8", Controls.IconTone.Olive, "Packs", "Downloaded games and their translations."),
+        ("\uE8D6", Controls.IconTone.Plum, "Turkish Dubbing", "Voices and characters."),
+        ("\uE8B3", Controls.IconTone.Olive, "Extra Areas", "Other parts of the screen you want translated."),
+        ("\uE7FC", Controls.IconTone.Olive, "Game Profiles", "Areas saved separately for each game."),
+        ("\uE765", Controls.IconTone.Sky, "Keyboard Shortcuts", "Keys for translating the screen or a free area."),
         // Fork: Oyun Görüntüsü (yayın penceresi, oyun modu, oyuna uyan görünüm).
         ("\uE7F4", Controls.IconTone.Teal, "Game Picture", "Stream Window, Game Mode"),
     ];
 
     /// <summary>
-    /// Sağ sütunun başındaki bölüm başlığı (Mac SectionHeading): 40'lık renkli simge karesi + başlık (24) + iki kelimelik alt
-    /// yazı. Kayan içeriğin içinde durur (cam üst çubuğun arkasından geçer).
+    /// Sağ sütunun başı: bir kez "Ayarlar yenilendi" notu (SettingsLayoutNoticeSeen), alt sayfada üst bölüme dönüş düğmesi
+    /// ve sayfa başlığı (Mac SectionHeading: 40'lık renkli simge karesi + başlık (24) + alt yazı). Kayan içeriğin içinde durur.
     /// </summary>
     private void ShowHeading()
     {
-        var index = Math.Clamp(Sections.SelectedIndex, 0, Headings.Length - 1);
+        var page = CurrentPage;
+        var index = Math.Clamp((int)page, 0, Headings.Length - 1);
         var (glyph, tone, title, hint) = Headings[index];
         var text = Localizer.Current;
+        var top = new StackPanel();
+        if (!controller.Settings.SettingsLayoutNoticeSeen)
+        {
+            var notice = new Controls.Callout
+            {
+                Tone = Controls.CalloutTone.Info, Title = text["Settings have a new layout"], Margin = Sp.T("0", "0", "0", "m"),
+                Text = text["Everything is now in five sections: Translation, Subtitles, Reading, Devices and App. Technical settings are under App › Advanced."],
+            };
+            var gotIt = new Button { Content = text["Got It"], HorizontalAlignment = HorizontalAlignment.Left, Margin = Sp.T("0", "s", "0", "0") };
+            gotIt.SetResourceReference(StyleProperty, "CompactButton");
+            gotIt.Click += (_, _) =>
+            {
+                controller.Settings = controller.Settings with { SettingsLayoutNoticeSeen = true };
+                ShowHeading();
+            };
+            notice.Content = gotIt;
+            top.Children.Add(notice);
+        }
+        if (page.IsSubpage())
+        {
+            var parent = Headings[(int)page.Parent()].Title;
+            var back = new Button { Content = "‹ " + text[parent], HorizontalAlignment = HorizontalAlignment.Left, Margin = Sp.T("0", "0", "0", "s") };
+            back.SetResourceReference(StyleProperty, "CompactButton");
+            back.Click += OnBack;
+            top.Children.Add(back);
+        }
         var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = Sp.T("s", "0", "0", "0") };
         var heading = new TextBlock { Text = text[title], FontWeight = FontWeights.Medium };
         heading.SetResourceReference(TextBlock.FontSizeProperty, "h2FontSize");
         heading.SetResourceReference(TextBlock.ForegroundProperty, "textBrush");
         System.Windows.Automation.AutomationProperties.SetHeadingLevel(heading, System.Windows.Automation.AutomationHeadingLevel.Level1);
         names.Children.Add(heading);
-        var sub = new TextBlock { Text = text[hint], Margin = Sp.T("0", "line", "0", "0") };
+        var sub = new TextBlock { Text = text[hint], Margin = Sp.T("0", "line", "0", "0"), TextWrapping = TextWrapping.Wrap };
         sub.SetResourceReference(StyleProperty, "HintText");
         names.Children.Add(sub);
         var row = new DockPanel { Margin = Sp.T("0", "0", "0", "m") };
@@ -1637,7 +1809,8 @@ public partial class SettingsView : UserControl
         DockPanel.SetDock(square, Dock.Left);
         row.Children.Add(square);
         row.Children.Add(names);
-        Sections.Tag = row;
+        top.Children.Add(row);
+        Sections.Tag = top;
     }
 
     /// <summary>Menüde amber simge karesinin simgesi koyu (Perde: amberde koyu, diğer tonlarda beyaz).</summary>
@@ -1648,33 +1821,6 @@ public partial class SettingsView : UserControl
             item.ApplyTemplate();
             if (item.Template?.FindName("Glyph", item) is TextBlock glyph) glyph.Foreground = new SolidColorBrush(Color.FromRgb(0x1D, 0x1E, 0x22));
         }
-    }
-
-    /// <summary>Temel sayfasındaki küçük altyazı önizlemesi: yazı boyu, zemin koyuluğu ve yazı rengi.</summary>
-    private void ShowMiniSubtitle()
-    {
-        var style = controller.Settings.Style;
-        // Zemin TV'deki gibi (OverlayPlacement.BoxOpacity): "Örtsün"de tek (en yeni) satır her koyulukta tam opak.
-        var alpha = (byte)Math.Round(OverlayPlacement.BoxOpacity(style.Background, style.Placement == SubtitlePlacement.Cover, current: true) * 255);
-        MiniSubtitle.Background = new SolidColorBrush(SpeakerText.Rgb(style.BackgroundRgb, alpha));
-        MiniSubtitleText.Foreground = new SolidColorBrush(SpeakerText.Rgb(style.TextRgb));
-        // Kaydırıcıdaki boy (16–50) yarıya (Mac ile aynı önizleme).
-        MiniSubtitleText.FontSize = Math.Clamp(Math.Round((16 + (style.FontSize - 16) * 34.0 / 74) * 0.5), 8, 25);
-        MiniSubtitleText.TextWrapping = TextWrapping.NoWrap;
-        MiniSubtitleText.Inlines.Clear();
-        var name = new System.Windows.Documents.Run("Jason: ");
-        name.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "accentBrush");
-        MiniSubtitleText.Inlines.Add(name);
-        MiniSubtitleText.Inlines.Add(new System.Windows.Documents.Run(Localizer.Current.Language == "tr" ? "Tamam. Gidelim." : "Okay. Let's go."));
-    }
-
-
-    private void OnTextSize(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (loading) return;
-        var size = (int)Math.Round(e.NewValue);
-        TextSizeValue.Text = size.ToString();
-        Update(s => s with { Style = s.Style with { FontSize = size } });
     }
 
     private void OnFreeTarget(object sender, RoutedEventArgs e)
@@ -1694,24 +1840,35 @@ public partial class SettingsView : UserControl
 
     private void OnPositionStart(object sender, System.Windows.Input.MouseButtonEventArgs e) => controller.SendTestSubtitle();
 
-    private void OnPlacement(object sender, SelectionChangedEventArgs e)
+    /// <summary>Türkçenin yeri (TV ve OBS): Örtsün / Üstünde / Altında / Sabit.</summary>
+    private void OnPlacement(object sender, RoutedEventArgs e)
     {
-        if (Placement.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        if (loading || sender is not RadioButton { Tag: string tag }) return;
         var placement = Enum.Parse<SubtitlePlacement>(tag);
         ShowPlacement(placement);
         Update(s => s with { Style = s.Style with { Placement = placement } });
+        controller.SendTestSubtitle();
     }
 
-    /// <summary>Elle ayarlanan yükseklik yalnız sabit yerleşimde anlamlıdır.</summary>
+    /// <summary>Seçili yer, altındaki açıklaması; elle ayarlanan yükseklik yalnız Sabit'te.</summary>
     private void ShowPlacement(SubtitlePlacement placement)
     {
-        var isFixed = placement == SubtitlePlacement.Fixed;
-        FixedPanel.Visibility = isFixed ? Visibility.Visible : Visibility.Collapsed;
-        FollowsHint.Visibility = isFixed ? Visibility.Collapsed : Visibility.Visible;
+        var was = loading;
+        loading = true;
+        (placement switch
+        {
+            SubtitlePlacement.Above => PlacementAbove, SubtitlePlacement.Below => PlacementBelow, SubtitlePlacement.Fixed => PlacementFixed, _ => PlacementCover,
+        }).IsChecked = true;
+        loading = was;
+        PlacementHint.Text = Localizer.Current[placement switch
+        {
+            SubtitlePlacement.Above => "The Turkish line sits just above the English subtitle.",
+            SubtitlePlacement.Below => "The Turkish line sits just below the English subtitle.",
+            SubtitlePlacement.Fixed => "The Turkish line always stays at the height you choose.",
+            _ => "The Turkish line covers the English subtitle.",
+        }];
+        FixedPanel.Visibility = placement == SubtitlePlacement.Fixed ? Visibility.Visible : Visibility.Collapsed;
     }
-
-    private void OnBackground(object sender, RoutedPropertyChangedEventArgs<double> e) =>
-        Update(s => s with { Style = s.Style with { Background = (int)Math.Round(e.NewValue) } });
 
     private void OnBackgroundShape(object sender, SelectionChangedEventArgs e)
     {
@@ -1719,9 +1876,6 @@ public partial class SettingsView : UserControl
         var shape = Enum.Parse<SubtitleBackgroundShape>(tag);
         Update(s => s with { Style = s.Style with { BackgroundShape = shape } });
     }
-
-    private void OnBold(object sender, RoutedEventArgs e) =>
-        Update(s => s with { Style = s.Style with { Bold = Bold.IsChecked == true } });
 
     private void OnMisreadWait(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
@@ -1735,13 +1889,6 @@ public partial class SettingsView : UserControl
         Update(s => s with { PartialWaitMs = (int)Math.Round(e.NewValue * 1000) });
     }
 
-    private void OnWaitDefaults(object sender, RoutedEventArgs e)
-    {
-        FastSubtitleDetection.IsChecked = new UserSettings().FastSubtitleDetection;
-        MisreadWait.Value = SubtitlePipeline.PackWaitMs / 1000.0;
-        PartialWait.Value = SubtitlePipeline.CleanWaitMs / 1000.0;
-    }
-
     /// <summary>Kaydırıcıların yanındaki süre ("0,8 sn").</summary>
     private void ShowWaits()
     {
@@ -1753,12 +1900,6 @@ public partial class SettingsView : UserControl
 
     private void OnStackPrevious(object sender, RoutedEventArgs e) =>
         Update(s => s with { Style = s.Style with { StackPrevious = StackPrevious.IsChecked == true } });
-
-    private void OnTextColor(object sender, SelectionChangedEventArgs e)
-    {
-        if (TextColor.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
-        Update(s => s with { Style = s.Style with { TextColor = Enum.Parse<SubtitleTextColor>(tag) } });
-    }
 
     private void OnDisplayMode(object sender, SelectionChangedEventArgs e)
     {
@@ -1958,9 +2099,10 @@ public partial class SettingsView : UserControl
     /// <summary>Ortada tut: açıkken altyazı alanı ortadan boyutlanır; kapalıyken yalnız tutulan kenar oynar.</summary>
     private void OnKeepCentered(object sender, RoutedEventArgs e)
     {
-        if (loading || area != 0) return;
+        if (loading) return;
         var on = KeepCentered.IsChecked == true;
         Update(s => s with { KeepAreaCentered = on });
+        if (area != 0) return;
         Region.Centered = on;
         ShowSubtitleAreaHint();
     }
@@ -2246,7 +2388,6 @@ public partial class SettingsView : UserControl
         ScreenCard.Title = HotkeyText.Title(settings, HotkeyAction.Screen, "Translate the screen (%@)");
         ScreenHint.Text = HotkeyText.Sentence(settings, HotkeyAction.Screen,
             "Press %@ while playing: every text on the screen is translated once and shown on the TV in its own place. Press again to remove the translations.");
-        FreeAreaCard.Title = HotkeyText.Title(settings, HotkeyAction.FreeArea, "Free area (%@)");
         FreeAreaHint.Text = HotkeyText.Sentence(settings, HotkeyAction.FreeArea,
             "Press %@ while playing: the picture freezes on the PC, drag over any part of it to translate that part once. Esc closes.");
         PauseHint.Text = HotkeyText.Sentence(settings, HotkeyAction.PauseSubtitles,

@@ -85,6 +85,30 @@ class LgKeeperTest {
         assertEquals(1, control.closes)
     }
 
+    @Test fun keeperTellsTheTvAppWhichOtherHdmiInputTheTvWentTo() {
+        // #1598 (LG OLED C6): PS5 HDMI 1'de, TV uygulaması kayıtlı HDMI 2'yi açıyordu; TV HDMI 1'e dönünce uygulama
+        // girişi bildirerek açılır. Gösterilen girişe dönüş (PS tuşu) ve yayın ekranı bildirilmez.
+        val seen = mutableListOf<Int?>()
+        val control = object : LgControl {
+            val queue = ArrayDeque(listOf(LgKeeperRule.APP_ID, "com.webos.app.hdmi1", LgKeeperRule.APP_ID,
+                "com.webos.app.hdmi2", LgKeeperRule.APP_ID, "com.webos.app.livetv"))
+            override fun foregroundAppId() = queue.removeFirstOrNull() ?: LgKeeperRule.APP_ID
+            override fun launch() { seen += null }
+            override fun launchSeeing(input: Int) { seen += input }
+            override fun close() {}
+        }
+        var clock = 0L
+        var steps = 0
+        LgKeeper.keep(open = { control }, active = { steps++ < 14 }, consolePort = { 2 }, rule = LgKeeperRule { clock },
+            sleep = { clock += it })
+        assertEquals(listOf(1, null, null), seen)
+        assertEquals(1, LgKeeperRule.seenInput("com.webos.app.hdmi1", 2))
+        assertNull(LgKeeperRule.seenInput("com.webos.app.hdmi2", 2))
+        assertNull(LgKeeperRule.seenInput("com.webos.app.hdmi7", 2))
+        assertNull(LgKeeperRule.seenInput("com.webos.app.externalinput.av1", 2))
+        assertEquals(3, LgKeeperRule.seenInput("com.webos.app.hdmi3", null))
+    }
+
     @Test fun keeperReconnectsAndRelaunchesAfterTheTvWasOff() {
         // Bağlantı koptu (TV kapandı): yeniden bağlanınca uygulama açılır.
         val broken = object : LgControl {

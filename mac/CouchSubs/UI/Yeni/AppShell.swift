@@ -43,7 +43,8 @@ struct AppShell: View {
             switch tab.wrappedValue {
             case .home: HomeView()
             case .history: HistoryPage()
-            case .settings: SettingsPage(section: Binding(get: { model.settingsSection }, set: { model.settingsSection = $0 }))
+            case .settings: SettingsPage(section: Binding(get: { model.settingsSection }, set: { model.settingsSection = $0 }),
+                                         page: Binding(get: { model.settingsSubpage }, set: { model.settingsSubpage = $0 }))
             }
         }
         .transition(.opacity)
@@ -133,6 +134,7 @@ private struct ShellHeader: View {
             HStack(spacing: DS.space("xs")) {
                 let status = ShellStatus(model: model)
                 LogCopyButton()
+                LogSendButton()
                 DSStatusPill(text: status.text, dot: status.dot, pulse: status.live)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -213,6 +215,107 @@ private struct LogCopyButton: View {
                     failed = true
                 }
             }
+        }
+    }
+}
+
+/// Günlüğü Kopyala'nın yanındaki "Günlüğü Gönder" (Windows ShellWindow'daki LogSend ile aynı akış): basınca altında onay
+/// (ne gönderildiği, Gönder / Vazgeç), sonra maskelenmiş günlük (LogArchive.text) gzip'lenip CouchSubs sunucusuna gider
+/// (CouchSubsCore `LogUpload`); dönen kod (CS-7F3K9Q) Kopyala düğmesiyle gösterilir. Sınır ya da hata açık yazılır.
+struct LogSendButton: View {
+    private enum Phase: Equatable { case idle, confirm, sending, done(LogUpload.Outcome) }
+
+    @State private var hovering = false
+    @State private var phase = Phase.idle
+    @State private var copied = false
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            pill(showsTitle: true)
+            pill(showsTitle: false)
+        }
+        .popover(isPresented: Binding(get: { phase != .idle }, set: { if !$0, phase != .sending { phase = .idle } }),
+                 arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: DS.space("s")) { content }
+                .padding(DS.space("m"))
+                .frame(width: 320, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch phase {
+        case .done(.sent(let code)):
+            Label("Sent. Your code: \(code)", systemImage: "checkmark.circle.fill")
+                .font(.dsBody)
+                .foregroundStyle(Color.dsText)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(copied ? LocalizedStringKey("Copied") : LocalizedStringKey("Copy")) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(code, forType: .string)
+                copied = true
+            }
+            .buttonStyle(DSButtonStyle(kind: .compact))
+            Text("Write this code to @sinanyorulmazz on X or in your GitHub issue.")
+                .font(.dsSmall).foregroundStyle(Color.dsMuted).fixedSize(horizontal: false, vertical: true)
+        case .done(let outcome):
+            Text(Self.problem(outcome)).font(.dsBody).foregroundStyle(Color.dsLive).fixedSize(horizontal: false, vertical: true)
+        case .sending:
+            HStack(spacing: DS.space("s")) {
+                ProgressView().controlSize(.small)
+                Text("Sending…").font(.dsBody).foregroundStyle(Color.dsText)
+            }
+        default:
+            Text("Send the log?").font(.dsBody.weight(.semibold)).foregroundStyle(Color.dsText)
+            Text("The log is sent to the CouchSubs server and deleted after 30 days. It contains device and network details (local addresses, PS5/Xbox name), settings and game text read from the screen. Your account password, PSN/Xbox session keys and translation engine keys are not sent.")
+                .font(.dsSmall).foregroundStyle(Color.dsMuted).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: DS.space("s")) {
+                Button("Send", action: send).buttonStyle(DSButtonStyle(kind: .primary))
+                Button("Cancel") { phase = .idle }.buttonStyle(DSButtonStyle(kind: .compact))
+            }
+        }
+    }
+
+    private static func problem(_ outcome: LogUpload.Outcome) -> LocalizedStringKey {
+        switch outcome {
+        case .rateLimited: "You've sent several logs in the last hour. Try again in an hour."
+        case .tooLarge: "The log is too large to send. Attach the log file to your GitHub issue instead."
+        default: "The log couldn't be sent. Check your internet connection and try again."
+        }
+    }
+
+    private func pill(showsTitle: Bool) -> some View {
+        Button { phase = .confirm } label: {
+            HStack(spacing: DS.space("xs")) {
+                Image(systemName: phase == .sending ? "hourglass" : "paperplane")
+                    .font(.system(size: 12, weight: .semibold))
+                    .accessibilityHidden(true)
+                if showsTitle { Text(phase == .sending ? "Sending…" : "Send Log").font(.dsSmall).lineLimit(1) }
+            }
+            .foregroundStyle(Color.dsMuted)
+            .padding(.horizontal, showsTitle ? DS.space("m") : 0)
+            .frame(width: showsTitle ? nil : DS.size("tab"), height: DS.size("tab"))
+            .background(hovering ? Color.dsField : Color.dsSurface, in: Capsule(style: .circular))
+            .overlay(Capsule(style: .circular).strokeBorder(Color.dsBorder))
+            .contentShape(Capsule(style: .circular))
+        }
+        .buttonStyle(.plain)
+        .disabled(phase == .sending)
+        .onHover { hovering = $0 }
+        .help(Text("Sends CouchSubs's logs to us (personal data masked) and gives you a short code to share."))
+        .accessibilityLabel(Text("Send Log"))
+        .fixedSize()
+    }
+
+    private func send() {
+        phase = .sending
+        copied = false
+        let version = AppIdentity.version
+        let header = "CouchSubs \(version), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)"
+            + "\n" + SubtitleLog.savedSettingsSummary()
+        Task.detached(priority: .userInitiated) {
+            let outcome = await LogUpload.send(text: LogArchive.text(header: header), platform: "mac", version: version)
+            await MainActor.run { phase = .done(outcome) }
         }
     }
 }

@@ -387,6 +387,35 @@ class XboxChannelsTest {
         assertEquals(2, packet[14].toInt())
     }
 
+    @Test fun idleWarningIsAnsweredWithTransactionAndGamepadPulse() {
+        // #1432/#1488 günlüklerindeki ileti: yanıtsız kalınca Xbox 120 sn sonra KickForBeingIdle ile kapatıyordu.
+        val warning = "{\"content\":\"{\\\"reason\\\":\\\"WarningForBeingIdle\\\",\\\"secondsUntilKick\\\":120}\",\"cv\":\"a.1\"," +
+            "\"id\":\"{1B2C}\",\"target\":\"/streaming/sessionLifetimeManagement/serverInitiatedDisconnect\",\"type\":\"TransactionStart\"}"
+        val notice = XboxChannels.serverNotice(warning)
+        assertEquals(XboxChannels.ServerNotice("{1B2C}", "WarningForBeingIdle", 120), notice)
+        assertTrue(notice!!.isIdleWarning)
+        assertTrue(XboxChannels.noticeLine(notice).startsWith("Xbox boşta uyarısı (120 sn sonra kapatacak)"))
+        val complete = JSONObject(XboxChannels.transactionComplete("{1B2C}"))
+        assertEquals("TransactionComplete", complete.getString("type"))
+        assertEquals("{1B2C}", complete.getString("id"))
+        assertEquals("\"\"", complete.getString("content"))
+
+        val kick = "{\"content\":\"{\\\"reason\\\":\\\"KickForBeingIdle\\\"}\",\"id\":\"x\",\"target\":\"/streaming/sessionLifetimeManagement/serverInitiatedDisconnect\",\"type\":\"TransactionStart\"}"
+        assertFalse(XboxChannels.serverNotice(kick)!!.isIdleWarning)
+        assertEquals("Xbox oturumu boşta kaldı diye kapattı (KickForBeingIdle)", XboxChannels.noticeLine(XboxChannels.serverNotice(kick)!!))
+        assertNull(XboxChannels.serverNotice("{\"content\":\"{}\",\"target\":\"/streaming/properties/titleinfo\",\"type\":\"Message\"}"))
+        assertNull(XboxChannels.serverNotice("{\"type\":\"HandshakeAck\"}"))
+
+        // Input/Packet.ts: 14 bayt başlık + 1 bayt sayı + 23 bayt kumanda karesi; tür 2 = Gamepad.
+        val packet = XboxChannels.gamepadPacket(9, 50.0, XboxChannels.IDLE_PULSE_LEFT_THUMB_X)
+        assertEquals(38, packet.size)
+        assertArrayEquals(byteArrayOf(2, 0, 9, 0, 0, 0), packet.copyOfRange(0, 6))
+        assertArrayEquals(byteArrayOf(1, 0, 0, 0, 0x00, 0x10), packet.copyOfRange(14, 20))
+        assertArrayEquals(ByteArray(10), packet.copyOfRange(20, 30))
+        assertArrayEquals(byteArrayOf(1, 0, 0, 0, 0, 0, 0, 1), packet.copyOfRange(30, 38))
+        assertArrayEquals(byteArrayOf(0, 0), XboxChannels.gamepadPacket(10, 82.0).copyOfRange(18, 20))
+    }
+
     @Test fun frameAckPacketMatchesPlayer() {
         // Input/Packet.ts: 14 bayt başlık + 1 bayt sayı + kare başına 28 bayt; tür 1 = Metadata.
         val frames = listOf(XboxFrameAck(0x1_0000_0005L, 100, 104), XboxFrameAck(3000, 116, 120))

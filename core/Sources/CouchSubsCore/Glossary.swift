@@ -200,7 +200,9 @@ public final class Glossary: @unchecked Sendable {
         var text = text
         for (pattern, plain) in phrasePatterns {
             for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
-                guard let found = Range(match.range, in: text) else { continue }
+                // Anahtar düzenli ifade: boş eşleşebilen biri ("x*") her sözcük sınırında eşleşir ve yazacak sözcüğü
+                // yoktur; metne dokunulmaz (eskiden karşılık her sınıra ekleniyordu; Windows: Glossary.Plain).
+                guard match.range.length > 0, let found = Range(match.range, in: text) else { continue }
                 let upper = text[found].first?.isUppercase == true
                 text.replaceSubrange(found, with: upper ? plain.prefix(1).uppercased() + plain.dropFirst() : plain)
             }

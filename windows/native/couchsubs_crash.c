@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Çökme kaydı (yalnız Windows): süreç yerel bir hatayla (erişim ihlali gibi) kapanırken küçük bir döküm (.dmp) ve
- * yanına metin özeti (.txt) bırakır. Dosyalar yalnız kullanıcının bilgisayarında kalır; hiçbir yere gönderilmez.
+ * yanına metin özeti (.txt) bırakır. Dosyalar kullanıcının bilgisayarında kalır; yalnız kullanıcı 'Günlüğü gönder'e basarsa özet (döküm değil) gider.
  *
  * Neden yerel kodda: .NET, yönetilen kodda ya da P/Invoke altındaki yerel kodda olan erişim ihlalinde süreci
  * RaiseFailFastException ile kapatır; bu yol SetUnhandledExceptionFilter'ı hiç çağırmaz. Hatayı görebilen tek yer ilk
@@ -291,7 +291,7 @@ static void cs_crash_write_summary(cs_out *out, const wchar_t *dump_name, const 
 	cs_modules_read(&modules);
 
 	cs_out_str(out, "CouchSubs çökme kaydı\r\n");
-	cs_out_str(out, "Bu dosya ve yanındaki .dmp yalnız bu bilgisayarda durur; CouchSubs bunları hiçbir yere göndermez.\r\n");
+	cs_out_str(out, "Bu dosya ve yanındaki .dmp yalnız bu bilgisayarda durur; CouchSubs bunları kendiliğinden hiçbir yere göndermez ('Günlüğü gönder'e basarsanız yalnız bu özet maskelenerek gider; .dmp gitmez).\r\n");
 	cs_out_bytes(out, cs_crash_header, cs_crash_header_len);
 	cs_out_str(out, "Zaman: ");
 	cs_out_dec(out, now->wYear, 4); cs_out_str(out, "-"); cs_out_dec(out, now->wMonth, 2); cs_out_str(out, "-"); cs_out_dec(out, now->wDay, 2);

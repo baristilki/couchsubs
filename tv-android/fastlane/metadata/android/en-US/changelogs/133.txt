@@ -1,0 +1,1 @@
+0.9.130: If the first connection attempt to the computer or phone gets no answer, the TV asks the same address again instead of only scanning the network.

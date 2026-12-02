@@ -101,8 +101,12 @@ gösterilir.
 
 Ayrıntılar `docs/ios-plan.md`'de. App Store için yapılanlar:
 
-- Yalnız iPhone (`TARGETED_DEVICE_FAMILY = 1`): iPad'de iPhone uyumluluk kipinde açılır, App Store iPad ekran
-  görüntüsü istemez.
+- iPhone ve iPad (`TARGETED_DEVICE_FAMILY = 1,2`): iPad'de yerel uygulama, dört yön, çoklu görev açık
+  (`UIRequiresFullScreen` false). Geniş pencerede ekranlar ortada en çok 720 pt'lik sütunda (`Mobile.Layout`), altyazı
+  ekranında ek alanlar ortadaki 16:9 oyun karesine yerleşir; iPhone görünümü değişmez. App Store 13 inç iPad ekran
+  görüntüsü ister (2064x2752 ya da 2752x2064); simülatörde `COUCHSUBS_DEMO=1` ve `COUCHSUBS_ROUTE`,
+  `COUCHSUBS_START_DEMO`, `COUCHSUBS_SUBTITLES` ile çekilir (yalnız hata ayıklama derlemesi). Android tabletler aynı
+  kuralla (`Tokens.Layout`, sw600dp).
 - Reklam yok, izleme yok: AdMob ve Google'ın izin formu (UMP) kaldırıldı, Apple'ın izleme izni (ATT) istenmez.
   Firebase Analytics/Crashlytics ve Meta App Events kimliğe bağlanmadan, reklam kimliği (IDFA) olmadan ölçer.
   Gizlilik bildirimi `couchsubs-ios/CouchSubs/PrivacyInfo.xcprivacy`; App Store gizlilik etiketi onunla aynı olmalı.
@@ -119,7 +123,7 @@ Ayrıntılar `docs/ios-plan.md`'de. App Store için yapılanlar:
 1.0.4'ten sonraki sürümde `UIBackgroundModes = [audio]` var. Kullanımı (yönerge 2.5.4: arka plan hizmetleri yalnız
 amacına uygun):
 
-- **Resim içinde resim**: Profil › "Arka planda sürdür (Resim içinde resim)" (varsayılan açık). Çeviri sürerken
+- **Resim içinde resim**: Ayarlar › Uygulama › "Arka planda sürdür (Resim içinde resim)" (varsayılan açık). Çeviri sürerken
   uygulamadan çıkınca çalışma ekranındaki canlı önizleme (PS5/Xbox görüntüsü + canlı altyazı,
   `AVSampleBufferDisplayLayer`) sistemin PiP penceresine geçer (`canStartPictureInPictureAutomaticallyFromInline`);
   önizlemenin altında "Küçük pencereyi aç" düğmesi de var. Apple, PiP için bu arka plan modunu ve `.playback` ses
@@ -136,8 +140,8 @@ App Review notu (App Store Connect › Sürüm › App Review Information › No
 > (1) Picture in Picture: while a translation session is running, the main screen shows a live video preview of the
 > user's own PS5/Xbox game stream (Remote Play) with the translated subtitle drawn on it. When the user leaves the app,
 > this video continues in the system Picture in Picture window (AVPictureInPictureController with an
-> AVSampleBufferDisplayLayer content source; there is also an "Open small window" button). The setting is in Profile
-> › "Keep translating in the background (Picture in Picture)". (2) Xbox game audio: with "Play Xbox sound on this
+> AVSampleBufferDisplayLayer content source; there is also an "Open small window" button). The setting is in Settings
+> › App › "Keep translating in the background (Picture in Picture)". (2) Xbox game audio: with "Play Xbox sound on this
 > device" on, the game's sound is streamed from the console and played on the iPhone. The app never plays silent audio
 > to stay alive; when the user closes the Picture in Picture window, iOS suspends the app as usual and the user is
 > told that subtitles paused. To see it: tap "Try demo mode" on the main screen (no console needed), then swipe to the

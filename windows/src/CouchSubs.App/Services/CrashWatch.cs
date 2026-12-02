@@ -53,6 +53,11 @@ internal static class CrashWatch
         var now = DateTime.Now;
         CrashRecords.Rotate(folder);
         var previous = CrashRecords.BeginSession(folder, Environment.ProcessId, now, IsRunning);
+        if (previous is not null) NoteUnexpectedEnd(previous);
+        // Açılış satırı: sürüm ve kurulum yeri. CS-AES9GC'de iki ayrı kurulum (beta.107 ve beta.111) aynı anda çalışıyordu;
+        // günlükte bu ancak oturum satırlarındaki sürümden anlaşılıyordu.
+        RemotePlayLog.Note($"uygulama açıldı: CouchSubs {(global::CouchSubs.Shell.AppVersion.Current(System.Reflection.Assembly.GetEntryAssembly() ?? typeof(CrashWatch).Assembly))}, " +
+                           $"süreç {Environment.ProcessId}, {Environment.ProcessPath ?? "?"}");
         var record = CrashRecords.Pending(folder, previous);
         if (record is null && previous is not null)
         {
@@ -79,6 +84,27 @@ internal static class CrashWatch
         }
         Changed?.Invoke();
         return record;
+    }
+
+    /// <summary>
+    /// Önceki çalışma olağan biçimde kapanmadı (oturum işareti kaldı): yerel işleyici kayıt bırakmasa da (__fastfail, yığın
+    /// taşması, dışarıdan sonlandırma, Windows kapanışı) günlüğe "önceki oturum beklenmedik bitti: başlangıç …, süre …, son
+    /// satır …" yazılır (dört platformda aynı satır; CrashSummaries.UnexpectedEndLine). Son satır, bu süreç açılmadan
+    /// önceki en yeni altyazi.log / remoteplay.log satırıdır.
+    /// </summary>
+    private static void NoteUnexpectedEnd(CrashSession previous)
+    {
+        DateTime before;
+        try { using var self = Process.GetCurrentProcess(); before = self.StartTime; }
+        catch (Exception) { before = DateTime.Now; }
+        (DateTime At, string Line)? last = null;
+        foreach (var path in new[] { SubtitleLog.DefaultPath, RemotePlayLog.FilePath })
+            if (CrashSummaries.LastLogLine(CrashRecords.ReadEnd(path, 64 * 1024), before) is { } found && (last is null || found.At > last.Value.At))
+                last = found;
+        var line = CrashSummaries.UnexpectedEndLine(previous.StartedAt, last?.At, last?.Line);
+        RemotePlayLog.Note(line);
+        SubtitleLog.Write(line);
+        StartupGuard.Log(line, null);
     }
 
     /// <summary>Bildirim ana ekranda göründü: aynı kayıt bir daha bildirilmez.</summary>

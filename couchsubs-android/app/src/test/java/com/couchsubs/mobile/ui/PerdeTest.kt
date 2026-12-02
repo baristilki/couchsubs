@@ -31,6 +31,20 @@ class PerdeTest {
         assertEquals(1600, DesignTokens.Motion.livePulse)
     }
 
+    /** Tablet (iPad ile aynı kural): geniş pencerede ortada 720 dp sütun; telefonda ve dar bölünmüş pencerede sınır yok. */
+    @Test
+    fun tabletColumnOnlyOnWideTabletWindows() {
+        assertTrue(Tokens.Layout.tabletColumn(smallestWidthDp = 800, widthDp = 1280))
+        assertTrue(Tokens.Layout.tabletColumn(smallestWidthDp = 800, widthDp = 800))
+        // Telefon (yatay dahil) ve tabletin dar bölünmüş penceresi.
+        assertEquals(false, Tokens.Layout.tabletColumn(smallestWidthDp = 411, widthDp = 914))
+        assertEquals(false, Tokens.Layout.tabletColumn(smallestWidthDp = 800, widthDp = 400))
+        assertEquals(0f, Tokens.Layout.sidePad(914f, tablet = false))
+        assertEquals((1280f - 720f - 32f) / 2, Tokens.Layout.sidePad(1280f, tablet = true))
+        // Pencere sütundan darsa ek boşluk yok.
+        assertEquals(0f, Tokens.Layout.sidePad(700f, tablet = true))
+    }
+
     @Test
     fun errorTextSplitsIntoTitleStepsAndDetails() {
         val (title, steps, extra) = InstallErrorText.parse("TV yanıt vermedi. TV'yi açın. Aynı Wi-Fi'a bağlayın.\n\nAyrıntı: 192.168.1.5 sürüm 0.9.81")

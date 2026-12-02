@@ -47,6 +47,8 @@ internal sealed class ScreenTextCanvas : Canvas
 
     private IReadOnlyList<ScreenTranslation.Item> items = [];
     private Rect? avoiding;
+    /// <summary>Köşeli kutu seçili (#1613): bizim yuvarlak köşeli kutularımız sivri köşeli çizilir; ikiz (oyunun ölçülen köşesi) değişmez.</summary>
+    private bool square;
 
     public ScreenTextCanvas()
     {
@@ -56,13 +58,14 @@ internal sealed class ScreenTextCanvas : Canvas
     }
 
     /// <summary>Kendi yerinde çizilecek öğe: özgün stilli, telefon kartının/panelinin parçası değil.</summary>
-    public static bool Draws(ScreenTranslation.Item item) =>
-        item.Look is not null && item.Panel is null && !ScreenPhoneCard.IsBackdrop(item) && item.Translation.Length > 0;
+    public static bool Draws(ScreenTranslation.Item item) => CouchSubs.Shell.GameWindowItems.DrawsInPlace(item);
 
     /// <param name="subtitles">Altyazı satırlarının yeri (bu katmanın koordinatında); kutu onunla çakışmaz.</param>
-    public void Show(IReadOnlyList<ScreenTranslation.Item> blocks, Rect? subtitles)
+    /// <param name="square">Köşeli kutu seçili (Ayarlar › Altyazı › Görünüm › Köşe).</param>
+    public void Show(IReadOnlyList<ScreenTranslation.Item> blocks, Rect? subtitles, bool square = false)
     {
         items = blocks;
+        this.square = square;
         avoiding = subtitles;
         Layout();
     }
@@ -132,7 +135,7 @@ internal sealed class ScreenTextCanvas : Canvas
             var block = new Border
             {
                 Background = new SolidColorBrush(Parse(surface.Background, Colors.Black)),
-                CornerRadius = new CornerRadius(look.Flat ? 0 : pad),
+                CornerRadius = new CornerRadius(look.Flat || square ? 0 : pad),
                 Padding = new Thickness(side.Left, pad, side.Right, pad),
                 Child = stack,
             };

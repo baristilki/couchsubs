@@ -35,7 +35,8 @@ final class QueuedRevisionTests: XCTestCase {
         CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()!
     }
-    private func replay(_ readings: [String]) async -> [String] {
+    /// `dropped`: gösterilmeden atılması beklenen çeviri sayısı (geç gelen sonuç ekrandaki satırın üstüne yazılmaz).
+    private func replay(_ readings: [String], dropped: Int = 0) async -> [String] {
         var time = 0
         let translator = QueuedTranslator(), sender = QueuedSender()
         let frames = [blocker] + readings
@@ -51,7 +52,7 @@ final class QueuedRevisionTests: XCTestCase {
         }
         translator.release()
         await pipeline.waitForTranslations()
-        XCTAssertEqual(sender.sent.count, translator.requested.count)
+        XCTAssertEqual(sender.sent.count, translator.requested.count - dropped)
         return translator.requested
     }
     func testShorterReadingDoesNotEraseQueuedFullLine() async {
@@ -83,7 +84,9 @@ final class QueuedRevisionTests: XCTestCase {
         XCTAssertEqual(requested, [blocker, full])
     }
     func testConfirmedBlankKeepsTheInterveningShortUtterance() async {
-        let requested = await replay([full, short] + Array(repeating: "", count: 12) + [full])
+        // Kısa satır da çevrilir; ama çevirisi tam satır geri gelip ekrandayken gelir ve onun yerine gösterilmez. Kayıt
+        // (GTA 6): tam satır (#329) geri gelmişken yarım okumasının (#330) geç çevirisi TV'de tam satırın yerine geçiyordu.
+        let requested = await replay([full, short] + Array(repeating: "", count: 12) + [full], dropped: 1)
         XCTAssertEqual(requested, [blocker, full, short])
     }
 }

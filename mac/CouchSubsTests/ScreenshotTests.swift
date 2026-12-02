@@ -23,6 +23,10 @@ final class ScreenshotTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
         let main = try await mainModel()
+        // COUCHSUBS_SCREENSHOT_CORNERS=square: Görünüm önizlemesi "Köşeli" köşelerle (önce/sonra karşılaştırması, #1613).
+        if let corners = ProcessInfo.processInfo.environment["COUCHSUBS_SCREENSHOT_CORNERS"].flatMap(SubtitleCorners.init(rawValue:)) {
+            main.settings.style.corners = corners
+        }
         let setup = AppModel(services: FakeServices(), store: MemoryStore(), defaults: .isolated())
         setup.accountId = Data(repeating: 1, count: 8)
         setup.step = .console
@@ -33,18 +37,29 @@ final class ScreenshotTests: XCTestCase {
             ("ana", { main.showSettings = false; main.showHistory = false }),
             ("gecmis", { main.showHistory = true }),
         ]
-        for section in SettingsSection.allCases {
-            screens.append(("ayarlar-\(section)", { main.showHistory = false; main.settingsSection = section; main.showSettings = true }))
+        // "Ayarlar yenilendi" notu yalnız ilk bölümün görüntüsünde.
+        for section in SettingsGroup.allCases {
+            screens.append(("ayarlar-\(section)", {
+                main.showHistory = false
+                main.settings.settingsLayoutNoticeSeen = section != SettingsGroup.allCases[0]
+                main.openSettings(section)
+            }))
+        }
+        for page in SettingsSubpage.allCases {
+            screens.append(("ayarlar-alt-\(page.rawValue)", { main.showHistory = false; main.openSettings(page.group, page: page) }))
         }
         // Tam ekran (1920 × 1080) görünümleri: içerik reklam bandının üstünde biter, orantı korunur.
         let wide = CGSize(width: 1920, height: 1080)
         screens += [("genis-ana", { main.showSettings = false; main.showHistory = false }),
-                    ("genis-ayarlar-basics", { main.showHistory = false; main.settingsSection = .basics; main.showSettings = true }),
-                    ("genis-ayarlar-appearance", { main.showHistory = false; main.settingsSection = .appearance; main.showSettings = true })]
+                    ("genis-ayarlar-translation", { main.showHistory = false; main.openSettings(.translation) }),
+                    ("genis-ayarlar-subtitles", { main.showHistory = false; main.openSettings(.subtitles) })]
         let only = ProcessInfo.processInfo.environment["COUCHSUBS_SCREENSHOT_ONLY"].flatMap { $0.isEmpty ? nil : $0 }
         for (name, prepare) in screens where only == nil || name.hasPrefix(only!) {
             prepare()
-            let window = show(AnyView(RootView().environmentObject(main)), size: name.hasPrefix("genis-") ? wide : size, offset: 0)
+            // COUCHSUBS_SCREENSHOT_TALL: Ayarlar sayfaları kaydırmadan bütünüyle görünsün diye uzun pencerede (karşılaştırma için).
+            let tall = ProcessInfo.processInfo.environment["COUCHSUBS_SCREENSHOT_TALL"] != nil && name.hasPrefix("ayarlar")
+            let window = show(AnyView(RootView().environmentObject(main)), size: name.hasPrefix("genis-") ? wide : tall ? CGSize(width: size.width, height: 2300) : size,
+                              offset: 0, unconstrained: tall)
             try await Task.sleep(for: .seconds(1.5))
             try capture(window).write(to: folder.appendingPathComponent("\(name).png"))
             window.close()
@@ -116,8 +131,11 @@ final class ScreenshotTests: XCTestCase {
             ("ana", { main.showSettings = false; main.showHistory = false }),
             ("gecmis", { main.showHistory = true }),
         ]
-        for section in SettingsSection.allCases {
-            screens.append(("ayarlar-\(section)", { main.showHistory = false; main.settingsSection = section; main.showSettings = true }))
+        for section in SettingsGroup.allCases {
+            screens.append(("ayarlar-\(section)", { main.showHistory = false; main.openSettings(section) }))
+        }
+        for page in SettingsSubpage.allCases {
+            screens.append(("ayarlar-alt-\(page.rawValue)", { main.showHistory = false; main.openSettings(page.group, page: page) }))
         }
         let steps: [(String, AppModel.Step)] = [("kurulum-1-konsol", .welcome), ("kurulum-2-hesap", .secondAccount),
                                                 ("kurulum-2b-giris", .psnLogin), ("kurulum-3-ps5", .console), ("kurulum-5-tv", .tv),
@@ -190,6 +208,13 @@ final class ScreenshotTests: XCTestCase {
                 window.close()
             }
             TVSetupStep.preview = nil
+            // "Ekranı Karart" (#1584): siyah pencerenin içeriği ("Tıklayınca ya da bir tuşa basınca açılır").
+            if wanted("karartma") {
+                let window = show(AnyView(ScreenDimView().environmentObject(main)), size: CGSize(width: 960, height: 540), offset: 40, dark: dark)
+                try await Task.sleep(for: .seconds(1))
+                try capture(window).write(to: folder.appendingPathComponent("mac-karartma-\(theme).png"))
+                window.close()
+            }
             if wanted("hakkinda") {
                 let window = show(AnyView(NewAboutView()), size: CGSize(width: 460, height: 560), offset: 40, dark: dark)
                 try await Task.sleep(for: .seconds(1))
@@ -283,9 +308,8 @@ final class ScreenshotTests: XCTestCase {
         main.showHistory = true
         pages.append(("gecmis", try await measure(home, animate: nil)))
         main.showHistory = false
-        for section in [SettingsSection.basics, .appearance, .packs, .outputs] {
-            main.settingsSection = section
-            main.showSettings = true
+        for section in [SettingsGroup.translation, .subtitles, .reading, .devices] {
+            main.openSettings(section)
             pages.append(("ayarlar-\(section)", try await measure(home, animate: nil)))
         }
         print("CPU_HOME home still=\(String(format: "%.2f", homeStill)) moving=\(String(format: "%.2f", homeMoving)) " +

@@ -126,8 +126,19 @@ object PlayedGame {
             if (identify != null && PackLookup.match(library, identify) != null) pack = library.takeDistinctiveHit()
         }
         if (!sense.noteLine(pack?.id, pack?.title)) return
-        sense.current?.name?.let { log(GameSense.recognizedLog(it)) }
+        // Oyun tanındı, başka oyuna geçildi ya da bırakıldı (#1576): günlükte "oyun değişti: X → Y (neden)".
+        sense.changeLine?.let { log(it) }
         LiveState.update { it.copy(askingGame = false) }
+        publish()
+    }
+
+    /**
+     * Ek alanlarda okunan ekran yazısı: konsolun ana ekranı görülünce paketten tanınan oyun bırakılır (#1576: GTA 6'dan
+     * Lies of P'ye geçilince GTA 6'nın alanları ve telefon araması sürüyordu). Windows, Mac ve iPhone ile aynı.
+     */
+    fun noteScreenText(text: String) {
+        if (!GameSense.isConsoleHome(text) || !sense.noteScreenText(text)) return
+        sense.changeLine?.let { log(it) }
         publish()
     }
 

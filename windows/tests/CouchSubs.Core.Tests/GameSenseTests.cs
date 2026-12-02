@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Text.Json;
 using CouchSubs.Core;
 using Xunit;
 
@@ -265,6 +266,51 @@ public class GameSenseTests
         Assert.True(sense.NoteLine("gta-6", "Grand Theft Auto VI"));
         Assert.Equal(GameSense.GameSource.Pack, sense.Source);
         Assert.Equal("gta 6", GameName.Key(sense.Current?.Name));
+    }
+
+    /// <summary>
+    /// #1576 (Windows beta.116 günlüğü): GTA 6'dan PS5 ana ekranına dönüp Lies of P'ye geçilince paketten tanınan GTA 6 kalıyor,
+    /// GTA 6'nın alanları ve telefon araması Lies of P'de de çalışıyordu. Ortak deneme dosyası game-change.json (Mac
+    /// GameSenseTests.swift ve Android GameSenseTest.kt aynı dosyayı okur): ana ekran okumaları, günlükteki dizi, 60 sn kuralı,
+    /// başka oyuna geçiş ve elle seçimin değişmemesi.
+    /// </summary>
+    [Fact]
+    public void GameChangesFollowTheConsoleHomeAndOtherGamesLines()
+    {
+        var vectors = JsonDocument.Parse(File.ReadAllText(PackFixtures.Path("game-change.json"))).RootElement;
+        foreach (var home in vectors.GetProperty("homes").EnumerateArray()) Assert.True(GameSense.IsConsoleHome(home.GetString()), home.GetString());
+        foreach (var other in vectors.GetProperty("notHomes").EnumerateArray()) Assert.False(GameSense.IsConsoleHome(other.GetString()), other.GetString());
+        foreach (var scenario in vectors.GetProperty("scenarios").EnumerateArray())
+        {
+            var name = scenario.GetProperty("name").GetString();
+            var sense = new GameSense();
+            sense.StartSession();
+            var step = 0;
+            foreach (var item in scenario.GetProperty("steps").EnumerateArray())
+            {
+                step++;
+                var at = item.TryGetProperty("at", out var time) ? time.GetInt64() : 0;
+                bool changed;
+                if (item.TryGetProperty("choose", out var choose))
+                {
+                    sense.Choose(choose.GetString());
+                    changed = false;
+                }
+                else if (item.TryGetProperty("screen", out var screen)) changed = sense.NoteScreenText(screen.GetString());
+                else
+                {
+                    var line = item.GetProperty("line");
+                    changed = line.ValueKind == JsonValueKind.Null
+                        ? sense.NoteLine(null, null, at)
+                        : sense.NoteLine(line[0].GetString(), line[1].GetString(), at);
+                }
+                var where = $"{name} / adım {step}";
+                Assert.True(item.GetProperty("changed").GetBoolean() == changed, where);
+                var game = item.GetProperty("game");
+                Assert.True((game.ValueKind == JsonValueKind.Null ? null : game.GetString()) == sense.Current?.Name, $"{where}: {sense.Current?.Name}");
+                if (item.TryGetProperty("log", out var log)) Assert.Equal(log.GetString(), sense.ChangeLine);
+            }
+        }
     }
 }
 

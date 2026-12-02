@@ -490,7 +490,7 @@ footer a{color:var(--cream)}
         <div class="guide-panel" role="tabpanel" id="g-p5" aria-labelledby="g-t5" hidden>
           <div class="txt wide">
             <h3>TV uygulamasını kur</h3>
-            <p>TV uygulamasını CouchSubs ağ üzerinden kendisi kurar; LG ve Samsung'un mağazasında CouchSubs yok, orada aranmaz. Senin yapacağın tek şey TV'de geliştirici modunu bir kez açmak; uygulama TV'nin markasına göre yolu gösterir. Bilgisayarın yoksa aynı kurulumu iPhone ya da Android telefondan yaparsın: <strong>Ayarlar › TV uygulamasını bu telefondan kur</strong>. Kurulumdan sonra TV'de CouchSubs'ı kumandayla bir kez aç.</p>
+            <p>TV uygulamasını CouchSubs ağ üzerinden kendisi kurar; LG ve Samsung'un mağazasında CouchSubs yok, orada aranmaz. Senin yapacağın tek şey TV'de geliştirici modunu bir kez açmak; uygulama TV'nin markasına göre yolu gösterir. Bilgisayarın yoksa aynı kurulumu iPhone ya da Android telefondan yaparsın: <strong>Ayarlar › Cihazlar › TV uygulamasını kur</strong>. Kurulumdan sonra TV'de CouchSubs'ı kumandayla bir kez aç.</p>
             <div class="brands">
               <div>
                 <h4>LG</h4>
@@ -532,8 +532,8 @@ footer a{color:var(--cream)}
             <ul>
               <li>Oyunda <strong>İngilizce altyazıyı aç</strong>. CouchSubs yalnız ekranda yazan altyazıyı okuyabilir.</li>
               <li>CouchSubs'ta <strong>Çeviriyi başlat</strong>'a bas. PS5 ve TV yeşil görünür, satırlar akmaya başlar.</li>
-              <li>Altyazı okunmuyorsa <strong>Ayarlar › Altyazı alanı</strong>'ndan alanı oyuna göre ayarla.</li>
-              <li>Kısayollar: Windows'ta <strong>Num 9</strong> ekranı çevirir, <strong>Num 0</strong> duraklatır. Mac'te ekranı çevir <strong>Num 9</strong> ya da <strong>⌃⇧9</strong>; önceki sürümden gelenlerde <strong>⌥⌘T</strong> de çalışır. Tuşlar Ayarlar › Kısayollar'dan değişir.</li>
+              <li>Altyazı okunmuyorsa <strong>Ayarlar › Okuma › Okuma alanı</strong>'ndan alanı oyuna göre ayarla.</li>
+              <li>Kısayollar: Windows'ta <strong>Num 9</strong> ekranı çevirir, <strong>Num 0</strong> duraklatır. Mac'te ekranı çevir <strong>Num 9</strong> ya da <strong>⌃⇧9</strong>; önceki sürümden gelenlerde <strong>⌥⌘T</strong> de çalışır. Tuşlar Ayarlar › Okuma › Klavye kısayolları'ndan değişir.</li>
             </ul>
           </div>
         </div>
@@ -545,7 +545,7 @@ footer a{color:var(--cream)}
             <ul>
               <li>Ücretsiz motor kutudan çıktığı gibi çalışır. Hazır yaması olan oyunlarda satırlar zaten paketten gelir.</li>
               <li><strong>Gemini:</strong> Google'dan ücretsiz bir anahtar alıp Ayarlar › Çeviri'ye yapıştır; daha doğal çeviri.</li>
-              <li><strong>DeepL</strong> ya da kendi yapay zekâ anahtarın da olur.</li>
+              <li><strong>DeepL</strong> ya da kendi yapay zekâ anahtarın (OpenAI, Claude, DeepSeek) da olur; altyazı metni seçtiğin servise gönderilir.</li>
               <li><strong>Yerel yapay zekâ:</strong> Ollama ya da LM Studio ile çeviri bilgisayarında yapılır; anahtar ve kota yok.</li>
             </ul>
           </div>
@@ -600,11 +600,11 @@ footer a{color:var(--cream)}
           </div>
           <div>
             <h4>Ekran yazıları</h4>
-            <p>Görev kutusu, yardım yazısı ve gelen mesaj gibi ekranda beliren yazılar bulunur; Türkçesi özgün yazının yerinde, onun rengi ve boyutuyla görünür. Varsayılan olarak kapalı: <strong>Ayarlar › Gelişmiş › Ekran yazıları › Ekran Yazılarını Otomatik Çevir</strong> ayarıyla açılır.</p>
+            <p>Görev kutusu, yardım yazısı ve gelen mesaj gibi ekranda beliren yazılar bulunur; Türkçesi özgün yazının yerinde, onun rengi ve boyutuyla görünür. Varsayılan olarak kapalı: <strong>Ayarlar › Okuma › Ekran yazıları</strong>'ndan <strong>Görev ve ipuçları</strong> ya da <strong>Hepsi</strong> seçilerek açılır.</p>
           </div>
           <div>
             <h4>GTA 6'da hazır alanlar</h4>
-            <p><strong>Bilinen oyunlarda hazır alanları kullan</strong> açılınca GTA 6'nın yardım kutusu ve mesajları için ek alanlar hazır gelir; alan çizmek gerekmez. Varsayılan olarak kapalı; açılmadıkça altyazı dışında hiçbir şey çevrilmez. Oyundaki telefonun mesajları için <strong>GTA 6 Telefonunu Çevir</strong> ayarı var (Ayarlar › Gelişmiş › Ekran yazıları).</p>
+            <p>Ekran yazıları açılınca GTA 6'nın yardım kutusu ve mesajları için ek alanlar hazır gelir; alan çizmek gerekmez. Varsayılan olarak kapalı; açılmadıkça altyazı dışında hiçbir şey çevrilmez. Oyundaki telefonun mesajları için <strong>Ayarlar › Okuma › GTA 6 telefonu</strong> var (Kapalı, Yanda panel ya da Balonların üstünde).</p>
           </div>
           <div>
             <h4>Ekranı çevir</h4>
@@ -645,7 +645,7 @@ footer a{color:var(--cream)}
         <div class="fx fx-aside" data-fx="paketler" aria-hidden="true"></div>
         <p><strong>Oyunu açınca yama kendiliğinden seçilir.</strong> Yamada olan satır çeviri motoruna gitmeden, anında çıkar.</p>
         <p>Yamada olmayan satırları seçtiğin motor çevirir. Yeni yamaları uygulama kendiliğinden indirir; listede olmayan oyunlar da çalışır.</p>
-        <p>Yamalar her gece büyür: yamada olmayan İngilizce satırlar anonim olarak ortak havuzda toplanır, en az iki oyuncuda görülenler çevrilip yamaya eklenir. Havuz bilgisayarda Ayarlar › Oyun paketleri'nden, telefonda Profil'deki <strong>Ortak havuza katkı</strong>'dan kapatılır. En kapsamlı yama GTA 6'nınki: 340 binden fazla satır (<a href="/gta-6-turkce-yama">GTA 6 Türkçe yama</a>).</p>
+        <p>Yamalar her gece büyür: yamada olmayan İngilizce satırlar anonim olarak ortak havuzda toplanır, en az iki oyuncuda görülenler çevrilip yamaya eklenir. Havuz bilgisayarda da telefonda da <strong>Ayarlar › Uygulama › Gizlilik › Ortak havuza gönder</strong>'den kapatılır. En kapsamlı yama GTA 6'nınki: 340 binden fazla satır (<a href="/gta-6-turkce-yama">GTA 6 Türkçe yama</a>).</p>
       </aside>
     </div>
   </section>
@@ -740,7 +740,7 @@ footer a{color:var(--cream)}
           </div>
           <div>
             <h4>Çeviri gelmiyor</h4>
-            <p>Oyunda İngilizce altyazının açık olduğuna ve <strong>Ayarlar › Altyazı alanı</strong>'ndaki alanın altyazının tam üstünde durduğuna bak. <strong>Ayarlar › Gelişmiş › Ekran yazıları</strong>'ndaki ayarları açtıysan kapatıp yeniden dene.</p>
+            <p>Oyunda İngilizce altyazının açık olduğuna ve <strong>Ayarlar › Okuma › Okuma alanı</strong>'ndaki alanın altyazının tam üstünde durduğuna bak. <strong>Ayarlar › Okuma › Ekran yazıları</strong>'nı açtıysan Kapalı'ya alıp yeniden dene.</p>
           </div>
         </div>
       </div>
@@ -788,7 +788,7 @@ footer a{color:var(--cream)}
           <h3 style="margin-top:48px">Çeviri ve güncelleme</h3>
           <details>
             <summary>"Hazır çeviriden 0 / 0" yazıyor, altyazı gelmiyor.</summary>
-            <p>İkinci sayı okunan satır sayısıdır; 0 ise CouchSubs ekrandan altyazı okuyamıyor demektir. Oyunun ayarlarından İngilizce altyazıyı aç; CouchSubs yalnız ekranda yazan altyazıyı okur. Altyazı açıksa <strong>Ayarlar › Altyazı alanı</strong>'ndan alanı oyunda altyazının çıktığı yere getir.</p>
+            <p>İkinci sayı okunan satır sayısıdır; 0 ise CouchSubs ekrandan altyazı okuyamıyor demektir. Oyunun ayarlarından İngilizce altyazıyı aç; CouchSubs yalnız ekranda yazan altyazıyı okur. Altyazı açıksa <strong>Ayarlar › Okuma › Okuma alanı</strong>'ndan alanı oyunda altyazının çıktığı yere getir.</p>
           </details>
           <details>
             <summary>Android telefonda paket listesi eksik ya da boş.</summary>
@@ -819,7 +819,7 @@ footer a{color:var(--cream)}
           </details>
           <details>
             <summary>TV'de altyazı çıkmıyor.</summary>
-            <p>Oyunda altyazının açık olduğuna, TV'de CouchSubs uygulamasının açık olduğuna ve TV'nin bilgisayarla aynı ağda olduğuna bak. Altyazı okunmuyorsa Ayarlar › Altyazı alanı'ndan alanı ayarla. Olmazsa uygulamadaki altyazı günlüğüyle GitHub'da sorun bildir.</p>
+            <p>Oyunda altyazının açık olduğuna, TV'de CouchSubs uygulamasının açık olduğuna ve TV'nin bilgisayarla aynı ağda olduğuna bak. Altyazı okunmuyorsa Ayarlar › Okuma › Okuma alanı'ndan alanı ayarla. Olmazsa uygulamadaki altyazı günlüğüyle GitHub'da sorun bildir.</p>
           </details>
           <details>
             <summary>TV'de 6 haneli bir kod çıktı; nereye yazacağım?</summary>
@@ -827,7 +827,7 @@ footer a{color:var(--cream)}
           </details>
           <details>
             <summary>Samsung TV'de "Sunucu bakım altında (1544007)" yazıyor.</summary>
-            <p>Bu uyarı TV'de CouchSubs kurulu değilken çıkar; bir sunucu arızası değildir. Önce TV kurulumunu tamamla: bilgisayarda kurulumdaki TV adımı, telefonda <strong>Ayarlar › TV uygulamasını bu telefondan kur</strong>. Samsung'un mağazasında CouchSubs yok; TV uygulaması yalnız bu yolla kurulur.</p>
+            <p>Bu uyarı TV'de CouchSubs kurulu değilken çıkar; bir sunucu arızası değildir. Önce TV kurulumunu tamamla: bilgisayarda kurulumdaki TV adımı, telefonda <strong>Ayarlar › Cihazlar › TV uygulamasını kur</strong>. Samsung'un mağazasında CouchSubs yok; TV uygulaması yalnız bu yolla kurulur.</p>
           </details>
           <details>
             <summary>Samsung kurulumunda "26101" ya da "Connection refused" hatası.</summary>
@@ -851,7 +851,7 @@ footer a{color:var(--cream)}
           </details>
           <details>
             <summary>OBS'de altyazı gelmiyor.</summary>
-            <p>Altyazı adresi bir erişim anahtarı içerir. OBS'deki tarayıcı kaynağına <strong>Ayarlar › OBS katmanı</strong>'ndaki adresi (sonunda <code>?k=…</code> olan) olduğu gibi kopyalayıp yapıştır; eski, anahtarsız adres çalışmaz. Bu adresi yayında ya da ekran görüntüsünde paylaşma.</p>
+            <p>Altyazı adresi bir erişim anahtarı içerir. OBS'deki tarayıcı kaynağına <strong>Ayarlar › Cihazlar › Yayın (OBS)</strong>'daki adresi (sonunda <code>?k=…</code> olan) olduğu gibi kopyalayıp yapıştır; eski, anahtarsız adres çalışmaz. Bu adresi yayında ya da ekran görüntüsünde paylaşma.</p>
           </details>
           <details>
             <summary>Evde iki PS5 ya da iki TV var.</summary>

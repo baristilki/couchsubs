@@ -1,0 +1,12 @@
+{
+  "about": "Yazı tanımanın bozuk okuması (ScreenTextNoise.isGarbled; otomatik ekran yazısında çevrilmez). Tireli sözcüğün her parçasına ayrı bakılır, \"Mc\"/\"Mac\" ile başlayan ad bozuk değildir (GTA 6 Ayarlar ve harita: \"In-World Marker Size\", \"Check Out McKittrick Farm\" hiç çevrilmiyordu). Mac/iPhone GarbledReadTests.swift, Windows GarbledReadTests.cs ve Android GarbledReadTest.kt bu dosyayı okur.",
+  "garbled": [
+    { "text": "KM Check Out McKittrick Farm", "garbled": false },
+    { "text": "In-World Marker Size", "garbled": false },
+    { "text": "MacDonald Ranch", "garbled": false },
+    { "text": "McKittrick's Farm", "garbled": false },
+    { "text": "Go to the Saloon.", "garbled": false },
+    { "text": "MelFaming", "garbled": true },
+    { "text": "In-WoRld", "garbled": true }
+  ]
+}

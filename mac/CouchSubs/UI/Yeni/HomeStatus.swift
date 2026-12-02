@@ -129,9 +129,9 @@ struct ProblemCard: View {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Localization-Settings.extension")!)
                 }
             }
-            FixRow(id: "engine", title: "Advanced", done: $done) { model.openSettings(.advanced) }
+            FixRow(id: "engine", title: "Translation Engine", done: $done) { model.openSettings(.translation) }
         case .areaEmpty:
-            FixRow(id: "draw", title: "Draw the Area Manually", primary: true, done: $done) { model.openSettings(.area) }
+            FixRow(id: "draw", title: "Draw the Area Manually", primary: true, done: $done) { model.openSettings(.reading) }
             FixRow(id: "auto", title: "Translate On-Screen Text Automatically",
                    state: model.settings.autoScreenText ? "On" : "Off", done: $done) { model.settings.autoScreenText.toggle() }
         case .tvNotConnected:
@@ -315,14 +315,14 @@ struct HomeNotices: View {
                                                     keychainFailure: String(localized: "The API key could not be saved to the Mac keychain."),
                                                     freeTranslation: Translator.isAvailable)) { EmptyView() }
         case .autoScreenText:
-            NoticeCard(text: String(localized: "Automatic on-screen text translation was turned off; you can turn it on in Settings › Advanced › On-screen text.")) { EmptyView() }
+            NoticeCard(text: String(localized: "Automatic on-screen text translation was turned off; you can turn it on in Settings › Reading › On-Screen Text.")) { EmptyView() }
         case .gamePhone:
             NoticeCard(text: String(localized: "The phone translation is off. Turn it on?")) {
                 Button("Turn On") { model.enableGamePhone() }.buttonStyle(.dsPrimary)
                 Button("No") { model.dismissGamePhoneHint() }.buttonStyle(.dsSecondary)
             }
         case .usage:
-            NoticeCard(text: String(localized: "CouchSubs measures how the app is used without linking it to you; no subtitle text, picture or account data is sent. You can turn this off in Settings › Game packs › Usage data.")) { EmptyView() }
+            NoticeCard(text: String(localized: "CouchSubs measures how the app is used without linking it to you; no subtitle text, picture or account data is sent. You can turn this off in Settings › App › Privacy.")) { EmptyView() }
         case .setup:
             NoticeCard(text: setupText) {
                 DemoModeButton(kind: .secondary)
@@ -332,7 +332,7 @@ struct HomeNotices: View {
 
     private var setupText: String {
         if model.remotePlayMissing {
-            return String(localized: "The Remote Play app isn't installed on this Mac. Download it in Settings › Picture source.")
+            return String(localized: "The Remote Play app isn't installed on this Mac. Download it in Settings › Devices › Picture Source.")
         }
         return model.ps5StatusText
     }

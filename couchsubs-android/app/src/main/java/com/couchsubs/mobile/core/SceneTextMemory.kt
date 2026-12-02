@@ -12,7 +12,9 @@ package com.couchsubs.mobile.core
  * Güvenilir nedenle ([remembers]) atılan satırlar [HOLD_MS] boyunca hatırlanır; okumadaki satır onlardan birine
  * [SIMILARITY] oranında benziyorsa altyazı bloğu seçilmeden çıkarılır. Kamerayla kayan yazı, düşük güven, ortadaki kısa
  * satır, ürün yazısı ve menü listesi hatırlanmaz; [MIN_LETTERS] harften kısa satır ne hatırlanır ne çıkarılır,
- * [EXACT_LETTERS] harften kısa satır yalnız harfleri birebir aynıysa çıkarılır; konuşan adlı satır hiç çıkarılmaz; süre
+ * [EXACT_LETTERS] harften kısa satır yalnız harfleri birebir aynıysa çıkarılır; konuşan adlı satır hiç çıkarılmaz; eğik
+ * satır (tabela) diye hatırlanan satırın sözcük yerleriyle yatay ölçülen okunuşu çıkarılmaz (beta.112, Mafia: "me in San
+ * Celeste" zincirleme atılıyordu); süre
  * her atılışta tazelenir. Mac/iPhone (SceneTextMemory.swift) ve Windows (SceneTextMemory.cs) aynı kuralları ve eşikleri
  * uygular; ortak deneme dosyası fixtures/scene-text-memory.json.
  */
@@ -95,6 +97,8 @@ class SceneTextMemory {
         val reasons = HashMap<Int, String>()
         for ((index, line) in lines.withIndex()) {
             val entry = match(line.text) ?: continue
+            // Eğik sayılan satırın yatay ölçülen yeniden okunuşu tabela değildir: eğiklik her karede ölçülür (zincir kırılır).
+            if (entry.reason == SceneText.TILTED_REASON && SceneText.isLevel(line)) continue
             out.add(line to entry.reason)
             reasons[index] = entry.reason
         }

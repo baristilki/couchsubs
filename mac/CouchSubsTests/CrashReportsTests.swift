@@ -63,4 +63,23 @@ final class CrashReportsTests: XCTestCase {
         // Aynı rapor bir daha bildirilmez.
         XCTAssertNil(CrashReports.checkAtLaunch(defaults: defaults, directory: folder, now: second.addingTimeInterval(3600)))
     }
+
+    /// "Günlüğü Gönder": son 7 günün yalnız CouchSubs çökme raporları "=== çökme özetleri ===" bölümüne girer, maskelenir.
+    func testSendLogEndsWithCrashSummaries() throws {
+        let now = Date()
+        try Data("{\"procPath\" : \"\\/Users\\/deniz\\/Applications\\/CouchSubs.app\"}\n".utf8)
+            .write(to: folder.appendingPathComponent("CouchSubs-2026-11-30-101500.ips"))
+        try Data("başka".utf8).write(to: folder.appendingPathComponent("dotnet-2026-11-30-101500.ips"))
+        let old = folder.appendingPathComponent("CouchSubs-2026-11-01-101500.ips")
+        try Data("eski".utf8).write(to: old)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-8 * 24 * 3600)], ofItemAtPath: old.path)
+
+        XCTAssertEqual(LogArchive.crashSummaries(in: folder, now: now).map(\.name), ["CouchSubs-2026-11-30-101500.ips"])
+        let logs = folder.appendingPathComponent("logs")
+        let text = LogArchive.text(from: logs, header: "CouchSubs", now: now, crashFolder: folder)
+        XCTAssertTrue(text.contains("=== çökme özetleri ===\n\n--- CouchSubs-2026-11-30-101500.ips ("))
+        XCTAssertTrue(text.contains("\\/Users\\/***\\/Applications"))
+        XCTAssertFalse(text.contains("deniz"))
+        XCTAssertFalse(text.contains("eski"))
+    }
 }

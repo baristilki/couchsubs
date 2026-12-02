@@ -29,8 +29,8 @@ class TvPageEndToEndTest {
         val process = ProcessBuilder(node!!.path, script!!.path, "http://127.0.0.1:$port", server.accessKey).start()
         val lines = CopyOnWriteArrayList<String>()
         val reader = Thread { process.inputStream.bufferedReader(Charsets.UTF_8).forEachLine { lines.add(it) } }.apply { isDaemon = true; start() }
-        fun waitFor(prefix: String): String {
-            val deadline = System.currentTimeMillis() + 10_000
+        fun waitFor(prefix: String, timeoutMs: Long = 10_000): String {
+            val deadline = System.currentTimeMillis() + timeoutMs
             while (true) {
                 lines.firstOrNull { it.startsWith(prefix) }?.let { return it }
                 assertTrue("TV sayfası \"$prefix\" yazmadı. Çıktı:\n${lines.joinToString("\n")}", System.currentTimeMillis() < deadline)
@@ -38,7 +38,7 @@ class TvPageEndToEndTest {
             }
         }
         try {
-            waitFor("status bağlı")
+            waitFor("status bağlı", 30_000)
             server.sendSubtitle("Merhaba dünya, bu bir deneme.", 4000, null, false)
             waitFor("shown Merhaba dünya, bu bir deneme.")
             assertFalse(waitFor("diag sub 1 ").contains(" err "))

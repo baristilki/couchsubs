@@ -39,6 +39,35 @@ public class SamsungLauncherTests
         Assert.Equal(1, remote.Launches);
     }
 
+    /// <summary>
+    /// TV yeni adres aldı (Samsung 55QN70F, 30 Kas): sdb eski adreste açamadı, uzaktan kumanda yolu TV'yi yeni adreste buldu.
+    /// Tizen 9.0 8002'den açmayı yok saydığı için önce sdb yeni adreste bir kez daha denenir. Adres değişmediyse sdb yeniden
+    /// denenmez, açma 8002'den gider (Mac/iPhone SSAPClientTests ile aynı).
+    /// </summary>
+    [Fact]
+    public async Task DeveloperConnectionIsRetriedAtMovedAddress()
+    {
+        var remote = new Remote();
+        var host = "192.168.1.20";
+        List<string> sdbHosts = [];
+        var moved = new SamsungLauncher(_ =>
+            {
+                sdbHosts.Add(host);
+                return Task.FromResult(host == "192.168.1.20" ? SamsungSdbOpen.Failed : SamsungSdbOpen.Launched);
+            }, () => false, () => { host = "192.168.1.35"; return Task.FromResult<ITvControl>(remote); },
+            log: _ => { }, currentHost: () => host);
+        await moved.LaunchAsync("x", NoParams);
+        Assert.Equal(["192.168.1.20", "192.168.1.35"], sdbHosts);
+        Assert.Equal(0, remote.Launches);
+
+        sdbHosts.Clear();
+        var still = new SamsungLauncher(_ => { sdbHosts.Add(host); return Task.FromResult(SamsungSdbOpen.Failed); }, () => false,
+            () => Task.FromResult<ITvControl>(remote), log: _ => { }, currentHost: () => host);
+        await still.LaunchAsync("x", NoParams);
+        Assert.Equal(["192.168.1.35"], sdbHosts);
+        Assert.Equal(1, remote.Launches);
+    }
+
     [Fact]
     public async Task ResumedAppThatReconnectsIsLeftAlone()
     {

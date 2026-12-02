@@ -43,6 +43,18 @@ class SubtitleStabilizer(
             val rows = TextMatch.normalizeRows(named.body)
             return rows.isNotEmpty() && TextMatch.isSameSubtitle(TextMatch.normalize(raw), rows)
         }
+
+        /**
+         * Geçmişteki satır, ekrandaki satırın kısa okunuşu mu: sözcükleri ekrandakinin içinde art arda geçiyor (ekrandakinin
+         * başında ad ya da işaret var, ya da geçmişteki yarım okuma). Kısa okunuş ekrandakinin yerine geri konmaz; uzun
+         * okunuş (tam satır, adlı satır) kısa okunuşun yerine her zamanki gibi geri konur (Mac: isPart, Windows: IsPartOf).
+         */
+        fun isPart(rows: String, sentRows: String): Boolean {
+            val part = TextMatch.normalize(rows).split(' ').filter { it.isNotEmpty() }
+            val whole = TextMatch.normalize(sentRows).split(' ').filter { it.isNotEmpty() }
+            if (part.size >= whole.size || part.joinToString("").length < 3) return false
+            return (0..whole.size - part.size).any { start -> whole.subList(start, start + part.size) == part }
+        }
         /**
          * Okuma boş döndüğü halde satırın yeri, satır son okunduğundan beri değişmediyse (bölge izi,
          * [RegionSignature.changed]) yazı hâlâ oradadır, yazı tanıma kaçırmıştır: parlak zeminde beyaz yazı saniyelerce
@@ -163,6 +175,13 @@ class SubtitleStabilizer(
         // Az önce kalkan satır geri geldiyse okuma birkaç kare kaçmıştır: çevirisi yeniden gösterilir.
         val index = history.indexOfLast { time - it.leftAt <= RESTORE_WITHIN_MS && isSame(text, it.rows) }
         if (index >= 0) {
+            // Geri gelen, ekrandaki satırın kısa okunuşuysa (ekrandakinin başında konuşan adı ya da konuşma işareti var, ya da
+            // yarım okuma) ekrandaki çeviri kalır: iki okunuş her karede birbirinin yerine geçip TV'de aynı replik saniyede
+            // birkaç kez yeniden çiziliyordu (GitHub #1443, GTA 6: "Let's go!" / "Jit Let's go!", "Hello!" / "Ricky: Hello!").
+            if (sent.isNotEmpty() && isPart(history[index].rows, sent)) {
+                remember(signature, box)
+                return StabilizerAction.None
+            }
             val back = history.removeAt(index)
             leaveScreen(time)
             sent = back.rows

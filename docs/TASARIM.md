@@ -179,7 +179,7 @@ karolar: PS5 ve TV durum karoları (altyazı yalnız bilgisayar ekranındaysa TV
 değilse "Kurulmadı" ve "TV bağla"), iki sütun genişliğinde "Altyazıyı göster: TV / Bilgisayar ekranı / İkisi de"
 karosu (bilgisayar ekranı seçiliyse "Tıklamalar geçsin" ve "Altyazı penceresini ayarla"), iki satırlı bilgi karosu:
 "Çeviri" (seçili motor ve `›`; Ayarlar › Çeviri'yi açar) ve "Ekranı çevir" (seçili kısayollar, her biri bir tuş:
-varsayılan `Num 9` ya da `Ctrl+Shift+9`, Mac'te `⌃⇧9`; Ayarlar › Kısayollar'dan değişir, hiç yoksa "kısayol yok"); gerekiyorsa uyarı karoları (dil paketi, çevrimiçi motor, yazı tanıma).
+varsayılan `Num 9` ya da `Ctrl+Shift+9`, Mac'te `⌃⇧9`; Ayarlar › Okuma › Klavye kısayolları'ndan değişir, hiç yoksa "kısayol yok"); gerekiyorsa uyarı karoları (dil paketi, çevrimiçi motor, yazı tanıma).
 Sağ sütun: oyun paketleri açıksa (İngilizce→Türkçe, paket kurulu) paket karosu (mor paket simgesi) "Oyun paketleri
 açık · n oyunun çevirisi hazır"; altında kalan yüksekliği dolduran "Canlı altyazı" karosu: son çeviri 28 pt altyazı
 sarısında, altında özgün metin `caption`; önceki satırlar ayraçlarla, 17 pt ve kaydırılabilir. Yeni satır 0,18 sn
@@ -190,23 +190,36 @@ sağ üstte `›`), paket karosu (başlık ve not tek satır, sağda yalnız `�
 altında iki satırlı bilgi karosu: "Çeviri" (motor, `›`, çeviri ayarlarını açar) ve "Son oturum" (süre, `›`, geçmişi
 açar). Süreler ve sayaçlar tablo rakamlıdır; bir saati geçen süre "1 sa 12 dk" ya da "1:12:10" yazılır.
 
-**Ayarlar**: solda kenar çubuğu ("Ayarlar" ve bölümler: Altyazı görünümü, Türkçe dublaj, Çeviri, Oyun paketleri,
-Dil, Altyazı bölgesi, OBS katmanı, Hakkında; Windows'ta TV uygulaması da), sağda seçili bölümün `display` başlığı
-ve karoları; altta sağda "Bitti" (birincil). "Altyazı görünümü" bölümünde "Altyazıyı göster" karosu, "TV'de" karosu
-(yazı boyutu, ekrandaki konum, test altyazısı) ve gerekiyorsa TV uygulaması karosu.
-"Oyun paketleri" bölümünde başlığın yanında nötr "Ücretsiz · n oyun" etiketi, açıklama, iki sütunlu paket karoları
-(nötr kısaltma monogramı, ad, "n satır") ve altta anahtarlı satırlar: "Oyun paketlerini kullan", "Okunan İngilizce
-altyazıları ortak havuza gönder" (varsayılan açık) ve tek satırlık HintText.
-"Çeviri" bölümündeki "Çeviri motoru" karosunda motor seçimi seçenek karolarıyla (Ücretsiz, DeepL, Gemini, OpenAI,
-Claude; her birinin altında kısa not); ücretli motorda kısa açıklama, model
+**Ayarlar** (30 Kas 2026 sadeleştirmesi; dört platformda aynı ad ve sıra, `SettingsGroup`): beş bölüm — **Çeviri**
+(Çeviri motoru: Ücretsiz · Gemini · DeepL · Diğer [OpenAI, Claude, Yerel model], anahtar ve model alanları seçilen motora
+göre; Hız: Hızlı · Dengeli · Doğru, bekleme süreleri elle değiştirilmişse "Özel (eski ayarınız)"; Oyunun dili, altında
+"Türkçeye çevrilir"; Oyun paketleri: Kapalı · Açık · Yalnız paket, Hangi oyunu oynadığımı sor, Paketler ›; Türkçe
+seslendirme ›), **Altyazı** (Altyazıyı göster: TV · Bu bilgisayar [telefonda Bu telefon] · İkisi de · Yalnız yayın (OBS);
+Görünüm: önizleme, yazı boyutu, zemin rengi, zemin koyuluğu Az/Orta/Tam, yazı rengi, kalın yazı; Karakter adı: adı göster,
+ad rengi; Türkçenin yeri (TV ve OBS): Örtsün/Üstünde/Altında/Sabit, Sabit'te yükseklik; bilgisayarda Altyazı penceresi:
+pencereyi taşı, tıklamalar geçsin; Deneme altyazısı gönder), **Okuma** (Okuma alanı: Alt/Üst/Tam ekran/Özel + önizleme;
+Ekran yazıları: Kapalı · Görev ve ipuçları · Tümü, eski karışık seçim "Özel" olarak görünür ama seçilemez; GTA 6
+telefonu: Kapalı · Yanda panel · Balonların üstünde, Mac'te ayrıca Yerinde çiz; Ek alanlar ›, Oyun profilleri ›,
+bilgisayarda Klavye kısayolları ›), **Cihazlar** (Konsol, bilgisayarda Görüntü kaynağı, PS5 giriş şifresi, TV kartı ve
+TV uygulamasını kur, TV girişi (HDMI), Yayın (OBS), Başka cihazda göster) ve **Uygulama** (Tema: Koyu/Açık/Sistem;
+telefonda Bildirimler, Arka planda sürdür, Android'de Ekranı açık tut; Gizlilik: Ortak havuza gönder, Kullanım verisi,
+Veri ve gizlilik; Deneme modu, Yardım, Hakkında, Günlüğü gönder, Yeniden kur, Gelişmiş ›). Gelişmiş teknik ayarları toplar
+(iki bekleme kaydırıcısı, daha sık oku, menülerde yanına yaz, ekran yazılarını ayır, ortada tut, ek talimat, ücretli Gemini,
+Android TV görüntü modu yalnız Android TV'de, zemin bandı, önceki satırlar, sonuç yerleri, geçiş animasyonları, erişim
+anahtarı; Windows'ta yazı tanıma, çeviri aygıtı, iş parçacığı, Xbox eski kare hızı, güvenlik duvarı) ve en altta tek
+"Gelişmiş ayarları varsayılana döndür" (yalnız bu sayfadakiler). Her seçimin altında ne yaptığını söyleyen tek satır
+durur; onay kutusu yoktur, seçimler sekme (`DSTabs`) ya da anahtardır. Bilgisayarda solda bölüm menüsü, sağda seçili
+bölüm; telefonda kökte beş bölüm satırı. Alt sayfalar `›` satırıyla açılır, geri dönüşlüdür. Eski bölümlere giden
+bağlantılar ve uyarılar `SettingsGroup.of(legacySection:)` ile yeni yere gider. Yeni düzenden sonraki ilk açılışta bir
+kez "Ayarlar yenilendi" notu çıkar (`settingsLayoutNoticeSeen`).
+"Çeviri" bölümündeki "Çeviri motoru" seçiminde (Ücretsiz, Gemini, DeepL, Diğer; altında kısa not) ücretli motorda kısa açıklama, model
 seçimi, gizli anahtar alanı ve "Kaydet ve dene" (ikincil), anahtar sayfası bağlantısı, kayıtlıysa "Anahtar kayıtlı" (DoneLabel) ile
 "Dene" ve "Anahtarı sil" (ikincil). Model yazılamaz; "Model" seçiminde yalnız ortak listedeki modeller
 (`core/Sources/CouchSubsCore/Resources/ai-models.json`) sade adlarıyla görünür. Sonuç HintText, hata ErrorText olur.
 Ücretsiz motor seçiliyken altında "Daha iyi çeviri için ücretsiz Gemini anahtarı alın." ve "Ücretsiz anahtar al"
 (ikincil; Gemini'yi seçer ve anahtar sayfasını açar) durur; Gemini seçiliyken veri kullanımı ve dakikalık sınır HintText'i görünür.
 Çevrimiçi motor çeviri sırasında hata verirse ana ekranda uyarı karosu çıkar. Kurulumun son adımında ortak havuz
-bir HintText ile söylenir. Altyazı bilgisayar ekranında da gösteriliyorsa "TV'de" karosunun adı "Altyazı görünümü"
-olur (aynı ayarlar pencereye de uygulanır).
+bir HintText ile söylenir. Görünüm ayarları TV'de, telefonda ve bilgisayar ekranındaki pencerede aynı uygulanır.
 
 **Kurulum, TV adımı**: TV aramasının altında "TV'm yok, bilgisayar ekranında göster" kartı (ikincil "Seç"). Seçilince
 TV kurulumu atlanır, deneme adımı örnek altyazıyı bilgisayar ekranında gösterir.
@@ -216,7 +229,7 @@ Play dahil) üstünde; odağı almaz, görev çubuğunda / Dock'ta görünmez. A
 1080 satırlık ekrana göre ölçeklenir, beyaz ya da sarı yazı, siyah yarı saydam zemin, üstteki satırlar küçük ve soluk,
 en çok üç satır). Altyazı yokken pencere gizlenir. "Tıklamalar geçsin" kapalıyken yazıdan tutup sürüklenir; açıkken
 fare alttaki pencereye gider, geri almak için Num 7 (ya da sayı tuş takımı olmayan
-klavyede Ctrl+Shift+7, Mac'te ⌃⇧7; Ayarlar › Kısayollar'dan değişir), Mac'te menü çubuğundaki CouchSubs simgesi ya da ana ekran. "Altyazı penceresini ayarla": `accent` kesik çizgili çerçeve (parıltısız), üstte açıklama ve "Bitti" (birincil),
+klavyede Ctrl+Shift+7, Mac'te ⌃⇧7; Ayarlar › Okuma › Klavye kısayolları'ndan değişir), Mac'te menü çubuğundaki CouchSubs simgesi ya da ana ekran. "Altyazı penceresini ayarla": `accent` kesik çizgili çerçeve (parıltısız), üstte açıklama ve "Bitti" (birincil),
 iki yanda genişletme tutamakları; yer, genişlik ve ekran hatırlanır.
 
 **Hakkında**: 88 pt logo, ad, sürüm, lisans, teşekkür, bağlantılar, Sony ile ilişkisizlik notu.

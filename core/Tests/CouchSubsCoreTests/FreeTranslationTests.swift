@@ -564,6 +564,11 @@ final class GameTermsTests: XCTestCase {
         XCTAssertFalse(merged.rewrites("Nerfed."))
         // Bozuk düzenli ifade alınmaz.
         XCTAssertEqual(try Glossary.parse(#"{ "phrases": { "(": "x" } }"#).plain("( a"), "( a")
+        // Boş eşleşebilen anahtar ("x*") metne dokunmaz; diğerleri yazılmaya devam eder (Windows: EmptyMatchingPhraseIsIgnored).
+        let empty = try Glossary.parse(#"{ "phrases": { "x*": "y", "take point": "lead the way" } }"#)
+        XCTAssertEqual(empty.plain("Need assistance? Please let a member of staff know."),
+                       "Need assistance? Please let a member of staff know.")
+        XCTAssertEqual(empty.plain("You Take point now."), "You Lead the way now.")
     }
 
     func testCacheKeyFollowsLinesAndPhrases() {
@@ -575,6 +580,6 @@ final class GameTermsTests: XCTestCase {
 
     /// Windows ve Android'le aynı iz: üç platformun önbellek anahtarları aynı kalır.
     func testFingerprintMatchesTheOtherPlatforms() {
-        XCTAssertEqual(Glossary.builtIn.fingerprint, "g978a414e")
+        XCTAssertEqual(Glossary.builtIn.fingerprint, "g596d6ac2")
     }
 }

@@ -103,6 +103,58 @@ final class NoticeCardTests: XCTestCase {
         XCTAssertGreaterThan(checked, 30)
     }
 
+    private struct SideVectors: Decodable {
+        struct Line: Decodable { let text: String; let box: [Double] }
+        struct Case: Decodable { let name: String; let lines: [Line]; let kept: [String]; let side: [[String]] }
+        struct Side: Decodable { let area: [Double]; let cases: [Case] }
+        let side: Side
+    }
+
+    /// #1443 (beta.116, günlük 09:28:35 ve 11:03:20): kartı bulunamayan sağ kenar blokları (kayan uzun mesajın alanın kestiği
+    /// parçaları) altyazıya girmez; aynı karedeki ortalı konuşma kalır (ortak dosyanın "side" bölümü).
+    func testSideBlocksWithoutACardAreNotSubtitles() throws {
+        let url = Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent("notice-card.json")
+        let side = try JSONDecoder().decode(SideVectors.self, from: Data(contentsOf: url)).side
+        let area = Self.box(side.area)
+        let (aw, ah) = (area.right - area.left, area.bottom - area.top)
+        for item in side.cases {
+            let reading = Reading(lines: item.lines.map { line in
+                let b = Self.box(line.box)
+                return TextLine(line.text, box: TextBox(left: (b.left - area.left) / aw, top: (b.top - area.top) / ah,
+                                                        right: (b.right - area.left) / aw, bottom: (b.bottom - area.top) / ah),
+                                confidence: 1)
+            })
+            let (kept, dropped) = NoticeCard.withoutSide(reading, in: area)
+            XCTAssertEqual(kept.lines.map(\.text), item.kept, item.name)
+            XCTAssertEqual(dropped.map { $0.lines.map(\.text) }, item.side, item.name)
+        }
+    }
+
+    /// Kayıtlı okuması olan bütün gerçek karelerde sağ kenar kuralı ortalı altyazıyı değiştirmez ("Tam ekran" alan kurala
+    /// girmez). Seçilen blok kendisi sağ kenardaysa (telefon sohbeti gta6-telefon-sohbet-1; altyazı hattında telefon yolu
+    /// zaten atar) kuralla atılır.
+    func testSideRuleKeepsEveryRealSubtitle() throws {
+        let vectors = try vectors()
+        let cards = Set(vectors.real.map(\.frame))
+        let names = try FileManager.default.contentsOfDirectory(atPath: FrameReplayTests.directory.path)
+            .filter { $0.hasSuffix(".jpg") }.map { String($0.dropLast(4)) }.sorted()
+        var checked = 0
+        var sideNames: [String] = []
+        for name in names where !cards.contains(name) {
+            guard let (reading, area) = try Self.recorded(name), !ScreenNotices.isWholeScreen(area) else { continue }
+            let before = reading.subtitleBlock(in: area)
+            let after = NoticeCard.withoutSide(reading, in: area).kept.subtitleBlock(in: area)
+            if let box = before.box, box.placed(in: area).left >= NoticeCard.sideLeft {
+                sideNames.append(name)
+                continue
+            }
+            XCTAssertEqual(before.text, after.text, name)
+            checked += 1
+        }
+        XCTAssertGreaterThan(checked, 20)
+        XCTAssertEqual(sideNames, ["gta6-telefon-sohbet-1"])
+    }
+
     /// Kartın bölgesi kartın kendisidir; kart `settleMs` yerinde durunca gelir, küçük oynamada bölge değişmez, kart
     /// görünmeyince `forgetMs` sonra kalkar. Aynı karede kenar bildirimi bloğu ile kart ayrı izlenir.
     func testNoticesTrackCardsWithTheWholeCardAsRegion() {

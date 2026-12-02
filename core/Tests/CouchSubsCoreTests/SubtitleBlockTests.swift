@@ -60,6 +60,26 @@ final class SubtitleBlockTests: XCTestCase {
         XCTAssertEqual(reading.subtitleBlock(in: area), reading)
     }
 
+    /// Lies of P (#1576): ✕/○ simgesi "(8)", "X'", "x)" okunan tuş ipuçları altyazı gibi çevrilmez; konuşma kalır.
+    func testGlyphReadAsDigitIsAPrompt() {
+        for line in ["(8) Investigate", "(8 Investigate", "X' Investigate", "i x) Investigate", "Back Next (A)", "0 Language Settings R Scroll", "0 Disagree Language Settings R Scroll", "(X) Rest"] {
+            XCTAssertTrue(ButtonPrompts.isPrompt(line), line)
+        }
+        for line in ["1 can do that.", "0, we should leave now.", "I Understand", "A little help", "(8) Investigate this place, now.", "Geppetto: (8) Investigate", "together we advance (4)", "8 men came to the hotel", "X marks the spot on the map", "(Sighs) Okay", "- Hey there"] {
+            XCTAssertFalse(ButtonPrompts.isPrompt(line), line)
+        }
+    }
+
+    /// Lies of P (#1576, beta.117 günlüğü): ortasında simge kalıntısı olan tuş çubuğu çevrilmez; konuşma kalır.
+    func testGlyphBarWithIconsInTheMiddleIsAPrompt() {
+        for line in ["Rotate (R3) Characte", "(8 Equip (U) Unequip Rotate Character", "Rotate (O Charactc", "(U) Equip Rotate (O Charactc", "Equip (O Unequip Rotate (e) Charactc", "Rotate ' R3 Characte", "(U) Equip (U) Unequip Rotate (e) Charactc", "IP] R2] Rotate", "Unequip IP] R2) Rotate RQ) Characte", "' X) Equip", "Rotate R3 Character", "L?' J R 2 J Rotate RO Character", "Equip (U) Unequip Rotate (y) Character", "Back D U Next", "Decrease D • Increase", "(8) Press the button", "QI,) Press button"] {
+            XCTAssertTrue(ButtonPrompts.isPrompt(line), line)
+        }
+        for line in ["Arm yourself with one of the weapons over there.", "My name is Sophia. Please come to Hotel Krat,", "Gemini, please escort him to the hotel.", "Chapter 2 Krat Central Station", "Agent K Is Here", "(Uh) Okay", "Geppetto: (U) Equip", "(8) Press the button, now.", "X marks the spot on the map", "I Understand", "A little help", "8 men came to the hotel", "Equip Unequip Switch Display"] {
+            XCTAssertFalse(ButtonPrompts.isPrompt(line), line)
+        }
+    }
+
     func testButtonAtTheEndIsAPrompt() {
         XCTAssertTrue(ButtonPrompts.isPrompt("PHOTO MODE L1 + R1"))
         XCTAssertTrue(ButtonPrompts.isPrompt("PHOTO MODE [L1] + [R3]"))

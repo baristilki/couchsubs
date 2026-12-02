@@ -1,11 +1,11 @@
 # Gizlilik / Privacy
 
-*Son güncelleme / Last updated: 2026-11-21*
+*Son güncelleme / Last updated: 2026-11-29*
 
 ## Türkçe
 
 CouchSubs, Enmera tarafından yayınlanan açık kaynaklı bir uygulamadır. Hesap istemez, sizi izlemez. CouchSubs üçüncü taraf reklam ağı ya da reklam SDK'sı kullanmaz, reklam kimliğini (IDFA/AAID) toplamaz ve sizi uygulamalar arasında izlemez. Uygulamada ve sitede yalnızca geliştiricinin (Enmera) kendi ürünlerinin tanıtımı ve sponsor bağlantıları gösterilebilir; bu görseller sunucumuzdan (couchsubs.enmeraapps.com/promo.json) yüklenir, gösterim sıklığı yalnızca cihazda tutulur, tıklama bağlantıyı tarayıcıda açar.
-Kendi sunucumuza giden tek şey, kapatabileceğiniz ortak havuzdaki İngilizce oyun metnidir (aşağıya bakın).
+Kendi sunucumuza giden şeyler, kapatabileceğiniz ortak havuzdaki İngilizce oyun metni ve yalnız sizin göndermeyi seçtiğiniz günlüktür (aşağıya bakın).
 TV uygulamaları hiçbir kişisel veri toplamaz; reklam, analiz ya da izleme kodu içermez. Bilgisayar (Windows, Mac) ve
 telefon (iPhone, Android) uygulamalarının kimliğe bağlanmayan, kapatılabilen kullanım istatistikleri için aşağıdaki
 "Kullanım istatistikleri", "iPhone uygulaması" ve "Android telefon uygulaması" bölümlerine bakın.
@@ -26,6 +26,13 @@ telefon (iPhone, Android) uygulamalarının kimliğe bağlanmayan, kapatılabile
   Girişten sonra Sony'den yalnız hesap kimliği alınır, oturum anahtarı saklanmaz.
 - **Hugging Face (yalnız Windows):** ilk açılışta çeviri modeli `huggingface.co` adresinden bir kez indirilir.
 - **Apple (yalnız Mac):** çeviri dilleri macOS tarafından indirilir ve yönetilir.
+- **Günlüğü gönder (yalnız siz basarsanız):** bir sorunu bildirirken "Günlüğü gönder" düğmesine basıp onaylarsanız
+  uygulamanın günlüğü `couchsubs-logs.enmera.workers.dev` adresine gönderilir ve size kısa bir kod (ör. CS-7F3K9Q)
+  verilir. Günlükte cihaz ve ağ bilgileri (yerel adresler, PS5/Xbox adı), ayarlar ve ekrandan okunan oyun yazıları
+  bulunur; hesap şifresi, PSN/Xbox oturum anahtarları, e-posta ve çeviri motoru anahtarları gönderilmeden önce
+  maskelenir. Günlük adınıza ya da hesabınıza bağlanmaz, yalnız bildirdiğiniz sorunu incelemek için kullanılır ve
+  30 gün sonra kendiliğinden silinir. Kötüye kullanımı önlemek için IP adresinin geri çevrilemeyen bir özeti en çok
+  iki saat tutulur.
 - **DeepL (yalnız siz açarsanız):** ayarlarda kendi DeepL anahtarınızı girip çevrimiçi çeviriyi açarsanız okunan
   İngilizce altyazı metni çeviri için DeepL'e (`api.deepl.com` ya da `api-free.deepl.com`) gönderilir. Görüntü,
   ses ve hesap bilgisi gönderilmez. DeepL'in kendi gizlilik koşulları geçerlidir. Anahtar Mac'te Anahtar
@@ -76,7 +83,7 @@ TV uygulaması altyazıları yalnız ev ağındaki CouchSubs bilgisayarından al
 - **Çeviri anahtarları** (Gemini, DeepL ve benzeri) yalnız telefonda, Anahtar Zinciri'nde kalır. Okunan İngilizce
   metin yalnız siz bu hizmetlerden birini açarsanız ona gönderilir.
 - **Ortak havuza** yalnız hiçbir oyun paketinde bulunmayan, okunan İngilizce oyun satırları gider (yukarıda anlatıldığı
-  gibi). Profil'deki "Ortak havuza katkı" ile kapatılır.
+  gibi). Ayarlar › Oyun Paketleri'ndeki "Okunan İngilizce Altyazıları Ortak Havuza Gönder" ile kapatılır.
 - Oyun paketleri paket sunucusundan hesap ya da kimlik bilgisi gönderilmeden indirilir.
 
 **Android telefon uygulaması**
@@ -96,8 +103,8 @@ TV uygulaması altyazıları yalnız ev ağındaki CouchSubs bilgisayarından al
 - **Ücretsiz çeviri** telefonun içinde Google ML Kit ile yapılır; Türkçe dil modeli ilk kullanımda Google'dan bir kez
   indirilir. Google ML Kit, kendi çalışmasıyla ilgili performans ve kullanım ölçümlerini Google'a gönderebilir; altyazı
   metni ya da görüntü bunlara dahil değildir.
-- **Çevrimiçi çeviri (yalnız siz seçerseniz):** kendi anahtarınızla DeepL, Gemini (Google), OpenAI ya da Claude
-  (Anthropic) seçerseniz okunan İngilizce satır ve bağlam için son birkaç satır doğrudan o servise gönderilir. Görüntü,
+- **Çevrimiçi çeviri (yalnız siz seçerseniz):** kendi anahtarınızla DeepL, Gemini (Google), OpenAI, Claude
+  (Anthropic) ya da DeepSeek seçerseniz okunan İngilizce satır ve bağlam için son birkaç satır doğrudan o servise gönderilir. Görüntü,
   ses ve hesap bilgisi gönderilmez; o servisin kendi gizlilik koşulları geçerlidir.
 - **Kullanım istatistikleri (Profil › Kullanım verisi'nden kapatılabilir, varsayılan açık):** Google Firebase Analytics
   ve Meta App Events uygulamanın nasıl kullanıldığını, kimliğinize bağlanmadan ölçer; çökmeler Firebase Crashlytics ile
@@ -107,7 +114,7 @@ TV uygulaması altyazıları yalnız ev ağındaki CouchSubs bilgisayarından al
   kimliği, cihaz modeli, Android sürümü ve IP'den çıkan ülke. Meta'ya olayların yalnız adı (ayrıntısız) ve uygulamanın
   açılışı gider, karşılama ekranı geçildikten sonra. Altyazı metni, görüntü, PSN hesabı ya da anahtarlar gönderilmez.
   Kapatınca Firebase ve Meta'ya hiçbir şey gitmez. Google'ın ve Meta'nın kendi gizlilik koşulları geçerlidir.
-- **Ortak havuz (Ayarlar › Ortak havuza katkı'dan kapatılabilir, varsayılan açık):** yukarıda anlatıldığı gibi; işletim
+- **Ortak havuz (Ayarlar › Oyun Paketleri › Okunan İngilizce Altyazıları Ortak Havuza Gönder'den kapatılabilir, varsayılan açık):** yukarıda anlatıldığı gibi; işletim
   sistemi "android" olarak gider.
 - **TV'de gösterme:** telefon ev ağında küçük bir altyazı sunucusu açar (port 8787) ve TV'yi yerel ağda arar; altyazılar
   yalnız aynı ağdaki CouchSubs TV uygulamasına gider.
@@ -119,8 +126,8 @@ Sorularınız ve silme talepleriniz için: info@enmera.com.tr ya da https://gith
 ## English
 
 CouchSubs is open-source software published by Enmera. It needs no account and does not track you. CouchSubs uses no third-party ad network or ad SDK, does not collect the advertising identifier (IDFA/AAID) and does not track you across apps. The app and the website may show only promotions of the developer's (Enmera's) own products and sponsor links; these images are loaded from our server (couchsubs.enmeraapps.com/promo.json), how often they are shown is kept on the device only, and a tap opens the link in your browser.
-The only thing sent to a server of ours is English game text for the shared pool, which you can turn off (see
-below). The TV apps collect no personal data and contain no advertising, analytics or tracking code. For the unlinked
+The only things sent to a server of ours are English game text for the shared pool, which you can turn off, and a
+log you choose to send (see below). The TV apps collect no personal data and contain no advertising, analytics or tracking code. For the unlinked
 usage statistics of the computer (Windows, Mac) and phone (iPhone, Android) apps, which you can turn off, see "Usage
 statistics", "iPhone app" and "Android phone app" below.
 
@@ -149,6 +156,13 @@ UUID stored on the computer). Google may derive the approximate location (countr
 subtitle text, picture, PSN or Microsoft account or keys are sent; ad personalisation is always off and no crash reports
 are sent. When turned off nothing is sent and waiting events are deleted. A short note tells you about this on first
 launch. The Mac App Store version does not include this measurement. Google's own privacy terms apply.
+
+**Send log (only if you press it):** when you report a problem and confirm "Send log", the app's log is sent to
+`couchsubs-logs.enmera.workers.dev` and you get a short code (e.g. CS-7F3K9Q). The log contains device and network
+details (local addresses, PS5/Xbox name), settings and game text read from the screen; account passwords, PSN/Xbox
+session keys, e-mail addresses and translation engine keys are masked before sending. The log is not linked to your
+name or account, is used only to look into the problem you reported and is deleted automatically after 30 days. To
+prevent abuse, a one-way digest of the IP address is kept for at most two hours.
 
 **Shared pool (can be turned off in Settings › Translation):** English subtitle lines that were read and are not
 in any game pack are sent to `couchsubs-pool.enmera.workers.dev` to make better Turkish translations for
@@ -193,8 +207,8 @@ account ID is requested from Sony and no session token is kept. The account ID, 
 translation keys you enter are stored only on the phone, encrypted with an Android Keystore key; they are removed with
 the app and are not backed up. Free translation runs on the phone with Google ML Kit; the Turkish language model is
 downloaded once from Google on first use, and ML Kit may send Google performance and usage metrics about its own
-operation, which do not include subtitle text or pictures. If you choose DeepL, Gemini (Google), OpenAI or Claude
-(Anthropic) with your own key, the English line that was read and the last few lines for context are sent directly to
+operation, which do not include subtitle text or pictures. If you choose DeepL, Gemini (Google), OpenAI, Claude
+(Anthropic) or DeepSeek with your own key, the English line that was read and the last few lines for context are sent directly to
 that service; no picture, audio or account data, and that service's own privacy terms apply. Usage statistics (on by
 default, turn off in Profile › Usage data) are measured with Google Firebase Analytics and Meta App Events without being
 linked to you, and crashes are reported with Firebase Crashlytics. What is sent: opened screens, finishing setup and the

@@ -2226,6 +2226,262 @@
     }
    ],
    "subtitle": "あと3分だ！"
+  },
+  {
+   "name": "araçta zemin lekesi satırın ucuna sözcük diye eklenen yatay altyazı eğik sayılmaz (beta.112 Mafia: me in San Celeste)",
+   "lines": [
+    {
+     "text": "me İn San Celeş e ı",
+     "box": [
+      0.55,
+      0.7,
+      0.83,
+      0.84
+     ],
+     "confidence": 1.0,
+     "words": [
+      {
+       "text": "me",
+       "box": [
+        0.55,
+        0.7,
+        0.6,
+        0.78
+       ]
+      },
+      {
+       "text": "İn",
+       "box": [
+        0.61,
+        0.7,
+        0.64,
+        0.78
+       ]
+      },
+      {
+       "text": "San",
+       "box": [
+        0.65,
+        0.7,
+        0.7,
+        0.78
+       ]
+      },
+      {
+       "text": "Celeş",
+       "box": [
+        0.71,
+        0.7,
+        0.78,
+        0.78
+       ]
+      },
+      {
+       "text": "e",
+       "box": [
+        0.79,
+        0.75,
+        0.81,
+        0.83
+       ]
+      },
+      {
+       "text": "ı",
+       "box": [
+        0.815,
+        0.76,
+        0.83,
+        0.84
+       ]
+      }
+     ]
+    }
+   ],
+   "subtitle": "me İn San Celeş e ı"
+  },
+  {
+   "name": "satırın yanına katılan uzun zemin lekesi altyazıyı eğik göstermez (beta.112 Mafia: are bullet holes,)",
+   "lines": [
+    {
+     "text": "are bullet holes,",
+     "box": [
+      0.6,
+      0.55,
+      0.87,
+      0.8
+     ],
+     "confidence": 1.0,
+     "words": [
+      {
+       "text": "are",
+       "box": [
+        0.6,
+        0.7,
+        0.66,
+        0.78
+       ]
+      },
+      {
+       "text": "bullet",
+       "box": [
+        0.67,
+        0.7,
+        0.75,
+        0.78
+       ]
+      },
+      {
+       "text": "holes,",
+       "box": [
+        0.76,
+        0.7,
+        0.84,
+        0.78
+       ]
+      },
+      {
+       "text": "'",
+       "box": [
+        0.85,
+        0.55,
+        0.87,
+        0.8
+       ]
+      }
+     ]
+    }
+   ],
+   "subtitle": "are bullet holes,"
+  },
+  {
+   "name": "GTA 6 kesik ad ve para göstergesi altyazının yerinde çevrilmez (#1443 beta.116: \"Tyr or. / $118*\")",
+   "lines": [
+    {
+     "text": "Tyr or.",
+     "box": [
+      0.45,
+      0.8,
+      0.55,
+      0.86
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "$118*",
+     "box": [
+      0.46,
+      0.88,
+      0.54,
+      0.94
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": ""
+  },
+  {
+   "name": "GTA 6 telefonun arama ekranı (ad ve sayaç) çevrilmez (#1443 beta.116: \"Y asm / 00•.0€\")",
+   "lines": [
+    {
+     "text": "Y asm",
+     "box": [
+      0.45,
+      0.8,
+      0.55,
+      0.86
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "00•.0€",
+     "box": [
+      0.46,
+      0.88,
+      0.54,
+      0.94
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": ""
+  },
+  {
+   "name": "RDR2 nitelik göstergesi çevrilmez (\"Stren / + 110%\")",
+   "lines": [
+    {
+     "text": "Stren",
+     "box": [
+      0.45,
+      0.8,
+      0.55,
+      0.86
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "+ 110%",
+     "box": [
+      0.46,
+      0.88,
+      0.54,
+      0.94
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": ""
+  },
+  {
+   "name": "kısa soru ve sayı cevabı altyazı kalır (harfsiz sayılı kısa gösterge sayılmaz)",
+   "lines": [
+    {
+     "text": "How many?",
+     "box": [
+      0.43,
+      0.8,
+      0.57,
+      0.86
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "19.",
+     "box": [
+      0.48,
+      0.88,
+      0.52,
+      0.94
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "How many?\n19."
+  },
+  {
+   "name": "uzun cümle altındaki simgeli sayıyla da altyazı kalır (harfsiz sayılı kısa gösterge sayılmaz)",
+   "lines": [
+    {
+     "text": "had whispered to him; the kingdom was his destiny,",
+     "box": [
+      0.22,
+      0.8,
+      0.78,
+      0.86
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "• 55",
+     "box": [
+      0.47,
+      0.88,
+      0.53,
+      0.94
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "had whispered to him; the kingdom was his destiny,\n• 55"
   }
  ]
 }

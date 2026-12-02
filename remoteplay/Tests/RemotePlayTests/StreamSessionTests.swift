@@ -571,13 +571,97 @@ final class ReconnectLimitTests: XCTestCase {
                        .consoleClosedRepeatedly)                                     // 2. kapatma: dur
     }
 
-    /// Ağ kopmasında beklemeli deneme sürer ama art arda beşten fazla olmaz; sonra "Yeniden bağlan".
-    func testNetworkDropsStopAfterFiveRetries() {
+    /// Ağ kopmasında beş hızlı denemeden sonra durulmaz (GitHub #1590, #1592: PS5 Wi-Fi'dan düşünce 3-10 dk sonra
+    /// dönüyor); ilk ağ hatasından `networkGiveUpAfter` geçene kadar denenir, sonra "Yeniden bağlan".
+    func testNetworkDropsKeepRetryingUntilGiveUpTime() {
         var limit = ReconnectLimit()
         XCTAssertEqual(ReconnectLimit.maxNetworkRetries, 5)
+        XCTAssertGreaterThanOrEqual(ReconnectLimit.networkGiveUpAfter, 10 * 60)
         let drops: [DisconnectReason] = [.network, .notFound("192.168.1.70"), .refused, .other(PictureWatchdog.reason), .network]
         for drop in drops { XCTAssertNil(limit.ended(drop, at: start)) }
-        XCTAssertEqual(limit.ended(DisconnectReason(quit: CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN), at: start), .reconnectGaveUp)
+        XCTAssertFalse(limit.isWaiting)
+        // Altıncı hata: eskiden durulurdu; şimdi uzun bekleme başlar.
+        XCTAssertNil(limit.ended(.notFound("192.168.1.70"), at: start.addingTimeInterval(60)))
+        XCTAssertTrue(limit.isWaiting)
+        var at = start.addingTimeInterval(60)
+        while at.timeIntervalSince(start) < ReconnectLimit.networkGiveUpAfter - 30 {
+            at = at.addingTimeInterval(30)
+            XCTAssertNil(limit.ended(.notFound("192.168.1.70"), at: at))
+        }
+        XCTAssertEqual(limit.ended(DisconnectReason(quit: CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN),
+                                   at: start.addingTimeInterval(ReconnectLimit.networkGiveUpAfter)), .reconnectGaveUp)
+    }
+
+    /// Uzun beklemede ana ekran "PS5'e ulaşılamıyor" (`.unreachable`) der, bekleme en çok 30 sn'dir.
+    func testWaitingStepShowsUnreachableAndCapsDelay() {
+        var limit = ReconnectLimit()
+        var delays: [Int] = []
+        var shown: [DisconnectReason] = []
+        var policy = ReconnectPolicy()
+        for i in 0..<12 {
+            guard case .retry(let delay, let state, let waiting) = limit.next(after: .notFound("192.168.1.188"), running: true,
+                                                                               baseDelay: policy.nextDelay(),
+                                                                               at: start.addingTimeInterval(Double(i) * 30)) else {
+                return XCTFail("deneme \(i) yeniden denenmeli")
+            }
+            XCTAssertEqual(waiting, i >= ReconnectLimit.maxNetworkRetries)
+            delays.append(delay)
+            shown.append(state)
+        }
+        XCTAssertEqual(delays, [2, 4, 8, 16, 30, 30, 30, 30, 30, 30, 30, 30])
+        XCTAssertEqual(shown[0], .notFound("192.168.1.188"))
+        XCTAssertEqual(shown[5], .unreachable)
+        XCTAssertEqual(shown[11], .unreachable)
+    }
+
+    /// InUse ağ hatası değildir: sayılmaz, "PS5'e ulaşılamıyor" denmez, bekleme 30 sn ile sınırlanmaz (eski davranış).
+    func testInUseIsNotTreatedAsNetwork() {
+        var limit = ReconnectLimit()
+        for _ in 0..<6 { _ = limit.next(after: .network, running: true, baseDelay: 2, at: start) }
+        XCTAssertTrue(limit.isWaiting)
+        XCTAssertEqual(limit.next(after: .inUse, running: true, baseDelay: 60, at: start),
+                       .retry(delay: 60, shown: .inUse, waiting: false))
+        XCTAssertEqual(limit.next(after: .consoleClosed(""), running: true, baseDelay: 8, at: start),
+                       .retry(delay: 8, shown: .consoleClosed(""), waiting: false))
+        XCTAssertEqual(limit.next(after: .consoleClosed(""), running: true, baseDelay: 8, at: start), .stop(.consoleClosedRepeatedly))
+        XCTAssertEqual(limit.networkFailures, 6)
+        XCTAssertFalse(ReconnectLimit.isNetwork(.inUse))
+        XCTAssertFalse(ReconnectLimit.isNetwork(.registrationInvalid))
+        XCTAssertTrue(ReconnectLimit.isNetwork(.notFound("x")))
+    }
+
+    /// Kullanıcı durdurunca (ya da yeni oturum açılınca) deneme kurulmaz ve hiçbir şey sayılmaz.
+    func testStoppedCancelsRetries() {
+        var limit = ReconnectLimit()
+        for _ in 0..<7 { _ = limit.next(after: .notFound("x"), running: true, baseDelay: 30, at: start) }
+        XCTAssertEqual(limit.next(after: .notFound("x"), running: false, baseDelay: 30, at: start), .cancelled)
+        XCTAssertEqual(limit.networkFailures, 7)
+        limit.reset()
+        XCTAssertFalse(limit.isWaiting)
+        XCTAssertEqual(limit.waitedSeconds(at: start), 0)
+    }
+
+    /// PS5 geri gelince satır yazılır ve bekleme süresi baştan sayılır; bağlan-kop döngüsü sınırsız sürmez.
+    func testCameBackRestartsWindowButUnstableSessionsStop() {
+        var limit = ReconnectLimit()
+        XCTAssertNil(limit.cameBackLine(at: start))
+        for i in 0..<8 { XCTAssertNil(limit.ended(.notFound("x"), at: start.addingTimeInterval(Double(i) * 30))) }
+        XCTAssertEqual(limit.cameBackLine(at: start.addingTimeInterval(240)),
+                       "PS5 geri geldi, oturum yeniden kuruldu (8 denemeden sonra, 240 sn)")
+        // PS5 14. dakikada döndü, oturum kısa sürdü: hemen durulmaz (bekleme yeniden sayılır).
+        var at = start.addingTimeInterval(14 * 60)
+        for cycle in 1...ReconnectLimit.maxUnstableSessions {
+            limit.connected(at: at)
+            at = at.addingTimeInterval(30)
+            XCTAssertNil(limit.ended(.network, at: at), "döngü \(cycle)")
+        }
+        limit.connected(at: at)
+        XCTAssertEqual(limit.ended(.network, at: at.addingTimeInterval(30)), .reconnectGaveUp)
+    }
+
+    func testWaitingLineFormat() {
+        XCTAssertEqual(ReconnectLimit.waitingLine(reason: "notFound", attempt: 7, delay: 30, waited: 95),
+                       "PS5 oturumu: PS5'e ulaşılamıyor (kopma nedeni notFound), yeniden deneme 7, bekleme 30 sn; 95 sn'dir deneniyor, en çok 15 dk")
     }
 
     /// PS5 kapalıyken açılması beklenir, başka cihazda kullanılırken beklenir: bunlar sayılmaz.
@@ -614,6 +698,7 @@ final class ReconnectLimitTests: XCTestCase {
     func testLogNames() {
         XCTAssertEqual(DisconnectReason.consoleClosedRepeatedly.logName, "consoleClosedRepeatedly")
         XCTAssertEqual(DisconnectReason.reconnectGaveUp.logName, "reconnectGaveUp")
+        XCTAssertEqual(DisconnectReason.unreachable.logName, "unreachable")
     }
 }
 

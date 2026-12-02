@@ -28,6 +28,8 @@ object ConsoleIdentity {
      * büyüklüğü gözetilmez; kayıtta ad yoksa her yanıt kabul edilir).
      */
     fun isRegistered(info: ConsoleInfo, console: RegisteredConsole): Boolean {
+        // Türü farklı yanıt (kayıtlı PS4 aranırken aynı adlı PS5) kayıtlı konsol sayılmaz.
+        if (info.kind != console.kind) return false
         val wanted = console.hostId
         val found = info.hostId
         return if (wanted != null && found != null) wanted == found else matchesName(info, console.name)
@@ -51,16 +53,17 @@ object ConsoleIdentity {
         val name = if (renamed) info.name.trim() else console.name
         val hostId = console.hostId ?: info.hostId
         if (info.host == console.host && hostId == console.hostId && name == console.name) return null
-        return RegisteredConsole(info.host, name, console.registKey, console.morning, hostId)
+        return RegisteredConsole(info.host, name, console.registKey, console.morning, hostId, console.target)
     }
 
     /** Kayıt güncellenince günlüğe giden satır (Mac ve Windows'ta aynı metin). */
     fun changeLine(old: RegisteredConsole, new: RegisteredConsole): String {
         val parts = mutableListOf<String>()
+        val kind = new.kind.displayName
         if (old.host != new.host)
-            parts += "PS5 yeni adreste bulundu: ${old.host} → ${new.host} (${if (old.hostId != null) "host-id ile" else "adıyla"})"
-        if (old.hostId == null && new.hostId != null) parts += "PS5 kimliği kayda yazıldı: ${new.hostId}"
-        if (old.name != new.name) parts += "PS5'in adı değişmiş: ${old.name} → ${new.name}"
+            parts += "$kind yeni adreste bulundu: ${old.host} → ${new.host} (${if (old.hostId != null) "host-id ile" else "adıyla"})"
+        if (old.hostId == null && new.hostId != null) parts += "$kind kimliği kayda yazıldı: ${new.hostId}"
+        if (old.name != new.name) parts += "${new.kind.genitive} adı değişmiş: ${old.name} → ${new.name}"
         return parts.joinToString("; ")
     }
 }
@@ -106,7 +109,10 @@ class RelocateSchedule {
  */
 class ConsoleFinder(
     console: RegisteredConsole,
-    private val discover: (String?) -> List<ConsoleInfo> = { host -> ConsoleDiscovery.discover(host, if (host == null) 3000 else 2000) },
+    private val discover: (String?) -> List<ConsoleInfo> = { host ->
+        // Yalnız kayıtlı konsolun türü aranır (PS5 kaydında ağa giden paket değişmez).
+        ConsoleDiscovery.discover(host, if (host == null) 3000 else 2000, listOf(console.kind))
+    },
     private val log: (String) -> Unit = { Backend.breadcrumb(it) },
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {

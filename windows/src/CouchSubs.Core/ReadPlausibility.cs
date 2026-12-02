@@ -13,7 +13,8 @@ namespace CouchSubs.Core;
 /// Sözcük başına işaretler: İngilizce satırda yalnız Türkçede olan harf (ı, ş, ğ), sözcük içinde tuhaf büyük-küçük harf
 /// ("aeatIT", "DööStet"), harflerin arasına girmiş rakam ("b1r") ve ünlüsüz sözcük ("flnd"). Satır ancak en az üç
 /// sözcüklüyse, en az iki sözcük bozuksa, harflerinin en az üçte biri bozuk sözcüklerdeyse ve sözcüklerinin yarısından
-/// azı sık İngilizce sözcükse bozuk sayılır; yalnız Türkçe harf yetmez (en az bir başka işaret gerekir). Ayrıca sık sözcük
+/// azı sık İngilizce sözcükse bozuk sayılır; yalnız Türkçe harf yetmez (en az bir başka işaret gerekir;
+/// küçük harfle başlayan iki Türkçe harfli sözcük ise tek başına yeter, #1265). Ayrıca sık sözcük
 /// ve ünlem olmayan sözcüklerde ünlü oranı beşte birin altındaysa ("Gtt rnnk flvd brrt") bozuktur. Kısa satırlar
 /// ("Yeah.", "What?"), BÜYÜK HARF bağırma, adlar ("McDonald", "PlayStation"), ünlemler ("Hmm", "Pfft", "Nnngh"), sayılar
 /// ve sohbet kısaltmaları dokunulmaz kalır. Mac/iPhone (ReadPlausibility.swift) ve Android (ReadPlausibility.kt) aynı kurallar.
@@ -37,7 +38,7 @@ public static class ReadPlausibility
         var words = Words(text);
         if (words.Count < 3) return null;
         if (TurkishText.LooksTurkish(text)) return null;
-        int letters = 0, bad = 0, badWords = 0, known = 0, judgedLetters = 0, judgedVowels = 0;
+        int letters = 0, bad = 0, badWords = 0, known = 0, judgedLetters = 0, judgedVowels = 0, turkishLower = 0;
         var reasons = new List<Signal>();
         foreach (var word in words)
         {
@@ -49,6 +50,7 @@ public static class ReadPlausibility
                 bad += wordLetters.Length;
                 badWords++;
                 if (!reasons.Contains(signal)) reasons.Add(signal);
+                if (signal == Signal.Turkish && char.IsLower(wordLetters[0])) turkishLower++;
             }
             // Ünlü oranı: yalnız Latin harfli, BÜYÜK HARF olmayan, ünlem harflerinden oluşmayan sözcükler.
             if (wordLetters.All(IsLatin) && !wordLetters.All(char.IsUpper)
@@ -58,6 +60,10 @@ public static class ReadPlausibility
                 judgedVowels += wordLetters.Count(c => Vowels.Contains(c));
             }
         }
+        // Küçük harfle başlayan iki Türkçe harfli sözcük (#1265, #1293: "to tlıeşr falır.m friend", "we don't need to şellto
+        // 'oğödy e ş"): Windows İngilizce satırı Türkçe yazı tanımayla okumuş; bilinen sözcükler çoğunlukta da olsa bozuk.
+        // Büyük harfle başlayan Türkçe ad ("Ayşe", "Kılıç") sayılmaz.
+        if (turkishLower >= 2) return Text(Signal.Turkish);
         if (known * 2 >= words.Count) return null;
         if (judgedLetters >= 12 && judgedVowels * 5 < judgedLetters) return Text(Signal.LowVowels);
         if (badWords < 2 || bad * 3 < letters || !reasons.Any(r => r != Signal.Turkish)) return null;

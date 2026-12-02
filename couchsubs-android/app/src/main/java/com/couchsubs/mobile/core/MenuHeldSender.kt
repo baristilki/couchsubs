@@ -4,9 +4,11 @@ package com.couchsubs.mobile.core
 /**
  * Altyazı hattının göndericisi: ekranda menü varken ([ScreenTextDetector.menu]) altyazı satırları hemen gönderilmez,
  * bekletilir; temizleme geçer. Menü kapanınca ([poll]) bekletilen satır sessizce düşmez (#1240): menü [SHORT_MENU_MS]'den
- * kısa sürdüyse bekletilen bütün satırlar, yoksa son [HOLD_MS] içinde gelen en son konuşma satırı ([SilenceWatch.isSpeech];
- * menü etiketi değil) gönderilir. Eskiden menü sırasında altyazı hiç okunmuyordu: GTA 6'nın karanlık balık tutma
- * sahnesinde tuş ipucu ve görev yazısı birlikte belirip menü sanılınca her seferinde bir iki konuşma satırı kayboluyordu.
+ * kısa sürdüyse bekletilen bütün satırlar, yoksa son [HOLD_MS] içinde gelen bütün konuşma satırları
+ * ([SilenceWatch.isSpokenLine]; menü etiketi değil) sırayla gönderilir. Eskiden menü sırasında altyazı hiç okunmuyordu:
+ * GTA 6'nın karanlık balık tutma sahnesinde tuş ipucu ve görev yazısı birlikte belirip menü sanılınca her seferinde bir
+ * iki konuşma satırı kayboluyordu. Sonra yalnız en son uzun konuşma satırı gidiyordu; ara sahnede "Evet, tamam.",
+ * "N'aber, Jay?", "Tabii." gibi kısa ve aradaki satırlar TV'de atlanıyordu (#1240, Windows beta.118).
  * Geçişler ve bekletilen/gönderilen satırlar günlüğe yazılır ([DropLog]). Windows (MenuPausedSender.cs) ve Mac/iPhone
  * (MenuHeldSender.swift) aynı kurallar.
  */
@@ -84,7 +86,7 @@ class MenuHeldSender(
         }
         val lasted = time - pausedAt
         val release = if (lasted < SHORT_MENU_MS) held.toList()
-        else listOfNotNull(held.lastOrNull { time - it.at <= HOLD_MS && SilenceWatch.isSpeech(it.text) })
+        else held.filter { time - it.at <= HOLD_MS && SilenceWatch.isSpokenLine(it.text) }
         for (line in held) {
             drops.note("Menü", if (line in release) "menü kapanınca gönderildi" else "menü sırasında bekletildi, gönderilmedi", line.text)
         }

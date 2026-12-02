@@ -13,12 +13,17 @@ namespace CouchSubs.Core.Tests;
 /// </summary>
 public class TvPageEndToEndTests
 {
+    /// Bağlanma süresi: test paketi koşunun başında işlemciyi doldururken Node'un açılışı ve sayfanın ilk /hello'su
+    /// gecikebilir. Yanıtsız kalan ilk /hello'dan sonra sayfa aynı adresi 4 sn zaman aşımı + 5 sn sonra yeniden sorar
+    /// (tv-webos/app.js HELLO_RETRY_MS); eskiden hiç sormuyordu, sürüm testinde (beta.119) "status bağlı" hiç gelmedi.
+    private const int ConnectTimeoutMs = 30000;
+
     [Fact]
     public async Task AndroidTvPageCountsAndShowsSubtitleFromServer()
     {
         using var page = TvPage.Start(out var server);
         if (page is null) return;
-        await page.WaitFor("status bağlı");
+        await page.WaitFor("status bağlı", ConnectTimeoutMs);
         await WaitUntil(() => server.ConnectedClients == 1);
 
         server.SendSubtitle("Merhaba dünya, bu bir deneme.", 4000);
@@ -35,7 +40,7 @@ public class TvPageEndToEndTests
     {
         using var page = TvPage.Start(out var server);
         if (page is null) return;
-        await page.WaitFor("status bağlı");
+        await page.WaitFor("status bağlı", ConnectTimeoutMs);
         await WaitUntil(() => server.ConnectedClients == 1);
 
         server.SendsToTv = false;

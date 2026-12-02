@@ -549,6 +549,48 @@ public class RegistrationReasonTests
             Assert.False(Registration.ShouldRetry(failure, 1));
     }
 
+    /// PS5'in kayıt araması değişmedi (hep doğrudan); PS4 doğrudan aramaya yanıt vermezse bağlanmamış soketle, sonra yayınla
+    /// aranır (#1576: ilk gerçek PS4 doğrudan aramaya üç kez yanıt vermedi). IPv6 adreste yayın yok.
+    [Fact]
+    public void Ps4SearchFallsBackToOpenSocketAndBroadcast()
+    {
+        for (var attempt = 1; attempt <= 3; attempt++)
+            Assert.Equal(RegistSearch.Direct, Registration.SearchMode(ConsoleKind.PS5, attempt, "192.168.1.20"));
+        Assert.Equal(RegistSearch.Direct, Registration.SearchMode(ConsoleKind.PS4, 1, "192.168.100.11"));
+        Assert.Equal(RegistSearch.Open, Registration.SearchMode(ConsoleKind.PS4, 2, "192.168.100.11"));
+        Assert.Equal(RegistSearch.Broadcast, Registration.SearchMode(ConsoleKind.PS4, 3, "192.168.100.11"));
+        Assert.Equal(RegistSearch.Open, Registration.SearchMode(ConsoleKind.PS4, 3, "fe80::1"));
+
+        Assert.Equal("192.168.100.11", Registration.SearchHost("192.168.100.11", RegistSearch.Direct));
+        Assert.Equal("192.168.100.11", Registration.SearchHost("192.168.100.11", RegistSearch.Open));
+        Assert.Equal("255.255.255.255", Registration.SearchHost("192.168.100.11", RegistSearch.Broadcast));
+        Assert.Equal("PS4 kayıt araması ağa yayınla, 255.255.255.255 (deneme 3)",
+                     Registration.SearchNote(ConsoleKind.PS4, RegistSearch.Broadcast, 3));
+    }
+
+    /// Yedek yol konsola hiç ulaşmadan düşerse (yayın gönderilemedi) kullanıcı önceki "yanıt vermedi"yi görür; konsol yanıt
+    /// verip kodu reddettiyse o gösterilir.
+    [Fact]
+    public void FallbackSendErrorKeepsTheEarlierNoAnswer()
+    {
+        Assert.True(Registration.KeepPrevious(RegistrationFailure.NoAnswer, RegistrationFailure.NoFreePort, RegistSearch.Broadcast));
+        Assert.True(Registration.KeepPrevious(RegistrationFailure.NoAnswer, RegistrationFailure.Failed, RegistSearch.Broadcast));
+        Assert.True(Registration.KeepPrevious(RegistrationFailure.NoAnswer, RegistrationFailure.NoAnswer, RegistSearch.Broadcast));
+        Assert.False(Registration.KeepPrevious(RegistrationFailure.NoAnswer, RegistrationFailure.WrongCode, RegistSearch.Broadcast));
+        Assert.False(Registration.KeepPrevious(RegistrationFailure.NoAnswer, RegistrationFailure.WrongAccount, RegistSearch.Open));
+        Assert.False(Registration.KeepPrevious(RegistrationFailure.NoAnswer, RegistrationFailure.NoFreePort, RegistSearch.Direct));
+    }
+
+    /// Kurulumdaki arama satırı PS5'e özgü değil; PS4'te kayıt hedefi de yazılır (#1576 günlüğünde "PS5 araması: PS4-106" yazıyordu).
+    [Fact]
+    public void ConsoleSearchLineNamesKindAndTarget()
+    {
+        Assert.Equal("Konsol araması: bulunamadı", ConsoleSearchLog.Line([]));
+        Assert.Equal("Konsol araması: PS4-106 192.168.100.11 (PS4, hedef 1000), PS5-123 192.168.1.20 (dinlenmede)",
+                     ConsoleSearchLog.Line([new ConsoleInfo("192.168.100.11", "PS4-106", true, Target: ConsoleTarget.Ps4V10),
+                                            new ConsoleInfo("192.168.1.20", "PS5-123", false, Target: ConsoleTarget.Ps5V1)]));
+    }
+
     [Theory]
     [InlineData("12345678", 12345678u)]
     [InlineData("1234 5678", 12345678u)]
@@ -654,16 +696,105 @@ public class ReconnectLimitTests
         Assert.Equal(DisconnectKind.ConsoleClosedRepeatedly, limit.Ended(DisconnectKind.ConsoleClosed, Start + 60_000));
     }
 
-    /// <summary>Ağ kopmasında beklemeli deneme sürer ama art arda beşten fazla olmaz; sonra "Yeniden bağlan".</summary>
+    private static readonly long GiveUp = (long)ReconnectLimit.NetworkGiveUpAfter.TotalMilliseconds;
+
+    /// <summary>Ağ kopmasında beş hızlı denemeden sonra durulmaz (GitHub #1590, #1592: PS5 Wi-Fi'dan düşünce 3-10 dk sonra
+    /// dönüyor); ilk ağ hatasından <see cref="ReconnectLimit.NetworkGiveUpAfter"/> geçene kadar denenir, sonra "Yeniden bağlan".</summary>
     [Fact]
-    public void NetworkDropsStopAfterFiveRetries()
+    public void NetworkDropsKeepRetryingUntilGiveUpTime()
     {
         var limit = new ReconnectLimit();
         Assert.Equal(5, ReconnectLimit.MaxNetworkRetries);
+        Assert.True(ReconnectLimit.NetworkGiveUpAfter >= TimeSpan.FromMinutes(10));
         foreach (var kind in new[] { DisconnectKind.Network, DisconnectKind.NotFound, DisconnectKind.Refused, DisconnectKind.Other, DisconnectKind.Network })
             Assert.Null(limit.Ended(kind, Start));
-        Assert.Equal(DisconnectKind.ReconnectGaveUp, limit.Ended(DisconnectKind.Network, Start));
+        Assert.False(limit.IsWaiting);
+        // Altıncı hata: eskiden durulurdu; şimdi uzun bekleme başlar.
+        Assert.Null(limit.Ended(DisconnectKind.NotFound, Start + 60_000));
+        Assert.True(limit.IsWaiting);
+        for (var at = Start + 90_000; at < Start + GiveUp; at += 30_000)
+            Assert.Null(limit.Ended(DisconnectKind.NotFound, at));
+        Assert.Equal(DisconnectKind.ReconnectGaveUp, limit.Ended(DisconnectKind.Network, Start + GiveUp));
     }
+
+    /// <summary>Uzun beklemede ana ekran "PS5'e ulaşılamıyor" (Unreachable) der, bekleme en çok 30 sn'dir.</summary>
+    [Fact]
+    public void WaitingStepShowsUnreachableAndCapsDelay()
+    {
+        var limit = new ReconnectLimit();
+        var policy = new ReconnectPolicy();
+        var delays = new List<int>();
+        var shown = new List<DisconnectKind>();
+        for (var i = 0; i < 12; i++)
+        {
+            var step = limit.Next(new DisconnectReason(DisconnectKind.NotFound, "192.168.1.188"), true, policy.NextDelay(), Start + i * 30_000L);
+            Assert.False(step.Cancelled);
+            Assert.Null(step.Stop);
+            Assert.Equal(i >= ReconnectLimit.MaxNetworkRetries, step.Waiting);
+            delays.Add(step.Delay);
+            shown.Add(step.Shown!.Kind);
+        }
+        Assert.Equal([2, 4, 8, 16, 30, 30, 30, 30, 30, 30, 30, 30], delays);
+        Assert.Equal(DisconnectKind.NotFound, shown[0]);
+        Assert.Equal(DisconnectKind.Unreachable, shown[5]);
+        Assert.Equal(DisconnectKind.Unreachable, shown[11]);
+    }
+
+    /// <summary>InUse ağ hatası değildir: sayılmaz, "PS5'e ulaşılamıyor" denmez, bekleme 30 sn ile sınırlanmaz (eski davranış).</summary>
+    [Fact]
+    public void InUseIsNotTreatedAsNetwork()
+    {
+        var limit = new ReconnectLimit();
+        for (var i = 0; i < 6; i++) limit.Next(new DisconnectReason(DisconnectKind.Network), true, 2, Start);
+        Assert.True(limit.IsWaiting);
+        var inUse = limit.Next(new DisconnectReason(DisconnectKind.InUse), true, 60, Start);
+        Assert.Equal((60, DisconnectKind.InUse, false), (inUse.Delay, inUse.Shown!.Kind, inUse.Waiting));
+        var closed = limit.Next(new DisconnectReason(DisconnectKind.ConsoleClosed), true, 8, Start);
+        Assert.Equal((8, DisconnectKind.ConsoleClosed, false), (closed.Delay, closed.Shown!.Kind, closed.Waiting));
+        Assert.Equal(DisconnectKind.ConsoleClosedRepeatedly, limit.Next(new DisconnectReason(DisconnectKind.ConsoleClosed), true, 8, Start).Stop);
+        Assert.Equal(6, limit.NetworkFailures);
+        Assert.False(ReconnectLimit.IsNetwork(DisconnectKind.InUse));
+        Assert.False(ReconnectLimit.IsNetwork(DisconnectKind.RegistrationInvalid));
+        Assert.True(ReconnectLimit.IsNetwork(DisconnectKind.NotFound));
+    }
+
+    /// <summary>Kullanıcı durdurunca (ya da yeni oturum açılınca) deneme kurulmaz ve hiçbir şey sayılmaz.</summary>
+    [Fact]
+    public void StoppedCancelsRetries()
+    {
+        var limit = new ReconnectLimit();
+        for (var i = 0; i < 7; i++) limit.Next(new DisconnectReason(DisconnectKind.NotFound, "x"), true, 30, Start);
+        Assert.True(limit.Next(new DisconnectReason(DisconnectKind.NotFound, "x"), false, 30, Start).Cancelled);
+        Assert.Equal(7, limit.NetworkFailures);
+        limit.Reset();
+        Assert.False(limit.IsWaiting);
+        Assert.Equal(0, limit.WaitedSeconds(Start));
+    }
+
+    /// <summary>PS5 geri gelince satır yazılır ve bekleme süresi baştan sayılır; bağlan-kop döngüsü sınırsız sürmez.</summary>
+    [Fact]
+    public void CameBackRestartsWindowButUnstableSessionsStop()
+    {
+        var limit = new ReconnectLimit();
+        Assert.Null(limit.CameBackLine(Start));
+        for (var i = 0; i < 8; i++) Assert.Null(limit.Ended(DisconnectKind.NotFound, Start + i * 30_000L));
+        Assert.Equal("PS5 geri geldi, oturum yeniden kuruldu (8 denemeden sonra, 240 sn)", limit.CameBackLine(Start + 240_000));
+        // PS5 14. dakikada döndü, oturum kısa sürdü: hemen durulmaz (bekleme yeniden sayılır).
+        var at = Start + 14 * 60_000L;
+        for (var cycle = 1; cycle <= ReconnectLimit.MaxUnstableSessions; cycle++)
+        {
+            limit.Connected(at);
+            at += 30_000;
+            Assert.Null(limit.Ended(DisconnectKind.Network, at));
+        }
+        limit.Connected(at);
+        Assert.Equal(DisconnectKind.ReconnectGaveUp, limit.Ended(DisconnectKind.Network, at + 30_000));
+    }
+
+    [Fact]
+    public void WaitingLineFormat() =>
+        Assert.Equal("PS5 oturumu: PS5'e ulaşılamıyor (kopma nedeni notFound), yeniden deneme 7, bekleme 30 sn; 95 sn'dir deneniyor, en çok 15 dk",
+            ReconnectLimit.WaitingLine("notFound", 7, 30, 95));
 
     /// <summary>PS5 kapalıyken açılması, başka cihazda kullanılırken bırakılması beklenir: bunlar sayılmaz.</summary>
     [Fact]

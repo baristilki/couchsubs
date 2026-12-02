@@ -196,55 +196,121 @@ internal sealed class CrashRetryLimit
 }
 
 /// <summary>
-/// Yeniden bağlanma kaç kez denenir (Mac/iPhone ve Android'deki ReconnectLimit ile aynı kural; GitHub #353).
+/// Yeniden bağlanma ne kadar sürer (Mac/iPhone ve Android'deki ReconnectLimit ile aynı kural; GitHub #353, #1590, #1592).
 /// PS5 akışı kendisi kapattıysa (<see cref="DisconnectKind.ConsoleClosed"/>: kullanıcı PS5'te kolu açıp CouchSubs'ın giriş
 /// yaptığı ikinci hesabı seçti ya da PS5 başka bir uzaktan oynatmayı tercih etti) en çok
 /// <see cref="MaxConsoleClosedRetries"/> kez yeniden denenir. Eskiden 8 sn'den 60 sn'ye büyüyen beklemeyle sınırsız
-/// deneniyordu: PS5'te durmadan "uzaktan oynatma bağlandı/koptu" bildirimi çıkıyor, kullanıcının oyunu bölünüyordu. Ağ
-/// kopmasında (ağ, bulunamadı, TCP reddi, görüntü yok, diğer) art arda en çok <see cref="MaxNetworkRetries"/> kez denenir.
-/// Sonra durulur; kullanıcıya nedeni ve "Yeniden bağlan" düğmesi gösterilir. Sayaçlar çeviri başlayınca, ağ değişince
-/// ("Yeniden bağlan" dahil) ve <see cref="ReconnectPolicy.StableAfter"/> kadar süren oturumdan sonra sıfırlanır; kısa süren
-/// bağlantı sıfırlamaz (bağlan-kop döngüsü sayılsın diye).
+/// deneniyordu: PS5'te durmadan "uzaktan oynatma bağlandı/koptu" bildirimi çıkıyor, kullanıcının oyunu bölünüyordu.
+///
+/// Ağ kopmasında (ağ, bulunamadı, TCP reddi, görüntü yok, diğer) önce <see cref="MaxNetworkRetries"/> hızlı deneme yapılır
+/// (2, 4, 8, 16, 30 sn). PS5 yine yanıt vermezse uzun bekleme başlar: en çok <see cref="MaxNetworkDelay"/> sn arayla, ilk
+/// ağ hatasından <see cref="NetworkGiveUpAfter"/> geçene kadar denenir; ana ekran ve TV "PS5'e ulaşılamıyor, ağa dönünce
+/// kendiliğinden bağlanacak" der (<see cref="DisconnectKind.Unreachable"/>). Eskiden beş denemeden (~1 dk) sonra
+/// duruluyordu; PS5 Wi-Fi'dan düşünce 3-10 dk sonra ağa dönüyor, kullanıcı çeviriyi elle yeniden başlatmak zorunda
+/// kalıyordu (GitHub #1590, #1592). Her denemede yalnız kayıtlı adres sorulur ve tek oturum isteği gönderilir; ağ
+/// taraması <see cref="RelocateSchedule"/> ile seyrek kalır.
+///
+/// Bağlanıp kısa sürede (<see cref="ReconnectPolicy.StableAfter"/>'dan önce) kopan oturumlar ayrıca sayılır: art arda
+/// <see cref="MaxUnstableSessions"/> kez olursa durulur. Sayaçlar çeviri başlayınca, ağ değişince ("Yeniden bağlan" dahil)
+/// ve kararlı oturumdan sonra sıfırlanır.
 /// </summary>
 internal sealed class ReconnectLimit
 {
     public const int MaxConsoleClosedRetries = 1;
+    /// <summary>Uzun beklemeden önceki hızlı ağ denemeleri.</summary>
     public const int MaxNetworkRetries = 5;
+    /// <summary>Ağ hatasında denemeler ilk hatadan bu kadar süre sürer (PS5 ağa 3-10 dk sonra dönüyor).</summary>
+    public static readonly TimeSpan NetworkGiveUpAfter = TimeSpan.FromMinutes(15);
+    /// <summary>Ağ hatasında iki deneme arasındaki en uzun bekleme (sn).</summary>
+    public const int MaxNetworkDelay = 30;
+    /// <summary>Art arda bağlanıp kısa sürede kopan oturum sınırı.</summary>
+    public const int MaxUnstableSessions = 5;
     private long? connectedAt;
+    /// <summary>Bu ağ hatası dizisinin (son bağlanmadan beri) ilk hatası.</summary>
+    private long? networkSince;
 
     /// <summary>Art arda PS5'in kendisinin kapattığı oturum sayısı.</summary>
     public int ConsoleClosed { get; private set; }
     /// <summary>Art arda ağ kaynaklı kopma ya da açılamayan oturum sayısı.</summary>
     public int NetworkFailures { get; private set; }
+    /// <summary>Art arda bağlanıp kısa sürede ağ hatasıyla kopan oturum sayısı.</summary>
+    public int UnstableSessions { get; private set; }
+
+    /// <summary>Hızlı denemeler bitti, uzun beklemede miyiz.</summary>
+    public bool IsWaiting => NetworkFailures > MaxNetworkRetries;
+
+    /// <summary>Kopma nedeni ağ kaynaklı mı (PS5'e ulaşılamıyor). InUse, PS5'in kapatması, uyku, kayıt/şifre sorunları
+    /// değildir.</summary>
+    public static bool IsNetwork(DisconnectKind kind) =>
+        kind is DisconnectKind.Network or DisconnectKind.NotFound or DisconnectKind.Refused or DisconnectKind.Other;
 
     public void Reset()
     {
         ConsoleClosed = 0;
         NetworkFailures = 0;
+        UnstableSessions = 0;
+        networkSince = null;
         connectedAt = null;
     }
 
-    public void Connected(long nowMs) => connectedAt = nowMs;
+    /// <summary>Oturum bağlandı: PS5 yanıt verdi, bekleme süresi baştan sayılır (sayaçlar kararlı oturumdan sonra sıfırlanır).</summary>
+    public void Connected(long nowMs)
+    {
+        connectedAt = nowMs;
+        networkSince = null;
+    }
+
+    /// <summary>İlk ağ hatasından beri geçen süre (sn).</summary>
+    public int WaitedSeconds(long nowMs) => networkSince is { } since ? (int)Math.Max(0, (nowMs - since) / 1000) : 0;
 
     /// <summary>Oturum kapandı ya da açılamadı: yeniden denenecekse null, durulacaksa kullanıcıya gösterilecek neden.</summary>
     public DisconnectKind? Ended(DisconnectKind kind, long nowMs)
     {
-        if (connectedAt is { } at && nowMs - at >= (long)ReconnectPolicy.StableAfter.TotalMilliseconds)
-        {
-            ConsoleClosed = 0;
-            NetworkFailures = 0;
-        }
+        var wasConnected = connectedAt is not null;
+        if (connectedAt is { } at && nowMs - at >= (long)ReconnectPolicy.StableAfter.TotalMilliseconds) Reset();
+        var unstable = wasConnected && connectedAt is not null;
         connectedAt = null;
-        switch (kind)
-        {
-            case DisconnectKind.ConsoleClosed:
-                return ++ConsoleClosed > MaxConsoleClosedRetries ? DisconnectKind.ConsoleClosedRepeatedly : null;
-            case DisconnectKind.Network or DisconnectKind.NotFound or DisconnectKind.Refused or DisconnectKind.Other:
-                return ++NetworkFailures > MaxNetworkRetries ? DisconnectKind.ReconnectGaveUp : null;
-            default:
-                return null;
-        }
+        if (kind == DisconnectKind.ConsoleClosed)
+            return ++ConsoleClosed > MaxConsoleClosedRetries ? DisconnectKind.ConsoleClosedRepeatedly : null;
+        if (!IsNetwork(kind)) return null;
+        NetworkFailures++;
+        networkSince ??= nowMs;
+        if (unstable) UnstableSessions++;
+        if (UnstableSessions > MaxUnstableSessions) return DisconnectKind.ReconnectGaveUp;
+        return IsWaiting && nowMs - networkSince.Value >= (long)NetworkGiveUpAfter.TotalMilliseconds ? DisconnectKind.ReconnectGaveUp : null;
     }
+
+    /// <summary>Kopma sonrası ne yapılacak (StreamSession.ScheduleReconnect bunu uygular). <c>Cancelled</c>: çeviri
+    /// durduruldu ya da yeni oturum açıldı, deneme kesilir. <c>Stop</c>: yeniden denenmez, kullanıcıya bu neden ve
+    /// "Yeniden bağlan" gösterilir. <c>Retry</c>: <c>Delay</c> sn sonra yeniden denenir, ana ekranda <c>Shown</c> görünür;
+    /// <c>Waiting</c>: uzun bekleme (PS5'e ulaşılamıyor).</summary>
+    public readonly record struct Step(bool Cancelled, DisconnectKind? Stop, int Delay, DisconnectReason? Shown, bool Waiting)
+    {
+        public static Step Cancel => new(true, null, 0, null, false);
+        public static Step StopWith(DisconnectKind kind) => new(false, kind, 0, null, false);
+        public static Step Retry(int delay, DisconnectReason shown, bool waiting) => new(false, null, delay, shown, waiting);
+    }
+
+    /// <summary>Kopmadan sonraki adım. <paramref name="running"/>: çeviri hâlâ bu oturum için sürüyor mu (durdurulduysa hiçbir
+    /// şey sayılmaz). <paramref name="baseDelay"/>: <see cref="ReconnectPolicy.NextDelay"/> beklemesi; ağ hatasında
+    /// <see cref="MaxNetworkDelay"/> ile sınırlanır.</summary>
+    public Step Next(DisconnectReason reason, bool running, int baseDelay, long nowMs)
+    {
+        if (!running) return Step.Cancel;
+        if (Ended(reason.Kind, nowMs) is { } stop) return Step.StopWith(stop);
+        if (!IsNetwork(reason.Kind)) return Step.Retry(baseDelay, reason, false);
+        var delay = Math.Min(baseDelay, MaxNetworkDelay);
+        return IsWaiting ? Step.Retry(delay, new DisconnectReason(DisconnectKind.Unreachable), true) : Step.Retry(delay, reason, false);
+    }
+
+    /// <summary>Uzun beklemedeki deneme satırı (Mac/iPhone ve Android'de aynı biçim).</summary>
+    public static string WaitingLine(string reason, int attempt, int delay, int waited) =>
+        $"PS5 oturumu: PS5'e ulaşılamıyor (kopma nedeni {reason}), yeniden deneme {attempt}, bekleme {delay} sn; " +
+        $"{waited} sn'dir deneniyor, en çok {(int)NetworkGiveUpAfter.TotalMinutes} dk";
+
+    /// <summary>Ağ hatalarından sonra oturum yeniden kurulduysa yazılan satır; ağ hatası yoksa null.</summary>
+    public string? CameBackLine(long nowMs) =>
+        NetworkFailures > 0 ? $"PS5 geri geldi, oturum yeniden kuruldu ({NetworkFailures} denemeden sonra, {WaitedSeconds(nowMs)} sn)" : null;
 }
 
 /// <summary>
@@ -653,7 +719,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
     private readonly PictureWatchdog watchdog = new();
     /// <summary>PS5'teki Uzaktan Oynatma çöktüyse en çok iki kez yeniden denenir (yalnız kuyrukta).</summary>
     private readonly CrashRetryLimit crashLimit = new();
-    /// <summary>PS5 akışı kendisi kapattıysa en çok bir, ağ kopmasında art arda en çok beş kez yeniden denenir (yalnız kuyrukta).</summary>
+    /// <summary>PS5 akışı kendisi kapattıysa en çok bir kez; ağ kopmasında PS5 ağa dönene kadar (en çok 15 dk) yeniden denenir (yalnız kuyrukta).</summary>
     private readonly ReconnectLimit retryLimit = new();
     /// <summary>Yalnız kuyrukta okunup yazılır.</summary>
     private SessionBox? box;
@@ -838,7 +904,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
         queue.PostAfter(TimeSpan.FromSeconds(2), () =>
         {
             if (!IsCurrent(current)) return;
-            var atHost = ConsoleDiscovery.Discover(console.Host, TimeSpan.FromSeconds(2));
+            var atHost = ConsoleDiscovery.Discover(console.Host, TimeSpan.FromSeconds(2), [console.Kind]);
             if (atHost.Any(c => c.IsAwake))
             {
                 SetStep(ConnectStep.Opening);
@@ -899,6 +965,7 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
                     policy.Connected(Environment.TickCount64);
                     wakePolicy.Streamed();
                     crashLimit.Reset();
+                    if (retryLimit.CameBackLine(Environment.TickCount64) is { } cameBack) RemotePlayLog.Note(cameBack);
                     retryLimit.Connected(Environment.TickCount64);
                     search.Connected();
                     streaming = true;
@@ -1065,22 +1132,30 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
     {
         NetworkLoad.Shared.Retry();
         reason = search.Classify(reason, console.Host);
-        // PS5 kapattı ya da ağ denemeleri bitti: sınırsız döngü yerine dur, nedeni ve "Yeniden bağlan"ı göster (GitHub #353).
-        if (IsCurrent(current) && retryLimit.Ended(reason.Kind, Environment.TickCount64) is { } stop)
+        var now = Environment.TickCount64;
+        var step = retryLimit.Next(reason, IsCurrent(current), policy.NextDelay(inUse: reason.Kind == DisconnectKind.InUse), now);
+        if (step.Cancelled)
         {
-            RemotePlayLog.Note($"PS5 oturumu: yeniden bağlanma durduruldu ({stop}; PS5 kapattı {retryLimit.ConsoleClosed}, ağ {retryLimit.NetworkFailures} kez)");
+            // Çeviri durduruldu ya da yeni oturum açıldı: deneme kurulmaz.
+            Emit(new SessionState(SessionPhase.Disconnected, reason));
+            return;
+        }
+        if (step.Stop is { } stop)
+        {
+            // PS5 kapattı ya da ağ denemeleri bitti: sınırsız döngü yerine dur, nedeni ve "Yeniden bağlan"ı göster (GitHub #353).
+            RemotePlayLog.Note($"PS5 oturumu: yeniden bağlanma durduruldu ({stop}; PS5 kapattı {retryLimit.ConsoleClosed}, ağ {retryLimit.NetworkFailures} kez, {retryLimit.WaitedSeconds(now)} sn)");
             GiveUp();
             Emit(new SessionState(SessionPhase.Disconnected, new DisconnectReason(stop)));
             return;
         }
-        Emit(new SessionState(SessionPhase.Disconnected, reason));
-        if (!IsCurrent(current)) return;
-        var delay = policy.NextDelay(inUse: reason.Kind == DisconnectKind.InUse);
+        Emit(new SessionState(SessionPhase.Disconnected, step.Shown));
         // Kopmanın nedeni ve kaçıncı sessiz deneme olduğu tek satırda (Mac/iPhone ve Android'de aynı biçim).
-        RemotePlayLog.Note($"PS5 oturumu: kopma nedeni {reason.Kind}; sessiz yeniden bağlanma (ağ {retryLimit.NetworkFailures}/" +
-            $"{ReconnectLimit.MaxNetworkRetries}, PS5 kapattı {retryLimit.ConsoleClosed}/{ReconnectLimit.MaxConsoleClosedRetries}): " +
-            $"{delay} sn sonra yeniden denenecek");
-        queue.PostAfter(TimeSpan.FromSeconds(delay), () => Connect(current));
+        RemotePlayLog.Note(step.Waiting
+            ? ReconnectLimit.WaitingLine(reason.Kind.ToString(), retryLimit.NetworkFailures, step.Delay, retryLimit.WaitedSeconds(now))
+            : $"PS5 oturumu: kopma nedeni {reason.Kind}; sessiz yeniden bağlanma (ağ {retryLimit.NetworkFailures}/" +
+              $"{ReconnectLimit.MaxNetworkRetries}, PS5 kapattı {retryLimit.ConsoleClosed}/{ReconnectLimit.MaxConsoleClosedRetries}): " +
+              $"{step.Delay} sn sonra yeniden denenecek");
+        queue.PostAfter(TimeSpan.FromSeconds(step.Delay), () => Connect(current));
     }
 
     private void Emit(SessionState state)
@@ -1152,7 +1227,8 @@ public sealed class StreamSession : IStreamSession, IGameVideoSource
                     box.High = quality == NativeMethods.QualityHigh;
                     box.native = NativeMethods.SessionStart(console.Host, key, morningPointer, account, NativeFps(owner.GameVideo is not null),
                                                             owner.RequestedFps, videoHeight, (nint)frame, owner.WantsAudio ? (nint)audio : 0,
-                                                            (nint)eventCallback, (nint)log, GCHandle.ToIntPtr(box.handle), quality);
+                                                            (nint)eventCallback, (nint)log, GCHandle.ToIntPtr(box.handle), quality,
+                                                            console.Kind == ConsoleKind.PS5);
                 }
             }
             catch (Exception error)

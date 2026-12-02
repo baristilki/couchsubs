@@ -9,18 +9,21 @@ using CouchSubs.Core;
 
 namespace CouchSubs.RemotePlay;
 
-/// <summary>Yerel ağdaki PS5'leri bulur ve uyutulmuş olanı uyandırır.</summary>
+/// <summary>Yerel ağdaki PS5 ve PS4'leri bulur ve uyutulmuş olanı uyandırır.</summary>
 public static class ConsoleDiscovery
 {
     internal const string Broadcast = "255.255.255.255";
 
     /// <summary><paramref name="host"/> verilirse yalnız o adrese sorulur (genel yayın bazı ağlarda engellenebiliyor).
-    /// İptal, beklemeyi bırakır; arka plandaki arama süresi dolunca kendiliğinden biter.</summary>
-    public static Task<IReadOnlyList<ConsoleInfo>> DiscoverAsync(string? host = null, TimeSpan? timeout = null, CancellationToken ct = default)
+    /// İptal, beklemeyi bırakır; arka plandaki arama süresi dolunca kendiliğinden biter. <paramref name="kinds"/>: aranan türler
+    /// (verilmezse PS5 ve PS4; kayıtlı konsol yalnız kendi türüyle aranır).</summary>
+    public static Task<IReadOnlyList<ConsoleInfo>> DiscoverAsync(string? host = null, TimeSpan? timeout = null, CancellationToken ct = default,
+                                                                 IReadOnlyList<ConsoleKind>? kinds = null)
     {
         var duration = timeout ?? TimeSpan.FromSeconds(3);
+        var wanted = kinds ?? ConsoleTarget.All;
         // Arama süre boyunca uyuyarak bekler; iş havuzunu tutmamak için ayrı iş parçacığında çalışır.
-        return Task.Factory.StartNew(() => Discover(host, duration), CancellationToken.None,
+        return Task.Factory.StartNew(() => Discover(host, duration, wanted), CancellationToken.None,
                                      TaskCreationOptions.LongRunning, TaskScheduler.Default).WaitAsync(ct);
     }
 
@@ -48,13 +51,13 @@ public static class ConsoleDiscovery
         return info is null ? null : RunningGame.Create(info.RunningAppTitleId, info.RunningAppName);
     }
 
-    /// <summary>Kayıtlı PS5'i dinlenme modundan uyandırır.</summary>
+    /// <summary>Kayıtlı konsolu (PS5 ya da PS4) dinlenme modundan uyandırır.</summary>
     public static void Wake(RegisteredConsole console)
     {
         var credential = console.WakeCredential ?? throw new InvalidOperationException("Registration key is not a wake credential");
         NativeMethods.EnsureInitialized();
-        var result = NativeMethods.cs_wake(console.Host, credential);
-        if (result != 0) throw new InvalidOperationException($"PS5 wake-up could not be sent ({result})");
+        var result = NativeMethods.cs_wake_kind(console.Host, credential, console.Kind == ConsoleKind.PS5 ? 1 : 0);
+        if (result != 0) throw new InvalidOperationException($"{console.Kind.Name()} wake-up could not be sent ({result})");
     }
 
     private sealed class Collector
@@ -63,7 +66,7 @@ public static class ConsoleDiscovery
     }
 
     /// <summary>Bloklayan arama (oturum kuyruğu ve DiscoverAsync kullanır).</summary>
-    internal static unsafe IReadOnlyList<ConsoleInfo> Discover(string? host, TimeSpan timeout)
+    internal static unsafe IReadOnlyList<ConsoleInfo> Discover(string? host, TimeSpan timeout, IReadOnlyList<ConsoleKind> kinds)
     {
         NativeMethods.EnsureInitialized();
         // Adres verilmezse yerel ağdaki her adrese ayrı ayrı sorulur; genel yayına PS5'ten yanıt
@@ -75,27 +78,32 @@ public static class ConsoleDiscovery
         try
         {
             for (var i = 0; i < targets.Count; i++) strings[i] = Marshal.StringToCoTaskMemUTF8(targets[i]);
-            delegate* unmanaged[Cdecl]<byte*, byte*, int, byte*, byte*, byte*, nint, void> callback = &OnConsole;
+            delegate* unmanaged[Cdecl]<byte*, byte*, int, byte*, byte*, byte*, int, byte*, nint, void> callback = &OnConsole;
             fixed (nint* pointer = strings)
-                NativeMethods.cs_discover_id(pointer, strings.Length, (int)timeout.TotalMilliseconds, (nint)callback, GCHandle.ToIntPtr(handle));
+                NativeMethods.cs_discover_kind(pointer, strings.Length, (int)timeout.TotalMilliseconds, ConsoleTarget.NativeMask(kinds),
+                                               (nint)callback, GCHandle.ToIntPtr(handle));
         }
         finally
         {
             foreach (var pointer in strings) Marshal.FreeCoTaskMem(pointer);
             handle.Free();
         }
-        NetworkLoad.Shared.Discovery(SweepPacing.IsSweep(targets.Count), SweepPacing.PlannedPackets(targets.Count, (int)timeout.TotalMilliseconds));
+        NetworkLoad.Shared.Discovery(SweepPacing.IsSweep(targets.Count),
+                                     SweepPacing.PlannedPackets(targets.Count, (int)timeout.TotalMilliseconds) * Math.Max(1, kinds.Distinct().Count()));
         lock (collector) return [.. collector.Hosts.Values.OrderBy(c => c.Host, StringComparer.Ordinal)];
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static unsafe void OnConsole(byte* host, byte* name, int awake, byte* titleId, byte* appName, byte* hostId, nint user)
+    private static unsafe void OnConsole(byte* host, byte* name, int awake, byte* titleId, byte* appName, byte* hostId, int kind,
+                                         byte* systemVersion, nint user)
     {
         try
         {
             if (GCHandle.FromIntPtr(user).Target is not Collector collector || NativeMethods.Utf8(host) is not { } address) return;
-            var info = new ConsoleInfo(address, NativeMethods.Utf8(name) ?? "PS5", awake != 0, NativeMethods.Utf8(titleId), NativeMethods.Utf8(appName),
-                                       NativeMethods.Utf8(hostId));
+            var consoleKind = kind == 4 ? ConsoleKind.PS4 : ConsoleKind.PS5;
+            var info = new ConsoleInfo(address, NativeMethods.Utf8(name) ?? consoleKind.Name(), awake != 0, NativeMethods.Utf8(titleId),
+                                       NativeMethods.Utf8(appName), NativeMethods.Utf8(hostId),
+                                       ConsoleTarget.From(consoleKind, NativeMethods.Utf8(systemVersion)));
             lock (collector) collector.Hosts[info.Host] = info;
         }
         catch

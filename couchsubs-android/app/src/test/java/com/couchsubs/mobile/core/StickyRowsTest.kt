@@ -26,6 +26,36 @@ class StickyRowsTest {
         assertEquals("Get in the sea plane", rows.text("Get in the sea plane", 9500))
     }
 
+    /**
+     * Lies of P (#1576, beta.117 günlüğü): kenardan kesilen HUD yazısı ("rm of Steel") konuşmanın yanında sabit
+     * sayıldıktan sonra tek başına yeniden belirince (başka okunuşlarla da) altyazı gibi çevrilip TV'de asılı kalmaz. Görev
+     * satırı (kırıntı değil) ve konuşma hatırlanmaz; oturum sıfırlanınca hatırlanan yazı unutulur.
+     */
+    @Test fun rememberedHudLabelIsDroppedWhenAlone() {
+        val rows = StickyRows()
+        assertEquals("rm of Steel", rows.text("rm of Steel", 0))
+        assertEquals("Gemini will restart soon.", rows.text("Gemini will restart soon.\nrm of Steel", 3000))
+        assertEquals("Gemini will restart soon.", rows.text("Gemini will restart soon.\nrm of Steel", 6000))
+        assertEquals(listOf("rm of Steel"), rows.newlySticky)
+        assertEquals("", rows.text("", 9000))
+        assertEquals("", rows.text("rm of Stccl", 20_000))
+        assertEquals(listOf("rm of Stccl"), rows.newlyHud)
+        assertEquals("", rows.text("Arm of Steel", 20_500))
+        assertEquals("", rows.text("of Steel", 21_000))
+        val line = "Arm yourself with one of the weapons over there."
+        assertEquals(line, rows.text(line, 22_000))
+        rows.reset()
+        assertEquals("rm of Steel", rows.text("rm of Steel", 30_000))
+
+        val mission = StickyRows()
+        mission.text(objective, 0)
+        mission.text("Yeah!\n$objective", 3000)
+        mission.text("Yeah!\n$objective", 6000)
+        assertEquals(listOf(objective), mission.newlySticky)
+        mission.text("", 9000)
+        assertEquals(objective, mission.text(objective, 20_000))
+    }
+
     /** Konuşan adıyla başlayan satır uzun süre ekranda kalsa da görev/HUD sayılmaz (Mac, Windows ile aynı). */
     @Test fun speakerLineIsNeverSticky() {
         val rows = StickyRows()

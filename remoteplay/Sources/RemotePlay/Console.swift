@@ -15,44 +15,54 @@ public struct ConsoleInfo: Codable, Hashable, Sendable {
     /// PS5'in değişmeyen kimliği (keşif yanıtındaki `host-id`: PS5'in MAC adresi, 12 onaltılık hane; bkz.
     /// `ConsoleIdentity.normalized`). Adı ve adresi değişse de aynı kalır; yanıtta yoksa nil.
     public let hostId: String?
+    /// libchiaki hedefi (`ConsoleTarget`): türü (PS5/PS4) ve PS4'ün sistem yazılımına göre protokol sürümü. Yoksa PS5
+    /// (yalnız PS5 aranırken yazılmış kayıtlar ve testler).
+    public let target: Int?
 
     public init(host: String, name: String, isAwake: Bool, runningAppTitleId: String? = nil, runningAppName: String? = nil,
-                hostId: String? = nil) {
+                hostId: String? = nil, target: Int? = nil) {
         self.host = host
         self.name = name
         self.isAwake = isAwake
         self.runningAppTitleId = runningAppTitleId
         self.runningAppName = runningAppName
         self.hostId = ConsoleIdentity.normalized(hostId)
+        self.target = target
     }
+
+    /// Konsolun türü (hedef bilinmiyorsa PS5).
+    public var kind: ConsoleKind { ConsoleTarget.kind(of: target ?? ConsoleTarget.ps5v1) }
 }
 
-/// Yerel ağdaki PS5'leri bulur ve uyutulmuş olanı uyandırır.
+/// Yerel ağdaki PS5 ve PS4'leri bulur ve uyutulmuş olanı uyandırır.
 public enum Console {
-    /// `host` verilirse yalnız o adrese sorulur (genel yayın bazı ağlarda engellenebiliyor).
-    public static func discover(timeout: Duration = .seconds(3), host: String? = nil) async -> [ConsoleInfo] {
+    /// `host` verilirse yalnız o adrese sorulur (genel yayın bazı ağlarda engellenebiliyor). `kinds`: aranan türler
+    /// (kurulumda ikisi; kayıtlı konsol yalnız kendi türüyle aranır).
+    public static func discover(timeout: Duration = .seconds(3), host: String? = nil,
+                                kinds: [ConsoleKind] = ConsoleKind.all) async -> [ConsoleInfo] {
         // Arama birkaç saniye uyuyarak bekler; Swift'in iş havuzunu tutmamak için ayrı kuyrukta çalışır.
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: search(timeout: timeout, host: host))
+                continuation.resume(returning: search(timeout: timeout, host: host, kinds: kinds))
             }
         }
     }
 
-    /// Kayıtlı PS5'i dinlenme modundan uyandırır.
+    /// Kayıtlı konsolu (PS5 ya da PS4) dinlenme modundan uyandırır.
     public static func wake(_ console: RegisteredConsole) throws {
         guard let credential = console.wakeCredential else { throw ChiakiError(code: CHIAKI_ERR_INVALID_DATA) }
         let logger = ChiakiLogger()
         // Günlük çağrı bitene dek yaşamalı: Swift onu son kullanımda (`pointer` okununca) bırakabilir, libchiaki ise
         // uyandırma sırasında günlüğe yazar (serbest kalmış belleğe yazmak chiaki_log'da çökertir).
         let error = withExtendedLifetime(logger) {
-            chiaki_discovery_wakeup(logger.pointer, nil, console.host, credential, true)
+            chiaki_discovery_wakeup(logger.pointer, nil, console.host, credential, console.kind == .ps5)
         }
         guard error.isSuccess else { throw ChiakiError(code: error) }
     }
 
     private final class Collector {
         var hosts: [String: ConsoleInfo] = [:]
+        var kinds: Set<ConsoleKind> = [.ps5]
         let lock = NSLock()
     }
 
@@ -88,7 +98,15 @@ public enum Console {
         }
     }
 
-    static func search(timeout: Duration, host: String?) -> [ConsoleInfo] {
+    /// Arama paketi: türün kapısı (PS5 9302, PS4 987) ve protokol sürümü.
+    static func probe(_ kind: ConsoleKind) -> (port: UInt16, version: String) {
+        switch kind {
+        case .ps5: return (UInt16(CHIAKI_DISCOVERY_PORT_PS5), CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5)
+        case .ps4: return (UInt16(CHIAKI_DISCOVERY_PORT_PS4), CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS4)
+        }
+    }
+
+    static func search(timeout: Duration, host: String?, kinds: [ConsoleKind] = ConsoleKind.all) -> [ConsoleInfo] {
         let logger = ChiakiLogger()
         let sendErrors = SendErrorDigest()
         logger.shouldWrite = { sendErrors.admit($0) }
@@ -104,24 +122,32 @@ public enum Console {
         defer { chiaki_discovery_fini(discovery) }
 
         let collector = Collector()
+        collector.kinds = Set(kinds)
         let user = Unmanaged.passUnretained(collector).toOpaque()
         guard chiaki_discovery_thread_start(thread, discovery, { host, user in
-            guard let host, let user, chiaki_discovery_host_is_ps5(host), let address = host.pointee.host_addr else { return }
+            guard let host, let user, let address = host.pointee.host_addr else { return }
             let collector = Unmanaged<Collector>.fromOpaque(user).takeUnretainedValue()
+            let kind = ConsoleTarget.kind(protocolVersion: host.pointee.device_discovery_protocol_version.map { String(cString: $0) })
+            guard collector.kinds.contains(kind) else { return }
+            let target = ConsoleTarget.from(kind: kind, systemVersion: host.pointee.system_version.map { String(cString: $0) })
             let info = ConsoleInfo(host: String(cString: address),
-                                   name: host.pointee.host_name.map { String(cString: $0) } ?? "PS5",
+                                   name: host.pointee.host_name.map { String(cString: $0) } ?? kind.displayName,
                                    isAwake: host.pointee.state == CHIAKI_DISCOVERY_HOST_STATE_READY,
                                    runningAppTitleId: host.pointee.running_app_titleid.map { String(cString: $0) },
                                    runningAppName: host.pointee.running_app_name.map { String(cString: $0) },
-                                   hostId: host.pointee.host_id.map { String(cString: $0) })
+                                   hostId: host.pointee.host_id.map { String(cString: $0) },
+                                   target: target)
             collector.lock.lock()
             collector.hosts[info.host] = info
             collector.lock.unlock()
         }, user).isSuccess else { return [] }
 
-        let version = strdup(CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5)
-        defer { free(version) }
-        var packet = ChiakiDiscoveryPacket(cmd: CHIAKI_DISCOVERY_CMD_SRCH, protocol_version: version, user_credential: 0)
+        // Her tür için ayrı paket (kapı ve protokol sürümü farklı). Kayıtlı PS5 aranırken yalnız PS5 paketi gider.
+        let probes = kinds.map { kind -> (port: UInt16, version: UnsafeMutablePointer<CChar>) in
+            let probe = probe(kind)
+            return (probe.port, strdup(probe.version)!)
+        }
+        defer { for probe in probes { free(probe.version) } }
 
         // Adres verilmezse yerel ağdaki her adrese ayrı ayrı sorulur; macOS'ta genel yayına PS5'ten
         // yanıt gelmeyebiliyor, tek tek sorgu her ağda çalışıyor.
@@ -135,17 +161,21 @@ public enum Console {
         while ContinuousClock.now < end {
             for target in SweepPacing.sendsInRound(round, targetCount: targets.count) ? targets : [] {
                 if sweep && ContinuousClock.now >= end { break }
-                var address = sockaddr_in()
-                address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-                address.sin_family = sa_family_t(AF_INET)
-                address.sin_port = in_port_t(CHIAKI_DISCOVERY_PORT_PS5).bigEndian
-                address.sin_addr.s_addr = target
-                withUnsafeMutablePointer(to: &address) {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        _ = chiaki_discovery_send(discovery, &packet, $0, MemoryLayout<sockaddr_in>.size)
+                for probe in probes {
+                    var packet = ChiakiDiscoveryPacket(cmd: CHIAKI_DISCOVERY_CMD_SRCH, protocol_version: probe.version,
+                                                       user_credential: 0)
+                    var address = sockaddr_in()
+                    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                    address.sin_family = sa_family_t(AF_INET)
+                    address.sin_port = in_port_t(probe.port).bigEndian
+                    address.sin_addr.s_addr = target
+                    withUnsafeMutablePointer(to: &address) {
+                        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                            _ = chiaki_discovery_send(discovery, &packet, $0, MemoryLayout<sockaddr_in>.size)
+                        }
                     }
+                    sent += 1
                 }
-                sent += 1
                 if sweep { usleep(SweepPacing.paceMicroseconds) }
             }
             round += 1
@@ -201,5 +231,17 @@ public enum Console {
         guard hostCount > 1, hostCount <= 1023 else { return [] }
         let network = address & netmask
         return (1..<hostCount).map { network + $0 }.filter { $0 != address }
+    }
+}
+
+/// Kurulumdaki konsol aramasının remoteplay.log satırı (Windows ve Android `ConsoleSearchLog` ile aynı). PS4'te kaydın hangi
+/// hedefle yapılacağı da yazılır (sistem yazılımından seçilen `ConsoleTarget`).
+public enum ConsoleSearchLog {
+    public static func line(_ found: [ConsoleInfo]) -> String {
+        "Konsol araması: " + (found.isEmpty ? "bulunamadı" : found.map { console in
+            "\(console.name) \(console.host)"
+                + (console.kind == .ps4 ? " (PS4, hedef \(console.target ?? ConsoleTarget.ps4v10))" : "")
+                + (console.isAwake ? "" : " (dinlenmede)")
+        }.joined(separator: ", "))
     }
 }

@@ -131,10 +131,18 @@ struct PhoneTwinLayer: View {
 }
 
 /// Oyun penceresinin (PS Remote Play, chiaki-ng ya da seçilen OBS/oyun penceresi) tam üstünde, kenarsız, tıklamaları
-/// geçiren saydam panel: telefonun Türkçe ikizi orada, telefonun üstünde çizilir. Yakalama yalnız oyun penceresini aldığı
-/// için bu panel okunmaz.
+/// geçiren saydam panel. İki iş görür: telefonun Türkçe ikizi ("Ekranı yerinde Türkçe çiz") ve "Yerinde çevirileri oyun
+/// penceresinin üstünde göster" (#1479, #1616): altyazı saydam pencerede gösterilirken telefon balonları, harita kartı ve ek
+/// alanlar bu panelde kendi yerlerinde çizilir (yayın penceresindeki `GamePhoneBlocks` ve `ScreenTextBlocks`); altyazı
+/// satırları altyazı penceresinde kalır. Yakalama yalnız oyun penceresini aldığı için bu panel okunmaz.
+///
+/// Pencerenin yeri saniyede 10 kez yoklanır (`GameWindowPlacement.trackInterval`): taşınınca, boyu değişince, başka ekrana
+/// geçince panel de gider. Panel her zaman üstte değildir: oyun penceresinin hemen önüne konur (`order(.above, relativeTo:)`),
+/// önüne başka bir pencere gelince panel de onun arkasında kalır; oyun penceresi öne alınınca (tıklandı) yeniden üstüne
+/// geçer. Pencere küçültülür, başka bir masaüstüne geçer ya da kapanırsa panel gizlenir ve öğeler eskisi gibi altyazı
+/// penceresinde gösterilir (`AppModel.drawsOverGameWindow`).
 @MainActor
-final class PhoneTwinOverlayController {
+final class GameWindowOverlayController {
     private weak var model: AppModel?
     private var panel: NSPanel?
     private var timer: Timer?
@@ -143,31 +151,55 @@ final class PhoneTwinOverlayController {
     func attach(_ model: AppModel) {
         guard self.model == nil else { return }
         self.model = model
-        // Pencerenin yeri saniyede 4 kez yoklanır (kullanıcı oyun penceresini taşıyabilir); çapa değişince de.
-        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: GameWindowPlacement.trackInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.update() }
         }
-        changes = model.phoneAnchorFeed.$pose.map { $0 != nil }.removeDuplicates().sink { [weak self] _ in
+        // Çapa ya da çizilecek öğeler değişince beklemeden.
+        changes = model.objectWillChange.merge(with: model.phoneAnchorFeed.objectWillChange).sink { [weak self] _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.update() } }
         }
     }
 
     private func update() {
-        guard let model, model.phoneAnchor != nil, model.phoneAnchorFeed.pose != nil,
-              let id = model.capturedWindow?.windowID, let frame = Self.screenFrame(of: id) else {
+        guard let model else { return }
+        let twin = model.phoneAnchor != nil && model.phoneAnchorFeed.pose != nil
+        let applies = GameWindowPlacement.applies(enabled: model.settings.inPlaceOverGameWindow,
+                                                  showsOnComputer: model.settings.output.showsOnComputer,
+                                                  readsWindow: model.capturedWindow != nil)
+        guard twin || applies, let stream = model.capturedWindow, let id = stream.windowID,
+              let primary = NSScreen.screens.first else {
+            setOver(false)
+            panel?.orderOut(nil)
+            return
+        }
+        let info = Self.windowInfo(id)
+        let frame = GameWindowPlacement.area(window: info?.bounds, onScreen: info?.onScreen == true, captured: stream.capturedSize,
+                                             primaryScreenHeight: primary.frame.maxY)
+        setOver(applies && frame != nil)
+        let hasItems = !model.overlayPhoneItems.isEmpty || !model.layeredItems.isEmpty
+        guard let frame, twin || hasItems else {
             panel?.orderOut(nil)
             return
         }
         let panel = self.panel ?? makePanel(model)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        // Oyun penceresinin hemen önünde dur: önüne başka pencere gelince arkasında kal, oyun öne alınınca yeniden üstüne geç.
+        if !panel.isVisible || Self.nearestAbove(id) != CGWindowID(panel.windowNumber) {
+            panel.order(.above, relativeTo: Int(id))
+        }
+    }
+
+    /// Altyazı penceresi telefonu ve yerinde çizilen öğeleri ancak katman gerçekten çizerken bırakır.
+    private func setOver(_ over: Bool) {
+        guard let model, model.drawsOverGameWindow != over else { return }
+        model.drawsOverGameWindow = over
     }
 
     private func makePanel(_ model: AppModel) -> NSPanel {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        panel.isFloatingPanel = true
-        panel.level = .statusBar
+        panel.isFloatingPanel = false
+        panel.level = .normal
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.backgroundColor = .clear
         panel.isOpaque = false
@@ -175,21 +207,49 @@ final class PhoneTwinOverlayController {
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.ignoresMouseEvents = true
-        let host = NSHostingView(rootView: PhoneTwinLayer(feed: model.phoneAnchorFeed))
+        let host = NSHostingView(rootView: GameWindowLayer(feed: model.phoneAnchorFeed).environmentObject(model))
         host.sizingOptions = []
         panel.contentView = host
         self.panel = panel
         return panel
     }
 
-    /// Pencerenin ekrandaki çerçevesi (AppKit koordinatı, sol alt başlangıç); pencere ekranda değilse nil.
-    static func screenFrame(of id: CGWindowID) -> NSRect? {
+    /// Pencerenin ekrandaki çerçevesi (Core Graphics: ana ekranın sol üstü başlangıç) ve ekranda olup olmadığı (küçültülmüş ya
+    /// da başka masaüstündeyse değil).
+    static func windowInfo(_ id: CGWindowID) -> (bounds: CGRect, onScreen: Bool)? {
         guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first,
-              (info[kCGWindowIsOnscreen as String] as? Bool) == true,
               let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-              let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-              let primary = NSScreen.screens.first else { return nil }
-        // Core Graphics: ana ekranın sol üstü başlangıç, aşağı doğru artar.
-        return NSRect(x: rect.minX, y: primary.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
+              let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
+        return (rect, (info[kCGWindowIsOnscreen as String] as? Bool) == true)
+    }
+
+    /// Ekranda pencerenin hemen önündeki pencere (yoksa nil). Liste önden arkaya sıralıdır; sonuncusu en yakını.
+    static func nearestAbove(_ id: CGWindowID) -> CGWindowID? {
+        let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements], id) as? [[String: Any]]
+        return (above?.last?[kCGWindowNumber as String] as? NSNumber).map { CGWindowID($0.uint32Value) }
+    }
+}
+
+/// Oyun penceresinin üstündeki katmanın içeriği; kap oyun karesinin tamamıdır (yayın penceresi gibi).
+struct GameWindowLayer: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var feed: PhoneAnchorFeed
+
+    var body: some View {
+        ZStack {
+            if model.drawsPhoneInPlace {
+                PhoneTwinLayer(feed: feed)
+            } else if model.drawsOverGameWindow, !model.overlayPhoneItems.isEmpty {
+                GamePhoneBlocks(items: model.overlayPhoneItems)
+                    .transition(.opacity)
+            }
+            if model.drawsOverGameWindow {
+                // Aynı yazıyı çizen iki kutudan yalnız biri: "Ekranı çevir" otomatik ekran yazısının üstüne geçer (#827).
+                let screenText = model.layeredItems
+                if !screenText.isEmpty { ScreenTextBlocks(items: screenText) }
+            }
+        }
+        .animation(.easeOut(duration: 0.25), value: model.overlayPhoneItems.isEmpty)
+        .allowsHitTesting(false)
     }
 }

@@ -77,8 +77,7 @@ class MapPlaceCardTest {
             assertEquals(fragment.getString("text"), fragment.getBoolean("cut"), RegionWatcher.cutAtAreaLeftEdge(line(fragment), area.region))
         }
         // Hazır mesaj alanının okumasında kesik parçalar çeviriye girmez.
-        val kept = RegionWatcher.withoutPresetFragments(Reading(fragments.map(::line)), area)
-        val candidate = RegionWatcher.candidate(kept, area.region, styled = true)
+        val candidate = RegionWatcher.candidate(Reading(fragments.map(::line)), area.region, styled = true, kind = ScreenTextKind.PHONE)
         val joined = candidate.paragraphs.joinToString(" ")
         assertTrue(joined, joined.contains("Just saw Moses"))
         for (fragment in fragments.filter { it.getBoolean("cut") }) assertFalse(joined, joined.contains(fragment.getString("text")))

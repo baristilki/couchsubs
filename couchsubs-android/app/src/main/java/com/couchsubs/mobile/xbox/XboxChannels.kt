@@ -97,6 +97,68 @@ object XboxChannels {
         return buffer.array()
     }
 
+    /**
+     * Xbox'ın `message` kanalından gönderdiği oturum sonu bildirimi
+     * (`/streaming/sessionLifetimeManagement/serverInitiatedDisconnect`). `WarningForBeingIdle`: yayına
+     * `secondsUntilKick` sn içinde kumanda girdisi gelmezse Xbox oturumu `KickForBeingIdle` ile kapatır (#1432, #1488:
+     * oyuncu Xbox'a bağlı kendi kumandasıyla oynar, yayına girdi gitmez; 15-70 dk'da bir kopuyordu).
+     */
+    data class ServerNotice(val id: String, val reason: String, val secondsUntilKick: Int?) {
+        val isIdleWarning: Boolean get() = reason == "WarningForBeingIdle"
+    }
+
+    fun serverNotice(text: String): ServerNotice? = try {
+        val json = JSONObject(text)
+        if (!json.optString("target").endsWith("/serverInitiatedDisconnect")) {
+            null
+        } else {
+            val content = try { JSONObject(json.optString("content")) } catch (error: Exception) { JSONObject() }
+            ServerNotice(json.optString("id"), content.optString("reason").ifEmpty { "?" },
+                if (content.has("secondsUntilKick")) content.optInt("secondsUntilKick") else null)
+        }
+    } catch (error: Exception) {
+        null
+    }
+
+    /** Xbox'ın başlattığı işlemin (TransactionStart) yanıtı; yanıtsız uyarıyı Xbox 1,5 sn arayla yineler. */
+    fun transactionComplete(id: String): String =
+        JSONObject().put("type", "TransactionComplete").put("content", "\"\"").put("id", id).put("cv", "").toString()
+
+    /**
+     * Boşta uyarısına yanıt: sol çubukta oyunların ölü bölgesinde kalan küçük bir itiş (~%12,5), [IDLE_RECENTER_MS]
+     * sonra ortaya dönüş. Xbox bunu yayından gelen kullanıcı girdisi sayar ve boşta sayacını sıfırlar.
+     */
+    const val IDLE_PULSE_LEFT_THUMB_X: Short = 4096
+    const val IDLE_RECENTER_MS = 32L
+
+    /**
+     * `input` kanalının kumanda paketi (Input/Packet.ts, rapor türü 2 = Gamepad): tür (u16), sıra no (u32), zaman
+     * (f64, ms), kare sayısı (u8 = 1), kumanda no (u8 = 0), düğmeler (u16), dört eksen (i16), iki tetik (u16),
+     * fiziksellik (u32 LE = 1, u32 BE = 1). 38 bayt; iPhone'daki `gamepadPacket` ile aynı.
+     */
+    fun gamepadPacket(sequence: Int, timestampMs: Double, leftThumbX: Short = 0): ByteArray {
+        val buffer = ByteBuffer.allocate(38).order(ByteOrder.LITTLE_ENDIAN)
+        buffer.putShort(2.toShort())
+        buffer.putInt(sequence)
+        buffer.putDouble(timestampMs)
+        buffer.put(1.toByte())
+        buffer.put(0.toByte())
+        buffer.putShort(0.toShort())
+        buffer.putShort(leftThumbX)
+        buffer.put(ByteArray(10))
+        buffer.putInt(1)
+        buffer.order(ByteOrder.BIG_ENDIAN).putInt(1)
+        return buffer.array()
+    }
+
+    /** Günlük satırı: boşta uyarısı ve verilen yanıt ya da Xbox'ın kapatma nedeni. */
+    fun noticeLine(notice: ServerNotice): String = when {
+        notice.isIdleWarning ->
+            "Xbox boşta uyarısı (${notice.secondsUntilKick ?: 0} sn sonra kapatacak): yanıtlandı, kumandadan küçük bir dokunuş gönderildi"
+        notice.reason == "KickForBeingIdle" -> "Xbox oturumu boşta kaldı diye kapattı (KickForBeingIdle)"
+        else -> "Xbox oturumu kapatıyor (${notice.reason})"
+    }
+
     /** Oynatıcının SDP düzeltmesi: stereo ses (`useinbandfec=1` ilk geçişte). */
     fun mungeOffer(sdp: String): String = sdp.replaceFirst("useinbandfec=1", "useinbandfec=1; stereo=1")
 }

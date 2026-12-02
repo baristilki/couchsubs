@@ -1,0 +1,1 @@
+0.9.130: Bilgisayara ya da telefona ilk bağlanma denemesi yanıtsız kalırsa TV yalnız ağı taramıyor, aynı adresi yeniden soruyor.

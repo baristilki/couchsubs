@@ -83,5 +83,5 @@ public class GameTermsTests
 
     /// <summary>Mac/iPhone ve Android'le aynı iz: üç platformun önbellek anahtarları aynı kalır.</summary>
     [Fact]
-    public void FingerprintMatchesTheOtherPlatforms() => Assert.Equal("g978a414e", Glossary.BuiltIn.Fingerprint);
+    public void FingerprintMatchesTheOtherPlatforms() => Assert.Equal("g596d6ac2", Glossary.BuiltIn.Fingerprint);
 }

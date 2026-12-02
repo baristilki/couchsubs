@@ -107,6 +107,12 @@ public partial class TvAppCard : UserControl
         LgSteps.Visibility = Visible((devModeOff || preview) && brand == TvBrand.Lg);
         SamsungSteps.Visibility = Visible((devModeOff || hostPcProblem || preview) && brand == TvBrand.Samsung);
         AndroidSteps.Visibility = Visible((devModeOff || preview) && brand == TvBrand.AndroidTv);
+        // Kablosuz hata ayıklama formu (#1433): eşli Android TV'de hata ayıklama kapalı görünürken ya da bağlantı/eşleme
+        // hatasında. Adres alanı boşsa TV'nin adresiyle dolar (port TV'den yazılır).
+        var wireless = paired && brand == TvBrand.AndroidTv && (devModeOff || (state.Kind == TvAppKind.Failed && ShowsWirelessFor(state.Error)));
+        WirelessSteps.Visibility = Visible(wireless);
+        if (wireless && WirelessAddress.Text.Length == 0 && controller?.Tv?.Host is { Length: > 0 } tvHost) WirelessAddress.Text = tvHost;
+        if (!wireless) WirelessProblem.Visibility = Visibility.Collapsed;
         HostUnit.Visibility = SamsungSteps.Visibility;
         AndroidChoice.Visibility = Visible(state.Kind == TvAppKind.ChooseAndroidTv);
         AndroidHosts.Children.Clear();
@@ -176,7 +182,8 @@ public partial class TvAppCard : UserControl
             or TvAppKind.ChooseAndroidTv or TvAppKind.NeedsPassphrase or TvAppKind.DevModeOff or TvAppKind.Working
             || (state.Kind == TvAppKind.UpToDate && (Detail.Text.Length > 0 || Reinstall.Visibility == Visibility.Visible)));
         Checklist.Visibility = Visible(LgSteps.Visibility == Visibility.Visible || SamsungSteps.Visibility == Visibility.Visible
-            || AndroidSteps.Visibility == Visibility.Visible || PassphraseArea.Visibility == Visibility.Visible);
+            || AndroidSteps.Visibility == Visibility.Visible || PassphraseArea.Visibility == Visibility.Visible
+            || WirelessSteps.Visibility == Visibility.Visible);
         // Hata kutusu: başlık (ne oldu) ve TvAppMessages'ın açıklaması (neden ve çözüm; paragraflar boş satırla ayrılır).
         ProblemBox.Title = state.Error is { } error ? text[ErrorTitle(error)] : null;
         ProblemBox.Message = TvAppMessages.Problem(state, brand, text, Services.LiveServices.TvInstallLogPath, controller?.ComputerAddress);
@@ -188,6 +195,10 @@ public partial class TvAppCard : UserControl
         else devModeWatch.Stop();
         if (state.Error == DevModeError.ForeignApp) Dispatcher.BeginInvoke(() => AskToReplaceForeign(state));
     }
+
+    /// <summary>Kablosuz hata ayıklama formunun hata kutusunun altında da görüneceği hatalar (Mac TVAppState.showsWirelessForm).</summary>
+    internal static bool ShowsWirelessFor(DevModeError? error) =>
+        error is DevModeError.Unreachable or DevModeError.NotPaired or DevModeError.PairingFailed or DevModeError.TvNotResponding;
 
     /// <summary>Kurulum hatalarının kısa başlığı (ne oldu; Mac TVErrorTitle); ayrıntı ve çözüm TvAppMessages.Problem'de.</summary>
     private static string ErrorTitle(DevModeError error) => error switch
@@ -209,6 +220,8 @@ public partial class TvAppCard : UserControl
         DevModeError.PackageBlocked => "The TV Blocks CouchSubs",
         DevModeError.ConnectionLost => "The Connection Dropped",
         DevModeError.ForeignApp => "Another App Is Installed",
+        DevModeError.NotPaired => "The TV Doesn't Know This Computer",
+        DevModeError.PairingFailed => "Pairing Didn't Work",
         _ => "The TV App Couldn't Be Installed",
     };
 
@@ -234,6 +247,25 @@ public partial class TvAppCard : UserControl
     {
         if (controller is not null && !string.IsNullOrWhiteSpace(Passphrase.Text))
             await controller.InstallTvAppAsync(Passphrase.Text);
+    }
+
+    /// <summary>"Eşleştir ve kur": formdaki adres, eşleme adresi ve kodla kurulum (kod tek kullanımlık; sonra silinir).</summary>
+    private async void OnWirelessInstall(object sender, RoutedEventArgs e)
+    {
+        if (controller is null) return;
+        WirelessInstall.IsEnabled = false;
+        try
+        {
+            var problem = await controller.InstallAndroidTvWirelessAsync(WirelessAddress.Text, WirelessPairAddress.Text, WirelessCode.Text);
+            WirelessProblem.Text = problem is null ? "" : Localizer.Current[problem];
+            WirelessProblem.Visibility = Visible(problem is not null);
+            // Kod tek kullanımlık: eşleşme yapıldıysa (port eksik olsa da) silinir.
+            if (problem is null || problem == AndroidWireless.PairedNeedPortMessage) WirelessCode.Text = "";
+        }
+        finally
+        {
+            WirelessInstall.IsEnabled = true;
+        }
     }
 
     private async void OnRetry(object sender, RoutedEventArgs e)

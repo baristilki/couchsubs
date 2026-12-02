@@ -1,0 +1,317 @@
+{
+ "about": "Kısa satırlara sarılmış cümle (#1555, #1385; Android beta.115, GTA 6 haritasının dar kartı): kartın başlığı okunmayınca kart tanınmıyor, açıklamanın her satırı (en çok beş sözcük) menü satırı gibi ayrı blok olup ayrı çevriliyordu. Biri gerçek karenin (testdata/frames/ocr/screen/gta6-harita-kart.json) Android okuması, öbürleri sentetik yerleşim; kutular kareye oranla [sol, üst, sağ, alt]. 'wrapped': RegionWatcher.wrappedRun bir dizi buluyor; 'groups': kart verilmeden RegionWatcher.autoGroups (menü dışı) gruplarının paragrafları, okuma sırasıyla. Mac WrappedCardTests.swift, Windows WrappedCardTests.cs ve Android WrappedCardTest.kt aynı dosyayı okur.",
+ "cases": [
+  {
+   "name": "dar kart, başlık okunmadı: dört kısa satıra sarılmış açıklama tek paragraf (#1555)",
+   "lines": [
+    {
+     "text": "Pay a finder's fee to",
+     "box": [
+      0.62,
+      0.4,
+      0.75,
+      0.43
+     ]
+    },
+    {
+     "text": "Ocean Floor Tours and",
+     "box": [
+      0.62,
+      0.436,
+      0.75,
+      0.466
+     ]
+    },
+    {
+     "text": "they'll find the right",
+     "box": [
+      0.62,
+      0.472,
+      0.75,
+      0.502
+     ]
+    },
+    {
+     "text": "buyer for your stash.",
+     "box": [
+      0.62,
+      0.508,
+      0.74,
+      0.538
+     ]
+    }
+   ],
+   "wrapped": true,
+   "groups": [
+    [
+     "Pay a finder's fee to Ocean Floor Tours and they'll find the right buyer for your stash."
+    ]
+   ]
+  },
+  {
+   "name": "dar kart, başlık okundu: başlık ayrı, kısa satırlı açıklama tek paragraf",
+   "lines": [
+    {
+     "text": "OCEAN FLOOR TOURS",
+     "box": [
+      0.62,
+      0.4,
+      0.73,
+      0.43
+     ]
+    },
+    {
+     "text": "Pay a finder's fee to",
+     "box": [
+      0.62,
+      0.436,
+      0.75,
+      0.466
+     ]
+    },
+    {
+     "text": "Ocean Floor Tours and",
+     "box": [
+      0.62,
+      0.472,
+      0.75,
+      0.502
+     ]
+    },
+    {
+     "text": "they'll find the right",
+     "box": [
+      0.62,
+      0.508,
+      0.75,
+      0.538
+     ]
+    },
+    {
+     "text": "buyer for your stash.",
+     "box": [
+      0.62,
+      0.544,
+      0.74,
+      0.574
+     ]
+    }
+   ],
+   "wrapped": true,
+   "groups": [
+    [
+     "OCEAN FLOOR TOURS"
+    ],
+    [
+     "Pay a finder's fee to Ocean Floor Tours and they'll find the right buyer for your stash."
+    ]
+   ]
+  },
+  {
+   "name": "gerçek kare gta6-harita-kart (Android okuması, kart tanınmadan): yer adı ve alttaki etiket ayrı, açıklama tek paragraf",
+   "lines": [
+    {
+     "text": "LEROY'S",
+     "box": [
+      0.13318,
+      0.09908,
+      0.30318,
+      0.19537
+     ]
+    },
+    {
+     "text": "Nautical-themed souvenir",
+     "box": [
+      0.1375,
+      0.25833,
+      0.75833,
+      0.33611
+     ]
+    },
+    {
+     "text": "store selling accessories and",
+     "box": [
+      0.13939,
+      0.38333,
+      0.83939,
+      0.47778
+     ]
+    },
+    {
+     "text": "summer wear.",
+     "box": [
+      0.13559,
+      0.50395,
+      0.48605,
+      0.60126
+     ]
+    },
+    {
+     "text": "STYLE",
+     "box": [
+      0.13636,
+      0.66667,
+      0.24848,
+      0.73889
+     ]
+    }
+   ],
+   "wrapped": true,
+   "groups": [
+    [
+     "LEROY'S"
+    ],
+    [
+     "Nautical-themed souvenir store selling accessories and summer wear."
+    ],
+    [
+     "STYLE"
+    ]
+   ]
+  },
+  {
+   "name": "duraklatma menüsü sütunu satır satır kalır",
+   "lines": [
+    {
+     "text": "Retry Checkpoint",
+     "box": [
+      0.82,
+      0.33,
+      0.93,
+      0.36
+     ]
+    },
+    {
+     "text": "Restart Mission",
+     "box": [
+      0.82,
+      0.375,
+      0.92,
+      0.405
+     ]
+    },
+    {
+     "text": "Quit Mission",
+     "box": [
+      0.82,
+      0.42,
+      0.9,
+      0.45
+     ]
+    }
+   ],
+   "wrapped": false,
+   "groups": [
+    [
+     "Retry Checkpoint"
+    ],
+    [
+     "Restart Mission"
+    ],
+    [
+     "Quit Mission"
+    ]
+   ]
+  },
+  {
+   "name": "harita tuş etiketleri satır satır kalır",
+   "lines": [
+    {
+     "text": "RECENTER",
+     "box": [
+      0.86,
+      0.7,
+      0.92,
+      0.73
+     ]
+    },
+    {
+     "text": "2D VIEW",
+     "box": [
+      0.86,
+      0.745,
+      0.91,
+      0.775
+     ]
+    },
+    {
+     "text": "ADD MARKER",
+     "box": [
+      0.86,
+      0.79,
+      0.93,
+      0.82
+     ]
+    },
+    {
+     "text": "SET DESTINATION",
+     "box": [
+      0.86,
+      0.835,
+      0.95,
+      0.865
+     ]
+    }
+   ],
+   "wrapped": false,
+   "groups": [
+    [
+     "RECENTER"
+    ],
+    [
+     "2D VIEW"
+    ],
+    [
+     "ADD MARKER"
+    ],
+    [
+     "SET DESTINATION"
+    ]
+   ]
+  },
+  {
+   "name": "cümleyle biten kısa görev satırları cümle sayılmaz, satır satır kalır",
+   "lines": [
+    {
+     "text": "Go to the marina.",
+     "box": [
+      0.05,
+      0.5,
+      0.15,
+      0.53
+     ]
+    },
+    {
+     "text": "Meet Boobie there.",
+     "box": [
+      0.05,
+      0.536,
+      0.15,
+      0.566
+     ]
+    },
+    {
+     "text": "Pick up the package.",
+     "box": [
+      0.05,
+      0.572,
+      0.17,
+      0.602
+     ]
+    }
+   ],
+   "wrapped": false,
+   "groups": [
+    [
+     "Go to the marina."
+    ],
+    [
+     "Meet Boobie there."
+    ],
+    [
+     "Pick up the package."
+    ]
+   ]
+  }
+ ]
+}

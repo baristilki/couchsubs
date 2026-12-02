@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -73,6 +74,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -218,6 +220,27 @@ object Tokens {
         val titleToBody = DesignTokens.Space.titleBody.dp
         val hair = DesignTokens.Space.xxs.dp
         val micro = DesignTokens.Space.line.dp
+    }
+
+    /**
+     * Tablet yerleşimi (iPad Mobile.Layout ile aynı): geniş pencerede (en küçük kenarı ve genişliği 600 dp'yi geçen tablet)
+     * ekranlar ortada sınırlı genişlikte bir sütunda çizilir; satırlar ve kartlar ekranın iki ucuna uzamaz, yatayda sıkışma
+     * olmaz. Telefonda (yatay dahil) ve tabletin dar bölünmüş penceresinde sınır yok: görünüm telefondakiyle birebir aynı.
+     */
+    object Layout {
+        /** İçerik sütununun en büyük genişliği (başlık, kartlar, alt düğmeler, reklam şeridi). */
+        val column = 720.dp
+        /** Cam sekme çubuğunun en büyük genişliği (üç sekme). */
+        val tabBar = 440.dp
+        /** Tablet sayılan en küçük kenar ve pencere genişliği (Android sw600dp). */
+        const val tabletDp = 600
+
+        /** Bu pencerede tablet sütunu kullanılır mı (`smallestWidthDp` cihazın, `widthDp` pencerenin genişliği). */
+        fun tabletColumn(smallestWidthDp: Int, widthDp: Int): Boolean = smallestWidthDp >= tabletDp && widthDp >= tabletDp
+
+        /** Sütunun her iki yanına eklenen boşluk: pencere sütundan genişse kalan payın yarısı, değilse 0. */
+        fun sidePad(widthDp: Float, tablet: Boolean): Float =
+            if (!tablet) 0f else maxOf(0f, (widthDp - column.value - 2 * Space.screen.value) / 2)
     }
 
     /** tasarim.json › radius: kart 24, denetim 12, karo 16, çip 8. */
@@ -725,6 +748,9 @@ fun ScreenScaffold(
     val tabBar = LocalTabBar.current?.takeIf { WindowInsets.ime.getBottom(density) == 0 }
     val adBand = LocalAdBand.current && AdCatalog.band(LocalContext.current).isNotEmpty()
     val hasBottom = bottom != null || adBand || tabBar != null
+    // Tablette geniş pencerede ortadaki sütun (Tokens.Layout); telefonda false, görünüm değişmez.
+    val configuration = LocalConfiguration.current
+    val tablet = Tokens.Layout.tabletColumn(configuration.smallestScreenWidthDp, configuration.screenWidthDp)
     CompositionLocalProvider(LocalHaze provides haze, LocalAmbient provides ambient) {
         ScreenBackground(ambient) {
             val state = rememberScrollState()
@@ -733,19 +759,20 @@ fun ScreenScaffold(
             SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
                 val width = constraints.maxWidth
                 val height = constraints.maxHeight
+                val edge = Tokens.Space.screen + Tokens.Layout.sidePad(width.toDp().value, tablet).dp
                 val bar = constraints.copy(minWidth = width, maxWidth = width, minHeight = 0)
                 val topBar = subcompose("top") {
                     Column(
                         Modifier.fillMaxWidth().edgeFade(atTop = true)
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                            .padding(start = Tokens.Space.screen, end = Tokens.Space.screen, top = Tokens.Space.inline, bottom = Tokens.Space.hair),
+                            .padding(start = edge, end = edge, top = Tokens.Space.inline, bottom = Tokens.Space.hair),
                     ) { top?.invoke() }
                 }.map { it.measure(bar) }
                 val bottomBar = subcompose("bottom") {
                     if (hasBottom) Column(
                         Modifier.fillMaxWidth().then(if (tabBar != null || adBand) Modifier.bottomGlass(haze) else Modifier.edgeFade(atTop = false))
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                            .padding(start = Tokens.Space.screen, end = Tokens.Space.screen, top = Tokens.Space.gap,
+                            .padding(start = edge, end = edge, top = Tokens.Space.gap,
                                 bottom = when {
                                     tabBar != null -> Tokens.Space.hair
                                     adBand -> Tokens.Space.inline
@@ -755,7 +782,10 @@ fun ScreenScaffold(
                     ) {
                         bottom?.invoke(this)
                         if (adBand) AdBand()
-                        tabBar?.let { PerdeTabBar(it.active, it.select) }
+                        tabBar?.let {
+                            if (tablet) Box(Modifier.widthIn(max = Tokens.Layout.tabBar)) { PerdeTabBar(it.active, it.select) }
+                            else PerdeTabBar(it.active, it.select)
+                        }
                     }
                     // Alt çubuk yoksa da içerik sistem gezinme çubuğunun altında kalmasın.
                     else Spacer(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)))
@@ -766,7 +796,7 @@ fun ScreenScaffold(
                     Column(
                         Modifier.fillMaxSize().let { if (haze != null) it.haze(haze) else it }.let { if (scroll) it.verticalScroll(state) else it }
                             .windowInsetsPadding(sides)
-                            .padding(start = Tokens.Space.screen, end = Tokens.Space.screen, top = topHeight.toDp() + Tokens.Space.gap,
+                            .padding(start = edge, end = edge, top = topHeight.toDp() + Tokens.Space.gap,
                                 bottom = bottomHeight.toDp() + Tokens.Space.screen),
                         verticalArrangement = Arrangement.spacedBy(Tokens.Space.cards),
                         content = content,

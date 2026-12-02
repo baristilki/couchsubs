@@ -103,3 +103,13 @@ couchsubs-packs/auto/evidence/gta-6.bin --file gta-6.bin --remote`.
 28 Kasım 2026: `gta-6` v10 bu adımla yayınlandı (v9'dan 5.728 satır silindi: 5.344 birleşik konuşmacı, 281 tekrar, 103
 büyük harf çöpü; 200 satırlık elle denetimde doğru satır silinme oranı ~%1). v9 ve silinenler listesi R2'de
 `arsiv/2026-11-28/` altında.
+
+30 Kasım 2026: `gta-6` v11 aynı adımla yayınlandı (v10'dan 499 satır silindi: 493 birleşik konuşmacı, 2 tekrar, 4 büyük
+harf çöpü; 200 satırlık elle denetimde doğru satır silinme bulunmadı, silinen her satırın parçaları temiz pakette ayrı
+satır olarak duruyor). Havuz kanıtı değişmedi. v10, eski `index.json` ve silinenler listesi R2'de `arsiv/2026-11-30/`
+altında.
+
+1 Aralık 2026: `gta-6` v12 yayınlandı (kullanıcı bildirimleri #1460, #1463, #1464): "Hey!" artık "Selam." değil
+"Hey!" (seslenme), "Got it." "Anladım." değil "Tamamdır." (eşyayı almak da olabilir), konuşmacı adı bozuk iki satır
+("Lucia! Hey!", "Jason Hey.") düzeltildi. Anahtarlar değişmedi; kanıt (`auto/evidence/gta-6.bin`) yeniden yüklendi.
+v11 ve eski `index.json` yerelde yedekte.

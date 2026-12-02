@@ -10,7 +10,8 @@ import Foundation
 /// Sözcük başına işaretler: İngilizce satırda yalnız Türkçede olan harf (ı, ş, ğ), sözcük içinde tuhaf büyük-küçük harf
 /// ("aeatIT", "DööStet"), harflerin arasına girmiş rakam ("b1r") ve ünlüsüz sözcük ("flnd"). Satır ancak en az üç
 /// sözcüklüyse, en az iki sözcük bozuksa, harflerinin en az üçte biri bozuk sözcüklerdeyse ve sözcüklerinin yarısından
-/// azı sık İngilizce sözcükse bozuk sayılır; yalnız Türkçe harf yetmez (en az bir başka işaret gerekir). Ayrıca sık sözcük
+/// azı sık İngilizce sözcükse bozuk sayılır; yalnız Türkçe harf yetmez (en az bir başka işaret gerekir;
+/// küçük harfle başlayan iki Türkçe harfli sözcük ise tek başına yeter, #1265). Ayrıca sık sözcük
 /// ve ünlem olmayan sözcüklerde ünlü oranı beşte birin altındaysa ("Gtt rnnk flvd brrt") bozuktur. Kısa satırlar
 /// ("Yeah.", "What?"), BÜYÜK HARF bağırma, adlar ("McDonald", "PlayStation"), ünlemler ("Hmm", "Pfft", "Nnngh"), sayılar
 /// ve sohbet kısaltmaları dokunulmaz kalır. Windows (ReadPlausibility.cs) ve Android (ReadPlausibility.kt) aynı kurallar.
@@ -20,7 +21,7 @@ public enum ReadPlausibility {
         let words = words(text)
         guard words.count >= 3 else { return nil }
         if TurkishText.looksTurkish(text) { return nil }
-        var letters = 0, bad = 0, badWords = 0, known = 0
+        var letters = 0, bad = 0, badWords = 0, known = 0, turkishLower = 0
         var reasons: [Signal] = []
         var judgedLetters = 0, judgedVowels = 0
         for word in words {
@@ -34,6 +35,7 @@ public enum ReadPlausibility {
                 bad += count
                 badWords += 1
                 if !reasons.contains(signal) { reasons.append(signal) }
+                if signal == .turkish, word.first(where: \.isLetter)?.isLowercase == true { turkishLower += 1 }
             }
             // Ünlü oranı: yalnız Latin harfli, BÜYÜK HARF olmayan, ünlem harflerinden oluşmayan sözcükler.
             let wordLetters = word.filter(\.isLetter)
@@ -43,6 +45,9 @@ public enum ReadPlausibility {
                 judgedVowels += wordLetters.filter(isVowel).count
             }
         }
+        // Küçük harfle başlayan iki Türkçe harfli sözcük (#1265, #1293: "to tlıeşr falır.m friend"): İngilizce satır Türkçe
+        // yazı tanımayla okunmuş; bilinen sözcükler çoğunlukta da olsa bozuk. Büyük harfle başlayan Türkçe ad sayılmaz.
+        if turkishLower >= 2 { return Signal.turkish.text }
         guard known * 2 < words.count else { return nil }
         if judgedLetters >= 12, judgedVowels * 5 < judgedLetters { return Signal.lowVowels.text }
         guard badWords >= 2, bad * 3 >= letters, reasons.contains(where: { $0 != .turkish }) else { return nil }

@@ -110,7 +110,8 @@ class CoverInPlaceTest {
         val recorder = Recorder()
         val readings = shot.areas.associate { (area, reading) -> area.id to reading }
         var time = 0L
-        val watcher = RegionWatcher({ readings[it.pixels as String] ?: Reading.Empty }, { "çeviri: $it" }, recorder, clock = { time })
+        // Sahte çeviri özgününe benzemez (ters yazı): uzun tek paragrafta "çeviri: …" özgünüyle aynı sayılıp gösterilmiyordu.
+        val watcher = RegionWatcher({ readings[it.pixels as String] ?: Reading.Empty }, { "çeviri: ${it.reversed()}" }, recorder, clock = { time })
         watcher.writesBeside = beside
         val offered = shot.areas.map { (area, _) ->
             val part = crop(shot.image, area.region)
@@ -165,7 +166,8 @@ class CoverInPlaceTest {
             for (items in drawnByArea(plain, false)) {
                 val modes = items.mapNotNull { it.paint?.mode }
                 assertTrue("${shot.id}: $modes", modes.toSet().size <= 1)
-                if (modes.size > 1 && modes.toSet() == setOf(TextPaint.MODE_COVER)) covered++
+                // Kartın kısa satırlara sarılmış açıklaması tek blok (wrappedRun, #1555): okumada tek örtü de sayılır.
+                if (modes.isNotEmpty() && modes.toSet() == setOf(TextPaint.MODE_COVER)) covered++
             }
         }
         // Kartlı okumalar (başlık, açıklama, ayrıntı; görev listesi) yerinde örtülür.
@@ -193,6 +195,90 @@ class CoverInPlaceTest {
         assertTrue("${description.box}", description.box!!.left >= 0.12)
         val items = drawnByArea(Shot(shot.id, shot.image, shot.clear, listOf(area to Reading(lines))), false).single()
         assertFalse("${items.map { it.source }}", items.any { it.source.contains("ft") })
+    }
+
+    /** Ortak veri (testdata/frames/ocr/map-card-distance.json): Mac/iPhone ve Windows aynı dosyayı okur. */
+    private fun mapCardDistance() = JSONObject(File(directory, "ocr/map-card-distance.json").readText())
+
+    /**
+     * #1391 (beta.115, Windows): yazı tanıma işaretin uzaklığını kartın satırıyla tek satır okuyordu ("1.00km Vicki wants…",
+     * "km When ready, pack up and"); satır haritaya uzanıyor, açıklamanın örtüsü kartın dışına taşıyordu. #1589 (beta.118,
+     * Windows + Xbox): uzaklık işaretin çizgisiyle ("207m-") ya da simgesinden okunan kırıntıyla ("J 207m") okununca
+     * ayrılmıyordu; açıklamanın Türkçesi kartın sol kenarından taşan, "Sadece Jason"dan iri yazılı bir kutuda çiziliyordu.
+     * Aynı gerçek kart karesi; işaretin sözcükleri "4 ft" kutusunda, kartın satırına yazı tanımanın tek satırı olarak katılmış.
+     * Mac/iPhone ve Windows aynı.
+     */
+    @Test
+    fun distanceReadIntoTheCardLineIsCutOff() {
+        val shot = shots().single { it.id == "gta6-harita-kart" }
+        val (area, reading) = shot.areas[0]
+        val label = reading.lines.single { it.text == "4 ft" }.box!!
+        val row = reading.lines.single { it.text == "summer wear." }.box!!
+        val split = row.left + 0.45 * (row.right - row.left)
+        val labels = mapCardDistance().getJSONArray("labels")
+        for (n in 0 until labels.length()) {
+            val parts = (0 until labels.getJSONArray(n).length()).map { labels.getJSONArray(n).getString(it) }
+            val step = (label.right - label.left) / parts.size
+            val words = parts.mapIndexed { i, part ->
+                TextWord(part, TextBox(label.left + i * step, row.top, label.left + (i + 1) * step - 0.005, row.bottom))
+            } + listOf(TextWord("summer", TextBox(row.left, row.top, split, row.bottom)),
+                TextWord("wear.", TextBox(split + 0.02, row.top, row.right, row.bottom)))
+            // İşaretin kutusu satırdan yüksek: birleşik satırın kutusu ikisini de kapsar.
+            val merged = TextLine(words.joinToString(" ") { it.text },
+                TextBox(label.left, minOf(label.top, row.top), row.right, maxOf(label.bottom, row.bottom)), words = words,
+                confidence = 0.9f)
+            val lines = (reading.lines.filter { it.text != "4 ft" && it.text != "summer wear." } + merged).sortedBy { it.box!!.top }
+            // Okuma yolu (RegionWatcher: withoutEdgeDistance, sonra joinedPieces): açıklamanın satırı kendi kutusunda kalır.
+            val aspect = (area.region.right - area.region.left) * 16 / ((area.region.bottom - area.region.top) * 9)
+            val joined = RegionWatcher.joinedPieces(lines.map { RegionWatcher.withoutEdgeDistance(it, aspect) }, aspect)
+            val description = joined.single { it.text.contains("summer wear.") }
+            assertEquals("$parts", "summer wear.", description.text)
+            assertTrue("$parts ${description.box}", description.box!!.left >= 0.12)
+            val items = drawnByArea(Shot(shot.id, shot.image, shot.clear, listOf(area to Reading(lines))), false).single()
+            assertFalse("$parts ${items.map { it.source }}",
+                items.any { item -> item.source.split(" ").any { it in parts || it == "207m" } })
+            for (item in items) {
+                val cover = item.paint?.cover ?: continue
+                assertTrue("$parts $cover", cover.left >= area.region.left + 0.12 * (area.region.right - area.region.left))
+            }
+        }
+    }
+
+    @Test
+    fun edgeDistanceIsCutOnlyWhenItStandsApart() {
+        fun l(words: List<TextWord>) = TextLine(words.joinToString(" ") { it.text },
+            words.drop(1).fold(words[0].box) { a, b -> a.union(b.box) }, words = words, confidence = 0.9f)
+        // Uzak duran uzaklık (başta ya da sonda; çizgisi, işaret kırıntısıyla) atılır, kutu kalan sözcüklerindir. Cümlenin
+        // içindeki ya da bitişik birim, tek başına harf ("J Jason only", "A 4 ft") atılmaz.
+        val edges = mapCardDistance().getJSONArray("edges")
+        for (n in 0 until edges.length()) {
+            val edge = edges.getJSONObject(n)
+            val list = edge.getJSONArray("words")
+            val line = l((0 until list.length()).map {
+                val word = list.getJSONArray(it)
+                TextWord(word.getString(0), TextBox(word.getDouble(1), 0.5, word.getDouble(2), 0.55))
+            })
+            val cut = RegionWatcher.withoutEdgeDistance(line, 16.0 / 9)
+            val expected = edge.getString("text")
+            assertEquals(expected, cut.text)
+            assertEquals(expected, edge.getDouble("left"), cut.box!!.left, 1e-6)
+            if (expected == line.text) assertTrue(expected, line === cut)
+        }
+    }
+
+    @Test
+    fun markerCrumbIsNotAWord() {
+        assertTrue(ScreenText.isMarkerCrumb("J"))
+        assertTrue(ScreenText.isMarkerCrumb("@"))
+        assertTrue(ScreenText.isMarkerCrumb("(!)"))
+        assertFalse(ScreenText.isMarkerCrumb("A"))
+        assertFalse(ScreenText.isMarkerCrumb("I"))
+        assertFalse(ScreenText.isMarkerCrumb("Jo"))
+        assertFalse(ScreenText.isMarkerCrumb("m"))
+        assertFalse(ScreenText.isMarkerCrumb("207"))
+        assertTrue(ScreenText.isMapDistance("207m-"))
+        assertTrue(ScreenText.isMapDistance("- 1.13 km."))
+        assertFalse(ScreenText.isMapDistance("-"))
     }
 
     @Test

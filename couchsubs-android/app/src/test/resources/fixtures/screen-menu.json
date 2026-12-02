@@ -16,14 +16,19 @@
     { "text": "Jason Lucia", "keep": true },
     { "text": "MAP BRIEF", "keep": false },
     { "text": "JASON MAP", "keep": false },
-    { "text": "JASON LUCIA MAP", "keep": false }
+    { "text": "JASON LUCIA MAP", "keep": false },
+    { "text": "SUBTITLES & CAPTIONS", "keep": false },
+    { "text": "Audio & Video", "keep": false }
   ],
   "clocks": [
     { "text": "12:00 pm", "clock": true },
     { "text": "x3", "clock": true },
     { "text": "TIP $10", "clock": false },
     { "text": "2D VIEW", "clock": false },
-    { "text": "ISLAND DREAMS", "clock": false }
+    { "text": "ISLAND DREAMS", "clock": false },
+    { "text": "On 3 / 3", "clock": false },
+    { "text": "Off 1 / 4", "clock": false },
+    { "text": "1 / 4", "clock": true }
   ],
   "menuLines": [
     {

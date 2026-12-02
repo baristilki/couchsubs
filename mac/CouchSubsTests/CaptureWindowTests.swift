@@ -147,7 +147,7 @@ final class CaptureWindowTests: XCTestCase {
     // MARK: - Durum metni (Windows'taki CaptureWindowStatusText)
 
     func testStatusAsksForAWindowUntilOneIsChosen() {
-        let ask = String(localized: "Choose an OBS or game window in Settings › Picture source.")
+        let ask = String(localized: "Choose an OBS or game window in Settings › Devices › Picture Source.")
         XCTAssertEqual(AppModel.captureWindowStatusText(.disconnected(.stopped), running: false, target: nil), ask)
         XCTAssertEqual(AppModel.captureWindowStatusText(.streaming, running: true,
                                                         target: WindowCaptureTarget(processName: "", title: "Gameplay")), ask)
@@ -176,7 +176,7 @@ final class CaptureWindowTests: XCTestCase {
     func testMainScreenStatusUsesTheSelectedWindowText() {
         let model = AppModel(services: FakeServices(), store: MemoryStore(), defaults: .isolated())
         model.useCaptureWindow()
-        XCTAssertEqual(model.ps5StatusText, String(localized: "Choose an OBS or game window in Settings › Picture source."))
+        XCTAssertEqual(model.ps5StatusText, String(localized: "Choose an OBS or game window in Settings › Devices › Picture Source."))
         model.settings.captureWindow = obs
         XCTAssertEqual(model.ps5StatusText, String(format: String(localized: "Ready to read %@ when translation starts."), obs.title))
     }

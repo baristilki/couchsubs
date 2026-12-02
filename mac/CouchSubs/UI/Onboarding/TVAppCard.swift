@@ -99,6 +99,8 @@ struct TVAppCard: View {
                     }
                     Button("Try again") { Task { await model.refreshTVApp() } }.buttonStyle(.secondary)
                     logActions
+                    // Android 11+ kablosuz hata ayıklama: bağlantı ya da eşleme hatasında eşleme kodu formu (#1433).
+                    if brand == .androidTV, model.tv?.brand == .androidTV, model.tvApp.showsAndroidWirelessForm { AndroidWirelessForm() }
                 }
             case .chooseAndroidTV(let hosts):
                 // Aynı ağda iki Android TV: izin sorusu yanlış odadaki TV'de çıkmasın diye TV sorulur (#425).
@@ -232,6 +234,8 @@ struct TVAppCard: View {
                 }
                 HintText(text: "Menu names differ a little by brand. If the app is already on the TV, you can skip this step.")
                 Link("Install with a USB stick instead", destination: AppIdentity.tvGuideURL)
+                // Android 11+ kablosuz hata ayıklama (#1433; Windows TvAppCard ile aynı).
+                if model.tv?.brand == .androidTV { AndroidWirelessForm() }
             }
         }
     }
@@ -274,6 +278,10 @@ struct TVAppCard: View {
         // Kurulum bağlantısı reddedildi ("IP hatası", #1158): menü, iki ayar ve bu cihazın adresi tek satırda (iPhone,
         // Windows ve Android ile aynı).
         if samsung, error == .unreachable { text += "\n\n" + hostPcSteps(address) }
+        // Android TV'ye ulaşılamadı: yeni TV'lerde 5555 kapalıdır, çözüm kablosuz hata ayıklama (#1433; Windows ile aynı).
+        if brand == .androidTV, error == .unreachable {
+            text += "\n\n" + String(localized: "If the TV runs Android 11 or later (for example a Google TV), its USB/network debugging port (5555) may be closed: turn on Developer options › Wireless debugging on the TV and use Connect with a pairing code below.")
+        }
         if let reason {
             let label = samsung ? String(localized: "Details:") : String(localized: "TV says:")
             text += "\n\n" + label + " " + reason
@@ -317,6 +325,10 @@ struct TVAppCard: View {
         case .unreachable where brand == .samsung:
             String(localized: "The TV did not accept this computer. In the TV's Developer Mode window, check that Host PC IP is this computer's address, then restart the TV.")
         case .unreachable: String(localized: "The TV did not respond. Make sure it is on and on the same network.")
+        case .notPaired:
+            String(localized: "The TV does not know this computer. With wireless debugging, pair first: press “Pair device with pairing code” on the TV, type the address and the code from that window and try again.")
+        case .pairingFailed:
+            String(localized: "Pairing failed: the code is wrong or the pairing window on the TV closed. Open the window again, type the new code and port and try again.")
         // Kayıtlı adres sessiz, TV ağda da bulunamadı: "geliştirici modu / Key Server kapalı" denmez (beta.89).
         case .tvNotResponding: String(localized: "The TV isn't responding at this address (is it on and on the same network?)")
         // #200, #1116: Key Server yanıt veriyor ama 9922 reddediyor (iPhone/Android'deki lgErrRestartNeeded ile aynı metin).

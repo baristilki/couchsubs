@@ -23,6 +23,23 @@ public class LearnedPromptsTests
         }
     }
 
+    /// <summary>Tek okumada ipucu atılınca aynı okumadaki kesik sözcük/simge kırıntısı da atılır (#1677).</summary>
+    [Fact]
+    public void SharedReadings()
+    {
+        using var fixture = JsonDocument.Parse(File.ReadAllText(PackFixtures.Path("learned-prompts.json")));
+        var readings = fixture.RootElement.GetProperty("readings").EnumerateArray().ToList();
+        Assert.NotEmpty(readings);
+        foreach (var item in readings)
+        {
+            var memory = new LearnedPrompts();
+            var lines = item.GetProperty("lines").EnumerateArray().Select(e => new TextLine(e.GetString()!)).ToList();
+            var kept = item.GetProperty("kept").EnumerateArray().Select(e => e.GetString()!).ToList();
+            var result = memory.Filter(new Reading(lines));
+            Assert.True(kept.SequenceEqual(result.Lines.Select(line => line.Text)), item.GetProperty("name").GetString());
+        }
+    }
+
     /// <summary>Okumada simgesi bulunmuş satır kalır; ipucu atılır, sonraki karede simgesiz okunuşu da atılır.</summary>
     [Fact]
     public void FilterRemembersAcrossReadings()

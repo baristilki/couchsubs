@@ -6,15 +6,18 @@ CouchSubs'ın yeni deneme sürümü. Türkçe dil desteği olmayan PS5 oyunları
 
 **Bu sürümde yeni**
 
-- **Ayarlar tek sütunda** (#1619): Ayarlar sınırlı genişlikte tek sütunda; bağlı ayarlar art arda, önizleme küçüldü, Yayın (OBS) açıklaması kısa adımlarda.
-- **Ekranı Karart** (#1623): Çeviri sürerken ekran siyaha dönüp en düşük parlaklığa iniyor; çeviri ve TV'ye gönderim sürüyor. Ayarlar › Uygulama › Ekran'da otomatik karartma seçeneği.
-- **Köşeli altyazı kutusu** (#1625): Ayarlar › Altyazı › Görünüm › Köşe: Yuvarlak / Köşeli (TV uygulaması 0.9.132).
-- **Yerinde çeviriler oyun penceresinin üstünde** (#1622): Bilgisayarda pencereden okurken telefon ve harita çevirileri oyun penceresinin üstünde kendi yerinde çiziliyor.
-- **GTA 6 telefonu karanlıkta** (#1628): Gece ve araç içi sahnelerde telefon ekranından bulunuyor.
-- **LG TV doğru HDMI girişi** (#1630): Kayıtlı girişte konsol yoksa TV konsolun girişini kendisi buluyor.
-- **Satır başındaki karakterler** (#1632): Konuşan adının tek harf okunduğu "I.", "h:" gibi önekler atılıyor.
-- **Sağlamlık** (#1627, #1631, katkı: irfankarabacak): Sözlük boş eşleşmesinde çökme ve Windows TV kurulumunda açık kalan bağlantı düzeltildi.
-- **Tablet** (#1624): Android tabletlerde içerik ortada sınırlı genişlikte.
+- **GTA 6 mesaj kartı** (#1762): beta.124'te sağ alttaki telefon mesajı kartı okunmuyor, mesajlar çevrilmeden kayboluyordu; düzeltildi.
+- **GTA 6 harita tuş çubuğu** (#1762): Harita açıkken tuş çubuğunun Türkçesi üst üste binmiyor, komşu tuşları kapatmıyor.
+- **GTA 6 harita yer adları** (#1760): Yan panelsiz haritada yer adları altyazı sanılıp çevrilmiyor; konuşan adından sonra bölünen "Y o" birleşiyor.
+- **Bozuk okunan konuşan adları** (#1761): "I .utia:" gibi bozuk okunan adlar çeviriye gitmiyor, TV'de çevirinin başında harf kalmıyor.
+
+**beta.124'te gelenler:** GTA 6 mesajları ve telefon, harita kartı ve ipucu kutusu, "Üstünü örtsün" örtüsü, Souls terimleri, bozuk Türkçe harfler, yapay zekâ anahtarı, PSN hesabı değiştirme, yazı tanıma takılması, TV bağlantısı, OBS.
+
+**beta.123'te gelenler:** "It" geçen cümleler, yavaş Android telefonda gecikme, Gemini kotası, Xbox karanlık sahne, tabela ve tuş ipuçları, elle adres yazılan PS4, Samsung TV adres değişimi.
+
+**beta.122'de gelenler:** PS5'in Türkçe ekranları, tuş ipuçları seçeneği, görüntü kaynağı kartları, iki konuşan, harf hataları, karakter adları, GTA 6 haritası, telefon mesajları, Xbox soluk görüntü, iPhone okuma takılması.
+
+**beta.121'de gelenler:** tek sütun ayarlar, Ekranı Karart, köşeli altyazı kutusu, pencere üstünde yerinde çeviri, karanlıkta GTA 6 telefonu, LG HDMI girişi, satır başı karakterleri.
 
 **beta.120'de gelenler:** kendi ek alanda harita ve tuş çevirisi, harita açılırken dev kutular, dar alanda telefon mesajları, Kiril harf ve çift ad, Windows ayar kurtarma.
 

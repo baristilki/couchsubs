@@ -66,6 +66,36 @@ enum class ScreenTextKind {
         }
 
         /**
+         * Tuş çubuğu satırı (#1662: Görev ve İpuçları › "Tuş ipuçlarını da çevir" kapalıyken çevrilmez): tuş simgeli ya da
+         * tuş ipucu kalıbında satır ("RECENTER L3", "R3", "Press ✕ to jump"; [ButtonPrompts.isPrompt], [ButtonPrompts.isBarPiece])
+         * ya da simgesi okunmamış BÜYÜK HARFLİ tuş çubuğu komutu ("ADD MARKER", "SET DESTINATION X", "EXIT (";
+         * [UiCommands.translateCommand]). Küçük harfli kısa yazı (telefon mesajı "Exit") komut sayılmaz. Mac/iPhone ve
+         * Windows aynı.
+         */
+        fun isButtonBarLine(text: String): Boolean {
+            if (text.contains(ButtonIcons.MARKER)) return true
+            val plain = IconText.plain(text).trim()
+            if (plain.isEmpty()) return false
+            if (ButtonPrompts.isPrompt(plain) || ButtonPrompts.isBarPiece(plain)) return true
+            return plain.any { it.isLetter() } && plain == plain.uppercase() && UiCommands.translateCommand(plain) != null
+        }
+
+        /**
+         * Okumadan tuş çubuğu satırları ([isButtonBarLine]) atılır: "Tuş ipuçlarını da çevir" kapalıyken hazır alanda (GTA 6
+         * haritasında mesaj alanı sağ alttaki tuş çubuğunu da okuyor) ve menü dışındaki otomatik alanda (görev kartıyla aynı
+         * okumaya düşen tuş satırı). Menü alanına uygulanmaz: oradaki tuş satırı alanı menü bileşeni olmaktan çıkarır
+         * ([isHud], #1240). Hiçbir satır atılmazsa aynı okuma döner.
+         */
+        fun withoutButtonBar(reading: Reading): Reading {
+            val kept = reading.lines.filter { !isButtonBarLine(it.text) }
+            return if (kept.size == reading.lines.size) reading else Reading(kept)
+        }
+
+        /** Bu alanın okumasından tuş çubuğu atılır mı ([withoutButtonBar]): yardım türü kapalı, alan hazır alan ya da menü dışı otomatik alan. */
+        fun dropsButtonBar(area: ExtraArea, allows: (ScreenTextKind) -> Boolean): Boolean =
+            !allows(HELP) && (GameAreaPresets.isPreset(area.id) || (area.auto && !area.menu))
+
+        /**
          * Menü durumundaki alanın yazısı tuş ipucu ya da görev/HUD yazısı: bütün parçaları tuş ipucu ya da tuş simgeli, ya
          * da noktalamayla biten kısa tek cümle ([MISSION]). Böyle alan menü bileşeni sayılmaz ([ScreenTextDetector.markHud],
          * #1240; Mac/iPhone ve Windows ile aynı).

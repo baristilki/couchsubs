@@ -63,6 +63,69 @@ public static class TvOpenText
 
     /// <summary>Kurulum sihirbazının son adımı (TV seçildiyse).</summary>
     public const string WizardNote = "Every time you start translating, CouchSubs tries to open the TV app by itself. If it doesn't open, open CouchSubs on the TV.";
+
+    /// <summary>
+    /// Samsung: TV uygulaması kendiliğinden açılmadı ve TV'deki Host PC IP bu cihazın şimdiki adresi değil (bkz.
+    /// <see cref="SamsungHostPcDrift"/>). %1$@ bu cihazın adresi, %2$@ TV'deki Host PC IP.
+    /// </summary>
+    public const string HostPcChangedReason = "Couldn't open it automatically: this device's address is now %1$@, but the TV's Host PC IP is still %2$@, so the TV refuses it. Set Host PC IP on the TV to %1$@ and restart the TV, or give this device a fixed IP in the modem so the address doesn't change. Until then, open CouchSubs on the TV with the remote.";
+
+    /// <summary>Host PC IP her seferinde değiştirilmek zorunda kalınmasın diye (Samsung kurulum hatalarında): modemde sabit IP.</summary>
+    public const string FixedAddressHint = "If this device's address keeps changing, give it a fixed IP in the modem (DHCP reservation); on a phone, also turn off the private (random) Wi-Fi address for this network. Then Host PC IP doesn't need changing again.";
+
+    /// <summary>
+    /// Altyazı sunucusu 8787'yi alamadı (başka bir uygulama tutuyor, #1709); TV uygulaması adres verilmeden ararken bu
+    /// cihazı bulamayabilir. Ana ekranda TV bağlı değilken gösterilir (Mac/iPhone ve Android ile aynı).
+    /// </summary>
+    public const string ServerPortBusyReason = "Port 8787 is being used by another app (the TV may not find you); close that app and reopen CouchSubs.";
+
+    /// <summary>
+    /// LG: TV uygulaması kendiliğinden açılmadı, TV yanıt veriyor ama geliştirici modu kapalı (bkz. <see cref="LgDevModeExpiry"/>).
+    /// </summary>
+    public const string LgDevModeExpiredReason = "Couldn't open it automatically: the TV answers, but its Developer Mode is off. LG Developer Mode may have expired; when it expires, the TV removes the CouchSubs TV app. On the TV, open the Developer Mode app and sign in (turn Dev Mode Status on if it's off), press Extend to extend the session, then reinstall the TV app.";
+}
+
+/// <summary>
+/// LG'de TV uygulaması kendiliğinden açılmadığında TV yanıt verdiği hâlde geliştirici modu kapıları (9922/9991) kapalı mı.
+/// </summary>
+/// <remarks>
+/// LG Developer Mode oturumu uzatılmazsa (yaklaşık 50 saat) kapanır ve geliştirici moduyla kurulan uygulamalar TV'den silinir.
+/// #1725 (LG OLED55B7V-Z, Windows beta.123): TV ağda yanıt veriyordu ama 9922 kapalıydı; ana ekran yalnız genel "TV yanıt
+/// vermedi"yi söylüyor, kullanıcı sorunu yeni sürümde sanıyordu. Artık ana ekran nedeni ve yapılacağı söyler, günlüğe satır
+/// düşer. Mac/iPhone ve Android'deki LGDevModeExpiry/LgDevModeExpiry ile aynı.
+/// </remarks>
+public static class LgDevModeExpiry
+{
+    /// <summary>TV adreste yanıt veriyor (kapı açık ya da reddediyor) ve geliştirici modu kapıları kapalıysa evet.</summary>
+    public static bool Detect(bool tvResponds, bool devModeOn) => tvResponds && !devModeOn;
+
+    /// <summary>subtitles.log satırı.</summary>
+    public static string LogLine(string host) =>
+        $"LG: TV uygulaması kendiliğinden açılmadı; TV {host} adresinde yanıt veriyor ama geliştirici modu kapalı (9922/9991 kapalı): Developer Mode süresi dolmuş, TV uygulaması TV'den silinmiş olabilir";
+}
+
+/// <summary>
+/// Samsung'da TV uygulaması kendiliğinden açılmadığında TV'deki Host PC IP ile bu cihazın TV'ye giden adresi farklı mı.
+/// </summary>
+/// <remarks>
+/// Tizen 9.0'da uygulamayı açmanın çalışan yolu geliştirici bağlantısı (sdb <c>was_execute</c>): 8002'deki açma komutunu TV
+/// sessizce yok sayıyor (#412). sdb'yi TV yalnız geliştirici modundaki Host PC IP'den kabul ediyor (#343). Bilgisayarın ya da
+/// telefonun adresi modemde değişince her açılışta sdb reddediliyor, ana ekranda yalnız "TV açma komutunu aldı ama açmadı"
+/// görünüyordu; kullanıcılar her seferinde TV'de Host PC IP'yi elle değiştiriyordu (X, Samsung QN70F ve beta.122; 3 kişi).
+/// Artık ana ekran nedeni iki adresle söyler ve kalıcı çözümü (modemde sabit IP) önerir. Mac/iPhone ve Android ile aynı.
+/// </remarks>
+/// <param name="Device">Bu cihazın TV'ye giden yoldaki şimdiki adresi.</param>
+/// <param name="HostPcIp">TV'nin geliştirici modundaki Host PC IP.</param>
+public sealed record SamsungHostPcDrift(string Device, string HostPcIp)
+{
+    /// <summary>Geliştirici modu kapalı değilse ve Host PC IP bu cihazınkinden farklıysa sonuç döner; biri bilinmiyorsa null.</summary>
+    public static SamsungHostPcDrift? Detect(SamsungDeveloperInfo? info, string? device) =>
+        info is not null && info.DeveloperMode != false && SamsungMessages.HostPcIpMismatch(info.DeveloperIp, device)
+            ? new SamsungHostPcDrift(device!.Trim(), info.DeveloperIp!.Trim()) : null;
+
+    /// <summary>subtitles.log satırı.</summary>
+    public string LogLine =>
+        $"Samsung: TV uygulaması kendiliğinden açılmadı; TV'deki Host PC IP {HostPcIp}, bu cihazın TV'ye giden adresi {Device} (sdb reddediliyor, adres değişmiş)";
 }
 
 /// <summary>

@@ -137,6 +137,32 @@ public class XboxSessionHealthTests
     }
 
     [Fact]
+    public void NoPictureAdviceClosesTheGameBeforeTheXboxRestart()
+    {
+        // #1679, #1646: Xbox tam kapatılıp fişi çekilince de görüntü gelmedi; oyunu (Hızlı Devam'dan dönen GTA) Xbox
+        // düğmesi › Menü › Çık ile kapatıp açmak hemen düzeltti. Görüntüsüz iki bağlantıdan sonra ve ses gelip görüntü
+        // gelmeyince gösterilen metinde önce oyunu kapatma, sonra Xbox'ı 10 sn basılı tutarak kapatma gelir.
+        var audioOnly = XboxFirstFrameWatch.NoPictureReason(audioOnly: true);
+        var noPicture = XboxFirstFrameWatch.NoPictureReason(audioOnly: false);
+        var plan = new XboxRetryPlan();
+        Assert.Equal(5000, plan.Failed(false, noFirstFrame: true, streamedMs: null, noPicture));
+        Assert.Null(plan.Failed(false, noFirstFrame: true, streamedMs: null, noPicture));
+        foreach (var reason in new[] { audioOnly, noPicture })
+        {
+            var tr = XboxStop.Message(Localizer.ForLanguage("tr"), reason, noFirstFrame: true);
+            var quit = tr.IndexOf("oyunu tamamen kapatıp yeniden açın (kumandada Xbox düğmesi › oyunun üstünde Menü düğmesi › Çık)", StringComparison.Ordinal);
+            Assert.True(quit > 0, tr);
+            Assert.True(tr.IndexOf("10 sn", StringComparison.Ordinal) > quit, tr);
+            var en = XboxStop.Message(Localizer.ForLanguage("en"), reason, noFirstFrame: true);
+            var quitEn = en.IndexOf("close the game completely and open it again (Xbox button on the controller › Menu button on the game › Quit)", StringComparison.Ordinal);
+            Assert.True(quitEn > 0, en);
+            Assert.True(en.IndexOf("10 seconds", StringComparison.Ordinal) > quitEn, en);
+        }
+        Assert.Contains("Çık", XboxStop.AudioOnlyLine);
+        Assert.True(XboxStop.AudioOnlyLine.IndexOf("Çık", StringComparison.Ordinal) < XboxStop.AudioOnlyLine.IndexOf("10 sn", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void PictureResetsTheNoPictureStreakButNotOtherFailures()
     {
         var plan = new XboxRetryPlan();

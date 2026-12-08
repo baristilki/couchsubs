@@ -184,6 +184,37 @@ object UiCommands {
     }
 
     /**
+     * Kullanıcının kendi ek alanında tuş çubuğu ([translate]), harf büyüklüğünden bağımsız (#1606, Android beta.121): yazı
+     * tanıma GTA 6'nın küçük büyük harfli yazısını "Scrub", "Move Hands L" diye okuyunca sözlükte bulunmuyor, paketteki
+     * diyalog satırı ("Scrub" → "Ezik...") ya da motor ("Elleri Hareket Ettir") çeviriyordu. Her parça sözlükteki bir komut
+     * olmalı; parçanın başında ya da sonunda simgeden okunmuş tek karakter yok sayılır. Cümle sonu imiyle biten parça
+     * ("Get out!", "Leave.") diyalog olabilir, sözlüğe bakılmaz. Mac/iPhone ve Windows (UiCommands.translateCommand /
+     * TranslateCommand) aynı.
+     */
+    fun translateCommand(paragraph: String): String? {
+        translate(paragraph)?.let { return it }
+        val translated = mutableListOf<String>()
+        var any = false
+        for (part in paragraph.split(ButtonIcons.MARKER)) {
+            val raw = part.trim()
+            if (raw.isEmpty()) {
+                translated.add("")
+                continue
+            }
+            if (raw.last() in ".!?…") return null
+            // Simgenin okunuşu ("©", "(O)", "@") harf ve rakam dışında kalır: sözcük ayırıcı sayılır.
+            var words = raw.map { if (it.isLetterOrDigit()) it else ' ' }.joinToString("").split(' ').filter { it.isNotEmpty() }
+            if (words.size >= 2 && words.last().length == 1) words = words.dropLast(1)
+            if (words.size >= 2 && words.first().length == 1) words = words.drop(1)
+            val key = LatinLookalikes.latin(words.joinToString(" ")).uppercase(Locale.ROOT)
+            if (key.none { it.isLetter() }) return null
+            translated.add(commands[key] ?: return null)
+            any = true
+        }
+        return if (any) joined(translated) else null
+    }
+
+    /**
      * Menüdeki kısa etiketin Türkçesi ("OFF" → "KAPALI", "Off" → "Kapalı", "off" → "kapalı"): etiketin tamamı sözlükte
      * olmalı (büyük/küçük harf fark etmez); biçimi Türkçe kurallarıyla korunur (i → İ, ı → I). Sözlükte yoksa null.
      */

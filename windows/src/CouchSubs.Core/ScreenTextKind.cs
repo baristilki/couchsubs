@@ -70,6 +70,38 @@ public static class ScreenTextKinds
         return words >= 2 && last.Length > 0 && ".!?".Contains(last[^1]) ? ScreenTextKind.Mission : ScreenTextKind.Other;
     }
     /// <summary>
+    /// Tuş çubuğu satırı (#1662: Görev ve İpuçları › "Tuş ipuçlarını da çevir" kapalıyken çevrilmez): tuş simgeli ya da tuş
+    /// ipucu kalıbında satır ("RECENTER L3", "R3", "Press ✕ to jump"; <see cref="ButtonPrompts.IsPrompt"/>,
+    /// <see cref="ButtonPrompts.IsBarPiece"/>) ya da simgesi okunmamış BÜYÜK HARFLİ tuş çubuğu komutu ("ADD MARKER",
+    /// "SET DESTINATION X", "EXIT ("; <see cref="UiCommands.TranslateCommand"/>). Küçük harfli kısa yazı (telefon mesajı
+    /// "Exit") komut sayılmaz. Mac/iPhone (ScreenTextKind.isButtonBarLine) ve Android aynı.
+    /// </summary>
+    public static bool IsButtonBarLine(string text)
+    {
+        if (text.Contains(ButtonIcons.Marker)) return true;
+        var plain = IconText.Plain(text).Trim();
+        if (plain.Length == 0) return false;
+        if (ButtonPrompts.IsPrompt(plain) || ButtonPrompts.IsBarPiece(plain)) return true;
+        return plain.Any(char.IsLetter) && plain == plain.ToUpperInvariant() && UiCommands.TranslateCommand(plain) is not null;
+    }
+
+    /// <summary>
+    /// Okumadan tuş çubuğu satırları (<see cref="IsButtonBarLine"/>) atılır: "Tuş ipuçlarını da çevir" kapalıyken hazır
+    /// alanda (GTA 6 haritasında mesaj alanı sağ alttaki tuş çubuğunu da okuyor) ve menü dışındaki otomatik alanda (görev
+    /// kartıyla aynı okumaya düşen tuş satırı). Menü alanına uygulanmaz: oradaki tuş satırı alanı menü bileşeni olmaktan
+    /// çıkarır (<see cref="IsHud"/>, #1240). Hiçbir satır atılmazsa aynı okuma döner.
+    /// </summary>
+    public static Reading WithoutButtonBar(Reading reading)
+    {
+        var kept = reading.Lines.Where(line => !IsButtonBarLine(line.Text)).ToList();
+        return kept.Count == reading.Lines.Count ? reading : new Reading(kept);
+    }
+
+    /// <summary>Bu alanın okumasından tuş çubuğu atılır mı (<see cref="WithoutButtonBar"/>): yardım türü kapalı, alan hazır alan ya da menü dışı otomatik alan.</summary>
+    public static bool DropsButtonBar(WatchedArea area, Func<ScreenTextKind, bool>? allows) =>
+        allows is { } check && !check(ScreenTextKind.Help) && (GameAreaPresets.IsPreset(area.Id) || (area.Auto && !area.Menu));
+
+    /// <summary>
     /// Menü durumundaki alanın yazısı tuş ipucu ya da görev/HUD yazısı: bütün parçaları tuş ipucu ya da tuş simgeli, ya da
     /// noktalamayla biten kısa tek cümle (<see cref="ScreenTextKind.Mission"/>). Böyle alan menü bileşeni sayılmaz
     /// (<see cref="ScreenTextDetector.MarkHud"/>, #1240; Mac/iPhone ve Android ile aynı).

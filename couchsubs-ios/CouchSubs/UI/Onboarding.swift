@@ -411,6 +411,24 @@ struct PS5PairScreen: View {
     /// Perde başarı anı: "Eşleşti" (ışın + yaylı tik + başarı titreşimi), ardından sonraki adım.
     @State private var paired = false
     @FocusState private var codeFocused: Bool
+    /// Elle eklemede konsol türü: nil "Otomatik" (adres sorulur, yanıt yoksa PS5 ve PS4 ikisi de denenir; #1672).
+    @State private var manualKind: ConsoleKind?
+
+    /// Aramada bulunan (seçili adresteki) konsol.
+    private var foundConsole: ConsoleInfo? { consoles.first { $0.host == host } }
+
+    /// Kaydın hedefi: bulunan konsolun türü, elle eklemede seçilen tür; ikisi de yoksa nil (adres sorulur).
+    private var target: Int? {
+        if let found = foundConsole?.target { return found }
+        return manualKind.map { ConsoleTarget.from(kind: $0, systemVersion: nil) }
+    }
+
+    /// Ekrandaki ad: bulunan konsolun türü, elle seçilen tür; elle yazılan adreste "Otomatik"se nil (nötr, "Konsolu eşle").
+    private var shownKind: ConsoleKind? {
+        if let found = foundConsole { return found.kind }
+        if manualHost.trimmingCharacters(in: .whitespaces).isEmpty { return .ps5 }
+        return manualKind
+    }
 
     private var host: String {
         let typed = manualHost.trimmingCharacters(in: .whitespaces)
@@ -422,7 +440,7 @@ struct PS5PairScreen: View {
         MobileScreen {
             SetupHeader(step: 2, onBack: onBack, onSkip: onSkip)
         } content: {
-            ScreenTitle(caption: "Setup · Step 2/3", title: "Pair the PS5",
+            ScreenTitle(caption: "Setup · Step 2/3", title: LocalizedStringKey(ConsoleKind.label(shownKind, String(localized: "Pair the PS5"))),
                         message: "On the PS5, with the second account, choose Settings › System › Remote Play › Pair Device and type the code on the screen.")
             // PS4'te eşleştirme menüsü başka yerde.
             Text("On a PS4: Settings › Remote Play Connection Settings › Add Device, with the second account.")
@@ -435,7 +453,7 @@ struct PS5PairScreen: View {
                             Text(String(format: String(localized: "%@ found"), found.name)).font(Mobile.TypeScale.headline)
                             Text(String(format: String(localized: "%@ · same Wi-Fi"), found.host)).font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
                         } else if !manualHost.isEmpty {
-                            Text(verbatim: "PS5").font(Mobile.TypeScale.headline)
+                            Text(verbatim: shownKind?.displayName ?? String(localized: "Console")).font(Mobile.TypeScale.headline)
                             Text(verbatim: manualHost).font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
                         } else {
                             Text(searching ? "Looking for the PS5 / PS4…" : "No PS5 / PS4 found").font(Mobile.TypeScale.headline)
@@ -487,7 +505,7 @@ struct PS5PairScreen: View {
             if working {
                 HStack(spacing: Mobile.Space.inline) {
                     ProgressView().tint(Mobile.Palette.accentText)
-                    Text("Connecting to the PS5… This can take up to 30 seconds.").font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
+                    Text(verbatim: ConsoleKind.label(shownKind, String(localized: "Connecting to the PS5… This can take up to 30 seconds."))).font(Mobile.TypeScale.caption).foregroundStyle(Mobile.Palette.secondary)
                 }
             }
         } bottom: {
@@ -512,6 +530,14 @@ struct PS5PairScreen: View {
                     .keyboardType(.numbersAndPunctuation)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
+                Text("Console Type").font(Mobile.TypeScale.headline)
+                Picker("Console Type", selection: $manualKind) {
+                    Text("Automatic").tag(ConsoleKind?.none)
+                    Text(verbatim: "PS5").tag(ConsoleKind?.some(.ps5))
+                    Text(verbatim: "PS4").tag(ConsoleKind?.some(.ps4))
+                }
+                .pickerStyle(.segmented)
+                Text("With Automatic the address is asked first; if it doesn't answer, both PS5 and PS4 are tried.").dsMuted()
                 Button("Search Again") { Task { await search() } }.buttonStyle(.mobileSecondary)
                 Button("Done") { showManual = false }.buttonStyle(.mobilePrimary)
             }
@@ -534,7 +560,7 @@ struct PS5PairScreen: View {
         working = true
         error = nil
         do {
-            try await model.register(host: host, pin: pin)
+            try await model.register(host: host, pin: pin, target: target)
             withAnimation(.easeOut(duration: 0.2)) { paired = true }
             try? await Task.sleep(nanoseconds: UInt64(DSCelebration.duration * 1_100_000_000))
             onDone()
@@ -743,9 +769,18 @@ struct TargetScreen: View {
             try await model.pair(tv)
             launched[tv] = !model.tvAppMissing
         } catch {
-            self.error = String(localized: "Could not connect to the TV. Accept the request on the TV screen and try again.")
+            self.error = Self.pairingMessage(for: error, brand: tv.brand)
         }
         working = nil
+    }
+
+    /// Eşleşme olmadıysa ne yapılacağı. LG'de kumanda kapıları (3001/3000) bağlanmadıysa LG Connect Apps (yeni TV'lerde
+    /// Mobile TV On) kapalıdır; TV izin sorusunu hiç göstermez (#1725; Mac TVStep ve Windows TvAppMessages ile aynı).
+    static func pairingMessage(for error: Error, brand: TVBrand) -> String {
+        if brand == .lg, case SSAPClient.SSAPError.cannotConnect = error {
+            return String(localized: "The TV did not accept the connection. On the TV, turn on LG Connect Apps (Settings › Network; on newer TVs it is called Mobile TV On), make sure the TV is on and on the same network, then press Connect again.")
+        }
+        return String(localized: "Could not connect to the TV. Accept the request on the TV screen and try again.")
     }
 }
 

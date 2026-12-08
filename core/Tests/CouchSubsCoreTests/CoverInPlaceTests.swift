@@ -15,7 +15,7 @@ import XCTest
 @MainActor
 final class CoverInPlaceTests: XCTestCase {
     private struct Manifest: Decodable {
-        struct Screen: Decodable { let clear: [[Double]]? }
+        struct Screen: Decodable { let clear: [[Double]]?; let within: [Double]? }
         struct Frame: Decodable { let id: String; let file: String; let screen: Screen? }
         let frames: [Frame]
     }
@@ -28,7 +28,16 @@ final class CoverInPlaceTests: XCTestCase {
 
     private static func box(_ v: [Double]) -> TextBox { TextBox(left: v[0], top: v[1], right: v[2], bottom: v[3]) }
 
-    private struct Shot { let id: String; let image: CGImage; let clear: [TextBox]; let areas: [(region: CropRegion, reading: Reading, menu: Bool)] }
+    private struct Shot {
+        let id: String; let image: CGImage; let clear: [TextBox]; let areas: [(region: CropRegion, reading: Reading, menu: Bool)]
+        /// Denetlenen yer (`within`, harita kartı karesinde kartın çevresi): yalnız ortası burada olan bloklar.
+        var within: TextBox? = nil
+        func holds(_ box: TextBox) -> Bool {
+            guard let within else { return true }
+            let x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2
+            return x >= within.left && x <= within.right && y >= within.top && y <= within.bottom
+        }
+    }
 
     private func shots() throws -> [Shot] {
         let directory = FrameReplayTests.directory
@@ -45,7 +54,8 @@ final class CoverInPlaceTests: XCTestCase {
                               words: line.words?.map { TextWord($0.text, box: Self.box($0.box)) })
                  }), menu: area.menu ?? false)
             }
-            return Shot(id: frame.id, image: image, clear: (screen.clear ?? []).map(Self.box), areas: areas)
+            return Shot(id: frame.id, image: image, clear: (screen.clear ?? []).map(Self.box), areas: areas,
+                        within: screen.within.map(Self.box))
         }
     }
 
@@ -68,13 +78,14 @@ final class CoverInPlaceTests: XCTestCase {
     /// çizimi verir (her okumada yeniden karar yok).
     func testMenusCardsAndPromptsAreCoveredInPlaceByDefault() throws {
         let all = try shots()
-        XCTAssertEqual(all.count, 3)
+        // #1717: dört portreli harita kartı karesi (Xbox); yalnız kartın çevresi denetlenir (`within`).
+        XCTAssertEqual(all.count, 7)
         for shot in all {
             let first = blocks(shot, beside: false)
             let second = blocks(shot, beside: false)
             XCTAssertEqual(first, second, "\(shot.id): ardışık okumalar farklı çizildi")
             var painted = 0
-            for block in first.joined() {
+            for block in first.joined() where shot.holds(block.box) {
                 guard let paint = block.paint else { continue }
                 painted += 1
                 XCTAssertEqual(paint.mode, .cover, "\(shot.id)")
@@ -88,7 +99,8 @@ final class CoverInPlaceTests: XCTestCase {
                     XCTAssertFalse(Self.intersects(paint.cover, zone), "\(shot.id): örtü simgeye/kişi resmine biniyor \(zone)")
                 }
             }
-            XCTAssertGreaterThan(painted, 3, shot.id)
+            // Kart karesinde yalnız kartın parçaları sayılır (başlık ve açıklama en az).
+            XCTAssertGreaterThan(painted, shot.within == nil ? 3 : 1, shot.id)
         }
     }
 
@@ -235,6 +247,15 @@ final class CoverInPlaceTests: XCTestCase {
         XCTAssertEqual(RegionWatcher.inPlaceKinds([.mission, .other], beside: false), [nil, nil])
         XCTAssertEqual(RegionWatcher.inPlaceKinds([.other, .other], beside: false), [.other, .other])
         XCTAssertEqual(RegionWatcher.inPlaceKinds([.mission, .other], beside: true), [.mission, .other])
+    }
+
+    /// #1606: kullanıcının kendi ek alanında (sabit yer) "TAUNT", "LOCALS" gibi tek sözcüklük istemler "diğer" sayılıyor,
+    /// "Menülerde Türkçeyi yanına yaz" kapalıyken de yanına yazılıyordu. Sabit alanda hepsi yerinde örtülür; ayar açıkken
+    /// türler korunur, otomatik alandaki sahne yazısı (#1300) değişmez.
+    func testOwnAreaLabelsAreCoveredInPlaceWhenBesideIsOff() {
+        XCTAssertEqual(RegionWatcher.inPlaceKinds([.other, .other, .other], beside: false, fixed: true), [nil, nil, nil])
+        XCTAssertEqual(RegionWatcher.inPlaceKinds([.other, .other], beside: true, fixed: true), [.other, .other])
+        XCTAssertEqual(RegionWatcher.inPlaceKinds([.other, .other], beside: false, fixed: false), [.other, .other])
     }
 
     /// #1391: satırın saklı kipi yan iken yeni ölçüm onu yerinde örtüyorsa (yanına yazma kapalı) örtü kazanır; önceden eski

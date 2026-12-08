@@ -25,7 +25,7 @@ CATALOG = ROOT / "mac" / "CouchSubs" / "Resources" / "Localizable.xcstrings"
 WIN_SETTINGS = ROOT / "windows" / "src" / "CouchSubs.Shell" / "Contracts.cs"
 CORE_SETTINGS = ROOT / "core" / "Sources" / "CouchSubsCore" / "Pipeline" / "AppSettings.swift"
 IOS_SCREENS = [ROOT / "couchsubs-ios" / "CouchSubs" / "UI" / name for name in ("Profile.swift", "SettingsPages.swift", "DubbingTile.swift", "LocalAISection.swift")] + [
-    ROOT / "mac" / "CouchSubs" / "UI" / name for name in ("DubbingVoiceText.swift", "LocalAIText.swift", "Yeni/SubtitlePalette.swift")]
+    ROOT / "mac" / "CouchSubs" / "UI" / name for name in ("DubbingVoiceText.swift", "LocalAIText.swift", "KeySavedNoteText.swift", "Yeni/SubtitlePalette.swift")]
 ANDROID_SCREENS = [ROOT / "couchsubs-android" / "app" / "src" / "main" / "java" / "com" / "couchsubs" / "mobile" / "ui" / name
                    for name in ("ProfileScreens.kt", "SettingsPages.kt", "DubbingTile.kt", "LocalAiSection.kt", "PairedTvCard.kt")]
 CORE_STYLE = ROOT / "core" / "Sources" / "CouchSubsCore" / "SubtitleServer.swift"
@@ -128,6 +128,14 @@ CAPABILITIES = {
         ("windows", _WIN_TESTS + "LearnedPromptsTests.cs", r"learned-prompts\.json"),
         ("android", _DROID_TESTS + "LearnedPromptsTest.kt", r"learned-prompts\.json"),
     ],
+    "Simge harfi iki noktaya ya da eyleme yapışık tuş ipucu ve 'simge :Eylem' tuş çubuğu çevrilmez (Elden Ring #1677; learned-prompts.json)": [
+        ("mac", _CORE + "Reading.swift", r"static func isColonActionPrompt\(_ line: String\) -> Bool"),
+        ("windows", _WIN + "Reading.cs", r"internal static bool IsColonActionPrompt\(string line\)"),
+        ("android", _DROID + "Reading.kt", r"internal fun isColonActionPrompt\(line: String\): Boolean"),
+        ("mac", _CORE + "LearnedPrompts.swift", r"ButtonPrompts\.withoutColonGlyphs\(line\)"),
+        ("windows", _WIN + "LearnedPrompts.cs", r"ButtonPrompts\.WithoutColonGlyphs\(line\)"),
+        ("android", _DROID + "LearnedPrompts.kt", r"ButtonPrompts\.withoutColonGlyphs\(line\)"),
+    ],
     "PS5'in harfleri düzleşmiş Türkçe menüsü ek alanda çevrilmez, çeviri Türkçe harfler düzleştirilerek aslıyla karşılaştırılır, tek başına okunmuş 1-4 harflik kırıntı çizilmez (TurkishText.isFolded/isUnchanged, StrayWord, #1443; turkish-menu.json)": [
         ("mac", _CORE + "TurkishText.swift", r"public static func isUnchanged\(_ source: String, _ translation: String\) -> Bool"),
         ("windows", _WIN + "TurkishText.cs", r"public static bool IsUnchanged\(string source, string translation\)"),
@@ -141,6 +149,20 @@ CAPABILITIES = {
         ("mac", _CORE_TESTS + "TurkishTextTests.swift", r"func testSharedTurkishMenuCases"),
         ("windows", _WIN_TESTS + "TurkishTextTests.cs", r"void SharedTurkishMenuCases"),
         ("android", _DROID_TESTS + "TurkishTextTest.kt", r"fun sharedTurkishMenuCases"),
+    ],
+    "Konsolun Türkçe arayüzünde (PS5'in Türkçe ana ekranı, oyun kartı, ayarlar) ekran yazısı çevrilmez, çizilmez; oyun kartlarının İngilizce logoları da; PS5'in oyun sırasındaki bildirimleri sayılmaz (TurkishText.consoleLines, #1576; console-screen.json)": [
+        ("mac", _CORE + "TurkishText.swift", r"public static func consoleLines\(_ paragraphs: \[String\]\) -> Int"),
+        ("windows", _WIN + "TurkishText.cs", r"public static int ConsoleLines\(IEnumerable<string> paragraphs\)"),
+        ("android", _DROID + "TurkishText.kt", r"fun consoleLines\(paragraphs: List<String>\): Int"),
+        ("mac", _CORE + "RegionWatcher.swift", r"TurkishText\.consoleLines\(candidate\.paragraphs\)"),
+        ("windows", _WIN + "RegionWatcher.cs", r"TurkishText\.ConsoleLines\(candidate\.Paragraphs\)"),
+        ("android", _DROID + "Areas.kt", r"TurkishText\.consoleLines\(candidate\.paragraphs\)"),
+        ("mac", _CORE_TESTS + "TurkishTextTests.swift", r"func testSharedConsoleScreenCases"),
+        ("windows", _WIN_TESTS + "TurkishTextTests.cs", r"void SharedConsoleScreenCases"),
+        ("android", _DROID_TESTS + "TurkishTextTest.kt", r"fun sharedConsoleScreenCases"),
+        ("mac", _CORE_TESTS + "RegionWatcherTests.swift", r"func testTurkishConsoleScreenIsNotTranslatedAndClearsDrawnBoxes"),
+        ("windows", _WIN_TESTS + "RegionWatcherTests.cs", r"Task TurkishConsoleScreenIsNotTranslatedAndClearsDrawnBoxes"),
+        ("android", _DROID_TESTS + "TurkishTextTest.kt", r"fun turkishConsoleScreenIsNotTranslatedAndClearsDrawnBoxes"),
     ],
     "GTA 6 sağ alt bildirim kartı: altyazı alanından bağımsız, koyu yazı kuralından önce ayrılır, kartın tamamı kendi yerinde (NoticeCard, #1443)": [
         ("mac", _CORE + "NoticeCard.swift", r"public static func split\("),
@@ -456,6 +478,44 @@ CAPABILITIES = {
         ("mac", _CORE + "OcrNoise.swift", r"leadingMark\(tokens\[marks\]\) \?\? nameMark\(tokens, at: marks\)"),
         ("windows", _WIN + "OcrNoise.cs", r"LeadingMark\(tokens\[marks\]\) \?\? NameMark\(tokens, marks\)"),
         ("android", _DROID + "OcrNoise.kt", r"leadingMark\(tokens\[marks\]\) \?: nameMark\(tokens, marks\)"),
+    ],
+    # beta.121 (#1576, Windows, GTA 6): renkli ad "Y", "(Y.", "yr", "h' y" de okunuyordu ("Y Stupid-ass nigga."); üstteki
+    # adı ilk karede okunmayan blokta ikinci konuşanın cevabı tek satıra birleşip ad sonradan eklenince öyle kalıyordu.
+    "Renkli adın \"Y\"/\"(Y.\"/\"yr\" okunuşu işarettir; cevap satırı adsız blokta da kendi satırındadır (#1576)": [
+        ("mac", _CORE + "OcrNoise.swift", r"static func isNameRemnant\("),
+        ("windows", _WIN + "OcrNoise.cs", r"static bool IsNameRemnant\("),
+        ("android", _DROID + "OcrNoise.kt", r"fun isNameRemnant\("),
+        ("mac", _CORE + "SubtitleSegmenter.swift", r"static func startsReply\(_ line: String, after block: String\) -> Bool"),
+        ("windows", "windows/src/CouchSubs.Translation/SubtitleSegmenter.cs", r"static bool StartsReply\(string line, string block\)"),
+        ("android", _DROID + "SubtitleSegmenter.kt", r"fun startsReply\(line: String, block: String\): Boolean"),
+    ],
+    # beta.121 (#1576, Windows, GTA 6 ve Mortal Shell II): ünlem kesme ("Fuck you'"), "W" "VV", "T" "-r " okunuyor, çeviride
+    # anlamsız karakter kalıyordu; "◯ : SPEAK WITH DAISY" tuş ipucu "e: SPEAK WITH DAISY" okunup çevriliyordu; sözü kesilen
+    # konuşmanın ("…we can-") altındaki cevap tek satıra birleşiyordu.
+    "Yazı tanımanın harf hataları onarılır; tek simgeli iki noktalı ipucu çevrilmez; sözü kesilen satırın cevabı ayrı (#1576; ocr-misreads.json letters, learned-prompts.json)": [
+        ("mac", _CORE + "OcrLetters.swift", r"public static func repair\("),
+        ("windows", _WIN + "OcrLetters.cs", r"public static string Repair\("),
+        ("android", _DROID + "OcrLetters.kt", r"fun repair\("),
+        ("mac", _CORE + "Reading.swift", r"OcrLetters\.repair\(LatinLookalikes\.fold\("),
+        ("windows", _WIN + "Reading.cs", r"OcrLetters\.Repair\(LatinLookalikes\.Fold\("),
+        ("android", _DROID + "Reading.kt", r"OcrLetters\.repair\(LatinLookalikes\.fold\("),
+        ("mac", _CORE + "Reading.swift", r"static func isColonGlyphPrompt\("),
+        ("windows", _WIN + "Reading.cs", r"static bool IsColonGlyphPrompt\("),
+        ("android", _DROID + "Reading.kt", r"fun isColonGlyphPrompt\("),
+        ("mac", _CORE + "SubtitleSegmenter.swift", r"let interrupted = "),
+        ("windows", "windows/src/CouchSubs.Translation/SubtitleSegmenter.cs", r"var interrupted = "),
+        ("android", _DROID + "SubtitleSegmenter.kt", r"val interrupted = "),
+        ("mac", _CORE_TESTS + "OcrMisreadTests.swift", r"func testLetterMisreadsAreRepaired"),
+        ("windows", _WIN_TESTS + "OcrMisreadTests.cs", r"void LetterMisreadsAreRepaired"),
+        ("android", _DROID_TESTS + "OcrMisreadTest.kt", r"fun letterMisreadsAreRepaired"),
+    ],
+    "Bozuk okunmuş konuşan adı etiketi (\"I .utia:\", \"Aru t-es:\", \"res:\", \"At Adréq•\") atılır; iki noktası okunmamış ad (\"Andre, Hey easy…\") az önceki replikse yeniden çevrilmez (#1735; speaker-mark.json clean, prefixedReread)": [
+        ("mac", _CORE + "OcrNoise.swift", r"static func garbledLabel\("),
+        ("windows", _WIN + "OcrNoise.cs", r"internal static int GarbledLabel\("),
+        ("android", _DROID + "OcrNoise.kt", r"internal fun garbledLabel\("),
+        ("mac", _CORE + "Pipeline/SubtitlePipeline.swift", r"private static func isBareName\("),
+        ("windows", _WIN + "SubtitlePipeline.cs", r"private static bool IsBareName\("),
+        ("android", _DROID + "SubtitlePipeline.kt", r"private fun isBareName\("),
     ],
     "Başına çöp ya da bozuk ad okunmuş aynı replik yeniden çevrilmez; \"):\" ad ayracıdır (#1443; speaker-mark.json prefixedReread, speaker)": [
         ("mac", _CORE + "Pipeline/SubtitlePipeline.swift", r"static func isPrefixedReread\("),

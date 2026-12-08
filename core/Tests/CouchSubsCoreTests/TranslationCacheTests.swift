@@ -113,4 +113,44 @@ final class TranslationCacheTests: XCTestCase {
         XCTAssertTrue(a === b)
         XCTAssertFalse(a === c)
     }
+
+    /// Okunamayan dosya yüklenmiş sayılmaz: izin geri gelince aynı önbellek dosyayı yeniden okur. Eskiden ilk hata
+    /// yüklemeyi kalıcı olarak kapatıyor, diskteki çeviriler oturum boyunca boşa gidiyor ve dosya bellektekiyle eziliyordu.
+    func testUnreadableFileIsRetriedAfterTheLockIsGone() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = file()
+        try "[\"Run!\",\"Koş!\"]\n".write(to: url, atomically: true, encoding: .utf8)
+        let permissions = try XCTUnwrap(
+            FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)
+        let cache = TranslationCache(file: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path) }
+        XCTAssertNil(cache.value(for: "Run!"))
+        try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+        XCTAssertEqual(cache.value(for: "Run!"), "Koş!")
+    }
+
+    /// Dosya okunamazken belleğe yazılan çeviriler izin geri gelince eski kayıtla ezilmez ve diske de yazılır.
+    func testEntriesStoredWhileUnreadableSurviveReloadAndPersist() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = file()
+        try "[\"Run!\",\"Eski\"]\n[\"Stay!\",\"Kal!\"]\n".write(to: url, atomically: true, encoding: .utf8)
+        let permissions = try XCTUnwrap(
+            FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)
+        let cache = TranslationCache(file: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path) }
+        cache.store("Yeni", for: "Run!")
+        cache.store("Zıpla!", for: "Jump!")
+        try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+
+        XCTAssertEqual(cache.value(for: "Stay!"), "Kal!")
+        XCTAssertEqual(cache.value(for: "Run!"), "Yeni")
+        XCTAssertEqual(cache.value(for: "Jump!"), "Zıpla!")
+
+        let reloaded = TranslationCache(file: url)
+        XCTAssertEqual(reloaded.value(for: "Stay!"), "Kal!")
+        XCTAssertEqual(reloaded.value(for: "Run!"), "Yeni")
+        XCTAssertEqual(reloaded.value(for: "Jump!"), "Zıpla!")
+    }
 }

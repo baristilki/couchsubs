@@ -198,4 +198,19 @@ class MapFlickerTest {
         assertEquals(listOf("Go Find The Boat"), read("Go Find The Boat"))
         assertEquals(emptyList<String>(), read("ocdich for the onurn Ape", confidence = 0.5f))
     }
+
+    /**
+     * #1606: kullanıcının kendi ek alanında da görev simgesi ("Kk") yazı değildir; önceden "Kk Ağaç Heykelleri Arama"
+     * çevriliyor, örtü simgenin üstüne biniyordu.
+     */
+    @Test
+    fun ownAreaDropsMissionBadge() {
+        fun read(text: String): List<String> {
+            val line = TextLine(text, TextBox(0.1, 0.3, 0.5, 0.34))
+            return RegionWatcher.candidate(Reading(listOf(line)), CropRegion(top = 0.2, bottom = 0.5, left = 0.05, right = 0.6),
+                styled = true).paragraphs
+        }
+        assertEquals(listOf("Find The Effigies"), read("Kk Find The Effigies"))
+        assertEquals(listOf("Go Find The Boat"), read("Go Find The Boat"))
+    }
 }

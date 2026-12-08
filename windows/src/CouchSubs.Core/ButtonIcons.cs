@@ -562,6 +562,64 @@ public static class ButtonIcons
         return png.ToArray();
     }
 
+    /// <summary>PNG data: adresinin ön eki.</summary>
+    public const string PngDataPrefix = "data:image/png;base64,";
+
+    /// <summary>En küçük PNG (imza, IHDR, boş olmayan IDAT, IEND: 65 bayt) base64'te 88 harf; daha kısası kesik ya da boştur.</summary>
+    internal const int PngBase64Min = 88;
+
+    /// <summary>TV'nin kabul ettiği en uzun data: adresi (tv-webos/app.js listImage).</summary>
+    internal const int PngDataMax = 200_000;
+
+    /// <summary>
+    /// TV'ye gidecek resim (liste kartının avatarı, rozeti) eksiksiz bir PNG data: adresi mi (#1654): ön ekten sonra boş
+    /// olmayan, 4'ün katı uzunlukta, yalnız base64 harfli gövde ve <see cref="IsPng"/> eksiksiz PNG. Boş, kesik ya da bozuk
+    /// resim TV'de tarayıcının bozuk resim simgesi olarak görünüyordu; böylesi gönderilmez (TV de aynı ölçütle çizmez).
+    /// Mac/iPhone (ButtonIcons.isPngDataURI) ve Android (ButtonIcons.isPngDataUri) aynı kural.
+    /// </summary>
+    public static bool IsPngDataUri(string? uri)
+    {
+        if (uri is null || !uri.StartsWith(PngDataPrefix, StringComparison.Ordinal) || uri.Length >= PngDataMax) return false;
+        var body = uri[PngDataPrefix.Length..];
+        if (body.Length < PngBase64Min || body.Length % 4 != 0) return false;
+        foreach (var c in body)
+            if (c is not ((>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '+' or '/' or '=')) return false;
+        var bytes = new byte[body.Length / 4 * 3];
+        return Convert.TryFromBase64String(body, bytes, out var count) && IsPng(bytes.AsSpan(0, count));
+    }
+
+    /// <summary>
+    /// Baytlar eksiksiz bir PNG mi: imza, ilk parça IHDR (genişlik ve yükseklik sıfırdan büyük), en az bir IDAT, son parça
+    /// IEND ve ardında bayt yok; her parçanın boyu dosyaya sığıyor ve CRC'si doğru.
+    /// </summary>
+    public static bool IsPng(ReadOnlySpan<byte> bytes)
+    {
+        ReadOnlySpan<byte> signature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        if (bytes.Length < 8 || !bytes[..8].SequenceEqual(signature)) return false;
+        static uint Read(ReadOnlySpan<byte> b, int at) => ((uint)b[at] << 24) | ((uint)b[at + 1] << 16) | ((uint)b[at + 2] << 8) | b[at + 3];
+        int at = 8;
+        bool first = true, data = false;
+        while (at + 12 <= bytes.Length)
+        {
+            var length = Read(bytes, at);
+            if (length > (uint)(bytes.Length - at - 12)) return false;
+            var size = (int)length;
+            var type = Encoding.ASCII.GetString(bytes.Slice(at + 4, 4));
+            if (Crc32(bytes.Slice(at + 4, 4 + size).ToArray()) != Read(bytes, at + 8 + size)) return false;
+            if (first)
+            {
+                if (type != "IHDR" || size != 13) return false;
+                uint width = Read(bytes, at + 8), height = Read(bytes, at + 12);
+                if (width is 0 or >= 0x8000_0000 || height is 0 or >= 0x8000_0000) return false;
+                first = false;
+            }
+            if (type == "IDAT" && size > 0) data = true;
+            at += 12 + size;
+            if (type == "IEND") return data && at == bytes.Length;
+        }
+        return false;
+    }
+
     private static void Chunk(Stream stream, string type, byte[] data)
     {
         var length = new byte[4];

@@ -1,0 +1,1 @@
+0.9.134: Button hints no longer spill past their box onto the button icon.

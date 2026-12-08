@@ -148,6 +148,53 @@ class AreasTest {
         assertFalse(watcher.mapText(listOf("Take a Vehicle to Moses")))
     }
 
+    /**
+     * #1664 (beta.121 Windows): harita yalnız kart ve tuş çubuğuyla açıkken (yan liste paneli yok) dedektör düzeni bulmuyordu;
+     * tuş çubuğunu okuyan alan yazısı yerinde kaldıkça (yeniden okunmasa da) harita sürer, öbür alanın kartı ikiz kutuya
+     * çizilmez. Alan başka yazı okuyunca ya da artık okunmayınca süre dolduktan sonra harita biter. Mac/iPhone ve Windows aynı.
+     */
+    /**
+     * #1735 (Windows beta.123, 7 Ara günlüğü): harita yan liste paneli olmadan açıkken dedektör menü saymıyordu; altyazı
+     * alanına düşen yer adları ("Tequesta Retreat", "Gambit Bay") altyazı sanılıp çevriliyordu. Hazır alan haritanın tuş
+     * çubuğunu ("Starfish Island RECENTER") okuyunca altyazı hattı satırları bekletir ([RegionWatcher.mapRecentlyRead]);
+     * süre dolunca harita biter. Mac/iPhone ve Windows aynı.
+     */
+    @Test
+    fun mapToolbarHoldsSubtitlesOnlyWhileItIsRead() {
+        var clock = 1000L
+        val watcher = RegionWatcher({ Reading(emptyList()) }, { it }, Recorder(), clock = { clock })
+        assertFalse(watcher.mapRecentlyRead)
+        assertFalse(watcher.mapText(listOf("Turn Right"), "Screen text"))
+        assertFalse(watcher.mapRecentlyRead)
+        assertTrue(watcher.mapText(listOf("Starfish Island", "RECENTER"), "Messages"))
+        assertTrue(watcher.mapRecentlyRead)
+        clock += 2100
+        assertTrue(watcher.mapRecentlyRead)
+        assertTrue(watcher.mapText(listOf("Catalan Bay", "RECENTER"), "Messages"))
+        clock += RegionWatcher.MAP_TEXT_HOLD_MS
+        assertTrue(watcher.mapRecentlyRead)
+        clock += 1
+        assertFalse(watcher.mapRecentlyRead)
+        assertFalse(watcher.mapText(listOf("Catalan Bay"), "Messages"))
+        assertFalse(watcher.mapRecentlyRead)
+    }
+
+    @Test
+    fun mapKeyBarHoldsTheMapWhileItsAreaStillShowsIt() {
+        var clock = 0L
+        val watcher = RegionWatcher({ Reading(emptyList()) }, { it }, Recorder(), clock = { clock })
+        assertTrue(watcher.mapText(listOf("RECENTER L3", "2D VIEW R3", "ADD MARKER"), "auto-1"))
+        clock = 60_000L
+        assertTrue(watcher.mapText(listOf("DOWN TOWN PAWN", "Pawn shop that buys collectibles."), "auto-2"))
+        watcher.keepMapAreas(setOf("auto-1", "auto-2"))
+        assertTrue(watcher.mapText(listOf("DOWN TOWN PAWN"), "auto-2"))
+        assertFalse(watcher.mapText(listOf("Take a Vehicle to Moses"), "auto-1"))
+        assertTrue(watcher.mapText(listOf("2D VIEW"), "auto-1"))
+        watcher.keepMapAreas(setOf("auto-2"))
+        clock += RegionWatcher.MAP_TEXT_HOLD_MS + 1
+        assertFalse(watcher.mapText(listOf("DOWN TOWN PAWN"), "auto-2"))
+    }
+
     @Test
     fun separateGroupsInAnAreaAreSentAsBlocksAtTheirOwnPlaces() {
         val recorder = Recorder()

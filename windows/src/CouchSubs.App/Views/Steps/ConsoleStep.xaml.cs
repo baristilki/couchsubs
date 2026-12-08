@@ -31,6 +31,16 @@ public partial class ConsoleStep : UserControl
 
     private string Host => selected ?? ManualHost.Text.Trim();
 
+    /// <summary>Kaydın hedefi: aramada bulunan konsolun türü, elle eklemede seçilen tür; ikisi de yoksa null (adres sorulur,
+    /// yanıt yoksa PS5 ve PS4 ikisi de denenir; #1672).</summary>
+    private int? Target => selected is { } host && found.FirstOrDefault(c => c.Host == host)?.Target is { } known ? known
+        : KindPs5.IsChecked == true ? ConsoleTarget.Ps5V1
+        : KindPs4.IsChecked == true ? ConsoleTarget.From(ConsoleKind.PS4, null)
+        : null;
+
+    /// <summary>Metinlerdeki ad: hedefin türü; seçili bulunan konsolda PS5; elle "Otomatik"te null (nötr, "konsol").</summary>
+    private ConsoleKind? ShownKind => Target is { } target ? ConsoleTarget.KindOf(target) : selected is not null ? ConsoleKind.PS5 : null;
+
     private IReadOnlyList<ConsoleInfo> found = [];
     private bool searching;
     private bool paired;
@@ -109,7 +119,7 @@ public partial class ConsoleStep : UserControl
             Consoles.Children.Add(option);
         }
         var none = found.Count == 0;
-        NotFound.Visibility = ManualHost.Visibility = none ? Visibility.Visible : Visibility.Collapsed;
+        NotFound.Visibility = ManualHost.Visibility = ManualKindPanel.Visibility = none ? Visibility.Visible : Visibility.Collapsed;
         ShowDone();
         if (none) await ShowChecksAsync(found.Count > 0);
         else ChecksCard.Visibility = Visibility.Collapsed;
@@ -210,20 +220,23 @@ public partial class ConsoleStep : UserControl
         Connect.IsEnabled = false;
         PerdeProps.SetBusy(Connect, true);
         Connect.Content = Localizer.Current["Connecting…"];
+        Working.Text = ConsoleNames.Label(ShownKind, Localizer.Current["Connecting to the PS5… This can take up to 30 seconds."]);
         Working.Visibility = Visibility.Visible;
         Error.Message = null;
+        var problemKind = ShownKind;
         Paired.Visibility = Visibility.Collapsed;
         paired = false;
         string? problem = null;
         try
         {
-            await Controller.RegisterAsync(Host, Pin.Text);
+            await Controller.RegisterAsync(Host, Pin.Text, Target);
             paired = true;
             ShowDone();
         }
         catch (AppException error)
         {
             problem = error.Message;
+            problemKind = error.Console;
         }
         catch (Exception error)
         {
@@ -238,6 +251,8 @@ public partial class ConsoleStep : UserControl
             Connect.Content = Localizer.Current["Connect"];
             Working.Visibility = Visibility.Collapsed;
             Connect.IsEnabled = !paired;
+            // Başlıktaki ad: PS4'te PS4, tür bilinmiyorken "konsol" (#1672).
+            Error.Title = ConsoleNames.Label(problemKind, Localizer.Current["Couldn't connect to the PS5"]);
             Error.Message = problem;
         }
         if (paired) await ShowPairedAsync();

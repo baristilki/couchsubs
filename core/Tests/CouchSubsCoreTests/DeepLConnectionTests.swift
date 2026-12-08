@@ -10,6 +10,8 @@ private final class FlakyDeepL: URLProtocol {
     nonisolated(unsafe) static var firstError: URLError.Code?
     /// Verilirse her yanıt bu durum koduyla döner.
     nonisolated(unsafe) static var status: Int?
+    /// Gönderilen isteklerin "text" alanları.
+    nonisolated(unsafe) static var texts: [[String]] = []
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -33,6 +35,7 @@ private final class FlakyDeepL: URLProtocol {
         }
         let body = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         let texts = body["text"] as? [String] ?? []
+        Self.texts.append(texts)
         let reply = try! JSONSerialization.data(withJSONObject: ["translations": texts.map { ["text": "[tr] " + $0] }])
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: Self.status ?? 200, httpVersion: nil,
                                                               headerFields: nil)!, cacheStoragePolicy: .notAllowed)
@@ -63,6 +66,17 @@ final class DeepLConnectionTests: XCTestCase {
         FlakyDeepL.requests = 0
         FlakyDeepL.firstError = nil
         FlakyDeepL.status = nil
+        FlakyDeepL.texts = []
+    }
+
+    /// Konuşan etiketinden öğrenilen ad cümle içinde de etiketle korunur (#1576 Mortal Shell II: "Undermether" bir ad,
+    /// çevrilmesin). Windows (DeepLTranslatorTests) ve Android (DeepLConnectionTest) aynı.
+    func testSpeakerNameIsKeptInsideSentences() async throws {
+        let translator = DeepLTranslator(key: "abc:fx", fallback: RecordingLocal(), session: FlakyDeepL.session(),
+                                         cache: TranslationCache(), glossary: .builtInOnly())
+        _ = try await translator.translate("Undermether: Find what remains of me.")
+        _ = try await translator.translate("UNTIL THE UNDERMETHER ARRIVED.")
+        XCTAssertTrue(FlakyDeepL.texts.last?.contains("Until the <x>Undermether</x> arrived.") == true, "\(FlakyDeepL.texts)")
     }
 
     private func make(_ local: RecordingLocal) -> DeepLTranslator {

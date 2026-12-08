@@ -14,7 +14,25 @@ final class LearnedPromptsTests: XCTestCase {
             let name: String
             let steps: [Step]
         }
+        struct ReadingCase: Decodable {
+            let name: String
+            let lines: [String]
+            let kept: [String]
+        }
         let cases: [Case]
+        let readings: [ReadingCase]
+    }
+
+    /// Tek okumada ipucu atılınca aynı okumadaki kesik sözcük/simge kırıntısı da atılır (#1677).
+    func testSharedReadings() throws {
+        let url = Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent("learned-prompts.json")
+        let vectors = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
+        XCTAssertFalse(vectors.readings.isEmpty)
+        for item in vectors.readings {
+            var memory = LearnedPrompts()
+            let result = memory.filter(Reading(lines: item.lines.map { TextLine($0) }))
+            XCTAssertEqual(result.lines.map(\.text), item.kept, item.name)
+        }
     }
 
     func testSharedVectors() throws {

@@ -260,6 +260,18 @@ struct AIRateLimited: Error {
     let limit: AIRateLimit
 }
 
+/// Hizmet günlük kotanın dolduğunu bildirdi (`AIRequest.isDailyQuota`, CS-5KWE5M); kullanıcıya `quotaExceeded` olarak
+/// gösterilir, hizmet Pasifik gece yarısına kadar denenmez (`QuotaHold`).
+struct AIDailyQuotaExceeded: Error {}
+
+extension AIFailure {
+    /// İstek hatasının kullanıcıya gösterilen türü.
+    static func of(_ error: Error) -> AIFailure {
+        if error is AIDailyQuotaExceeded { return .quotaExceeded }
+        return error as? AIFailure ?? .unreachable
+    }
+}
+
 /// Bağlam olarak giden, daha önce gösterilmiş satır ve (biliniyorsa) çevirisi.
 public struct AIContextLine: Equatable, Sendable {
     public var source: String
@@ -652,6 +664,17 @@ public enum AIRequest {
         return text.count > errorSummaryLength ? String(text.prefix(errorSummaryLength - 1)) + "…" : text
     }
 
+    /// 429'un günlük kotadan geldiği hata gövdesinden belli mi (CS-5KWE5M). Gemini error.details[] içindeki
+    /// google.rpc.QuotaFailure violations[].quotaId günlükte "…PerDay…" (ör. "GenerateRequestsPerDayPerProjectPerModel-FreeTier"),
+    /// dakikalıkta "…PerMinute…" olur; bazı yanıtlarda "per_day"/"per day" diye yazılır. Gövde türü söylemiyorsa (yalnız
+    /// "Resource has been exhausted (e.g. check quota)") false: kota türü bilinmez (`QuotaHold` artan bekleme).
+    /// Android AiRequest.isDailyQuota, Windows AiRequest.IsDailyQuota ile aynı.
+    public static func isDailyQuota(status: Int, body: Data) -> Bool {
+        guard status == 429 else { return false }
+        let text = (String(data: body, encoding: .utf8) ?? "").lowercased()
+        return text.contains("perday") || text.contains("per_day") || text.contains("per day")
+    }
+
     /// 429 yalnız dakikalık sınırdan geldiyse onun ayrıntısı; gün sınırı, bakiye ya da tanınmayan 429 için nil (bunlar
     /// `quotaExceeded` olarak kullanıcıya gösterilir). OpenAI'nin `rate_limit_error`/`slow_down` yanıtları kısa bekleme
     /// olarak ele alınır. Gemini'nin hata gövdesinde error.details[] içinde
@@ -729,6 +752,12 @@ public final class AITranslationCore: @unchecked Sendable {
     private let instruction: String?
     /// Ek talimatın önbellek etiketi; talimat yoksa nil (anahtar eskisi gibi).
     private let instructionTag: String?
+    /// Kota doldu beklemesi (yalnız bulut; CS-5KWE5M); uygulama hizmet ve anahtar başına ortak olanı verir.
+    private let quotaHold: QuotaHold?
+    /// Tam satır karşılıkları (`GlossaryLines`; ücretsiz çeviri ve DeepL ile aynı sözlük).
+    private let glossaryStore: GlossaryStore
+    /// Saat (testler ilerletir).
+    var now: @Sendable () -> Date = { Date() }
 
     /// Son hata; çeviri düzgün gidiyorsa nil. Değiştikçe `onFailureChanged` çağrılır.
     public var lastFailure: AIFailure? { lock.withLock { failure } }
@@ -743,10 +772,16 @@ public final class AITranslationCore: @unchecked Sendable {
     /// `session`: verilmezse hizmete uygun zaman aşımıyla kurulur (yerel model daha uzun bekler).
     /// `game`: oynanan oyunun adı; her istekte sorulur, nil ya da boşsa istemde oyun satırı olmaz.
     /// `instruction`: Ayarlardaki "Ek talimat"; sistem talimatının sonuna eklenir, boşsa hiçbir şey değişmez.
+    /// `quotaHold`: kota doldu beklemesi (`QuotaHold.shared`: altyazı ve ek alan çevirmenleri paylaşır); verilmezse bu
+    /// çevirmene özel. Yerel modelde kota yoktur.
+    /// `glossary`: tam satır karşılıklarının sözlüğü; verilmezse kullanıcının sözlük klasörü (ücretsiz çeviri ve DeepL ile aynı).
     public init(provider: AIProvider, key: String, model: String? = nil, server: LocalAIServer? = nil, session: URLSession? = nil,
                 cache: TranslationCache = TranslationCache(), budget: RequestBudget? = nil, game: (@Sendable () -> String?)? = nil,
-                instruction: String? = nil, paidTier: Bool = false) {
+                instruction: String? = nil, paidTier: Bool = false, quotaHold: QuotaHold? = nil,
+                glossary: GlossaryStore = GlossaryStore(directory: GlossaryStore.userDirectory)) {
+        glossaryStore = glossary
         self.provider = provider
+        self.quotaHold = provider.isLocal ? nil : quotaHold ?? QuotaHold()
         errorPause = provider.isLocal ? Self.localRetryAfter : Self.retryAfter
         self.game = game
         self.instruction = AIRequest.instruction(instruction)
@@ -803,28 +838,43 @@ public final class AITranslationCore: @unchecked Sendable {
         let game = self.game?()?.trimmingCharacters(in: .whitespacesAndNewlines)
         // Bağlam, bu satırdan önce gösterilenlerdir; satırın kendisi bağlama girmez.
         let context = contextBeforeShowing(text, game: game)
+        // Sözlükte tam satır karşılığı olan cümle ("BONFIRE LIT") hizmete gitmez, önbellekten de okunmaz (GlossaryLines).
+        let pieces = SubtitleSegmenter.split(text)
+        let ready = GlossaryLines.ready(pieces, glossary: glossaryStore.glossary)
+        if GlossaryLines.covers(pieces, ready) {
+            names.learn(from: pieces)
+            lock.withLock {
+                if speech.count >= 512 { speech.removeAll() }
+                speech[self.cacheKey(text, game: game)] = SpeechScript.lines(pieces: pieces, translations: ready)
+            }
+            return remember(zip(pieces, ready).map { $1 ?? $0.text }.joined(), for: text, game: game)
+        }
+        let partlyReady = ready.contains { $0 != nil }
         // Önbellekte eski sürümden kalmış bozuk kodlamalı çeviri de onarılarak gösterilir (#1551).
-        if let cached = cache.value(for: self.cacheKey(text, game: game)) {
+        if !partlyReady, let cached = cache.value(for: self.cacheKey(text, game: game)) {
             return remember(MojibakeRepair.repair(cached), for: text, game: game)
         }
-        let pieces = SubtitleSegmenter.split(text)
         names.learn(from: pieces)
         // Önbellekte duran cümleler yeniden gönderilmez.
-        var translations: [String?] = pieces.map {
-            $0.translate ? cache.value(for: self.cacheKey($0.text, game: game)).map(MojibakeRepair.repair) : nil
+        var translations: [String?] = pieces.indices.map { index in
+            ready[index] ?? (pieces[index].translate
+                ? cache.value(for: self.cacheKey(pieces[index].text, game: game)).map(MojibakeRepair.repair) : nil)
         }
         let missing = pieces.indices.filter { pieces[$0].translate && translations[$0] == nil }
         let sources = missing.map { SubtitleSegmenter.normalizeCase(pieces[$0].text, names: names.all) }
         // Hizmetin beklemesi yalnız eksik çeviriler içindir; önbellekteki parçalar yerel motor istemez. Hata sonrası
         // beklemede yerel çeviri yoksa (indirilmemiş, açılamadı) satır düşmesin: hizmet yine denenir. 429 beklemesi kalır.
-        let (paused, pausedForLimit) = lock.withLock { (Date() < pausedUntil, pauseRateLimited) }
-        if !sources.isEmpty, paused {
-            if pausedForLimit {
+        let time = now()
+        let (paused, pausedForLimit) = lock.withLock { (time < pausedUntil, pauseRateLimited) }
+        let held = time < (quotaHold?.until ?? .distantPast)
+        if !sources.isEmpty, paused || held {
+            if paused, pausedForLimit {
                 TranslationProbe.current?.noteFallback("\(provider.rawValue) dakikalık hizmet sınırı")
                 return remember(try await fallback(text), for: text, game: game)
             }
             if let local = try await Self.tryFallback(text, fallback: fallback) {
-                let reason = lastFailure.map { String(describing: $0) } ?? "bekleme"
+                // Ortak kota beklemesi başka çevirmenden gelmiş olabilir (bu çevirmen hatayı görmedi).
+                let reason = (lastFailure ?? (held ? .quotaExceeded : nil)).map { String(describing: $0) } ?? "bekleme"
                 TranslationProbe.current?.noteFallback("\(provider.rawValue) yeniden deneme beklemesi (\(reason))")
                 return remember(local, for: text, game: game)
             }
@@ -845,7 +895,7 @@ public final class AITranslationCore: @unchecked Sendable {
             let present = SpeakerNames.occurring(names.protected, in: sources.joined(separator: "\n"), exact: true)
             translated = sources.isEmpty ? [] : try await repairedEncoding(
                 try await request(sources, context: context, game: game, names: present), sources: sources, game: game, names: present)
-            if !sources.isEmpty { setFailure(nil) }
+            if !sources.isEmpty { recovered() }
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled && Task.isCancelled {
@@ -856,18 +906,15 @@ public final class AITranslationCore: @unchecked Sendable {
             let pause = max(1, min(error.limit.retryAfter ?? Self.rateLimitPause, Self.rateLimitPause))
             lock.withLock {
                 rateLimited = true
-                pausedUntil = Date().addingTimeInterval(pause)
+                pausedUntil = now().addingTimeInterval(pause)
                 pauseRateLimited = true
             }
             TranslationProbe.current?.noteFallback("\(provider.rawValue) dakikalık hizmet sınırı")
             return remember(try await fallback(text), for: text, game: game)
         } catch {
-            let reason = error as? AIFailure ?? .unreachable
+            let reason = AIFailure.of(error)
             setFailure(reason)
-            lock.withLock {
-                pausedUntil = Date().addingTimeInterval(errorPause)
-                pauseRateLimited = false
-            }
+            pause(after: error)
             TranslationProbe.current?.noteFallback("\(provider.rawValue) hizmet durumu: \(reason)")
             return remember(try await fallback(text), for: text, game: game)
         }
@@ -897,7 +944,8 @@ public final class AITranslationCore: @unchecked Sendable {
             if speech.count >= 512 { speech.removeAll() }
             speech[self.cacheKey(text, game: game)] = SpeechScript.lines(pieces: pieces, translations: translations)
         }
-        if !local { cache.store(result, for: self.cacheKey(text, game: game)) }
+        // Sözlük karşılığı içeren satır bütünüyle saklanmaz: karşılık sözlükten okunur, öbür cümleler kendi kaydıyla gelir.
+        if !local && !partlyReady { cache.store(result, for: self.cacheKey(text, game: game)) }
         return remember(result, for: text, game: game)
     }
 
@@ -926,17 +974,23 @@ public final class AITranslationCore: @unchecked Sendable {
     /// parçalar yerel çeviriye düşerdi; yerel çeviri kurulu değilse ekranın hiçbir yazısı çevrilmezdi. Bu tek istek
     /// kullanıcının tuşa basmasıyla gider: ortak hak o an bitmiş olsa da gönderilir (hakkı sayılır). Hata ya da dakikalık
     /// sınırda parçalar yerel çeviriyle çevrilir; o da yoksa hata yukarı çıkar ve ekranda gösterilir.
-    /// Önbellekteki çevirisi (`translateAll` ile aynı anahtar: oynanan oyunla); istek göndermez.
+    /// Önbellekteki çevirisi (`translateAll` ile aynı anahtar: oynanan oyunla); istek göndermez. Sözlükte tam satır
+    /// karşılığı olan yazı önbellekten önce sözlükten gelir.
     public func cached(_ text: String) -> String? {
+        if let fixed = GlossaryLines.whole(text, glossary: glossaryStore.glossary) { return fixed }
         let game = self.game?()?.trimmingCharacters(in: .whitespacesAndNewlines)
         return cache.value(for: cacheKey(text, game: game)).map(MojibakeRepair.repair)
     }
 
     public func translateAll(_ texts: [String], fallback: (String) async throws -> String) async throws -> [String] {
         let game = self.game?()?.trimmingCharacters(in: .whitespacesAndNewlines)
-        var results: [String?] = texts.map { cache.value(for: self.cacheKey($0, game: game)).map(MojibakeRepair.repair) }
+        // Sözlükte tam satır karşılığı olan yazı ("BONFIRE LIT") hizmete gitmez.
+        let glossary = glossaryStore.glossary
+        var results: [String?] = texts.map {
+            GlossaryLines.whole($0, glossary: glossary) ?? cache.value(for: self.cacheKey($0, game: game)).map(MojibakeRepair.repair)
+        }
         let missing = texts.indices.filter { results[$0] == nil }
-        var failed = Date() < lock.withLock({ pausedUntil })
+        var failed = now() < restingUntil()
         for chunk in stride(from: 0, to: missing.count, by: Self.screenBatch).map({ Array(missing[$0..<min($0 + Self.screenBatch, missing.count)]) })
         where !failed {
             try Task.checkCancellation()
@@ -949,7 +1003,7 @@ public final class AITranslationCore: @unchecked Sendable {
                                    server: server, maxOutputTokens: AIRequest.screenOutputTokens, thinkingOff: thinkingOff,
                                    instruction: instruction, limits: AIRequest.screenLimits(sentences))
                 }
-                setFailure(nil)
+                recovered()
                 let limits = AIRequest.screenLimits(sentences)
                 for (offset, (index, reply)) in zip(chunk, translated).enumerated() {
                     // Bozuk kodlama onarılır; onarılamıyorsa parça önbelleğe yazılmaz, ücretsiz motorla çevrilir (#1551).
@@ -974,16 +1028,13 @@ public final class AITranslationCore: @unchecked Sendable {
                 let pause = max(1, min(error.limit.retryAfter ?? Self.rateLimitPause, Self.rateLimitPause))
                 lock.withLock {
                     rateLimited = true
-                    pausedUntil = Date().addingTimeInterval(pause)
+                    pausedUntil = now().addingTimeInterval(pause)
                     pauseRateLimited = true
                 }
                 failed = true
             } catch {
-                setFailure(error as? AIFailure ?? .unreachable)
-                lock.withLock {
-                    pausedUntil = Date().addingTimeInterval(errorPause)
-                    pauseRateLimited = false
-                }
+                setFailure(AIFailure.of(error))
+                pause(after: error)
                 failed = true
             }
         }
@@ -1068,6 +1119,32 @@ public final class AITranslationCore: @unchecked Sendable {
         return result
     }
 
+    /// Hata sonrası bekleme: bir dakika (yerel modelde 5 sn); kota dolduysa günlük kotada Pasifik gece yarısına kadar,
+    /// türü bilinmiyorsa artan sürelerle (`QuotaHold`, CS-5KWE5M).
+    private func pause(after error: Error) {
+        let time = now()
+        lock.withLock {
+            pausedUntil = time.addingTimeInterval(errorPause)
+            pauseRateLimited = false
+        }
+        guard let quotaHold, AIFailure.of(error) == .quotaExceeded else { return }
+        let daily = error is AIDailyQuotaExceeded
+        let until = quotaHold.noteQuota(daily: daily, now: time)
+        lock.withLock { pausedUntil = max(pausedUntil, until) }
+        SubtitleLog.write(QuotaHold.logLine(name: provider.rawValue, daily: daily, streak: quotaHold.streak, until: until))
+    }
+
+    /// Kota beklemesi dahil hizmetin dinlendiği son an.
+    private func restingUntil() -> Date {
+        max(lock.withLock { pausedUntil }, quotaHold?.until ?? .distantPast)
+    }
+
+    /// Hizmet çevirdi: hata uyarısı ve ortak kota beklemesi kalkar.
+    private func recovered() {
+        setFailure(nil)
+        quotaHold?.noteSuccess()
+    }
+
     private func setFailure(_ value: AIFailure?) {
         let changed = lock.withLock { () -> Bool in
             defer { failure = value }
@@ -1126,7 +1203,9 @@ public final class AITranslationCore: @unchecked Sendable {
                 SubtitleLog.write("çeviri: \(provider.rawValue) hizmet yanıtı: \(AIRequest.errorSummary(status: http.statusCode, body: data, key: key))")
             }
             if let limit = AIRequest.rateLimit(status: http.statusCode, body: data, provider: provider) { throw AIRateLimited(limit: limit) }
-            throw AIRequest.failure(status: http.statusCode, body: data, provider: provider)
+            let failure = AIRequest.failure(status: http.statusCode, body: data, provider: provider)
+            if failure == .quotaExceeded, AIRequest.isDailyQuota(status: http.statusCode, body: data) { throw AIDailyQuotaExceeded() }
+            throw failure
         }
         return try AIRequest.translations(from: AIRequest.text(provider: provider, from: data), count: count)
     }
@@ -1151,7 +1230,7 @@ public final class AITranslationCore: @unchecked Sendable {
             }
             return .success(result)
         } catch {
-            return .failure(error as? AIFailure ?? .unreachable)
+            return .failure(AIFailure.of(error))
         }
     }
 

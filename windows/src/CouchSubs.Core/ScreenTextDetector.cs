@@ -86,6 +86,17 @@ public sealed class ScreenTextDetector
     private readonly ulong[] lastMasks = new ulong[Columns * Rows * Words];
     private readonly ulong[] rejectedMasks = new ulong[Columns * Rows * Words];
     private readonly ulong[] sampleMask = new ulong[Words];
+    /// <summary>Örnek noktaları ve histogramı (her örnekte yeniden kullanılır; <see cref="ReadPoints(Frame, byte[], int[])"/>).</summary>
+    private readonly byte[] points = new byte[Columns * Rows * Samples * Samples];
+    private readonly int[] histogram = new int[256];
+    /// <summary>Soluk görüntünün açılması (<see cref="DimTone"/>, #1385).</summary>
+    private readonly DimTone tone = DimTone.Full();
+
+    /// <summary>Görüntü soluk, ekran yazısı aranırken parlaklık açılıyor (<see cref="DimTone"/>; tanı).</summary>
+    public bool Dim
+    {
+        get { lock (gate) return tone.Table is not null; }
+    }
 
     private static int Distance(ReadOnlySpan<ulong> a, ReadOnlySpan<ulong> b)
     {
@@ -142,6 +153,7 @@ public sealed class ScreenTextDetector
     /// <summary>Tanı satırları (harita düzeni bulundu/bitti); uygulama altyazı günlüğüne yazar. Kilidin dışında çağrılır.</summary>
     public Action<string>? OnLog { get; set; }
     private List<string> notes = [];
+    private AutoAreaLog areaLog = new();
     private string? mapPanelSeen;
     /// <summary>Tanınmış harita düzeni; tek karelik ıskada düşmez (<see cref="MapHold"/>).</summary>
     private MapHold mapHold;
@@ -187,6 +199,8 @@ public sealed class ScreenTextDetector
             List<string> pending;
             lock (gate)
             {
+                // Önerilen alan sayısı (AutoAreaLog, #1654 tanısı): değişince, en çok 5 sn'de bir.
+                if (areaLog.Line(Current().Count, menu, mapPanelSeen is not null, now) is { } areaLine) notes.Add(areaLine);
                 pending = notes;
                 notes = [];
             }
@@ -203,11 +217,15 @@ public sealed class ScreenTextDetector
             var before = Current();
             var anywhere = new bool[tiles.Length];
             var candidate = new bool[tiles.Length];
+            // Soluk görüntü (#1385, DimTone): karenin parlaklık dağılımına bakılır; soluksa noktalar açılarak ölçülür.
+            ReadPoints(frame, points, histogram);
+            if (tone.Observe(histogram, points.Length) is { } toneLine) notes.Add(toneLine);
+            var table = tone.Table;
             for (var row = 0; row < Rows; row++)
                 for (var column = 0; column < Columns; column++)
                 {
                     var index = row * Columns + column;
-                    var (bright, dark, deviation, darkSum, darkSquares, mean) = Measure(frame, column, row, sampleMask);
+                    var (bright, dark, deviation, darkSum, darkSquares, mean) = Measure(points, column, row, sampleMask, table);
                     ref var tile = ref tiles[index];
                     tile.Mean = mean;
                     (tile.DarkSum, tile.DarkSquares, tile.DarkCount) = (darkSum, darkSquares, dark);
@@ -345,6 +363,8 @@ public sealed class ScreenTextDetector
             mapPanelSeen = null;
             mapHold = default;
             notes = [];
+            areaLog = new();
+            tone.Reset();
         }
     }
 
@@ -376,38 +396,60 @@ public sealed class ScreenTextDetector
         return means.Count(value => Math.Abs(value - median) <= GroundTone) >= GroundShare * means.Count;
     }
 
-    private static (int Bright, int Dark, double Deviation, long DarkSum, long DarkSquares, double Mean) Measure(Frame frame, int column, int row, ulong[] mask)
+    /// <summary>
+    /// Örnek noktalarının parlaklığı (karo karo, karo başına <see cref="Samples"/>×<see cref="Samples"/>; BGRA'dan tam
+    /// aralık) ve histogramı.
+    /// </summary>
+    private static void ReadPoints(Frame frame, byte[] points, int[] histogram)
+    {
+        Array.Clear(histogram);
+        var pixels = frame.Pixels;
+        for (var row = 0; row < Rows; row++)
+            for (var column = 0; column < Columns; column++)
+            {
+                var x0 = (long)column * frame.Width / Columns;
+                var x1 = (long)(column + 1) * frame.Width / Columns;
+                var y0 = (long)row * frame.Height / Rows;
+                var y1 = (long)(row + 1) * frame.Height / Rows;
+                var at = (row * Columns + column) * Points;
+                for (var sy = 0; sy < Samples; sy++)
+                {
+                    var y = (int)(y0 + (2 * sy + 1) * (y1 - y0) / (2 * Samples));
+                    var line = y * frame.Stride;
+                    for (var sx = 0; sx < Samples; sx++)
+                    {
+                        var x = (int)(x0 + (2 * sx + 1) * (x1 - x0) / (2 * Samples));
+                        var p = line + x * 4;
+                        var luma = Math.Min(255, (299 * pixels[p + 2] + 587 * pixels[p + 1] + 114 * pixels[p]) / 1000);
+                        points[at + sy * Samples + sx] = (byte)luma;
+                        histogram[luma]++;
+                    }
+                }
+            }
+    }
+
+    private static (int Bright, int Dark, double Deviation, long DarkSum, long DarkSquares, double Mean) Measure(byte[] points, int column, int row, ulong[] mask, int[]? table)
     {
         Array.Clear(mask);
-        var x0 = (long)column * frame.Width / Columns;
-        var x1 = (long)(column + 1) * frame.Width / Columns;
-        var y0 = (long)row * frame.Height / Rows;
-        var y1 = (long)(row + 1) * frame.Height / Rows;
-        var pixels = frame.Pixels;
-        int bright = 0, dark = 0, bit = 0;
+        var at = (row * Columns + column) * Points;
+        int bright = 0, dark = 0;
         long sum = 0, squares = 0, darkSum = 0, darkSquares = 0;
-        for (var sy = 0; sy < Samples; sy++)
+        for (var bit = 0; bit < Points; bit++)
         {
-            var y = (int)(y0 + (2 * sy + 1) * (y1 - y0) / (2 * Samples));
-            var line = y * frame.Stride;
-            for (var sx = 0; sx < Samples; sx++, bit++)
+            int raw = points[at + bit];
+            var luma = table is null ? raw : table[raw];
+            sum += luma;
+            squares += luma * luma;
+            if (luma >= Bright)
             {
-                var x = (int)(x0 + (2 * sx + 1) * (x1 - x0) / (2 * Samples));
-                var p = line + x * 4;
-                var luma = (299 * pixels[p + 2] + 587 * pixels[p + 1] + 114 * pixels[p]) / 1000;
-                sum += luma;
-                squares += luma * luma;
-                if (luma >= Bright)
-                {
-                    bright++;
-                    mask[bit >> 6] |= 1UL << (bit & 63);
-                }
-                else if (luma <= Dark)
-                {
-                    dark++;
-                    darkSum += luma;
-                    darkSquares += luma * luma;
-                }
+                bright++;
+                mask[bit >> 6] |= 1UL << (bit & 63);
+            }
+            else if (luma <= Dark)
+            {
+                dark++;
+                darkSum += luma;
+                darkSquares += luma * luma;
             }
         }
         var mean = (double)sum / Points;
@@ -1032,4 +1074,35 @@ public static partial class ScreenTextNoise
         if (words < 2) return true;
         return !plain.Any(char.IsLower) && words < 3;
     }
+}
+
+/// <summary>
+/// Otomatik ekran yazısının önerdiği alan sayısı, günlüğe (#1654 tanısı: olay geçtikten sonra gönderilen günlükte ekran
+/// yazısının o an kaç alan bulduğu görünmüyordu). Sayı ya da menü/harita durumu değişince, en çok <see cref="IntervalMs"/>'de
+/// bir; açılıştaki "0 alan" yazılmaz. Mac/iPhone (AutoAreaLog, ScreenTextDetector.swift) ve Android (AutoAreaLog,
+/// ScreenTextDetector.kt) aynı metin.
+/// </summary>
+internal sealed class AutoAreaLog
+{
+    internal const long IntervalMs = 5_000;
+    private string? last;
+    private long? at;
+
+    internal string? Line(int count, bool menu, bool map, long now)
+    {
+        var line = Text(count, menu, map);
+        if (line == last) return null;
+        if (last is null && count == 0)
+        {
+            last = line;
+            return null;
+        }
+        if (at is { } previous && now >= previous && now - previous < IntervalMs) return null;
+        last = line;
+        at = now;
+        return line;
+    }
+
+    internal static string Text(int count, bool menu, bool map) =>
+        $"otomatik ekran yazısı: {count} alan" + (menu ? ", menü" : "") + (map ? ", harita düzeni" : "");
 }

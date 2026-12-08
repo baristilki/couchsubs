@@ -137,4 +137,63 @@ public sealed class TranslationCacheTests : IDisposable
         Assert.Same(a, TranslationCache.Shared(_directory, "opus-mt", "en", "tr"));
         Assert.NotSame(a, TranslationCache.Shared(_directory, "deepl", "en", "tr"));
     }
+
+    /// <summary>
+    /// Dosyanın okunmasını engeller. Windows'ta paylaşım kipi olmayan açık tutamaç okumayı düşürür; macOS ve Linux'ta
+    /// dosyanın izinleri kaldırılır (File.Exists doğru kalır, okuma UnauthorizedAccessException verir).
+    /// </summary>
+    private static IDisposable BlockReading(string file)
+    {
+        if (OperatingSystem.IsWindows())
+            return new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var mode = File.GetUnixFileMode(file);
+        File.SetUnixFileMode(file, UnixFileMode.None);
+        return new Restore(() =>
+        {
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(file, mode);
+        });
+    }
+
+    private sealed class Restore(Action action) : IDisposable
+    {
+        public void Dispose() => action();
+    }
+
+    /// <summary>
+    /// Okunamayan dosya yüklenmiş sayılmaz: kilit kalkınca aynı önbellek dosyayı yeniden okur. Eskiden ilk hata
+    /// yüklemeyi kalıcı olarak kapatıyor, diskteki çeviriler oturum boyunca boşa gidiyor ve dosya bellektekiyle eziliyordu.
+    /// </summary>
+    [Fact]
+    public void UnreadableFileIsRetriedAfterTheLockIsGone()
+    {
+        Directory.CreateDirectory(_directory);
+        File.WriteAllText(FileOf(), "[\"Run!\",\"Koş!\"]\n");
+        var cache = new TranslationCache(FileOf());
+        using (BlockReading(FileOf())) Assert.Null(Get(cache, "Run!"));
+        Assert.Equal("Koş!", Get(cache, "Run!"));
+    }
+
+    /// <summary>
+    /// Dosya okunamazken belleğe yazılan çeviriler kilit kalkıp dosya yüklenince eski kayıtla ezilmez ve diske de yazılır.
+    /// </summary>
+    [Fact]
+    public void EntriesStoredWhileUnreadableSurviveReloadAndPersist()
+    {
+        Directory.CreateDirectory(_directory);
+        File.WriteAllText(FileOf(), "[\"Run!\",\"Eski\"]\n[\"Stay!\",\"Kal!\"]\n");
+        var cache = new TranslationCache(FileOf());
+        using (BlockReading(FileOf()))
+        {
+            cache.Store("Run!", "Yeni");
+            cache.Store("Jump!", "Zıpla!");
+        }
+        Assert.Equal("Kal!", Get(cache, "Stay!"));
+        Assert.Equal("Yeni", Get(cache, "Run!"));
+        Assert.Equal("Zıpla!", Get(cache, "Jump!"));
+
+        var reloaded = new TranslationCache(FileOf());
+        Assert.Equal("Kal!", Get(reloaded, "Stay!"));
+        Assert.Equal("Yeni", Get(reloaded, "Run!"));
+        Assert.Equal("Zıpla!", Get(reloaded, "Jump!"));
+    }
 }

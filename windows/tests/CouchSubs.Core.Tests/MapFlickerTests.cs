@@ -200,4 +200,20 @@ public class MapFlickerTests
         Assert.Equal(["Go Find The Boat"], Read("Go Find The Boat"));
         Assert.Empty(Read("ocdich for the onurn Ape", confidence: 0.5));
     }
+
+    /// <summary>
+    /// #1606: kullanıcının kendi ek alanında da görev simgesi ("Kk") yazı değildir; önceden "Kk Ağaç Heykelleri Arama"
+    /// çevriliyor, örtü simgenin üstüne biniyordu.
+    /// </summary>
+    [Fact]
+    public void OwnAreaDropsMissionBadge()
+    {
+        static IReadOnlyList<string> Read(string text)
+        {
+            var line = new TextLine(text, new TextBox(0.1, 0.3, 0.5, 0.34));
+            return RegionWatcher.MakeCandidate(new Reading([line]), new CropRegion(0.2, 0.5, 0.05, 0.6), styled: true).Paragraphs;
+        }
+        Assert.Equal(["Find The Effigies"], Read("Kk Find The Effigies"));
+        Assert.Equal(["Go Find The Boat"], Read("Go Find The Boat"));
+    }
 }

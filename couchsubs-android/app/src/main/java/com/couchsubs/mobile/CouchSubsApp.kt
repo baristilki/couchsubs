@@ -129,6 +129,9 @@ object Services {
             }
         }
         reportPreviousExits(app)
+        // Kalıcı günlük (ceviri.log) açılıştan itibaren: bağlantı ve sağlık satırları (Backend.breadcrumb) çeviri başlamadan
+        // önce de (PSN girişi, konsol araması, TV kurulumu) kalsın.
+        com.couchsubs.mobile.translation.TranslationLog.file = File(app.filesDir, com.couchsubs.mobile.translation.TranslationLog.FILE_NAME)
     }
 
     /**
@@ -141,13 +144,15 @@ object Services {
         val lastHealth = settings.lastHealth
         val since = settings.translatingSince
         settings.translating = false
+        // Bu açılışın satırları (ceviri.log artık açılıştan yazılıyor) "son satır" sayılmasın: süreç başlamadan önceki an.
+        val opened = java.util.Date(System.currentTimeMillis() - 1000)
         scope.launch(Dispatchers.IO) {
             // Dört platformda aynı satır: "önceki oturum beklenmedik bitti: başlangıç …, süre …, son satır …" (ceviri.log'a;
             // logcat süreçle birlikte silinir).
             if (duringTranslation && since > 0) runCatching {
                 val log = File(app.filesDir, com.couchsubs.mobile.translation.TranslationLog.FILE_NAME)
                 val lines = com.couchsubs.mobile.core.LogShare.tail(log)?.split("\n").orEmpty()
-                val last = com.couchsubs.mobile.core.CrashSummaries.lastLogLine(lines, java.util.Date())
+                val last = com.couchsubs.mobile.core.CrashSummaries.lastLogLine(lines, opened)
                 val line = com.couchsubs.mobile.core.CrashSummaries.unexpectedEndLine(java.util.Date(since), last?.first, last?.second)
                 Log.w(TAG, line)
                 if (com.couchsubs.mobile.translation.TranslationLog.file == null) com.couchsubs.mobile.translation.TranslationLog.file = log

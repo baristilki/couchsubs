@@ -73,6 +73,11 @@ public final class TranslationCache: @unchecked Sendable {
         lock.withLock {
             loadIfNeeded()
             guard let entry = entries[key] else { return nil }
+            // beta.122'nin zamiri ad sanıp çevirmeden bıraktığı kayıt yeniden çevrilir (#1677).
+            if SpeakerNames.leaksKeptWord(key: key, translation: entry.value) {
+                entries[key] = nil
+                return nil
+            }
             tick += 1
             entries[key] = (entry.value, tick)
             TranslationProbe.current?.noteHit()
@@ -100,14 +105,42 @@ public final class TranslationCache: @unchecked Sendable {
     /// Dosyayı ilk kullanımda okur (çeviri ana iş parçacığının dışında olduğu için arayüzü bekletmez).
     private func loadIfNeeded() {
         guard !loaded else { return }
+        guard let file else { loaded = true; return }
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            loaded = true
+            if !entries.isEmpty { rewrite() }
+            return
+        }
+        // Okunamadı (dosya kilitli, izin yok): sonraki kullanımda yeniden denenir. Eskiden burada da yüklenmiş
+        // sayılıyordu; diskteki çeviriler oturum boyunca görünmüyor, dosya sonunda bellektekiyle eziliyordu.
+        guard let data = try? Data(contentsOf: file) else { return }
         loaded = true
-        guard let file, let data = try? Data(contentsOf: file) else { return }
+        let pending: [(String, String)]? = entries.isEmpty
+            ? nil
+            : entries.sorted { $0.value.used < $1.value.used }.map { ($0.key, $0.value.value) }
+        entries.removeAll(keepingCapacity: true)
+        fileLines = 0
         for line in data.split(separator: UInt8(ascii: "\n")) {
             fileLines += 1
             guard let pair = try? JSONSerialization.jsonObject(with: Data(line)) as? [String], pair.count == 2,
                   !pair[0].isEmpty, !pair[1].isEmpty else { continue }
             tick += 1
             entries[pair[0]] = (pair[1], tick)
+        }
+        if let pending {
+            var toAppend: [(String, String)] = []
+            for (key, value) in pending {
+                if entries[key]?.value != value { toAppend.append((key, value)) }
+                tick += 1
+                entries[key] = (value, tick)
+            }
+            evictIfNeeded()
+            if fileLines + toAppend.count > entries.count + limit / 2 {
+                rewrite()
+            } else {
+                for (key, value) in toAppend where entries[key] != nil { append(key, value) }
+            }
+            return
         }
         evictIfNeeded()
         if fileLines > entries.count + limit / 2 { rewrite() }
@@ -122,7 +155,7 @@ public final class TranslationCache: @unchecked Sendable {
     }
 
     private func append(_ key: String, _ value: String) {
-        guard let file else { return }
+        guard let file, loaded else { return }
         if fileLines >= limit * 2 { return rewrite() }
         guard let line = Self.line(key, value) else { return }
         do {
@@ -176,6 +209,7 @@ public final class TranslationProbe: @unchecked Sendable {
 
     private let lock = NSLock()
     private var hitCount = 0
+    private var glossaryCount = 0
     private var fresh: [String] = []
     private var fallbackReason: String?
 
@@ -186,6 +220,20 @@ public final class TranslationProbe: @unchecked Sendable {
     func noteFresh(engine: String?) { lock.withLock { fresh.append(engine ?? "") } }
 
     func noteFallback(_ reason: String) { lock.withLock { fallbackReason = reason } }
+
+    /// Sözlüğün tam satır karşılığı kullanıldı (`GlossaryLines`, ücretsiz çeviride `glossary.line`).
+    func noteGlossary() { lock.withLock { glossaryCount += 1 } }
+
+    /// Satırın kaynak özeti için kökeni (`TranslationSources`): motor yeni çevirdiyse "motor" (son motorun adıyla), yoksa
+    /// sözlük, önbellek; hiçbiri sayılmadıysa adsız motor. Android (TranslationProbe.origin) ve Windows (Origin) aynı.
+    public func origin() -> (origin: String, engine: String?) {
+        lock.withLock {
+            if let engine = fresh.last { return (TranslationSources.engine, engine.isEmpty ? nil : engine) }
+            if glossaryCount > 0 { return (TranslationSources.glossary, nil) }
+            if hitCount > 0 { return (TranslationSources.cache, nil) }
+            return (TranslationSources.engine, nil)
+        }
+    }
 
     public var hits: Int { lock.withLock { hitCount } }
 

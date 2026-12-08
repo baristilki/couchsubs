@@ -536,8 +536,18 @@ private struct ConnectPS5Step: View {
     @State private var tips = false
     @State private var checks: [SetupCheck]?
     @State private var checking = false
+    /// Elle eklemede konsol türü: nil "Otomatik" (adres sorulur, yanıt yoksa PS5 ve PS4 ikisi de denenir; #1672).
+    @State private var manualKind: ConsoleKind?
+    /// Son hatanın konsol türü (başlıkta ad; tür bilinmiyorken "konsol").
+    @State private var errorKind: ConsoleKind? = .ps5
 
     private var host: String { selected ?? manualHost.trimmingCharacters(in: .whitespaces) }
+
+    /// Kaydın hedefi: aramada bulunan konsolun türü, elle eklemede seçilen tür; ikisi de yoksa nil (adres sorulur).
+    private var target: Int? {
+        if let selected, let found = consoles.first(where: { $0.host == selected })?.target { return found }
+        return manualKind.map { ConsoleTarget.from(kind: $0, systemVersion: nil) }
+    }
 
     var body: some View {
         if let checks {
@@ -607,6 +617,16 @@ private struct ConnectPS5Step: View {
                     .textFieldStyle(DSTextFieldStyle(mono: true))
                     .onSubmit { selected = nil }
             }
+            DSUnit(title: "Console Type", hint: "With Automatic the address is asked first; if it doesn't answer, both PS5 and PS4 are tried.") {
+                Picker("Console Type", selection: $manualKind) {
+                    Text("Automatic").tag(ConsoleKind?.none)
+                    Text(verbatim: "PS5").tag(ConsoleKind?.some(.ps5))
+                    Text(verbatim: "PS4").tag(ConsoleKind?.some(.ps4))
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 280)
+            }
         }
         .transition(.opacity.combined(with: .offset(y: 12)))
     }
@@ -646,7 +666,8 @@ private struct ConnectPS5Step: View {
                     .disabled(working || host.isEmpty || pin.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             if let error {
-                DSErrorBox(title: "Couldn't connect to the PS5", message: error) {
+                DSErrorBox(title: LocalizedStringKey(ConsoleKind.label(errorKind, String(localized: "Couldn't connect to the PS5"))),
+                           message: error) {
                     Button("Show Log File") { showLogFile() }.buttonStyle(DSButtonStyle(kind: .compact))
                     Button("Check What's Missing") { Task { await runChecks() } }.buttonStyle(DSButtonStyle(kind: .compact))
                 }
@@ -684,10 +705,11 @@ private struct ConnectPS5Step: View {
         working = true
         error = nil
         do {
-            try await model.register(host: host, pin: pin)
+            try await model.register(host: host, pin: pin, target: target)
             paired = true
             pin = ""
         } catch {
+            errorKind = (error as? DetailedError).map { $0.console } ?? .ps5
             self.error = error.localizedDescription
         }
         working = false

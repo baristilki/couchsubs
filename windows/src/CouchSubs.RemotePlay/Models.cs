@@ -176,12 +176,17 @@ public enum RegistrationFailure
 
 /// <param name="reason">PS5'in bildirdiği RP-Application-Reason (ör. 0x80108b09); PS5 yanıt vermediyse null.</param>
 /// <param name="detail">Kullanıcıya ve günlüğe yazılan teknik ayrıntı (PS5'in kodu ya da libchiaki'nin hata satırı).</param>
-public sealed class RegistrationException(RegistrationFailure failure, uint? reason = null, string? detail = null)
-    : Exception($"PS5 registration failed: {failure} {detail}")
+/// <summary><paramref name="console"/>: hatanın hangi konsol türüne ait olduğu (iletideki ad bununla yazılır,
+/// <see cref="ConsoleNames.Label"/>); elle yazılan adreste tür bilinmiyor ve konsol hiçbir aramaya yanıt vermediyse null
+/// ("Konsol yanıt vermedi", #1672).</summary>
+public sealed class RegistrationException(RegistrationFailure failure, uint? reason = null, string? detail = null,
+                                          ConsoleKind? console = ConsoleKind.PS5)
+    : Exception($"{(console is { } kind ? kind.Name() : "Console")} registration failed: {failure} {detail}")
 {
     public RegistrationFailure Failure { get; } = failure;
     public uint? Reason { get; } = reason;
     public string? Detail { get; } = detail;
+    public ConsoleKind? Console { get; } = console;
 }
 
 /// <summary>PS5'e Remote Play bağlantısı (gerçekte StreamSession). Ses kapalıdır, kol girdisi gönderilmez.</summary>

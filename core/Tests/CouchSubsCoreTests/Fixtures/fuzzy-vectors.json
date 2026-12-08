@@ -200,6 +200,16 @@
    "input": "OK Thanks",
    "label": "OK ",
    "body": "Thanks"
+  },
+  {
+   "input": "GLOBAT\nWhat's your problem, asshole?",
+   "label": null,
+   "body": null
+  },
+  {
+   "input": "SPLATH BAL\nHey, I always wanted a truck.",
+   "label": null,
+   "body": null
   }
  ],
  "thresholds": {

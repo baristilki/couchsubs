@@ -57,6 +57,13 @@ public enum RegistSearch: Equatable, Sendable {
     case broadcast
 }
 
+/// Kayıt planının bir adımı: aramanın hangi hedefle (`ConsoleTarget`) ve hangi yoldan gideceği.
+public struct SearchStep: Equatable, Sendable {
+    public let target: Int
+    public let mode: RegistSearch
+    public var kind: ConsoleKind { ConsoleTarget.kind(of: target) }
+}
+
 public enum Registration {
     /// Kod PS5'e gitmeden biten aşama (arama tek UDP paketiyle yapılır); paket kaybında yeniden denemek güvenlidir.
     ///
@@ -105,44 +112,94 @@ public enum Registration {
         error.kind == .noAnswer && attempt < searchAttempts
     }
 
+    /// Kayıt aramasının adımları. Hedef biliniyorsa o türün yolları (`searchMode`: PS5 hep doğrudan; PS4 doğrudan,
+    /// bağlanmamış soket, yayın). Bilinmiyorsa (elle yazılan adres yoklamaya yanıt vermedi, kullanıcı "Otomatik" bıraktı) iki
+    /// tür sırayla: PS5 doğrudan, PS4 doğrudan, PS5 doğrudan, PS4 bağlanmamış soket, PS5 doğrudan, PS4 yayın (#1672).
+    static func searchSteps(target: Int?, host: String) -> [SearchStep] {
+        if let target {
+            let kind = ConsoleTarget.kind(of: target)
+            return (1...searchAttempts).map { SearchStep(target: target, mode: searchMode(kind: kind, attempt: $0, host: host)) }
+        }
+        return zip(searchSteps(target: ConsoleTarget.ps5v1, host: host), searchSteps(target: ConsoleTarget.ps4v10, host: host))
+            .flatMap { [$0.0, $0.1] }
+    }
+
+    /// Bu adımdan sonra plan sürsün mü: arama yanıtsız kaldıysa ya da yedek yol (bağlanmamış soket, yayın) konsola
+    /// ulaşmadan düştüyse sıradaki adım denenir. Konsol yanıt verdiyse (kod, hesap, bağlantı) durulur.
+    static func continues(_ kind: RegistrationError.Kind, mode: RegistSearch, last: Bool) -> Bool {
+        !last && (kind == .noAnswer || (mode != .direct && !consoleAnswered(kind)))
+    }
+
+    /// Hatanın konsol türü: hedef biliniyorsa onun türü; bilinmiyorsa yalnız konsol bu türün aramasına gerçekten yanıt
+    /// verdiyse o adımın türü. "Connection refused" (`pairingClosed`) türü göstermez (kapı kapalı): nil.
+    static func failureKind(target: Int?, step: SearchStep, kind: RegistrationError.Kind) -> ConsoleKind? {
+        if let target { return ConsoleTarget.kind(of: target) }
+        return consoleAnswered(kind) && kind != .pairingClosed ? step.kind : nil
+    }
+
+    /// Planın günlük satırı: tür bilinmiyorken her adım, biliniyorken yalnız yedek yollar yazılır.
+    static func stepNote(target: Int?, step: SearchStep, attempt: Int) -> String? {
+        target == nil || step.mode != .direct ? searchNote(kind: step.kind, mode: step.mode, attempt: attempt) : nil
+    }
+
+    private static func modeName(_ mode: RegistSearch) -> String {
+        switch mode {
+        case .direct: return "doğrudan"
+        case .open: return "bağlanmamış soket"
+        case .broadcast: return "yayın"
+        }
+    }
+
+    /// Planı yürütür: `once` tek bir aramayı ve kaydı dener (libchiaki; testte sahte konsol), başarısızsa
+    /// `RegistrationError` atar. Dönen kayıt yanıt veren türün hedefini taşır.
+    static func runSteps(host: String, target: Int?, log: (String) -> Void = { _ in },
+                         pause: () async -> Void = {},
+                         once: (SearchStep) async throws -> RegisteredConsole) async throws -> RegisteredConsole {
+        let steps = searchSteps(target: target, host: host)
+        if target == nil { log("Konsol türü bilinmiyor (\(host) yoklamaya yanıt vermedi): kayıt araması PS5 ve PS4 yollarıyla denenecek") }
+        var previous: RegistrationError?
+        for (index, step) in steps.enumerated() {
+            if let note = stepNote(target: target, step: step, attempt: index + 1) { log(note) }
+            do {
+                return try await once(step)
+            } catch var error as RegistrationError {
+                error.console = failureKind(target: target, step: step, kind: error.kind)
+                log("\(error.console?.displayName ?? "Konsol") kaydı başarısız (\(host), \(step.kind.displayName) \(modeName(step.mode)), deneme \(index + 1)): \(error)")
+                guard continues(error.kind, mode: step.mode, last: index == steps.count - 1) else {
+                    if let previous, keepPrevious(previous.kind, current: error.kind, mode: step.mode) { throw previous }
+                    throw error
+                }
+                if error.kind == .noAnswer { previous = error }
+            }
+            await pause()
+        }
+        throw previous ?? RegistrationError(.failed, console: target.map { ConsoleTarget.kind(of: $0) })
+    }
+
     /// PS5'in (ya da PS4'ün) "Cihazı Bağla" ekranındaki 8 haneli kodla kayıt olur. Başarısızlıkta `RegistrationError`;
     /// her deneme ve sonucu remoteplay.log'a yazılır.
     ///
-    /// `target`: konsolun hedefi (`ConsoleTarget`, aramada bulunan `ConsoleInfo.target`). Verilmezse adres bir kez sorulur
-    /// (PS5 ve PS4); yanıt yoksa PS5 sayılır (PS4 desteğinden önceki davranış).
+    /// `target`: konsolun hedefi (`ConsoleTarget`, aramada bulunan `ConsoleInfo.target` ya da elle eklemede seçilen tür).
+    /// Verilmezse adres bir kez sorulur (PS5 ve PS4); yanıt yoksa tür bilinmiyor sayılır ve kayıt araması iki türle denenir
+    /// (#1672; eskiden PS5 sayılıyor, elle adresi yazılan PS4'e PS5 araması gidiyordu).
     public static func register(host: String, accountId: Data, pin: UInt32, target: Int? = nil) async throws -> RegisteredConsole {
-        var resolved = ConsoleTarget.ps5v1
+        let resolved: Int?
         if let target { resolved = target } else { resolved = await probeTarget(host: host) }
-        let target = resolved
-        let kind = ConsoleTarget.kind(of: target).displayName
+        let kind = resolved.map { ConsoleTarget.kind(of: $0).displayName } ?? "Konsol"
         RemotePlayLog.write("\(kind) kaydı başlıyor: \(host), hesap kimliği \(accountId.base64EncodedString())"
-                            + (kind == "PS5" ? "" : " (hedef \(target))"))
+                            + (resolved.map { kind == "PS5" ? "" : " (hedef \($0))" } ?? " (tür bilinmiyor)"))
         guard accountId.count == 8 else {
-            let error = RegistrationError(.failed, detail: "PSN account id must be 8 bytes (\(accountId.count))")
+            let error = RegistrationError(.failed, detail: "PSN account id must be 8 bytes (\(accountId.count))",
+                                          console: resolved.map { ConsoleTarget.kind(of: $0) })
             RemotePlayLog.write("\(kind) kaydı başarısız (\(host)): \(error)")
             throw error
         }
-        let consoleKind = ConsoleTarget.kind(of: target)
-        var attempt = 1
-        var previous: RegistrationError?
-        while true {
-            let mode = searchMode(kind: consoleKind, attempt: attempt, host: host)
-            if mode != .direct { RemotePlayLog.write(searchNote(kind: consoleKind, mode: mode, attempt: attempt)) }
-            do {
-                let console = try await registerOnce(host: searchHost(host, mode: mode), accountId: accountId, pin: pin,
-                                                     target: target, broadcast: mode != .direct)
-                RemotePlayLog.write("\(kind) kaydı tamam (\(host)): \(console.name)")
-                return console.withHost(host)
-            } catch let error as RegistrationError {
-                RemotePlayLog.write("\(kind) kaydı başarısız (\(host), deneme \(attempt)): \(error)")
-                guard shouldRetry(error, attempt: attempt) else {
-                    if let previous, keepPrevious(previous.kind, current: error.kind, mode: mode) { throw previous }
-                    throw error
-                }
-                previous = error
-            }
-            attempt += 1
-            try? await Task.sleep(for: .milliseconds(500))
+        return try await runSteps(host: host, target: resolved, log: { RemotePlayLog.write($0) },
+                                  pause: { try? await Task.sleep(for: .milliseconds(500)) }) { step in
+            let console = try await registerOnce(host: searchHost(host, mode: step.mode), accountId: accountId, pin: pin,
+                                                 target: step.target, broadcast: step.mode != .direct)
+            RemotePlayLog.write("\(step.kind.displayName) kaydı tamam (\(host)): \(console.name)")
+            return console.withHost(host)
         }
     }
 
@@ -160,9 +217,9 @@ public enum Registration {
         return UInt32(digits)
     }
 
-    /// Adresteki konsolun hedefi: adres PS5 ve PS4 aramasıyla bir kez sorulur; yanıt yoksa PS5.
-    static func probeTarget(host: String) async -> Int {
-        await Console.discover(timeout: .milliseconds(1500), host: host).first?.target ?? ConsoleTarget.ps5v1
+    /// Adresteki konsolun hedefi: adres PS5 ve PS4 aramasıyla bir kez sorulur; yanıt yoksa nil (tür bilinmiyor).
+    static func probeTarget(host: String) async -> Int? {
+        await Console.discover(timeout: .milliseconds(1500), host: host).first?.target
     }
 
     /// `broadcast`: arama bağlanmamış soketten gider, yanıt hangi adresten gelirse alınır (libchiaki
@@ -257,11 +314,15 @@ public enum Registration {
         /// PS5'in bildirdiği RP-Application-Reason (ör. 0x80108b09); PS5 yanıt vermediyse nil.
         public let reason: UInt32?
         public let detail: String?
+        /// Hatanın hangi konsol türüne ait olduğu (iletideki ad bununla yazılır, `ConsoleKind.label`); elle yazılan adreste
+        /// tür bilinmiyor ve konsol hiçbir aramaya yanıt vermediyse nil ("Konsol yanıt vermedi", #1672).
+        public var console: ConsoleKind?
 
-        public init(_ kind: Kind, reason: UInt32? = nil, detail: String? = nil) {
+        public init(_ kind: Kind, reason: UInt32? = nil, detail: String? = nil, console: ConsoleKind? = .ps5) {
             self.kind = kind
             self.reason = reason
             self.detail = detail
+            self.console = console
         }
 
         public var description: String { detail.map { "\(kind.rawValue): \($0)" } ?? kind.rawValue }

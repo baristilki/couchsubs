@@ -74,6 +74,7 @@ public sealed class DeepLTranslator : ITextTranslator, IOnlineTranslator
     private readonly TranslationCache _cache;
     private readonly ConcurrentDictionary<string, IReadOnlyList<SpokenLine>> _speech = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _names = new(StringComparer.Ordinal);
+    private readonly SpeakerNameGuard _speakers = new();
     private readonly List<string> _recent = [];
     /// <summary>Çevrilmeyecek adlar ve terimler (ücretsiz çeviriyle aynı sözlük); DeepL'e etiketle korunarak gider.</summary>
     private readonly GlossaryStore _glossary;
@@ -116,6 +117,7 @@ public sealed class DeepLTranslator : ITextTranslator, IOnlineTranslator
     {
         foreach (var word in name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length >= 2))
             _names[word.ToLowerInvariant()] = 0;
+        _speakers.Learn(name);
         _fallback?.NoteSpeaker(name);
     }
 
@@ -127,7 +129,18 @@ public sealed class DeepLTranslator : ITextTranslator, IOnlineTranslator
         Shown(text);
         if (_http == SharedClient.Value && _key.Length > 0) Interlocked.Exchange(ref _lastUsedTicks, DateTimeOffset.UtcNow.UtcTicks);
         var glossary = _glossary.Current;
-        if (_cache.TryGet(DeepLMarkup.CacheKey(text, glossary), out var cached)) return cached;
+        // Sözlükte tam satır karşılığı olan cümle ("BONFIRE LIT") DeepL'e gitmez, önbellekten de okunmaz (GlossaryLines).
+        var pieces = SubtitleSegmenter.Split(text);
+        var ready = GlossaryLines.Ready(pieces, glossary);
+        if (GlossaryLines.Covers(pieces, ready))
+        {
+            foreach (var name in pieces.Select(SubtitleSegmenter.LabelName).OfType<string>()) NoteSpeaker(name);
+            if (_speech.Count >= 512) _speech.Clear();
+            _speech[text] = SpeechScript.Lines(pieces, ready);
+            return GlossaryLines.Join(pieces, ready);
+        }
+        var partlyReady = ready.Any(line => line is not null);
+        if (!partlyReady && _cache.TryGet(DeepLMarkup.CacheKey(text, glossary), out var cached)) return cached;
         // Hata sonrası beklemede yerel çeviri yoksa (inmemiş, açılamadı) satır düşmesin: DeepL yine denenir. 429 beklemesi kalır.
         if (DateTimeOffset.UtcNow < _pausedUntil)
         {
@@ -135,16 +148,16 @@ public sealed class DeepLTranslator : ITextTranslator, IOnlineTranslator
             if (await TryFallbackAsync(text, cancellationToken).ConfigureAwait(false) is { } local) return local;
         }
 
-        var pieces = SubtitleSegmenter.Split(text);
         foreach (var name in pieces.Select(SubtitleSegmenter.LabelName).OfType<string>()) NoteSpeaker(name);
         var names = _names.Keys.ToHashSet(StringComparer.Ordinal);
         names.UnionWith(glossary.CapitalWords);
         // Önbellekte duran cümleler yeniden gönderilmez; kota yalnız yeni cümlelere gider.
-        var translations = pieces.Select(p => p.Translate && _cache.TryGet(DeepLMarkup.CacheKey(p.Text, glossary), out var known) ? known : null).ToList();
+        var translations = pieces.Select((p, i) => ready[i] ?? (p.Translate && _cache.TryGet(DeepLMarkup.CacheKey(p.Text, glossary), out var known) ? known : null)).ToList();
         var missing = Enumerable.Range(0, pieces.Count).Where(i => pieces[i].Translate && translations[i] is null).ToList();
         var plain = missing.Select(i => SubtitleSegmenter.NormalizeCase(pieces[i].Text, names)).ToList();
         // Sözlükteki adlar etiketle korunur; etiket varsa istek XML olarak gider, diğer cümleler de kaçırılır.
-        var wrapped = plain.Select(p => DeepLMarkup.Wrap(p, glossary)).ToList();
+        // Konuşan etiketinden öğrenilen ad ("Undermether:") cümle içinde de DeepL'e etiketle korunarak gider ("UNTIL THE UNDERMETHER ARRIVED."; #1576 Mortal Shell II: ad çevrilmesin). Yerel motor ve yapay zekâ zaten koruyordu.
+        var wrapped = plain.Select(p => DeepLMarkup.Wrap(p, glossary.KeepingNames(_speakers.Protected, p))).ToList();
         var tagged = wrapped.Any(w => w is not null);
         var sources = tagged ? plain.Select((p, i) => wrapped[i] ?? DeepLMarkup.Escape(p)).ToList() : plain;
 
@@ -184,7 +197,8 @@ public sealed class DeepLTranslator : ITextTranslator, IOnlineTranslator
         if (_speech.Count >= 512) _speech.Clear();
         _speech[text] = SpeechScript.Lines(pieces, translations);
         var result = builder.ToString();
-        _cache.Store(DeepLMarkup.CacheKey(text, glossary), result);
+        // Sözlük karşılığı içeren satır bütünüyle saklanmaz: karşılık sözlükten okunur, öbür cümleler kendi kaydıyla gelir.
+        if (!partlyReady) _cache.Store(DeepLMarkup.CacheKey(text, glossary), result);
         return result;
     }
 

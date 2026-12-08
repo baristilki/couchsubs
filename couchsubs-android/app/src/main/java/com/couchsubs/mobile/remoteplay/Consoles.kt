@@ -96,8 +96,18 @@ enum class RegistrationFailure {
     PAIRING_CLOSED, CONNECT_FAILED, NO_FREE_PORT, FAILED,
 }
 
-class RegistrationException(val failure: RegistrationFailure, val reason: Int? = null, val detail: String? = null) :
-    Exception("PS5 registration failed: $failure ${detail ?: ""}")
+/**
+ * [console]: hatanın hangi konsol türüne ait olduğu (iletideki ad bununla yazılır, [ConsoleKind.label]); elle yazılan adreste
+ * tür bilinmiyor ve konsol hiçbir aramaya yanıt vermediyse null ("Konsol yanıt vermedi", #1672).
+ */
+class RegistrationException(val failure: RegistrationFailure, val reason: Int? = null, val detail: String? = null,
+    val console: ConsoleKind? = ConsoleKind.PS5) :
+    Exception("${console?.displayName ?: "Console"} registration failed: $failure ${detail ?: ""}")
+
+/** Kayıt planının bir adımı: aramanın hangi hedefle ([ConsoleTarget]) ve hangi yoldan gideceği. */
+data class SearchStep(val target: Int, val mode: RegistSearch) {
+    val kind: ConsoleKind get() = ConsoleTarget.kindOf(target)
+}
 
 /** Kayıt aramasının (SRC2/SRC3, UDP 9295) gidiş yolu. Windows `RegistSearch`, Mac/iPhone `RegistSearch` ile aynı. */
 enum class RegistSearch {
@@ -220,29 +230,104 @@ object Registration {
         return errors.firstOrNull()
     }
 
-    /** Adresteki konsolun hedefi: adres PS5 ve PS4 aramasıyla bir kez sorulur; yanıt yoksa PS5. */
-    fun probeTarget(host: String): Int =
-        ConsoleDiscovery.discover(host, 1500, ConsoleKind.ALL).firstOrNull()?.target ?: ConsoleTarget.PS5_1
+    /**
+     * Adresteki konsolun hedefi: adres PS5 ve PS4 aramasıyla bir kez sorulur; yanıt yoksa null (tür bilinmiyor: kayıt araması
+     * iki türle de denenir, [searchSteps]). Eskiden yanıtsız adres PS5 sayılıyor, elle adresi yazılan PS4'e PS5 araması
+     * gidiyordu (#1672).
+     */
+    fun probeTarget(host: String): Int? =
+        ConsoleDiscovery.discover(host, 1500, ConsoleKind.ALL).firstOrNull()?.target
+
+    /**
+     * Kayıt aramasının adımları. Hedef biliniyorsa o türün yolları ([searchMode]: PS5 hep doğrudan; PS4 doğrudan, bağlanmamış
+     * soket, yayın). Bilinmiyorsa (elle yazılan adres yoklamaya yanıt vermedi, kullanıcı "Otomatik" bıraktı) iki tür sırayla:
+     * PS5 doğrudan, PS4 doğrudan, PS5 doğrudan, PS4 bağlanmamış soket, PS5 doğrudan, PS4 yayın (#1672).
+     */
+    fun searchSteps(target: Int?, host: String): List<SearchStep> {
+        if (target != null) {
+            val kind = ConsoleTarget.kindOf(target)
+            return (1..SEARCH_ATTEMPTS).map { SearchStep(target, searchMode(kind, it, host)) }
+        }
+        return searchSteps(ConsoleTarget.PS5_1, host).zip(searchSteps(ConsoleTarget.PS4_10, host)).flatMap { listOf(it.first, it.second) }
+    }
+
+    /**
+     * Bu adımdan sonra plan sürsün mü: arama yanıtsız kaldıysa ya da yedek yol (bağlanmamış soket, yayın) konsola ulaşmadan
+     * düştüyse (ör. yayın bu ağda gönderilemedi) sıradaki adım denenir. Konsol yanıt verdiyse (kod, hesap, bağlantı) durulur.
+     */
+    fun continues(failure: RegistrationFailure, mode: RegistSearch, last: Boolean) =
+        !last && (failure == RegistrationFailure.NO_ANSWER || (mode != RegistSearch.DIRECT && !consoleAnswered(failure)))
+
+    /**
+     * Hatanın konsol türü: hedef biliniyorsa onun türü; bilinmiyorsa yalnız konsol bu türün aramasına gerçekten yanıt verdiyse
+     * o adımın türü. "Connection refused" ([RegistrationFailure.PAIRING_CLOSED]) türü göstermez (kapı kapalı), null.
+     */
+    fun failureKind(target: Int?, step: SearchStep, failure: RegistrationFailure): ConsoleKind? = when {
+        target != null -> ConsoleTarget.kindOf(target)
+        consoleAnswered(failure) && failure != RegistrationFailure.PAIRING_CLOSED -> step.kind
+        else -> null
+    }
+
+    /** Planın günlük satırı: tür bilinmiyorken her adım, biliniyorken yalnız yedek yollar yazılır. */
+    fun stepNote(target: Int?, step: SearchStep, attempt: Int): String? =
+        if (target == null || step.mode != RegistSearch.DIRECT) searchNote(step.kind, step.mode, attempt) else null
+
+    /**
+     * Planı yürütür: [once] tek bir aramayı ve kaydı dener (yerel kütüphane; testte sahte konsol), başarısızsa
+     * [RegistrationException] atar. Dönen kayıt yanıt veren türün hedefini taşır.
+     */
+    fun runSteps(host: String, target: Int?, log: (String) -> Unit = {}, pause: () -> Unit = {},
+                 once: (step: SearchStep) -> RegisteredConsole): RegisteredConsole {
+        val steps = searchSteps(target, host)
+        if (target == null) log("Konsol türü bilinmiyor ($host yoklamaya yanıt vermedi): kayıt araması PS5 ve PS4 yollarıyla denenecek")
+        var previous: RegistrationException? = null
+        for ((index, step) in steps.withIndex()) {
+            stepNote(target, step, index + 1)?.let(log)
+            val error = try {
+                return once(step)
+            } catch (error: RegistrationException) {
+                error
+            }
+            val kind = failureKind(target, step, error.failure)
+            val failure = RegistrationException(error.failure, error.reason, error.detail, kind)
+            log("${kind?.displayName ?: "Konsol"} kaydı başarısız ($host, ${step.kind.displayName} ${modeName(step.mode)}, deneme ${index + 1}): ${error.failure} ${error.detail ?: ""}".trimEnd())
+            if (!continues(error.failure, step.mode, index == steps.lastIndex)) {
+                val earlier = previous
+                if (earlier != null && keepPrevious(earlier.failure, error.failure, step.mode)) throw earlier
+                throw failure
+            }
+            if (error.failure == RegistrationFailure.NO_ANSWER) previous = failure
+            pause()
+        }
+        throw previous ?: RegistrationException(RegistrationFailure.FAILED, console = if (target == null) null else ConsoleTarget.kindOf(target))
+    }
+
+    private fun modeName(mode: RegistSearch) = when (mode) {
+        RegistSearch.DIRECT -> "doğrudan"
+        RegistSearch.OPEN -> "bağlanmamış soket"
+        RegistSearch.BROADCAST -> "yayın"
+    }
 
     /**
      * PS5'in (ya da PS4'ün) "Cihazı Bağla" ekranındaki kodla kayıt olur (bloklar, en çok ~30 sn × deneme). [target]: konsolun
-     * hedefi (aramada bulunan [ConsoleInfo.target]); verilmezse adres bir kez sorulur, yanıt yoksa PS5 sayılır.
+     * hedefi (aramada bulunan [ConsoleInfo.target] ya da elle eklemede seçilen tür); verilmezse adres bir kez sorulur, yanıt
+     * yoksa tür bilinmiyor sayılır ve arama iki türle denenir (#1672).
      */
     fun register(host: String, accountId: ByteArray, pin: Int, target: Int? = null): RegisteredConsole {
         require(accountId.size == 8) { "PSN account id must be 8 bytes" }
         if (!NativeBridge.available) throw RegistrationException(RegistrationFailure.FAILED, detail = "native library missing")
         val resolved = target ?: probeTarget(host)
-        val kind = ConsoleTarget.kindOf(resolved)
-        var attempt = 1
-        var previous: RegistrationException? = null
-        while (true) {
-            val mode = searchMode(kind, attempt, host)
-            if (mode != RegistSearch.DIRECT) runCatching { android.util.Log.i("CouchSubsSession", searchNote(kind, mode, attempt)) }
+        fun log(line: String) = runCatching { android.util.Log.i("CouchSubsSession", line) }.let { }
+        log("${resolved?.let { ConsoleTarget.kindOf(it).displayName } ?: "Konsol"} kaydı başlıyor: $host" +
+            (if (target == null && resolved != null) " (tür yoklamayla bulundu)" else if (target != null) " (tür seçili ya da aramada bulundu)" else ""))
+        return runSteps(host, resolved, ::log, { Thread.sleep(500) }) { step ->
+            val kind = step.kind
             val outcome = NativeOutcome()
-            NativeBridge.register(searchHost(host, mode), accountId, pin, resolved, mode != RegistSearch.DIRECT, outcome)
+            NativeBridge.register(searchHost(host, step.mode), accountId, pin, step.target, step.mode != RegistSearch.DIRECT, outcome)
             if (outcome.code == 0) {
-                return RegisteredConsole(host, outcome.nickname ?: kind.displayName, outcome.registKey!!, outcome.morning!!,
-                    ConsoleIdentity.fromMac(outcome.serverMac), resolved)
+                log("${kind.displayName} kaydı tamam ($host)")
+                return@runSteps RegisteredConsole(host, outcome.nickname ?: kind.displayName, outcome.registKey!!, outcome.morning!!,
+                    ConsoleIdentity.fromMac(outcome.serverMac), step.target)
             }
             val lines = outcome.errorLines
             val reported = if (outcome.code == 1 && outcome.reason != 0) outcome.reason else null
@@ -251,16 +336,7 @@ object Registration {
                 2 -> RegistrationFailure.NO_REPLY
                 else -> RegistrationFailure.FAILED
             }
-            // Kod PS5'e gitmeden biten arama aşamasında paket kaybı olabilir; yeniden denemek güvenlidir.
-            val error = RegistrationException(failure, reported, detailFrom(lines))
-            if (!shouldRetry(failure, attempt)) {
-                val earlier = previous
-                if (earlier != null && keepPrevious(earlier.failure, failure, mode)) throw earlier
-                throw error
-            }
-            previous = error
-            attempt++
-            Thread.sleep(500)
+            throw RegistrationException(failure, reported, detailFrom(lines), kind)
         }
     }
 }

@@ -55,9 +55,14 @@ object Backend {
 
     internal fun analyticsOrNull() = analytics
 
-    /** Çökme raporunda görünecek iz satırı (çeviri başlarken hangi adımda kalındığı). */
+    /**
+     * Çökme raporunda görünecek iz satırı (çeviri başlarken hangi adımda kalındığı, PS5/Xbox oturum durumu, kopma nedeni,
+     * ısı, sağlık). Kalıcı günlüğe de yazılır (files/ceviri.log): logcat kod çözücü satırlarıyla saniyeler içinde doluyor,
+     * "Günlüğü gönder"de kopma anı kalmıyordu (CS-EE2VKK).
+     */
     fun breadcrumb(message: String) {
         Log.i(TAG, message)
+        com.couchsubs.mobile.translation.TranslationLog.note(message)
         if (available) FirebaseCrashlytics.getInstance().log(message)
     }
 

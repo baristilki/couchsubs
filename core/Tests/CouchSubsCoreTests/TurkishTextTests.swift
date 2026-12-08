@@ -89,5 +89,22 @@ final class TurkishTextTests: XCTestCase {
         for text in root["stray"] as! [String] { XCTAssertTrue(StrayWord.isStray(text), text) }
         for text in root["notStray"] as! [String] { XCTAssertFalse(StrayWord.isStray(text), text) }
     }
+
+    /// Konsolun Türkçe arayüzü (#1576): ortak deneme dosyası console-screen.json (Windows TurkishTextTests.cs, Android
+    /// TurkishTextTest.kt). PS5'in Türkçe ana ekranı, oyun kartı ve ayarlarında Türkçe arayüz satırı en az iki; oyunun
+    /// ekranında (PS5'in oyun sırasındaki Türkçe bildirimleriyle de) ve İngilizce ana ekranda ikiden az.
+    func testSharedConsoleScreenCases() throws {
+        let url = Bundle.module.url(forResource: "Fixtures", withExtension: nil)!.appendingPathComponent("console-screen.json")
+        let root = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        func lines(_ screen: [String: Any]) -> Int {
+            (screen["areas"] as! [[String]]).map(TurkishText.consoleLines).reduce(0, +)
+        }
+        for screen in root["console"] as! [[String: Any]] {
+            XCTAssertGreaterThanOrEqual(lines(screen), TurkishText.consoleScreenLines, screen["name"] as! String)
+        }
+        for screen in root["game"] as! [[String: Any]] {
+            XCTAssertLessThan(lines(screen), TurkishText.consoleScreenLines, screen["name"] as! String)
+        }
+    }
 }
 #endif

@@ -717,6 +717,13 @@ private struct ScreenTextCard: View {
             if choice == .custom {
                 Text("Custom (Your Earlier Setting)").font(.dsBodyStrong).foregroundStyle(Color.dsText)
             }
+            // Görev ve İpuçları'nın alt anahtarı (#1662; `screenTextHelp`): kapalıyken tuş çubukları, sekme adları ve yardım
+            // kutuları çevrilmez, görev kartı çevrilir. Windows, iPhone ve Android'de aynı yerde.
+            if choice == .missionAndHelp {
+                DSSwitchRow(title: "Translate button prompts too",
+                            subtitle: "When off, button bars like Add Marker and Set Destination, tab names and help boxes are not translated; objective cards still are.",
+                            isOn: $model.settings.translatesButtonPrompts)
+            }
             // Okuma alanı Tam Ekran'ken otomatik ekran yazısı çalışmaz (`extraAreasPausedByFullScreen`, #1385).
             if model.settings.extraAreasPausedByFullScreen {
                 DSNoticeBox(tone: .warning, text: "Doesn't work while the reading area is Full Screen; pick Bottom above to turn it on.") { EmptyView() }
@@ -952,6 +959,9 @@ private struct AdvancedSettings: View {
                     // Görüntü modu yalnız Android TV'de anlamlı.
                     if model.settings.output.showsOnTV, model.tv?.brand == .androidTV {
                         AndroidDisplayModePicker(mode: $model.settings.style.displayMode)
+                        if model.settings.style.displayMode != .inApp {
+                            OverlayZoomPicker(zoom: $model.settings.style.overlayZoom) { model.sendZoomTest() }
+                        }
                     }
                 }
                 DSCard(scrolls: false) {

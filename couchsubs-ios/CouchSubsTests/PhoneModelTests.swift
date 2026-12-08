@@ -34,7 +34,11 @@ private final class FakeServices: PhoneServices {
 
     func discoverConsoles() async -> [ConsoleInfo] { [ConsoleInfo(host: "192.168.1.20", name: "PS5", isAwake: true)] }
     func accountId(fromRedirect url: URL) async throws -> Data { Data([1, 2, 3]) }
-    func register(host: String, accountId: Data, pin: UInt32) async throws -> RegisteredConsole { try registerResult.get() }
+    var registeredTarget: Int??
+    func register(host: String, accountId: Data, pin: UInt32, target: Int?) async throws -> RegisteredConsole {
+        registeredTarget = .some(target)
+        return try registerResult.get()
+    }
     /// Ağda bulunan TV'ler ve yanıt vermeyen adresler (gerçek ağa çıkılmaz).
     var tvs: [LGTV] = []
     var silentHosts: Set<String> = []
@@ -564,6 +568,30 @@ final class PhoneModelTests: XCTestCase {
         XCTAssertEqual(model.accountId, id)
         XCTAssertTrue(model.canAdvance)
         XCTAssertEqual(store.load(Data.self, for: StoreKey.accountId), id)
+    }
+
+    /// Yanlış hesapla girip "Yeniden Giriş Yap"la başka hesaba geçen kullanıcı: eski hesabın PS5 eşleşmesi (kayıt anahtarı
+    /// o hesaba bağlı) ve giriş şifresi silinir, PS5 yeni hesapla yeniden eşlenir. Aynı hesapla yeniden girişte eşleşme kalır.
+    func testSigningInWithAnotherAccountDropsOldPS5Pairing() async throws {
+        let store = EphemeralStore()
+        let model = PhoneModel(services: services, store: store, defaults: defaults)
+        let main = Data([9, 9, 9, 9, 9, 9, 9, 9])
+        XCTAssertTrue(model.useManualAccountId(main.base64EncodedString()))
+        try await model.register(host: "192.168.1.20", pin: "1234 5678")
+        XCTAssertTrue(model.setLoginPasscode("1234"))
+        XCTAssertNotNil(model.console)
+
+        XCTAssertTrue(model.useManualAccountId(main.base64EncodedString()))
+        XCTAssertNotNil(model.console, "aynı hesap: eşleşme kalır")
+        XCTAssertTrue(model.hasLoginPasscode)
+
+        try await model.completePSNLogin(redirect: URL(string: "https://example.com")!)
+        XCTAssertEqual(model.accountId, Data([1, 2, 3]))
+        XCTAssertNil(model.console)
+        XCTAssertFalse(model.hasLoginPasscode)
+        XCTAssertNil(store.load(RegisteredConsole.self, for: StoreKey.console))
+        XCTAssertNil(store.load(String.self, for: StoreKey.loginPasscode))
+        XCTAssertEqual(store.load(Data.self, for: StoreKey.accountId), Data([1, 2, 3]))
     }
 
     func testInvalidManualAccountIdIsRejected() {

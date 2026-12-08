@@ -94,4 +94,18 @@ public class ConsoleKindTests
         Assert.Null(new ConsoleFinder(ps4, _ => [other]).Locate(sweep: false).Info);
         Assert.Equal(mine, new ConsoleFinder(ps4, _ => [mine]).Locate(sweep: false).Info);
     }
+
+    /// <summary>Durum metinleri kayıtlı konsolun adıyla: PS4'te ad ve Türkçe ekleri uyarlanır, PS5'te metin değişmez (#1648).</summary>
+    [Fact]
+    public void StatusTextsNameTheRegisteredKind()
+    {
+        const string text = "PS5'e bağlanılıyor… PS5'in açık olduğundan emin ol, PS5'i yeniden başlat; PS5'teki ayar.";
+        Assert.Equal(text, ConsoleNames.Named(ConsoleKind.PS5, text));
+        Assert.Equal("PS4'e bağlanılıyor… PS4'ün açık olduğundan emin ol, PS4'ü yeniden başlat; PS4'teki ayar.",
+            ConsoleNames.Named(ConsoleKind.PS4, text));
+        Assert.Equal("Can't reach the PS4. It will reconnect when the PS4 is back.",
+            ConsoleNames.Named(ConsoleKind.PS4, "Can't reach the PS5. It will reconnect when the PS5 is back."));
+        Assert.Equal("PS4", ConsoleNames.Title(ConsoleKind.PS4));
+        Assert.Equal("PS5", ConsoleNames.Title(ConsoleKind.PS5));
+    }
 }

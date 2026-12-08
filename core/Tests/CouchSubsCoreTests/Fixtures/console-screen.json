@@ -1,0 +1,99 @@
+{
+  "_": "Konsolun Türkçe arayüzü (#1576, Windows beta.117-120 günlükleri): ekranda alan alan okunan paragraflardan Türkçe ve oyun sırasında da çıkan bildirim olmayanların (TurkishText.consoleLines) toplamı TurkishText.consoleScreenLines ve üstüyse ekran konsolun Türkçe arayüzüdür, ekranın hiçbir yazısı (oyun kartlarının İngilizce logoları da) çevrilmez. 'console' ekranları günlükteki gerçek okumalar; 'game' ekranları oyunun kendi yazıları, PS5'in oyun sırasındaki Türkçe bildirimleriyle birlikte ve İngilizce PS5 ana ekranı: bunlar eskisi gibi çevrilir.",
+  "console": [
+    {
+      "name": "PS5 ana ekranı, oyun kartlarının logoları ikiz kutuyla çevrilip örtülüyordu (beta.120, 09:18:28)",
+      "areas": [
+        ["BLAC", "factory", "wtJKONG", "PLAYROOM", "factory"],
+        ["Oyunlar"],
+        ["Tek Oyunculu", "Kaldiölrmz yerden devam edin", "Mevcut etkinlik: Jason & Lucia"]
+      ]
+    },
+    {
+      "name": "PS5 ana ekranı, giriş yapılmamış (beta.117, 18:42:13)",
+      "areas": [
+        ["mend auba", "BLACK", "WUKONG", "PlayStation Store"],
+        ["Oyunlar"],
+        ["Giris yapmadlrmz", "Haydi baölantlnlzl kurallm."]
+      ]
+    },
+    {
+      "name": "PS5 ana ekranı, sekmeler ve kartlar tek blokta (beta.120, 07:58:44)",
+      "areas": [
+        ["Oyunlar", "Medya iqerikleri", "METRO EFE", "BLACK", "auco", "WUKONG", "Grand Theft Auto VI"]
+      ]
+    },
+    {
+      "name": "GTA 6 oyun kartı (beta.120, 07:58:42)",
+      "areas": [
+        ["gnpnd cneFE auto", "Grand Theft Auto serisinin en büyük, en sürükleyici aqllml geliyor.", "Oyun Oyna"]
+      ]
+    },
+    {
+      "name": "Uzaktan Oynama ayarları (beta.117, 17:56:44)",
+      "areas": [
+        ["Cihazl Eslestir", "Baölantl Geqmisi", "Uzaktan Oynama", "Baölantl Durumunu Gizle"]
+      ]
+    },
+    {
+      "name": "PS5 ana ekranı alt satırları (beta.116)",
+      "areas": [
+        ["Yeni ayllk oyunlarl kesfedin", "Kupalar", "Konsol Depolama Alani", "Bos alan", "Son Oynananlar", "Grand Theft Auto VI"]
+      ]
+    }
+  ],
+  "game": [
+    {
+      "name": "GTA 6 duraklatma menüsü ve PS5'in bağlantı bildirimi",
+      "areas": [
+        ["Arda Çelikkaya gtasever,", "Uzaktan Oynama'yı kullanarak bağlandı."],
+        ["CHAPTER RIDE OR DIE", "Retry Checkpoint", "Restart Mission", "Quit Mission"]
+      ]
+    },
+    {
+      "name": "GTA 6 menüsü ve kupa bildirimi",
+      "areas": [
+        ["Azer Rüstemov", "This Was No Boat Accident", "Kupa kazanlldl!"],
+        ["Map", "Game Store", "Help", "Photo Studio", "Settings"]
+      ]
+    },
+    {
+      "name": "Güç tasarrufu bildirimi ve oyunun kayıt ekranı",
+      "areas": [
+        ["PS5 sisteminiz, güç tasarruf ayarları nedeniyle dinlenme moduna girecek."],
+        ["SAVE", "Hidden Charges (59%)"]
+      ]
+    },
+    {
+      "name": "Kulaklık ve pil bildirimleri",
+      "areas": [
+        ["Mert Katalioglu Kulaklık bağlantısı kesildi."],
+        ["DualSense Kablosuz Kontrol Cihazl pil seviyesi düsük."],
+        ["WEAPONS", "ITEMS"]
+      ]
+    },
+    {
+      "name": "İngilizce PS5 ana ekranı",
+      "areas": [
+        ["Games", "Media"],
+        ["Single Player", "Pick up where you left off", "Current activity: Jason & Lucia"],
+        ["BLACK", "WUKONG", "PLAYROOM", "PlayStation Store"]
+      ]
+    },
+    {
+      "name": "GTA 6 haritası",
+      "areas": [
+        ["RECENTER", "VIEW", "ADD MARKER", "SET DESTINATION", "EXIT"],
+        ["VEHICLES", "PAY 'N' SPRAYS", "Pay 'n' Spray - Port Gellhorn", "Pay 'n' Spray - Waxman Island"]
+      ]
+    },
+    {
+      "name": "GTA 6 ipuçları",
+      "areas": [
+        ["Tip: Hold to set a destination or switch camera views."],
+        ["Use the notebook to set your next destination."],
+        ["You can't enter a Pay 'n' Spray when the cops are nearby or in pursuit."]
+      ]
+    }
+  ]
+}

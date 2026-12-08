@@ -57,6 +57,33 @@ public enum ScreenTextKind: String, CaseIterable, Sendable {
         return words >= 2 && paragraphs.count == 1 && last.last.map { ".!?".contains($0) } == true ? .mission : .other
     }
 
+    /// Tuş çubuğu satırı (#1662: Görev ve İpuçları › "Tuş ipuçlarını da çevir" kapalıyken çevrilmez): tuş simgeli ya da
+    /// tuş ipucu kalıbında satır ("RECENTER L3", "R3", "Press ✕ to jump"; `ButtonPrompts.isPrompt`, `isBarPiece`) ya da
+    /// simgesi okunmamış BÜYÜK HARFLİ tuş çubuğu komutu ("ADD MARKER", "SET DESTINATION X", "EXIT ("; `UiCommands.translateCommand`).
+    /// Küçük harfli kısa yazı (telefon mesajı "Exit") komut sayılmaz. Windows (ScreenTextKinds.IsButtonBarLine) ve Android aynı.
+    public static func isButtonBarLine(_ text: String) -> Bool {
+        if text.contains(ButtonIcons.marker) { return true }
+        let plain = IconText.plain(text).trimmingCharacters(in: .whitespaces)
+        guard !plain.isEmpty else { return false }
+        if ButtonPrompts.isPrompt(plain) || ButtonPrompts.isBarPiece(plain) { return true }
+        return plain.contains(where: \.isLetter) && plain == plain.uppercased() && UiCommands.translateCommand(plain) != nil
+    }
+
+    /// Okumadan tuş çubuğu satırları (`isButtonBarLine`) atılır: "Tuş ipuçlarını da çevir" kapalıyken hazır alanda (GTA 6
+    /// haritasında mesaj alanı sağ alttaki tuş çubuğunu da okuyor) ve menü dışındaki otomatik alanda (görev kartıyla aynı
+    /// okumaya düşen tuş satırı). Menü alanına uygulanmaz: oradaki tuş satırı alanı menü bileşeni olmaktan çıkarır
+    /// (`isHud`, #1240). Hiçbir satır atılmazsa aynı okuma döner.
+    public static func withoutButtonBar(_ reading: Reading) -> Reading {
+        let kept = reading.lines.filter { !isButtonBarLine($0.text) }
+        return kept.count == reading.lines.count ? reading : Reading(lines: kept)
+    }
+
+    /// Bu alanın okumasından tuş çubuğu atılır mı (`withoutButtonBar`): yardım türü kapalı, alan hazır alan ya da menü dışı
+    /// otomatik alan.
+    public static func dropsButtonBar(_ area: ExtraArea, allows: (ScreenTextKind) -> Bool) -> Bool {
+        !allows(.help) && (GameAreaPresets.isPreset(area.id) || (area.auto && !area.menu))
+    }
+
     /// Menü durumundaki alanın yazısı tuş ipucu ya da görev/HUD yazısı: bütün parçaları tuş ipucu ya da tuş simgeli, ya da
     /// noktalamayla biten kısa tek cümle (`.mission`). Böyle alan menü bileşeni sayılmaz (`ScreenTextDetector.markHud`,
     /// #1240; Windows ve Android ile aynı).

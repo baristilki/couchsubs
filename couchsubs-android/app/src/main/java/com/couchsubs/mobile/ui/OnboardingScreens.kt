@@ -53,6 +53,8 @@ import com.couchsubs.mobile.R
 import com.couchsubs.mobile.Services
 import com.couchsubs.mobile.remoteplay.ConsoleDiscovery
 import com.couchsubs.mobile.remoteplay.ConsoleInfo
+import com.couchsubs.mobile.remoteplay.ConsoleKind
+import com.couchsubs.mobile.remoteplay.ConsoleTarget
 import com.couchsubs.mobile.remoteplay.ConsoleSearchLog
 import com.couchsubs.mobile.remoteplay.Registration
 import com.couchsubs.mobile.remoteplay.RegistrationException
@@ -163,8 +165,13 @@ fun PairScreen(onBack: (() -> Unit)? = null, onSkip: (() -> Unit)? = null, onDon
     var working by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var addressError by remember { mutableStateOf(false) }
+    // Elle eklemede konsol türü: 0 Otomatik (adres sorulur, yanıt yoksa iki tür de denenir), 1 PS5, 2 PS4 (#1672).
+    var manualKind by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val failures = registrationErrors()
+    // Ekrandaki ad: seçili (bulunan) konsolun türü, elle seçilen tür; ikisi de yoksa nötr ("Konsolu eşle").
+    val shownKind: ConsoleKind? = consoles?.firstOrNull { it.host == host.trim() }?.kind
+        ?: when (manualKind) { 1 -> ConsoleKind.PS5; 2 -> ConsoleKind.PS4; else -> if (manual) null else ConsoleKind.PS5 }
     LaunchedEffect(Unit) {
         consoles = withContext(Dispatchers.IO) { ConsoleDiscovery.discover(null, 3000) }
         // Eşleştirme olmazsa günlükte konsolun (PS5/PS4) bulunup bulunmadığı da görünsün (Windows/Mac ile aynı satır).
@@ -193,8 +200,9 @@ fun PairScreen(onBack: (() -> Unit)? = null, onSkip: (() -> Unit)? = null, onDon
             problem = null
             scope.launch {
                 try {
-                    // Aramada bulunan konsolun türü (PS5/PS4) biliniyorsa kayıt onunla yapılır; elle yazılan adres sorulur.
-                    val target = consoles?.firstOrNull { it.host == address }?.target
+                    // Aramada bulunan konsolun türü (PS5/PS4) biliniyorsa kayıt onunla yapılır; elle eklemede seçilen tür, o da
+                    // "Otomatik"se adres sorulur (yanıt yoksa iki tür de denenir, #1672).
+                    val target = consoles?.firstOrNull { it.host == address }?.target ?: manualTarget(manualKind)
                     val console = withContext(Dispatchers.IO) { Registration.register(address, accountId, pin!!, target) }
                     settings.console = console
                     paired = console.name.ifEmpty { address }
@@ -202,7 +210,7 @@ fun PairScreen(onBack: (() -> Unit)? = null, onSkip: (() -> Unit)? = null, onDon
                     onDone()
                 } catch (error: RegistrationException) {
                     Haptics.error(view)
-                    problem = failures(error.failure) + (error.detail?.let { " ($it)" } ?: "")
+                    problem = ConsoleKind.label(error.console, failures(error.failure)) + (error.detail?.let { " ($it)" } ?: "")
                 } catch (error: Exception) {
                     Haptics.error(view)
                     problem = error.message
@@ -212,7 +220,7 @@ fun PairScreen(onBack: (() -> Unit)? = null, onSkip: (() -> Unit)? = null, onDon
             }
         }
     }) {
-        Heading(stringResource(R.string.pair_title), stringResource(R.string.pair_body), stringResource(R.string.setup_step, 2))
+        Heading(ConsoleKind.label(shownKind, stringResource(R.string.pair_title)), stringResource(R.string.pair_body), stringResource(R.string.setup_step, 2))
         when (val list = consoles) {
             null -> Tile(Modifier.fillMaxWidth()) { Text(stringResource(R.string.pair_searching), style = Tokens.Type.body, color = Tokens.Color.secondary) }
             else -> list.forEach { console ->
@@ -228,6 +236,11 @@ fun PairScreen(onBack: (() -> Unit)? = null, onSkip: (() -> Unit)? = null, onDon
             }
         }
         if (manual) Field(host, { host = it; addressError = false }, stringResource(R.string.pair_address), keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
+        if (manual) Tile(Modifier.fillMaxWidth()) {
+            TileLabel(stringResource(R.string.pair_kind))
+            Segmented(listOf(stringResource(R.string.pair_kind_auto), "PS5", "PS4"), manualKind) { manualKind = it }
+            Text(stringResource(R.string.pair_kind_note), style = Tokens.Type.caption, color = Tokens.Color.secondary)
+        }
         if (addressError) NoteTile(stringResource(R.string.address_invalid))
         Tile(Modifier.fillMaxWidth()) {
             TileLabel(stringResource(R.string.pair_code))
@@ -242,10 +255,17 @@ fun PairScreen(onBack: (() -> Unit)? = null, onSkip: (() -> Unit)? = null, onDon
         problem?.let { NoteTile(stringResource(R.string.pair_failed, it)) }
         // PS5 bağlıyken "Uzaktan Oynama bağlandı" yazısı kalıcıdır; bildirim ayarı değil, bu ayar gizler (GitHub #177).
         Text(stringResource(R.string.pair_hide_status), style = Tokens.Type.caption, color = Tokens.Color.secondary)
-        if (working) Text(stringResource(R.string.pair_working), style = Tokens.Type.body, color = Tokens.Color.secondary)
+        if (working) Text(ConsoleKind.label(shownKind, stringResource(R.string.pair_working)), style = Tokens.Type.body, color = Tokens.Color.secondary)
     }
     paired?.let { SuccessOverlay(stringResource(R.string.perde_paired), it) }
     }
+}
+
+/** Elle eklemede seçilen türün kayıt hedefi: Otomatik (0) null, PS5, PS4 (sürüm bilinmiyor: en yenisi). */
+internal fun manualTarget(choice: Int): Int? = when (choice) {
+    1 -> ConsoleTarget.PS5_1
+    2 -> ConsoleTarget.from(ConsoleKind.PS4, null)
+    else -> null
 }
 
 private fun Modifier.matchParentSizeCompat() = this.fillMaxWidth().height(48.dp)

@@ -70,6 +70,36 @@ enum UiCommands {
         return translated.joined(separator: " \(marker) ").split(separator: " ").joined(separator: " ")
     }
 
+    /// Kullanıcının kendi ek alanında tuş çubuğu (`translate`), harf büyüklüğünden bağımsız (#1606, Android beta.121): yazı
+    /// tanıma GTA 6'nın küçük büyük harfli yazısını "Scrub", "Move Hands L" diye okuyunca sözlükte bulunmuyor, paketteki
+    /// diyalog satırı ("Scrub" → "Ezik...") ya da motor ("Elleri Hareket Ettir") çeviriyordu. Her parça sözlükteki bir komut
+    /// olmalı; parçanın başında ya da sonunda simgeden okunmuş tek karakter yok sayılır. Cümle sonu imiyle biten parça
+    /// ("Get out!", "Leave.") diyalog olabilir, sözlüğe bakılmaz. Windows ve Android (TranslateCommand / translateCommand) aynı.
+    static func translateCommand(_ paragraph: String) -> String? {
+        if let exact = translate(paragraph) { return exact }
+        let marker = String(ButtonIcons.marker)
+        var translated: [String] = []
+        var found = false
+        for part in paragraph.components(separatedBy: marker) {
+            let raw = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.isEmpty {
+                translated.append("")
+                continue
+            }
+            if let last = raw.last, ".!?…".contains(last) { return nil }
+            // Simgenin okunuşu ("©", "(O)", "@") harf ve rakam dışında kalır: sözcük ayırıcı sayılır.
+            var words = String(raw.map { $0.isLetter || $0.isNumber ? $0 : " " }).split(separator: " ").map(String.init)
+            if words.count >= 2, words[words.count - 1].count == 1 { words.removeLast() }
+            if words.count >= 2, words[0].count == 1 { words.removeFirst() }
+            let key = LatinLookalikes.latin(words.joined(separator: " ")).uppercased(with: Locale(identifier: "en_US_POSIX"))
+            guard key.contains(where: { $0.isLetter }), let command = commands[key] else { return nil }
+            translated.append(command)
+            found = true
+        }
+        guard found else { return nil }
+        return translated.joined(separator: " \(marker) ").split(separator: " ").joined(separator: " ")
+    }
+
     /// Menülerin kısa etiketleri (ayar değerleri, sekme ve düğme adları). `commands`'ta olan bir etiketin orada kayıtlı
     /// Türkçesi kullanılır; bunlar yalnız orada olmayanlardır (Windows/Android: UiCommands ile aynı).
     private static let labels: [String: String] = [

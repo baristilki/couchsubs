@@ -4,6 +4,20 @@ import XCTest
 @testable import CouchSubsCore
 
 final class SubtitleServerTests: XCTestCase {
+    /// #1709: eşleştirme onayını bekleyen TV, Samsung bekçisine bağlı görünür (kapatılıp açılmaz); onay ya da ret
+    /// sonrası akış açılmadıysa bağlı sayılmaz.
+    func testTVWaitingForPairingApprovalCountsAsConnected() {
+        let pairing = SubtitlePairing()
+        let server = SubtitleServer(port: 0, pairing: pairing)
+        XCTAssertFalse(server.tvConnectedOrPairing)
+        pairing.setSession(true)
+        let ticket = pairing.begin(host: "192.168.68.109")
+        XCTAssertNotNil(ticket)
+        XCTAssertTrue(server.tvConnectedOrPairing)
+        XCTAssertTrue(pairing.resolve(ticket?.id ?? "", accept: true))
+        XCTAssertFalse(server.tvConnectedOrPairing)
+    }
+
     private func waitUntil(timeout: TimeInterval = 3, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
@@ -107,6 +121,12 @@ final class SubtitleServerTests: XCTestCase {
                        "TV bağlantısı koptu (yazma hatası): ?, 0 sn açıktı, son alındı yok; TV yeniden bağlanacak")
     }
 
+    /// TV akışı açılınca adresi ve bağlı TV sayısı günlükte (Windows ve Android aynı).
+    func testTVOpenedLine() {
+        XCTAssertEqual(SubtitleServer.tvOpenedLine(host: "192.168.1.40", tvCount: 1), "TV bağlandı: 192.168.1.40, bağlı TV 1")
+        XCTAssertEqual(SubtitleServer.tvOpenedLine(host: "", tvCount: 2), "TV bağlandı: ?, bağlı TV 2")
+    }
+
     /// Eski TV uygulaması (sürüm bildirmeyen; 0.9.7'den önceki sürümler `clear` gelir gelmez satırı kaldırır): `clear`
     /// ona satırın en az görünme süresi dolunca gider, yeni TV'ye hemen. Arada yeni satır gelirse eski `clear` hiç gitmez.
     func testClearReachesOldTVAppsOnlyAfterTheLineWasReadable() async throws {
@@ -207,6 +227,37 @@ final class SubtitleServerTests: XCTestCase {
         XCTAssertEqual(again, port)
         let (_, response) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/hello")!)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
+
+    /// #1709: istenen port başka bir uygulamadaysa (Mac'te `python3 -m http.server 8787`) sabit yedek porta geçilir ve
+    /// dolu port bildirilir; eskiden rastgele porta düşülüyor, adres verilmeden açılan TV onu bulamıyordu.
+    func testBusyPortFallsBackToFixedBackupPort() async throws {
+        let holder = SubtitleServer(port: 0)
+        let busy = try await holder.start()
+        defer { holder.stop() }
+        let probe = SubtitleServer(port: 0)
+        let backup = try await probe.start()
+        probe.stop()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let server = SubtitleServer(port: busy, fallbackPorts: [backup])
+        defer { server.stop() }
+        let started = try await server.start()
+        XCTAssertEqual(started, backup)
+        XCTAssertEqual(server.busyPort, busy)
+        let (_, response) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(backup)/hello")!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+
+        let free = SubtitleServer(port: 0)
+        _ = try await free.start()
+        defer { free.stop() }
+        XCTAssertNil(free.busyPort)
+    }
+
+    func testFixedBackupPortsAndPortLogLine() {
+        XCTAssertEqual(AppIdentity.serverFallbackPorts, [8790, 8791])
+        XCTAssertEqual(SubtitleServer.portLogLine(listening: 8787, busy: nil), "Altyazı sunucusu 8787 portunda dinliyor")
+        XCTAssertEqual(SubtitleServer.portLogLine(listening: 8790, busy: 8787),
+                       "Altyazı sunucusu 8790 portunda dinliyor; 8787 başka bir uygulamada (TV adres verilmeden bulamayabilir)")
     }
 
     /// TV yarı açık bağlantıyı adlı "ping" olayının gelmemesinden anlar; yorum satırını EventSource görmez.
@@ -750,6 +801,32 @@ final class SubtitleServerTests: XCTestCase {
         let style = try JSONDecoder().decode(SubtitleStyle.self, from: Data(#"{"fontSize":58,"bottomPercent":12}"#.utf8))
         XCTAssertEqual(style, SubtitleStyle(fontSize: 58, bottomPercent: 12, placement: .cover, background: 90, bold: false,
                                              textColor: .white, displayMode: .auto))
+    }
+
+    /// Katmanda TV resmi büyütüyor mu (Ayarlar › TV görüntüyü büyütüyor mu): TV'ye `overlayZoom`; eski kayıtta ve bilinmeyen
+    /// değerde "Bilmiyorum" (iki yer birlikte örtülür).
+    func testOverlayZoomIsSentAndOldStyleDefaultsToAuto() throws {
+        var style = SubtitleStyle()
+        XCTAssertEqual(style.overlayZoom, .auto)
+        XCTAssertEqual(style.json["overlayZoom"] as? String, "auto")
+        style.overlayZoom = .none
+        XCTAssertEqual(try JSONDecoder().decode(SubtitleStyle.self, from: JSONEncoder().encode(style)).overlayZoom, .none)
+        XCTAssertEqual(style.json["overlayZoom"] as? String, "none")
+        XCTAssertEqual(try JSONDecoder().decode(SubtitleStyle.self, from: Data(#"{"overlayZoom":"yeni"}"#.utf8)).overlayZoom, .auto)
+        XCTAssertEqual(try JSONDecoder().decode(SubtitleStyle.self, from: Data("{}".utf8)).overlayZoom, .auto)
+    }
+
+    func testZoomTestEventCarriesItsDuration() async throws {
+        let server = SubtitleServer(port: 0)
+        let port = try await server.start()
+        defer { server.stop() }
+        let (bytes, _) = try await URLSession.shared.bytes(from: URL(string: "http://127.0.0.1:\(port)/events")!)
+        try await waitUntil { server.connectedClients == 1 }
+        server.sendZoomTest()
+        server.clear()
+        let lines = try await readLines(bytes, until: "event: clear")
+        let index = try XCTUnwrap(lines.firstIndex(of: "event: zoom-test"))
+        XCTAssertEqual(lines[index + 1], #"data: {"duration":60000}"#)
     }
 
     func testBackgroundShapeIsSentAndOldStyleDefaultsToFit() throws {

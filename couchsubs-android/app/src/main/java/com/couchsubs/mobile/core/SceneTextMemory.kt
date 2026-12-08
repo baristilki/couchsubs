@@ -32,6 +32,15 @@ class SceneTextMemory {
         const val CAPACITY = 40
         /** Telefonun ekranında okunup atılan satırın nedeni. */
         const val PHONE_REASON = "telefon yazısı"
+
+        /**
+         * Telefonun ekranında atılan kısa düğme/etiket satırı ("Call", "Open"; [MIN_LETTERS] harften kısa) en az bu kadar
+         * harfliyse hatırlanır ve yalnız harfleri birebir aynı, konuşma izi ([SceneText.looksSpoken]) taşımayan okunuşu
+         * çıkarılır. Kullanıcı bildirimi (#1411, Mac beta.122, GTA 6): telefon kapanırken ekranındaki "Call" düğmesi bir
+         * sonraki karede tek başına okunup paketten "Ara." diye altyazıya veriliyordu. "Yeah." gibi noktalamalı kısa konuşma
+         * dokunulmaz. Mac/iPhone (phoneLetters) ve Windows (PhoneLetters) aynı.
+         */
+        const val PHONE_LETTERS = 3
         /** Günlükte atılma nedeni (ardından ilk atılışın nedeni yazılır). */
         const val REASON = "az önce sahne yazısı sayılan satırın yeniden okunuşu"
         /** Bloğun kalan satırının günlükteki atılma nedeni (ardından bloğun ilk atılış nedeni yazılır, bkz. [leftovers]). */
@@ -74,7 +83,7 @@ class SceneTextMemory {
         if (!remembers(reason)) return
         for (line in lines) {
             val key = TextMatch.normalize(line)
-            if (!isLongEnough(key)) continue
+            if (!isLongEnough(key) && !(reason == PHONE_REASON && letters(key).length >= PHONE_LETTERS)) continue
             entries.removeAll { it.text == key }
             entries.add(Entry(key, reason, time))
         }
@@ -143,8 +152,12 @@ class SceneTextMemory {
     private fun match(text: String): Entry? {
         if (SpeakerPrefix.split(text) != null) return null
         val key = TextMatch.normalize(text)
-        if (!isLongEnough(key)) return null
         val own = letters(key)
+        if (!isLongEnough(key)) {
+            // Telefonun kısa düğme/etiket satırı ([PHONE_LETTERS]).
+            if (own.length < PHONE_LETTERS || SceneText.looksSpoken(text)) return null
+            return entries.lastOrNull { it.reason == PHONE_REASON && letters(it.text) == own }
+        }
         return entries.lastOrNull { entry ->
             val other = letters(entry.text)
             if (own.length < EXACT_LETTERS || other.length < EXACT_LETTERS) own == other

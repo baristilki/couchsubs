@@ -171,10 +171,15 @@ public struct GamePack: Sendable {
 public struct PackMatch: Equatable, Sendable {
     public var text: String
     public var spoken: [SpokenLine]
+    /// Aranan metnin atlanan satırları (boş olmayan satırlar arasındaki sırası; `PackLookup.isOverlay`): altyazıyla aynı
+    /// bloğa düşen köşe yazısı, plaka ya da tabela ("HB65", "MAY LEONIDA IN TEL"). Hat TV'ye giden kutuyu bunlarsız
+    /// hesaplar (`SubtitlePipeline.keptBox`); yoksa "Üstünü örtsün" örtüsü altyazının üstündeki tabelaya kadar uzanıyordu.
+    public var skipped: [Int]
 
-    public init(text: String, spoken: [SpokenLine]) {
+    public init(text: String, spoken: [SpokenLine], skipped: [Int] = []) {
         self.text = text
         self.spoken = spoken
+        self.skipped = skipped
     }
 }
 
@@ -534,10 +539,14 @@ public enum PackLookup {
             var all = true
             var skipped = false
             var subtitle = false
-            for line in lines {
+            let spoken = lines.contains(where: hasLowercase)
+            var left: [Int] = []
+            for (index, line) in lines.enumerated() {
+                // Küçük harfli konuşmanın bloğuna düşen büyük harfli tabela satırı pakette olsa da atlanır (`isSignOverlay`).
+                if spoken, isSignOverlay(line) { skipped = true; left.append(index); continue }
                 guard let found = single(line, find: find) else {
                     // Altyazıyla aynı bloğa düşen köşe yazısı ("San Andreas", "First Person • zoom") atlanır.
-                    if isOverlay(line) { skipped = true; continue }
+                    if isOverlay(line) { skipped = true; left.append(index); continue }
                     all = false
                     break
                 }
@@ -552,7 +561,11 @@ public enum PackLookup {
             // Köşe yazısı yalnız bulunan satırlardan biri altyazıysa (küçük harf var) atlanır. Bütün satırları büyük harfli
             // tabelada ("WARNING / WE OPERATE / CAMERAS IN / THIS AREA.") bulunmayan satırlar köşe yazısı değil tabelanın
             // kendisidir: atlanınca yalnız "Uyarı / BU BÖLGE!" gösteriliyordu; tabela motorla çevrilir.
-            if all, !pieces.isEmpty, !skipped || subtitle { return result(pieces, translations) }
+            if all, !pieces.isEmpty, !skipped || subtitle {
+                var found = result(pieces, translations)
+                found.skipped = left
+                return found
+            }
         }
 
         // Cümle cümle (etiket, tire ve ayraçlar olduğu gibi kalır).
@@ -604,6 +617,16 @@ public enum PackLookup {
         }
     }
 
+    /// Küçük harfsiz köşe yazısı satırı (`isOverlay`): tabela, plaka, araç adı ("STOP", "NO PARKING", "BUS", "HB65"). Küçük
+    /// harfli konuşmayla aynı bloktaysa pakette bulunsa da atlanır. Kullanıcı bildirimi (#1411, Mac beta.122, GTA 6,
+    /// "Yalnızca oyun paketi"): kameradaki tabela konuşmanın üstüne aynı bloğa düşüyor ("GOLIATH / Okay, dude, …",
+    /// "SPLATH BAL / Hey, I always wanted a truck."); GTA 6 paketinde "Stop", "Bus", "No parking" gibi kısa satırlar da
+    /// bulunduğundan tabelanın Türkçesi ("Dur!", "Otobüs") altyazının önüne ekleniyordu. Bütün satırları büyük harfli
+    /// altyazı ("LUCIA: GET / DOWN!") ve noktalamalı bağırma ("RUN!") dokunulmaz. Windows ve Android aynı.
+    static func isSignOverlay(_ line: String) -> Bool {
+        isOverlay(line) && !hasLowercase(line) && line.contains(where: \.isLetter)
+    }
+
     /// Satırda küçük harf var mı (altyazı satırı; tabela ve köşe yazısı çoğunlukla büyük harflidir).
     static func hasLowercase(_ line: String) -> Bool {
         line.unicodeScalars.contains { $0.properties.isLowercase }
@@ -647,7 +670,12 @@ public enum PackLookup {
             while end < scalars.count, !isSpace(scalars[end]) { end += 1 }
             guard end < scalars.count, scalars[start].properties.isUppercase,
                   nameLike(Substring(text(start..<end)), minimum: 2) else { break }
-            while end < scalars.count, isSpace(scalars[end]) { end += 1 }
+            // İki noktasız etiket gövdeyle aynı satırdadır: üst satırdaki tabela ("GLOBAT / What's your problem, asshole?")
+            // etiket sayılınca altyazının önüne olduğu gibi ekleniyordu (#1411). Windows ve Android aynı.
+            while end < scalars.count, isSpace(scalars[end]) {
+                if CharacterSet.newlines.contains(scalars[end]) { return nil }
+                end += 1
+            }
             start = end
             if start + 1 < scalars.count, scalars[start].properties.isUppercase, scalars[start + 1].properties.isLowercase {
                 return (text(0..<start).trimmingCharacters(in: trim) + " ", text(start..<scalars.count).trimmingCharacters(in: trim))

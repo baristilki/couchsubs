@@ -52,6 +52,7 @@ public partial class SettingsView : UserControl
         PartialWait.Value = settings.PartialWaitMs / 1000.0;
         ShowWaits();
         DisplayMode.SelectedItem = DisplayMode.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == settings.Style.DisplayMode.ToString());
+        OverlayZoom.SelectedItem = OverlayZoom.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == settings.Style.OverlayZoom.ToString());
         // Yalnız çeviri modeli olan diller listelenir; tek dil varsa seçim yerine dilin adı yazılır.
         foreach (var (code, name) in Languages.Where(l => controller.SupportsLanguage(l.Code)))
             GameLanguage.Items.Add(new ComboBoxItem { Content = text[name], Tag = code, IsSelected = code == settings.SourceLanguage });
@@ -187,17 +188,21 @@ public partial class SettingsView : UserControl
     /// <summary>Remote Play uygulaması seçimi ve ipuçları yalnız seçili görüntü kaynağına göre görünür.</summary>
     private void ShowFrameSource()
     {
-        // Xbox'ta (#853) seçenekler "Xbox (bu uygulama bağlanır)" ve "OBS projektörü veya oyun penceresi"; PS5'inkiler gizli.
+        // Xbox'ta (#853) seçenekler "Xbox (bu uygulama bağlanır)" ve "Pencere ya da OBS"; PS5'inkiler gizli. Her seçenek ayrı
+        // kart (#1649); "Pencere ya da OBS" kartının açıklaması konsola göre.
         var xbox = controller.IsXbox;
         var settings = controller.Settings;
         var selectedTag = xbox ? (settings.XboxFrameSource == XboxFrameSource.CaptureWindow ? "CaptureWindow" : "Xbox") : settings.FrameSource.ToString();
         XboxSourceItem.Visibility = xbox ? Visibility.Visible : Visibility.Collapsed;
         Ps5SourceItem.Visibility = RemotePlaySourceItem.Visibility = xbox ? Visibility.Collapsed : Visibility.Visible;
+        CaptureSourceItem.Description = Localizer.Current[xbox
+            ? "The Xbox app, play.xbox.com or a capture card in OBS. CouchSubs doesn't connect to the Xbox."
+            : "Any game window, or the OBS projector of a capture card. Only the window you choose is read."];
         var wasLoading = loading;
         loading = true;
-        FrameSourceChoice.SelectedItem = FrameSourceChoice.Items.Cast<ComboBoxItem>().First(item => (string)item.Tag == selectedTag);
+        foreach (var option in FrameSourceChoice.Children.OfType<Controls.OptionCard>())
+            option.IsChecked = (string)option.Tag == selectedTag;
         loading = wasLoading;
-        XboxWindowHint.Visibility = xbox ? Visibility.Visible : Visibility.Collapsed;
         XboxPictureSourceCard.Visibility = xbox && !controller.XboxReadsWindow ? Visibility.Visible : Visibility.Collapsed;
         var window = !xbox && settings.FrameSource == FrameSource.RemotePlayWindow;
         var capture = xbox ? controller.XboxReadsWindow : settings.FrameSource == FrameSource.CaptureWindow;
@@ -205,7 +210,6 @@ public partial class SettingsView : UserControl
         WindowSourceHint.Visibility = window ? Visibility.Visible : Visibility.Collapsed;
         CaptureWindowPanel.Visibility = capture ? Visibility.Visible : Visibility.Collapsed;
         if (capture) RefreshCaptureWindows();
-        Ps5SourceHint.Visibility = xbox || window || capture ? Visibility.Collapsed : Visibility.Visible;
         SonyInstallRow.Visibility = ChiakiInstallRow.Visibility = window ? Visibility.Visible : Visibility.Collapsed;
         var sony = controller.RemotePlayInstalled(RemotePlayApp.Sony);
         var chiaki = controller.RemotePlayInstalled(RemotePlayApp.Chiaki);
@@ -304,9 +308,9 @@ public partial class SettingsView : UserControl
         Leave();
     }
 
-    private void OnFrameSource(object sender, SelectionChangedEventArgs e)
+    private void OnFrameSource(object sender, RoutedEventArgs e)
     {
-        if (loading || FrameSourceChoice.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        if (loading || sender is not Controls.OptionCard { Tag: string tag }) return;
         if (controller.IsXbox)
             Update(s => s with { XboxFrameSource = tag == "CaptureWindow" ? XboxFrameSource.CaptureWindow : XboxFrameSource.Xbox });
         else
@@ -703,6 +707,9 @@ public partial class SettingsView : UserControl
         // Görüntü modu yalnız Android TV uygulamasında var (Gelişmiş).
         DisplayModePanel.Visibility = controller.ShowsOnTv && controller.Tv?.Brand == TvBrand.AndroidTv
             ? Visibility.Visible : Visibility.Collapsed;
+        // Katmanda TV resmi büyütüyor mu: uygulama içi seçiliyse resim büyütülmez, sorulmaz.
+        OverlayZoomPanel.Visibility = DisplayModePanel.Visibility == Visibility.Visible
+            && controller.Settings.Style.DisplayMode != TvDisplayMode.InAppOnly ? Visibility.Visible : Visibility.Collapsed;
         // Türkçenin yeri TV ve OBS içindir; bilgisayar ekranında "ekrandaki konum ayarı işlemiyor" sanılıyordu (Genzo,
         // 2026-11-13). Bilgisayar ekranındaki pencere Altyazı Penceresi kartında taşınır.
         PlacementCard.Visibility = controller.Settings.Output.UsesPlacement() ? Visibility.Visible : Visibility.Collapsed;
@@ -1022,6 +1029,14 @@ public partial class SettingsView : UserControl
         Update(s => s.WithScreenTextChoice(choice));
     }
 
+    /// <summary>Görev ve İpuçları › "Tuş ipuçlarını da çevir" (#1662; ScreenTextHelp).</summary>
+    private void OnButtonPrompts(object sender, RoutedEventArgs e)
+    {
+        if (loading) return;
+        var on = ButtonPromptsSwitch.IsChecked == true;
+        Update(s => s.WithButtonPrompts(on));
+    }
+
     /// <summary>GTA 6 telefonu: Kapalı · Yanda Panel · Balonların Üstünde.</summary>
     private void OnGamePhoneChoice(object sender, RoutedEventArgs e)
     {
@@ -1066,6 +1081,8 @@ public partial class SettingsView : UserControl
             ScreenTextChoice.All => "Menus and every other text on the screen are translated too.",
             _ => "Your earlier choice of text types is kept. Pick one above to change it.",
         }];
+        ButtonPromptsSwitch.Visibility = screen == ScreenTextChoice.MissionAndHelp ? Visibility.Visible : Visibility.Collapsed;
+        ButtonPromptsSwitch.IsChecked = settings.TranslatesButtonPrompts();
         ShowAutoScreenFullHint(settings);
 
         var phone = settings.GamePhoneChoiceOf();
@@ -1316,6 +1333,10 @@ public partial class SettingsView : UserControl
     {
         if (result.State == OnlineKeyState.Valid)
             ShowStatus(Localizer.Current.Format("It works. Sample translation: %@", result.Sample ?? ""), false);
+        // Anahtar kaydedildi ama deneme kota, model reddi ya da dakikalık sınırla bitti: nedeni hizmete göre söylenir
+        // (Gemini'de Google AI Studio'daki proje; Mac, iPhone ve Android ile aynı not).
+        else if (controller.HasKey(engine) && result.State.KeySavedNote(engine, Localizer.Current) is { } note)
+            ShowStatus(note, true);
         else
             ShowStatus(result.State.Describe(engine, Localizer.Current, controller.Settings.LocalAiServer), true);
     }
@@ -1905,7 +1926,16 @@ public partial class SettingsView : UserControl
     {
         if (DisplayMode.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
         Update(s => s with { Style = s.Style with { DisplayMode = Enum.Parse<TvDisplayMode>(tag) } });
+        ShowStyleTitle();
     }
+
+    private void OnOverlayZoom(object sender, SelectionChangedEventArgs e)
+    {
+        if (OverlayZoom.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        Update(s => s with { Style = s.Style with { OverlayZoom = Enum.Parse<TvOverlayZoom>(tag) } });
+    }
+
+    private void OnZoomTest(object sender, RoutedEventArgs e) => controller.SendZoomTest();
 
     private void OnLanguage(object sender, SelectionChangedEventArgs e)
     {

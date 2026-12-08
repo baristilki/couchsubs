@@ -38,15 +38,26 @@ public class SubtitleSegmenterTests
     }
 
     /// <summary>
-    /// Adlı satırın altında cümle sonundan sonra büyük harfle başlayan satır başka konuşanın cevabıdır, kendi satırında
-    /// kalır (GitHub #1443, GTA 6). Adsız blok ve küçük harfle süren sarma birleşir. Mac ve Android aynı.
+    /// Cümle sonundan sonra büyük harfle başlayan satır başka konuşanın cevabıdır, kendi satırında kalır (GitHub #1443,
+    /// GTA 6). Üstteki adın ilk karede okunmadığı adsız blokta da (#1576 beta.121: "Oh, hell naw. I'm finna call Jordan's
+    /// cousin." / "Who's that?"); küçük harfle süren sarma ve kısaltma birleşir. Mac ve Android aynı.
     /// </summary>
     [Theory]
     [InlineData("Raul: Keep that in, okay?\nOkay.", "Raul: [Keep that in, okay?]\n[Okay.]")]
     [InlineData("Karim: Yeah, he just got there.\n\"Okay.\"", "Karim: [Yeah, he just got there.]\n[\"Okay.\"]")]
     [InlineData("Jason: Get us to the freeway,\nwe gotta go!", "Jason: [Get us to the freeway, we gotta go!]")]
     [InlineData("Jason: Ask Mr.\nSmith.", "Jason: [Ask Mr. Smith.]")]
-    [InlineData("It's getting crowded here.\nI'm gonna punch through.", "[It's getting crowded here.] [I'm gonna punch through.]")]
+    [InlineData("It's getting crowded here.\nI'm gonna punch through.", "[It's getting crowded here.]\n[I'm gonna punch through.]")]
+    [InlineData("Oh, hell naw. I'm finna call Jordan's cousin.\nWho's that?", "[Oh, hell naw.] [I'm finna call Jordan's cousin.]\n[Who's that?]")]
+    [InlineData("Man, y'all hoes trippin, bruh. Like,\nwhat the fuck y'all doin?", "[Man, y'all hoes trippin, bruh.] [Like, what the fuck y'all doin?]")]
+    [InlineData("Ask Mr.\nSmith.", "[Ask Mr. Smith.]")]
+    [InlineData("Mia: Yeah, maybe we can-\nDon't fucking move!", "Mia: [Yeah, maybe we can-]\n[Don't fucking move!]")]
+    [InlineData("Lucia: Why'd you go back to the fuckin' house?-\nBecause,", "Lucia: [Why'd you go back to the fuckin' house?-]\n[Because,]")]
+    [InlineData("Shayna: Ugh, let's talk in the car before I get rein-fucking-\ncarcerated.", "Shayna: [Ugh, let's talk in the car before I get rein-fucking- carcerated.]")]
+    [InlineData("Andy: Please tell me you have a Manifestick.\npower, to live their best lives.", "Andy: [Please tell me you have a Manifestick.]\n[power, to live their best lives.]")]
+    [InlineData("Lucia: Wait...\nwhat?", "Lucia: [Wait... what?]")]
+    [InlineData("Meet me at 5 p.m.\ntonight.", "[Meet me at 5 p.m. tonight.]")]
+    [InlineData("Lucia: Andy, are you okay? What's going on?\nWe give people the", "Lucia: [Andy, are you okay?] [What's going on?]\n[We give people the]")]
     public void ReplyUnderNamedLineKeepsItsOwnRow(string text, string expected) => Assert.Equal(expected, Render(text));
 
     [Fact]

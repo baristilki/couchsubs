@@ -592,6 +592,56 @@ test('eski TV (0.9.105) liste kartını tanımaz; ad ve önizleme yine görünü
   }
 });
 
+// #1654 (TV uygulaması 0.9.133): liste kartlarında kişi resmi yerine tarayıcının bozuk resim simgesi görünüyordu. Boş,
+// kesik ya da base64 olmayan resim hiç çizilmez; denetimi geçip yine de çözülemeyen resim (onerror) gizlenir, avatarın
+// yeri korunur, rozet kalkar. Düzgün resim çizilir ve görünür.
+const brokenPng = 'data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(89);
+const badImages = () => [
+  Object.assign(part('card', ' ', [0.31, 0.26, 0.592, 0.81], cardStyle), { aligned: true }),
+  listRow('İyi', 'Düzgün resim', [0.323, 0.27, 0.579, 0.32], { badge: badgePng }),
+  listRow('Boş', 'Ön ek yalnız', [0.323, 0.33, 0.579, 0.38], { avatar: 'data:image/png;base64,', badge: 'data:image/png;base64,' }),
+  listRow('Kesik', 'Yarım base64', [0.323, 0.39, 0.579, 0.44], { avatar: avatarPng.slice(0, 60) }),
+  listRow('Harf', 'Base64 değil', [0.323, 0.45, 0.579, 0.50], { avatar: avatarPng.replace('iVBORw0KGgo', 'iVBORw0KGgo\n%') }),
+  listRow('Çözülemez', 'PNG gibi başlayan bozuk resim', [0.323, 0.51, 0.579, 0.56], { avatar: brokenPng, badge: brokenPng }),
+  listRow('Tür', 'JPEG', [0.323, 0.57, 0.579, 0.62], { avatar: avatarPng.replace('image/png', 'image/jpeg') })];
+const badImagesScript = `
+  showRegion({ id: 'game-phone', text: 'x', box: { left: 0.31, top: 0.26, right: 0.79, bottom: 0.81 }, blocks: ${JSON.stringify(badImages())} });
+  setTimeout(function () {
+    var cards = Array.prototype.map.call(document.querySelectorAll('.phone-panel .panel-card'), function (card) {
+      var shown = function (img) {
+        if (!img) return null;
+        var style = getComputedStyle(img);
+        return { visible: style.visibility !== 'hidden' && style.display !== 'none', loaded: img.complete && img.naturalWidth > 0,
+          alt: img.getAttribute('alt'), box: rect(img) };
+      };
+      return { name: card.querySelector('.panel-card-name').textContent, avatar: shown(card.querySelector('.panel-avatar')),
+        badge: shown(card.querySelector('.panel-badge')), text: rect(card.querySelector('.panel-card-text')) };
+    });
+    $('result').textContent = JSON.stringify(cards);
+  }, 500);`;
+
+test('liste kartında bozuk resim simgesi görünmez (#1654)', { skip: !browser && 'Chromium/Chrome bulunamadı' }, () => {
+  const out = run(page(badImagesScript), ['--virtual-time-budget=3000', '--dump-dom']);
+  const match = out.match(/<pre id="result">([^<]+)<\/pre>/);
+  assert.ok(match, 'Tarayıcı ölçüm üretmedi');
+  const cards = JSON.parse(match[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#39;/g, "'"));
+  const byName = Object.fromEntries(cards.map(c => [c.name, c]));
+  assert.deepEqual(cards.map(c => c.name), ['İyi', 'Boş', 'Kesik', 'Harf', 'Çözülemez', 'Tür']);
+  assert.ok(byName['İyi'].avatar && byName['İyi'].avatar.visible && byName['İyi'].avatar.loaded, 'düzgün avatar çizilmedi');
+  assert.ok(byName['İyi'].badge && byName['İyi'].badge.visible && byName['İyi'].badge.loaded, 'düzgün rozet çizilmedi');
+  for (const name of ['Boş', 'Kesik', 'Harf', 'Tür']) {
+    assert.equal(byName[name].avatar, null, 'geçersiz resim çizildi: ' + name);
+    assert.equal(byName[name].badge, null, 'geçersiz rozet çizildi: ' + name);
+  }
+  const broken = byName['Çözülemez'];
+  assert.ok(broken.avatar && !broken.avatar.loaded, 'deneme: bozuk resim denetimi geçmeli, yüklenmemeli');
+  assert.equal(broken.avatar.visible, false, 'çözülemeyen avatar görünüyor (bozuk resim simgesi)');
+  assert.equal(broken.avatar.alt, '', 'avatarın alt metni boş değil');
+  assert.ok(broken.badge && broken.badge.visible === false, 'çözülemeyen rozet görünüyor');
+  // Avatarın yeri korunur: yazı düzgün resimli karttaki gibi avatarın sağında başlar.
+  assert.ok(Math.abs(broken.text.left - byName['İyi'].text.left) <= 1, 'gizlenen avatar yazıyı kaydırdı');
+});
+
 // Telefonun sohbet dışı ekranı (TV uygulaması 0.9.113; Sinan Bey, beta.100 3416–3425): makale başlığı, gövde ve uygulama
 // satırları avatarsız kartlarda, telefon yazısıyla orantılı boyda (bilgisayar satırı en çok 0,03 gönderir; 3416'daki dev
 // balon olmaz), kart yazı boyunda (avatar boyunda değil), başlık satır kırar, kartlar ekranın içinde ve üst üste binmez.

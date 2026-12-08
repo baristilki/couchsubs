@@ -167,7 +167,8 @@ class ScreenFramesTest {
             if (notes.isNotEmpty()) failures.add("$id: " + notes.joinToString("; "))
             checked++
         }
-        assertEquals("ekran yazısı denetimli kare sayısı", 3, checked)
+        // #1717: dört portreli harita kartı karesi (Xbox).
+        assertEquals("ekran yazısı denetimli kare sayısı", 7, checked)
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 

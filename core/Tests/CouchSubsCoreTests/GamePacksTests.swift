@@ -210,6 +210,36 @@ final class GamePackTests: XCTestCase {
         ps5.stop()
     }
 
+    /// #1731: Xbox'ta GTA 6 seçildikten sonra seçim kaldırılamıyordu; hatırlanan oyun her oturumda kendiliğinden
+    /// kullanılıyor, kullanıcı uygulamayı silip kurmak zorunda kalıyordu. "Seçimi kaldır" seçimi ve hatırlanan oyunu siler.
+    @MainActor
+    func testClearingTheChoiceForgetsTheRememberedXboxGame() throws {
+        let defaults = TestDefaults.make("game-choice-clear")
+        var log: [String] = []
+        let first = GameChoice(defaults: defaults)
+        first.onLog = { log.append($0) }
+        var changes: [String?] = []
+        first.onChange = { changes.append($0?.name) }
+        first.start(console: nil, xbox: true) { false }
+        first.choose("GTA 6")
+        XCTAssertEqual(first.game?.name, "GTA 6")
+        first.clear()
+        XCTAssertNil(first.game)
+        XCTAssertEqual(changes, ["GTA 6", nil])
+        XCTAssertTrue(first.xboxNeedsGame)
+        XCTAssertFalse(first.asking)
+        XCTAssertEqual(log.last, GameSense.clearedLog)
+        XCTAssertNil(first.lastPlayed)
+        first.stop()
+
+        // Uygulama yeniden açıldı: kaldırılan oyun kendiliğinden kullanılmaz.
+        let second = GameChoice(defaults: defaults)
+        second.start(console: nil, xbox: true) { false }
+        XCTAssertNil(second.game)
+        XCTAssertNil(second.lastPlayed)
+        second.stop()
+    }
+
     func testMissingDirectoriesGiveAnEmptyLibrary() {
         let library = GamePackLibrary(bundled: nil, user: URL(fileURLWithPath: "/nonexistent/packs"))
         XCTAssertEqual(library.packs, [])
@@ -362,6 +392,26 @@ final class PackLookupTests: XCTestCase {
         XCTAssertTrue(PackLookup.isOverlay("LOSNN"))
         XCTAssertFalse(PackLookup.isOverlay("Listen to me,"))
         XCTAssertFalse(PackLookup.isOverlay("Hey, Franklin!"))
+    }
+
+    /// Küçük harfli konuşmanın bloğuna düşen büyük harfli tabela pakette olsa da atlanır (#1411, Mac beta.122, GTA 6:
+    /// "GOLIATH / Okay, dude, …"; paketteki "Stop" → "Dur!" altyazının önüne ekleniyordu).
+    func testSignLineFoundInThePackIsSkippedNextToTheSubtitle() {
+        let custom = [PackKey.key("Stop")!: "Dur!", PackKey.key("Bus")!: "Otobüs", PackKey.key("Who is that?")!: "O da kim?",
+                      PackKey.key("Get Down!")!: "Yere yat!", PackKey.key("Mirror Park")!: "Ayna Parkı"]
+        func find(_ text: String) -> PackMatch? { PackLookup.match(text) { PackKey.key($0).flatMap { custom[$0] } } }
+        XCTAssertEqual(find("STOP\nWho is that?")?.text, "O da kim?")
+        XCTAssertEqual(find("Who is that?\nBUS")?.text, "O da kim?")
+        // Pakette olmayan tabela üst satırda iki noktasız etiket sayılıp altyazının önüne eklenmez.
+        XCTAssertEqual(find("GLOBAT\nWho is that?")?.text, "O da kim?")
+        XCTAssertEqual(find("SPLATH BAL\nWho is that?")?.text, "O da kim?")
+        // Bütün satırları büyük harfli altyazı bölünmez, tabela tek başına yine bulunur, büyük-küçük harfli köşe yazısı değişmez.
+        XCTAssertEqual(find("STOP\nGET DOWN!")?.text, "Dur!\nYere yat!")
+        XCTAssertEqual(find("STOP")?.text, "Dur!")
+        XCTAssertEqual(find("Mirror Park\nWho is that?")?.text, "Ayna Parkı\nO da kim?")
+        XCTAssertTrue(PackLookup.isSignOverlay("HB65"))
+        XCTAssertFalse(PackLookup.isSignOverlay("Mirror Park"))
+        XCTAssertFalse(PackLookup.isSignOverlay("RUN!"))
     }
 
     /// Uzun satırdaki "•" OCR lekesidir: satır köşe yazısı sayılıp atlanmaz, yalnız ikinci satırın Türkçesi gelmez (#245).

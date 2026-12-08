@@ -33,12 +33,42 @@ class ConsoleTextTest {
         R.string.screen_no_picture to "screen_no_picture", R.string.screen_no_picture_xbox to "screen_no_picture_xbox",
         R.string.subtitle_connected to "subtitle_connected", R.string.subtitle_connected_xbox to "subtitle_connected_xbox",
         R.string.connection_lost_title to "connection_lost_title", R.string.connection_lost_title_xbox to "connection_lost_title_xbox",
+        R.string.phase_connecting to "phase_connecting", R.string.phase_connecting_xbox to "phase_connecting_xbox",
     )
 
     private val texts: List<(Boolean) -> Int> = listOf(
         ConsoleText::readyBody, ConsoleText::tourStart, ConsoleText::unpaired, ConsoleText::unpairedNote,
         ConsoleText::pairButton, ConsoleText::screenNoPicture, ConsoleText::connected, ConsoleText::connectionLost,
+        ConsoleText::connecting,
     )
+
+    /** Xbox seçiliyken çeviri başlayınca durum satırı "PS5'e bağlanılıyor…" yazıyordu (#1648). */
+    @Test
+    fun connectingNamesTheXbox() {
+        assertEquals("Xbox'a bağlanılıyor…", strings("values").getValue(names.getValue(ConsoleText.connecting(true))))
+        assertEquals("PS5'e bağlanılıyor…", strings("values").getValue(names.getValue(ConsoleText.connecting(false))))
+        assertEquals("Connecting to Xbox…", strings("values-en").getValue(names.getValue(ConsoleText.connecting(true))))
+    }
+
+    /** PS4 kayıtlıyken bağlantı durum metinlerinde (ve TV notunda) "PS5" kalmaz; Türkçe ekler doğru (#1648). */
+    @Test
+    fun ps4StatusTextsNameThePs4() {
+        val status = listOf("phase_connecting", "connecting_hint_waking", "connecting_hint_opening", "connecting_hint_no_answer",
+            "phase_in_use", "phase_not_found_host", "phase_network", "phase_remote_play_disabled", "phase_rejected_code",
+            "phase_rejected", "phase_registration_invalid", "phase_console_closed_repeatedly", "phase_reconnect_gave_up",
+            "phase_unreachable", "phase_console_closed", "phase_console_rp_crashed", "phase_no_picture", "phase_not_found",
+            "phase_asleep", "phase_passcode", "phase_passcode_incorrect", "phase_refused")
+        for (folder in listOf("values", "values-en")) {
+            val s = strings(folder)
+            for (name in status) {
+                val ps4 = com.couchsubs.mobile.remoteplay.ConsoleKind.PS4.named(s.getValue(name))
+                assertFalse("$folder/$name: $ps4", ps4.contains("PS5"))
+                assertFalse("$folder/$name: $ps4", Regex("PS4'in|PS4'i(?!\\p{L})").containsMatchIn(ps4))
+            }
+        }
+        assertEquals("PS4'e ulaşılamıyor. PS4 ağa dönünce kendiliğinden bağlanacak.",
+            com.couchsubs.mobile.remoteplay.ConsoleKind.PS4.named(strings("values").getValue("phase_unreachable")))
+    }
 
     @Test
     fun xboxTextsNameTheXboxAndPs5TextsStay() {

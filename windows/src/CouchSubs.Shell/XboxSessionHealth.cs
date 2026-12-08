@@ -247,7 +247,7 @@ public static partial class XboxStop
 
     /// <summary>Ses gelip görüntü gelmeyen bağlantıdan sonra günlüğe yazılan açıklama (Mac/iPhone ve Android'de aynı metin).</summary>
     public const string AudioOnlyLine = "Xbox ses gönderiyor ama görüntü kodlamıyor (görüntü paketleri boş): Xbox'ın görüntü yayını takılı kalmış; " +
-        "kodek, çözünürlük ya da ağ değil. Xbox güç düğmesine 10 sn basılı tutularak tam kapatılıp açılmalı; yeniden denenmiyor";
+        "kodek, çözünürlük ya da ağ değil. Önce oyun tamamen kapatılıp (Xbox düğmesi › Menü › Çık) açılmalı, düzelmezse Xbox güç düğmesine 10 sn basılı tutularak tam kapatılıp açılmalı; yeniden denenmiyor";
 
     /// <summary>
     /// Xbox hizmetinin hata nesnesindeki (errorDetails ya da HTTP gövdesi) kod. <c>Agent : -2147019873 : …</c> ve 0x… biçimi
@@ -324,10 +324,10 @@ public static partial class XboxStop
     public const string StartFailedStopped = "Your Xbox couldn't start the stream (code %@). Turn the Xbox fully off by holding the power button for 10 seconds, turn it back on, check that Remote features are on, then try again.";
 
     /// <summary>Xbox'tan görüntü hiç gelmedi, denemeler bitti (Mac/iPhone XboxText.stopped, Android xbox_stopped_no_picture).</summary>
-    public const string NoPictureStopped = "No picture came from the Xbox, so translation stopped. On the Xbox, check that remote play is on in Settings › Devices & connections › Remote features, connect the Xbox with a network cable if you can (or restart it), then start translation again.";
+    public const string NoPictureStopped = "No picture came from the Xbox, so translation stopped. First close the game completely and open it again (Xbox button on the controller › Menu button on the game › Quit). If there's still no picture, check that remote play is on in Settings › Devices & connections › Remote features, connect the Xbox with a network cable if you can, or turn it fully off by holding the power button for 10 seconds, then start translation again.";
 
     /// <summary>Xbox ses gönderdi, görüntü göndermedi (Mac/iPhone XboxText.stopped, Android xbox_stopped_stuck_picture).</summary>
-    public const string StuckPictureStopped = "The Xbox sent sound but no picture: its picture stream is stuck. Turn the Xbox fully off by holding the power button for 10 seconds (waking it from sleep isn't enough), turn it back on, then start translation again.";
+    public const string StuckPictureStopped = "The Xbox sent sound but no picture: its picture stream is stuck. First close the game completely and open it again (Xbox button on the controller › Menu button on the game › Quit). If that doesn't help, turn the Xbox fully off by holding the power button for 10 seconds (waking it from sleep isn't enough) and turn it back on. Then start translation again.";
 
     /// <summary>Oynanan yayın koptu, sessiz yeniden bağlanma sınırı doldu (Mac/iPhone XboxText.stopped, Android xbox_stopped_dropped).</summary>
     public const string DroppedStopped = "The Xbox connection dropped. Press Reconnect; if it keeps dropping, connect the Xbox with a network cable or restart it.";

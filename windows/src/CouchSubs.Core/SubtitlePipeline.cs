@@ -387,6 +387,15 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
 
     private void Write(string message) => Log?.Invoke(message);
 
+    /// <summary>Satırların kaynağı (paket, önbellek, sözlük, aslı, motor) 30 sn'de bir tek satır (<see cref="TranslationSources"/>; CS-UPX35S).</summary>
+    private readonly TranslationSources sources = new();
+
+    /// <summary>Gösterilen satırı kaynak özetine sayar; pencere dolduysa özet satırı günlüğe yazılır.</summary>
+    private void CountSource(string origin, string? engine, string source)
+    {
+        if (sources.Record(origin, engine, source, now()) is { } line) Write(line);
+    }
+
     /// <summary>
     /// Sahne yazısı sayılıp atılan blok günlüğe nedeniyle bir kez yazılır (GitHub #822). Her eleme nedeniyle sayılır
     /// (<see cref="RejectTally"/>): satır sonunda o nedenin sayısı, dakikada bir neden başına özet.
@@ -790,6 +799,7 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
                     : $"çöp: {SubtitleLog.Excerpt(note.Text)} kararlı olmadan kalktı, gönderilmedi");
             }
             var box = reading.Box?.PlacedIn(area).CenteredOnScreen();
+            frameLines = reading.Lines.Select(line => (line.Text.Trim(), line.Box?.PlacedIn(area).CenteredOnScreen())).ToList();
             // Satır henüz doğrulanmadı: çevirisi şimdiden başlasın, doğrulanınca beklemeden gösterilsin.
             if (action.Kind == StabilizerKind.None && translator.Prefetches && reading.Text.Trim() is { Length: >= 6 } early && early != lastPrefetched
                 && !(SkipsTurkish && TurkishText.LooksTurkish(early)) && !OcrNoise.LooksBracketGarbled(early) && !settled.IsSettled(early)
@@ -1156,10 +1166,28 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
                 && !TextMatch.IsSimilar(TextMatch.Normalize(after.Name), TextMatch.Normalize(before.Name), 0.6)) return false;
             return true;
         }
+        // İki noktası okunmamış konuşan adı ("Andre, Hey easy, tiger." / "Hey easy, tiger. Easy, tiger."; GitHub #1735
+        // beta.124, GTA 6): tek, büyük harfli, sık sözcük olmayan ad parçası ve ardından büyük harfle süren aynı cümle.
+        if (tokens.Length > 2 && IsBareName(tokens[0]) && tokens[1].TrimStart('"', '\'', '“', '‘').FirstOrDefault() is var opening
+            && char.IsUpper(opening) && SameSentence(string.Join(' ', tokens[1..]), body)
+            && (before is null || TextMatch.IsSimilar(TextMatch.Normalize(tokens[0]), TextMatch.Normalize(before.Name), 0.6))) return true;
         // Konuşan adıyla okunan tek satır, az önce adsız çevrilen iki satırlık altyazının bir satırı (Hogwarts Legacy,
         // #1443 beta.114: "Yes. A powerful magic … that seems / to have been lost to time." ardından "Professor Fig: Yes. A
         // powerful-magic … that seems"): ad sonradan okunmuş, satırın biri kaçmış; yeni replik değildir.
         return IsNamedRowOf(source, before, body);
+    }
+
+    /// <summary>
+    /// İki noktası okunmamış konuşan adı olabilecek tek parça ("Andres", "Andre,"): 3-14 harf, büyük harfle başlar, küçük
+    /// harf taşır, yalnız harf, tire ve kesme; sık sözcük (<see cref="OcrNoise.CommonWords"/>) ve ad olmayan başlık
+    /// ("Okay", "Look", "Wait"; SpeakerPrefix) değil (<see cref="IsPrefixedReread"/>).
+    /// </summary>
+    private static bool IsBareName(string token)
+    {
+        var core = token.TrimEnd(',');
+        return core.Length is >= 3 and <= PrefixedRereadChars && char.IsUpper(core[0]) && core.Any(char.IsLower)
+               && core.All(c => char.IsLetter(c) || c is '-' or '\'' or '’')
+               && !OcrNoise.CommonWords.Contains(core.ToLowerInvariant()) && SpeakerPrefix.NameOnly(core + ":") is not null;
     }
 
     private static bool IsNamedRowOf(string source, SpeakerPrefix.Split? before, string body)
@@ -1471,6 +1499,29 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
     /// <summary>Satır az önce gösterilenin uzamış ya da düzelmiş okuması mı (TV yerine koyar, üstüne yığmaz).</summary>
     private bool RevisesShown(string source) => LastPair is { } shown && TextMatch.IsRevision(source, shown.Source);
 
+    /// <summary>Bu karede okunan satırlar ve ekrandaki yerleri (<see cref="KeptBox"/>).</summary>
+    private List<(string Text, TextBox? Box)> frameLines = [];
+
+    /// <summary>
+    /// Paket köşe yazısını, plakayı ya da tabelayı atladıysa (<see cref="PackMatch.Skipped"/>) TV'ye giden kutu yalnız kalan
+    /// satırları kaplar. GTA 6'da altyazının üstündeki plaka ve tabela aynı bloğa düşüyor, "Üstünü örtsün" örtüsü iki satır
+    /// yukarı uzanıyordu. Satırlar bu karede bulunamazsa bütün bloğun kutusu kalır (Mac keptBox, Android keptBox aynı).
+    /// </summary>
+    private TextBox? KeptBox(Request request, PackMatch packed)
+    {
+        if (packed.Skipped is not { Count: > 0 } skipped) return request.Box;
+        var lines = request.Source.Replace("\r\n", "\n").Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0).ToList();
+        TextBox? kept = null;
+        for (var index = 0; index < lines.Count; index++)
+        {
+            if (skipped.Contains(index)) continue;
+            var match = frameLines.FirstOrDefault(line => line.Text == lines[index]);
+            if (match.Box is not { } box) return request.Box;
+            kept = kept?.Union(box) ?? box;
+        }
+        return kept ?? request.Box;
+    }
+
     /// <summary>Paketteki Türkçe hemen gösterilir; süren çevirinin sonucu (eski satır) artık gösterilmez.</summary>
     private Action? ShowPacked(Request request, PackMatch packed)
     {
@@ -1489,10 +1540,12 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
             return null;
         }
         Write(request, $"{SubtitleLog.Excerpt(source)} → {pack}");
+        CountSource(TranslationSources.Pack, null, source);
         lastShown = request.Number;
-        Send(translated, source, 15000, request.Box, replaces: RevisesShown(source));
+        var box = KeptBox(request, packed);
+        Send(translated, source, 15000, box, replaces: RevisesShown(source));
         LastPair = (source, translated);
-        LastBox = request.Box;
+        LastBox = box;
         LastOrigin = "paket";
         var read = request.Read;
         var metrics = LineMetrics.Measure(read.CapturedAt, read.OcrMs, null, now(), read.Confidence, LineOrigin.Pack);
@@ -1523,6 +1576,7 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
         Remember(request.Number, source, shownText);
         settled.Settle(source, request.Box, target: false, shown: true, now());
         Write(request, $"{SubtitleLog.Excerpt(source)} → ünlem, aslı gösterildi");
+        CountSource(TranslationSources.Original, null, source);
         lastShown = request.Number;
         Send(shownText, source, 15000, request.Box, replaces: RevisesShown(source));
         LastPair = (source, shownText);
@@ -1734,6 +1788,8 @@ public sealed class SubtitlePipeline(ITextReader reader, ITextTranslator transla
                 return;
             }
             Write(request, $"{result}, gösterildi{(onScreen ? "" : " (satır kalkmıştı)")}");
+            var (origin, engine) = probe.Origin();
+            CountSource(origin, engine, source);
             settled.Settle(source, request.Box, target: false, shown: true, now());
             lastShown = request.Number;
             // Satır hâlâ ekrandaysa kalkınca silinir; kalktıysa okunacak kadar gösterilir.

@@ -17,6 +17,7 @@ final class OcrMisreadTests: XCTestCase {
         let latin: [Pair]
         let repeatedName: [Pair]
         let pipeline: [Line]
+        let letters: [Pair]
     }
 
     private func vectors() throws -> Vectors {
@@ -26,6 +27,32 @@ final class OcrMisreadTests: XCTestCase {
 
     func testStrayLookalikeLettersBecomeLatin() throws {
         for vector in try vectors().latin { XCTAssertEqual(LatinLookalikes.fold(vector.in), vector.out, vector.in) }
+    }
+
+    /// Yazı tanımanın harf hataları (#1576 beta.121): sondaki ünlemin kesme okunuşu, "VV", "-r HE", bölünmüş "Y o".
+    func testLetterMisreadsAreRepaired() throws {
+        for vector in try vectors().letters { XCTAssertEqual(OcrLetters.repair(vector.in), vector.out, vector.in) }
+    }
+
+    /// Ekran yazısında yalnız harf karışmaları düzelir (#1576 Mortal Shell II "NFW WEAPON ACQUIRED"); ünlem kuralı altyazıya özgü.
+    func testScreenTextGetsOnlyLetterRepairs() {
+        XCTAssertEqual(OcrLetters.repairCaps("NFW WEAPON ACQUIRED"), "NEW WEAPON ACQUIRED")
+        XCTAssertEqual(OcrLetters.repairCaps("YOU RE NOT READY"), "YOU'RE NOT READY")
+        XCTAssertEqual(OcrLetters.repairCaps("Smash 'n' Grabs"), "Smash 'n' Grabs")
+        XCTAssertEqual(OcrLetters.repairCaps("Watch your hands'"), "Watch your hands'")
+    }
+
+    /// Eşya alma bildirimi altyazının başına yapışınca atılır (#1713 Dark Souls Remastered); tek başına bildirim, üç noktasız
+    /// ya da küçük harfli sayı satırı dokunulmaz.
+    func testPickupNoticeIsCutFromSpeech() {
+        XCTAssertEqual(OcrNoise.withoutLeadingMark("5 Estus Flask...I would hate to harm you after death...So, go now..."),
+                       "...I would hate to harm you after death...So, go now...")
+        XCTAssertEqual(OcrNoise.withoutLeadingMark("1 Undead Asylum F2 East Key ...Oh, and take this, too."),
+                       "...Oh, and take this, too.")
+        XCTAssertEqual(OcrNoise.withoutLeadingMark("5 Estus Flask"), "5 Estus Flask")
+        XCTAssertEqual(OcrNoise.withoutLeadingMark("3 men came...They took it all."), "3 men came...They took it all.")
+        XCTAssertEqual(OcrNoise.withoutLeadingMark("2 Days Later. We found him."), "2 Days Later. We found him.")
+        XCTAssertEqual(OcrNoise.withoutLeadingMark("5 Estus Flask...OK"), "5 Estus Flask...OK")
     }
 
     func testRepeatedSpeakerNameIsCollapsed() throws {

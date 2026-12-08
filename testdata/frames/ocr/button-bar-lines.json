@@ -1,0 +1,6 @@
+{
+  "about": "#1662: Görev ve İpuçları › 'Tuş ipuçlarını da çevir' kapalıyken okumadan atılan tuş çubuğu satırları (ScreenTextKinds.IsButtonBarLine). 'bar': atılır; 'kept': kalır (görev kartı, açıklama, telefon mesajı, yer adı). Satırlar gerçek karenin (gta6-harita-kart, ocr/screen) okumasından ve GTA 6 haritasının #1662 fotoğraflarından. Windows ButtonBarSwitchTests.cs, Mac/iPhone ButtonBarSwitchTests.swift ve Android ButtonBarSwitchTest.kt aynı dosyayı okur.",
+  "bar": ["RECENTER", "RECENTER L3", "2D VIEW (", "R3", "ADD MARKER", "SET DESTINATION X", "EXIT (", "CLOSE MENU", "Press ✕ to jump", "R2 Aim", "O Back"],
+  "kept": ["LEROY'S", "Nautical-themed souvenir", "store selling accessories and", "summer wear.", "SOUVENIR", "STYLE", "ROB AVERY PAWN",
+           "Lucia suggested robbing Avery Pawn in Port Gellhorn together.", "Smash the cases to get the jewelry", "Exit", "On my way", "Sunbelt Hwy"]
+}

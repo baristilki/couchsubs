@@ -68,7 +68,16 @@ class CoverInPlaceTest {
             confidence = if (line.has("confidence")) line.getDouble("confidence").toFloat() else null)
     })
 
-    private class Shot(val id: String, val image: Picture, val clear: List<TextBox>, val areas: List<Pair<ExtraArea, Reading>>)
+    /** [within]: denetlenen yer (harita kartı karesinde kartın çevresi); yalnız ortası burada olan bloklar. */
+    private class Shot(val id: String, val image: Picture, val clear: List<TextBox>, val areas: List<Pair<ExtraArea, Reading>>,
+                       val within: TextBox? = null) {
+        fun holds(box: TextBox): Boolean {
+            val w = within ?: return true
+            val x = (box.left + box.right) / 2
+            val y = (box.top + box.bottom) / 2
+            return x >= w.left && x <= w.right && y >= w.top && y <= w.bottom
+        }
+    }
 
     private fun shots(): List<Shot> {
         val frames = JSONObject(File(directory, "frames.json").readText()).getJSONArray("frames")
@@ -86,7 +95,7 @@ class CoverInPlaceTest {
                         menu = area.optBoolean("menu", false)) to reading(area.getJSONArray("lines"))
                 }
             }
-            Shot(id, load(File(directory, frame.getString("file"))), clear, areas)
+            Shot(id, load(File(directory, frame.getString("file"))), clear, areas, screen.optJSONArray("within")?.let(::box))
         }
     }
 
@@ -131,13 +140,15 @@ class CoverInPlaceTest {
     @Test
     fun menusCardsAndPromptsAreCoveredInPlaceByDefault() {
         val shots = shots()
-        assertEquals(3, shots.size)
+        // #1717: dört portreli harita kartı karesi (Xbox); yalnız kartın çevresi denetlenir (within).
+        assertEquals(7, shots.size)
         for (shot in shots) {
             val first = drawn(shot, false)
             val second = drawn(shot, false)
             assertEquals(shot.id, first.map { it.paint }, second.map { it.paint })
-            val painted = first.mapNotNull { item -> item.paint?.let { item to it } }
-            assertTrue(shot.id, painted.size > 3)
+            val painted = first.filter { shot.holds(it.box) }.mapNotNull { item -> item.paint?.let { item to it } }
+            // Kart karesinde yalnız kartın parçaları sayılır (başlık ve açıklama en az).
+            assertTrue(shot.id, painted.size > (if (shot.within == null) 3 else 1))
             for ((item, paint) in painted) {
                 assertEquals(shot.id, TextPaint.MODE_COVER, paint.mode)
                 assertNull(shot.id, paint.twin)
@@ -288,6 +299,19 @@ class CoverInPlaceTest {
             RegionWatcher.inPlaceKinds(listOf(ScreenTextKind.OTHER, ScreenTextKind.OTHER), false))
         assertEquals(listOf(ScreenTextKind.MISSION, ScreenTextKind.OTHER),
             RegionWatcher.inPlaceKinds(listOf(ScreenTextKind.MISSION, ScreenTextKind.OTHER), true))
+    }
+
+    /**
+     * #1606: kullanıcının kendi ek alanında (sabit yer) "TAUNT", "LOCALS" gibi tek sözcüklük istemler "diğer" sayılıyor,
+     * "Menülerde Türkçeyi yanına yaz" kapalıyken de yanına yazılıyordu. Sabit alanda hepsi yerinde örtülür; ayar açıkken
+     * türler korunur, otomatik alandaki sahne yazısı (#1300) değişmez.
+     */
+    @Test
+    fun ownAreaLabelsAreCoveredInPlaceWhenBesideIsOff() {
+        val others = listOf(ScreenTextKind.OTHER, ScreenTextKind.OTHER, ScreenTextKind.OTHER)
+        assertEquals(listOf(null, null, null), RegionWatcher.inPlaceKinds(others, false, fixed = true))
+        assertEquals(others, RegionWatcher.inPlaceKinds(others, true, fixed = true))
+        assertEquals(others, RegionWatcher.inPlaceKinds(others, false, fixed = false))
     }
 
     /**

@@ -33,7 +33,9 @@ public sealed class LiveServices : IAppServices
     public ITextTranslator? MakeAiTranslator(AiProvider provider, string key, string model, ITextTranslator? fallback, Func<string?>? game,
                                              string? instruction = null, bool paidTier = false) =>
         new AiTranslator(provider, key, model, fallback, cache: TranslationCache.Shared(AppPaths.Translations, provider.EngineId(model), "en", "tr"),
-                         game: game, instruction: instruction, paidTier: paidTier, glossary: AiGlossaries.For);
+                         game: game, instruction: instruction, paidTier: paidTier,
+                         // Altyazı ve ek alan çevirmenleri kota beklemesini paylaşır (CS-5KWE5M).
+                         quotaHold: QuotaHold.Shared(provider, key), gameGlossary: AiGlossaries.For);
 
     public Task<AiTestResult> TestAiKeyAsync(AiProvider provider, string key, string model) => AiTranslator.TestAsync(provider, key, model);
 
@@ -41,7 +43,7 @@ public sealed class LiveServices : IAppServices
     public ITextTranslator? MakeLocalAiTranslator(LocalAiServer server, string key, ITextTranslator? fallback, Func<string?>? game,
                                                   string? instruction = null) =>
         new AiTranslator(AiProvider.Local, key, server.Model, fallback, cache: TranslationCache.Shared(AppPaths.Translations, server.EngineId, "en", "tr"),
-                         server: server, game: game, instruction: instruction, glossary: AiGlossaries.For);
+                         server: server, game: game, instruction: instruction, gameGlossary: AiGlossaries.For);
 
     /// <summary>Fork: Ollama'ya modeli hemen boşaltmasını söyler (keep_alive 0); LM Studio ve diğerlerinde bir şey yapılmaz.</summary>
     public async Task UnloadLocalAiAsync(LocalAiServer server)
@@ -136,7 +138,8 @@ public sealed class LiveServices : IAppServices
 
     public Task<byte[]> AccountIdFromRedirectAsync(Uri redirect) => PsnAccount.AccountIdFromRedirectAsync(redirect);
 
-    public Task<RegisteredConsole> RegisterAsync(string host, byte[] accountId, uint pin) => Registration.RegisterAsync(host, accountId, pin);
+    public Task<RegisteredConsole> RegisterAsync(string host, byte[] accountId, uint pin, int? target = null) =>
+        Registration.RegisterAsync(host, accountId, pin, target: target);
 
     public async Task<IReadOnlyList<LgTv>> DiscoverTvsAsync()
     {

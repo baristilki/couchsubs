@@ -75,7 +75,6 @@ internal static partial class SubtitleSegmenter
             pendingSeparator = "\n";
         }
 
-        var labelled = false;
         foreach (var raw in lines)
         {
             var line = raw.Trim();
@@ -84,11 +83,7 @@ internal static partial class SubtitleSegmenter
             // konuşan adı saydığı satır (SpeakerPrefix: "JASON : …", "Lucia：…") da yeni konuşmadır; aynı anda konuşan iki
             // kişinin satırı tek satıra birleşiyordu (beta.103 bildirimi; Mac, iPhone ve Android aynı).
             var named = SpeakerLabel(line) is not null || CouchSubs.Core.SpeakerPrefix.Parse(line) is not null;
-            if (named || DialogueDash().IsMatch(line) || StartsReply(line, block.ToString(), labelled))
-            {
-                FlushBlock();
-                labelled = named;
-            }
+            if (named || DialogueDash().IsMatch(line) || StartsReply(line, block.ToString())) FlushBlock();
             if (block.Length > 0) block.Append(' ');
             block.Append(line);
         }
@@ -97,19 +92,40 @@ internal static partial class SubtitleSegmenter
     }
 
     /// <summary>
-    /// Konuşan adıyla başlayan blok cümle sonuyla bitmişken büyük harfle başlayan satır, altındaki başka konuşanın
-    /// cevabıdır ("Raul: Keep that in, okay?" / "Okay."): oyun aynı anda konuşan iki kişiyi alt alta gösterir, alttakinin
-    /// renkli adı çoğu karede okunmaz. Sarma sayılıp birleşince iki kişinin sözü tek satırda, ilk konuşanın adıyla
-    /// görünüyordu (GitHub #1443, GTA 6). Satır kendi satırında kalır; çevrilen cümleler aynıdır, yalnız satır sonu
-    /// oyundaki gibidir. Adsız blokta ve küçük harfle süren satırda sarma kuralı değişmez. Mac, iPhone ve Android aynı.
+    /// Cümle sonuyla (. ! ? …) biten satırın altında büyük harfle başlayan satır, altındaki başka konuşanın cevabıdır
+    /// ("Raul: Keep that in, okay?" / "Okay."): oyun aynı anda konuşan iki kişiyi alt alta gösterir, alttakinin renkli adı
+    /// çoğu karede okunmaz. Sarma sayılıp birleşince iki kişinin sözü tek satırda görünüyordu (GitHub #1443, GTA 6). Üstteki
+    /// satırın adı da ilk karede okunmayabilir: cümle adsız çevrilir, ad sonradan okununca ekrandaki çeviriye eklenir
+    /// (SubtitlePipeline.NameRead) ve iki kişinin sözü yine tek satırda kalıyordu ("Roxy: Hayatta olmaz. Jordan'ın kuzenini
+    /// arayacağım. O kim?"; #1576 beta.121). Bu yüzden adsız blokta da satır kendi satırında kalır. Cümleler bu sınırda zaten
+    /// ayrı çevrildiği için çeviri değişmez; yalnız aradaki ayraç boşluk yerine satır sonu olur (oyundaki gibi). Küçük harfle
+    /// süren sarma (", / we gotta go") ve kısaltma ("Mr.") eskisi gibi birleşir. Mac, iPhone ve Android aynı.
     /// </summary>
-    internal static bool StartsReply(string line, string block, bool labelled)
+    internal static bool StartsReply(string line, string block)
     {
-        if (!labelled || block.Length == 0) return false;
+        if (block.Length == 0) return false;
         var end = block.Trim().TrimEnd('"', '\'', '”', '’', ')', ']');
-        if (end.Length == 0 || ".!?…".IndexOf(end[^1]) < 0 || EndsWithAbbreviation(end)) return false;
+        // Sözü kesilen konuşma ("Mia: Yeah, maybe we can-" / "Don't fucking move!", "…house?-" / "Because,"; #1576 beta.121):
+        // tireyle biten satırın altında büyük harfle başlayan satır da cevaptır. Küçük harfle süren bölünmüş sözcük
+        // ("rein-fucking-" / "carcerated.") birleşir.
+        var interrupted = end.Length >= 2 && end[^1] is '-' or '–' or '—' && !char.IsWhiteSpace(end[^2]);
+        if (end.Length == 0 || (!interrupted && ".!?…".IndexOf(end[^1]) < 0) || EndsWithAbbreviation(end)) return false;
         var start = line.TrimStart('"', '\'', '“', '‘', '¿', '¡');
-        return start.Length > 0 && char.IsUpper(start[0]);
+        if (start.Length == 0) return false;
+        if (char.IsUpper(start[0])) return true;
+        // Tam cümleyle biten satırın altında küçük harfle başlayan satır, aynı anda konuşan öteki kişinin sözünün sürmesidir
+        // ("Andy: Please tell me you have a Manifestick." / "power, to live their best lives."; #1576 beta.121 GTA 6): sarma
+        // tam cümleden sonra küçük harfle başlamaz. Üç nokta ("Wait..." / "what?"), kısaltma ve noktalı kısaltma ("p.m.",
+        // "U.S.") sarma sayılır. Mac, iPhone ve Android aynı.
+        return char.IsLower(start[0]) && !interrupted && EndsWithWord(end);
+    }
+
+    /// <summary>Satır tek bir ". ! ?" ile biten düz bir sözcükle bitiyor ("Manifestick.", "okay?"; "...", "p.m." değil).</summary>
+    private static bool EndsWithWord(string end)
+    {
+        if (end.Length < 3 || ".!?".IndexOf(end[^1]) < 0) return false;
+        var word = end[(end.LastIndexOf(' ') + 1)..^1];
+        return word.Length >= 2 && word.All(c => char.IsLetter(c) || c is '\'' or '’') && !Abbreviations.Contains(word);
     }
 
     private static void AddBlock(List<Piece> pieces, string block)

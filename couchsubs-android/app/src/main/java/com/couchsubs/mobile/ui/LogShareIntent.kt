@@ -25,6 +25,8 @@ internal fun collectLogText(app: Context): String {
         // Kitaplık gürültüsü atılmadan kesilince günlük oturumun yalnız son birkaç dakikasını kapsıyordu (CS-QF3P3E).
         LogShare.withoutLibraryNoise(process.inputStream.bufferedReader().use { it.readText() }).takeLast(LogShare.MAX_BYTES_PER_LOG)
     }.getOrNull()
+    // Sayılıp henüz yazılmamış yinelemelerin özeti kalıcı günlüğe yazılsın.
+    runCatching { com.couchsubs.mobile.translation.TranslationLog.flush() }
     val header = "CouchSubs Android ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · " +
         "${Build.MANUFACTURER} ${Build.MODEL}" +
         // Ekran yazısı ayarları (#1391).
@@ -32,7 +34,8 @@ internal fun collectLogText(app: Context): String {
             .getOrDefault(""))
     return LogShare.combined(header, listOf(
         "logcat (Remote Play, altyazı)" to logcat,
-        // Çevrimiçi motorun hata durumu ve hizmetin sınır/kota/red yanıtı (#1461); logcat bunu kısa sürede siler.
+        // Bağlantı ve sağlık satırları (PS5/Xbox oturumu, kopma nedeni, TV, ısı, bellek), çevrimiçi motorun hata durumu ve
+        // hizmetin sınır/kota/red yanıtı (#1461, CS-EE2VKK); logcat bunları kod çözücü satırlarıyla saniyeler içinde siler.
         com.couchsubs.mobile.translation.TranslationLog.FILE_NAME to runCatching {
             LogShare.tail(File(app.filesDir, com.couchsubs.mobile.translation.TranslationLog.FILE_NAME))
         }.getOrNull(),

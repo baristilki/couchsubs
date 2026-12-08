@@ -507,8 +507,14 @@ struct FrameSourceCard: View {
 
     var body: some View {
         Card {
-            DSSelectRow(title: "Read the picture from", selection: $model.settings.frameSource,
-                        options: [(FrameSource.ps5, String(localized: "The PS5 (second account)")), (FrameSource.remotePlayWindow, String(localized: "Remote Play window on this Mac")), (FrameSource.captureWindow, String(localized: "OBS projector or game window"))])
+            PictureSourceOptions(selection: $model.settings.frameSource, options: [
+                (FrameSource.ps5, "The PS5 (second account)",
+                 "CouchSubs connects to the PS5 with the second account. Sony's PS Remote Play can't be used at the same time."),
+                (FrameSource.remotePlayWindow, "Remote Play window on this Mac",
+                 "You play in PS Remote Play or chiaki-ng on this Mac; only that window is read."),
+                (FrameSource.captureWindow, "Window or OBS",
+                 "Any game window, or the OBS projector of a capture card. Only the window you choose is read."),
+            ])
             if model.settings.frameSource == .remotePlayWindow {
                 DSSelectRow(title: "Remote Play app", selection: $model.settings.remotePlayApp,
                             options: [(RemotePlayApp.automatic, String(localized: "Whichever is open")), (RemotePlayApp.sony, String(localized: "PS Remote Play (Sony)")), (RemotePlayApp.chiaki, String(localized: "chiaki-ng"))])
@@ -535,7 +541,6 @@ struct FrameSourceCard: View {
             } else if model.settings.frameSource == .captureWindow {
                 CaptureWindowPanel()
             } else {
-                HintText(text: "CouchSubs connects to the PS5 with the second account. Sony's PS Remote Play can't be used at the same time.")
                 if model.needsPS5Link {
                     HStack {
                         Text("The PS5 is not linked yet. Sign in with the second account and pair the PS5.")
@@ -552,6 +557,29 @@ struct FrameSourceCard: View {
     }
 }
 
+/// "Görüntüyü al" seçenekleri (#1649): açılır liste yerine her kaynak kendi başlığı ve bir satır açıklamasıyla ayrı bir
+/// seçenek kartı (seçili olan amber çerçeveli), böylece "Pencere ya da OBS" ilk bakışta görünür. Yalnız arayüz: ayar
+/// değerleri (`frameSource`, `xboxFrameSource`) aynıdır. Windows'taki PictureSourceCard seçenek kartlarıyla birebir.
+struct PictureSourceOptions<Value: Hashable>: View {
+    @Binding var selection: Value
+    let options: [(Value, LocalizedStringKey, LocalizedStringKey)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.space("xs")) {
+            Text("Read the picture from").font(.dsBodyStrong).foregroundStyle(Color.dsText)
+            ForEach(options.indices, id: \.self) { index in
+                let (value, title, hint) = options[index]
+                Button { selection = value } label: {
+                    DSTitleBlock(title: title, subtitle: hint, titleFont: .dsBodyStrong)
+                }
+                .buttonStyle(DSOptionStyle(selected: selection == value, minHeight: 60))
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Read the picture from"))
+    }
+}
+
 /// Xbox seçiliyken "Görüntüyü al" (#853; Windows'taki Görüntü kaynağı kartının Xbox seçenekleri): CouchSubs Xbox'a kendisi
 /// bağlanır ya da oyun Xbox uygulamasında / play.xbox.com'da / capture card ile OBS'te oynanır ve CouchSubs yalnız seçilen
 /// pencereyi okur; o zaman Xbox'a hiç bağlanmaz (Xbox aynı anda tek bağlantıya izin verir, kullanıcının oturumu düşerdi).
@@ -560,9 +588,12 @@ struct XboxFrameSourceCard: View {
 
     var body: some View {
         Card {
-            DSSelectRow(title: "Read the picture from", selection: $model.settings.xboxFrameSource,
-                        options: [(XboxFrameSource.xbox, String(localized: "Xbox (this app connects)")), (XboxFrameSource.captureWindow, String(localized: "OBS projector or game window"))])
-            HintText(text: "If you play in the Xbox app, on play.xbox.com or with a capture card in OBS, choose this window; CouchSubs doesn't connect to the Xbox separately (the Xbox allows only one connection at a time).")
+            PictureSourceOptions(selection: $model.settings.xboxFrameSource, options: [
+                (XboxFrameSource.xbox, "Xbox (this app connects)",
+                 "CouchSubs connects to the Xbox itself. The Xbox app can't be used at the same time (the Xbox allows only one connection)."),
+                (XboxFrameSource.captureWindow, "Window or OBS",
+                 "The Xbox app, play.xbox.com or a capture card in OBS. CouchSubs doesn't connect to the Xbox."),
+            ])
             if model.readsXboxWindow { CaptureWindowPanel() }
         }
     }
@@ -965,6 +996,20 @@ struct AndroidDisplayModePicker: View {
     }
 }
 
+/// Katmanda TV resmi büyütüyor mu (`TVOverlayZoom`): "TV'de test et" İngilizce satırın iki olası yerini TV'de çerçeveler.
+struct OverlayZoomPicker: View {
+    @Binding var zoom: TVOverlayZoom
+    let test: () -> Void
+
+    var body: some View {
+        DSSelectRow(title: "Does the TV zoom the picture?", selection: $zoom,
+                    options: [(TVOverlayZoom.auto, String(localized: "Not sure")), (TVOverlayZoom.none, String(localized: "No, it doesn't zoom")), (TVOverlayZoom.zoomed, String(localized: "Yes, it zooms"))])
+        DSUnit(hint: "Overlay only. Some TVs slightly enlarge the PS5 picture on their own HDMI input, which moves the English subtitle. Test on TV makes the cover see-through for a minute and frames the subtitle: if the English fits the red frame, choose No; if it fits the green one, choose Yes. With Not sure the cover hides both places and is taller.") {
+            Button("Test on TV", action: test).buttonStyle(.dsSecondary)
+        }
+    }
+}
+
 /// Çevrimiçi motor hatalarının metinleri (ana ekran, kurulum ve ayarlar aynı metni kullanır).
 enum TranslationCard {
     /// Çevrimiçi motor hatasının kullanıcıya söylenişi (ayarlar ve ana ekran aynı metni kullanır). Yerel modelde
@@ -1083,6 +1128,14 @@ struct AIKeySection: View {
                     .font(.csCallout)
                     .foregroundStyle(Color.csSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+            // Anahtar kaydedildi ama deneme kota, model reddi ya da dakikalık sınırla bitti: nedeni hizmete göre söylenir
+            // (Gemini'de Google AI Studio'daki proje; iPhone, Windows ve Android ile aynı not).
+            case .failure(let failure) where model.hasKey(engine):
+                if let note = OnlineIssueText.keySavedNote(OnlineKeyState(failure), engine: engine) {
+                    ErrorText(error: note)
+                } else {
+                    ErrorText(error: TranslationCard.describe(OnlineKeyState(failure), engine: engine))
+                }
             case .failure(let failure):
                 ErrorText(error: TranslationCard.describe(OnlineKeyState(failure), engine: engine))
             }

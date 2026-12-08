@@ -15,6 +15,42 @@ public enum ConsoleKind: String, Codable, CaseIterable, Sendable {
 
     /// İyelik eki ile ad ("PS5'in", "PS4'ün"); günlük satırları için.
     public var genitive: String { self == .ps5 ? "PS5'in" : "PS4'ün" }
+
+    /// Konsolun adını taşıyan durum metni (bağlanıyor, ulaşılamıyor, kopma nedenleri; TV notu) bu konsolun adıyla (#1648).
+    /// Metinler PS5 için yazılı; PS4'te ad ve Türkçe ekleri uyarlanır ("PS5'in" → "PS4'ün", "PS5'i" → "PS4'ü"; "'e", "'te",
+    /// "'ten" aynı kalır). Windows `ConsoleNames.Named`, Android `ConsoleKind.named` ile aynı kural.
+    public func named(_ text: String) -> String {
+        guard self == .ps4 else { return text }
+        return text
+            .replacingOccurrences(of: "PS5'in(?!\\p{L})", with: "PS4'ün", options: .regularExpression)
+            .replacingOccurrences(of: "PS5'i(?!\\p{L})", with: "PS4'ü", options: .regularExpression)
+            .replacingOccurrences(of: "PS5", with: "PS4")
+    }
+
+    /// Türü bilinmeyen konsol için PS5 metni (elle yazılan adres yanıt vermedi, tür "Otomatik"; #1672): "PS5'i eşle" →
+    /// "Konsolu eşle", "PS5 yanıt vermedi" → "Konsol yanıt vermedi", "the PS5" → "the console". "PS5 / PS4" olduğu gibi
+    /// kalır. Windows `ConsoleNames.Neutral`, Android `ConsoleKind.neutral` ile aynı kural.
+    public static func neutral(_ text: String) -> String {
+        let keep = "\u{1}"
+        var out = text.replacingOccurrences(of: "PS5 / PS4", with: keep)
+        let turkish = out.contains { "çğıöşüÇĞİÖŞÜ".contains($0) }
+        for (from, to) in [("PS5'teki", "konsoldaki"), ("PS5'ten", "konsoldan"), ("PS5'te", "konsolda"), ("PS5'in", "konsolun"),
+                           ("PS5'le", "konsolla"), ("PS5'i", "konsolu"), ("PS5'e", "konsola")] {
+            out = out.replacingOccurrences(of: NSRegularExpression.escapedPattern(for: from) + "(?!\\p{L})", with: to,
+                                           options: .regularExpression)
+        }
+        out = out.replacingOccurrences(of: "PS5's", with: "console's")
+            .replacingOccurrences(of: "PS5", with: turkish ? "konsol" : "console")
+        // Cümle başındaki ad büyük harfle.
+        for word in ["konsol", "console"] {
+            let capital = word.prefix(1).uppercased() + word.dropFirst()
+            out = out.replacingOccurrences(of: "(^|[.!?:]\\s+)" + word, with: "$1" + capital, options: .regularExpression)
+        }
+        return out.replacingOccurrences(of: keep, with: "PS5 / PS4")
+    }
+
+    /// `kind` biliniyorsa onun adıyla (`named`), bilinmiyorsa (nil) nötr (`neutral`).
+    public static func label(_ kind: ConsoleKind?, _ text: String) -> String { kind?.named(text) ?? neutral(text) }
 }
 
 /// libchiaki'nin konsol hedefi (`ChiakiTarget`): kayıtta ve oturumda hangi protokol sürümünün kullanılacağı.

@@ -192,24 +192,71 @@ class PhoneRowsLog {
     private var last: String? = null
     private var at: Long? = null
 
-    /** Yazılacak satır; okuma boşsa, özet aynıysa ya da son satırdan bu yana [INTERVAL_MS] geçmediyse null. */
+    /**
+     * Yazılacak satır; okuma boşsa, özet aynıysa ya da son satırdan bu yana [INTERVAL_MS] geçmediyse null. [lines]: okumanın
+     * satırları (telefonun düz ekranındaki yerleriyle); en alttaki grubun altında okunup gruba girmeyen satırlar için
+     * ([bottomRead]).
+     */
     @Synchronized
-    fun line(groups: List<ScreenTranslation.Group>, now: Long): String? {
+    fun line(groups: List<ScreenTranslation.Group>, now: Long, lines: List<TextLine>? = null): String? {
         if (groups.isEmpty()) return null
         val summary = PhoneChat.rowSummary(groups)
-        if (summary == last) return null
+        val bottom = bottomRead(groups, lines)
+        if (summary + bottom == last) return null
         val previous = at
         if (previous != null && now >= previous && now - previous < INTERVAL_MS) return null
-        last = summary
+        last = summary + bottom
         at = now
         val shown = if (summary.length > MAX_LENGTH) summary.take(MAX_LENGTH) + "…" else summary
-        return "telefon satırları: $shown"
+        return "telefon satırları: $shown$bottom"
     }
 
     companion object {
         const val INTERVAL_MS = 5_000L
         /** Özetin en uzun hâli (karakter). */
         const val MAX_LENGTH = 400
+        /** En alttaki grubun ve altında gruba girmeyen satırların günlüğe yazılan en çok karakteri. */
+        const val BOTTOM_EXCERPT = 160
+        const val BELOW_EXCERPT = 40
+        /** Altında gruba girmeyen satırlardan en çok bu kadarı yazılır. */
+        const val BELOW_LINES = 3
+        /** En alttaki grubun alt kenarına bu kadar (düz ekrana oranla) binen satır da "altında" sayılır. */
+        const val BELOW_SLACK = 0.005
+
+        /**
+         * En alttaki grubun tam metni, türü ve düz ekrandaki alt kenarı; telefon ekranının alt kenarına değiyorsa (kesik
+         * olabilir) belirtilir. Altında okunup hiçbir gruba girmeyen satırlar (süzgeçte atılan, kesik ya da ekranın dışında
+         * kalan) ilk [BELOW_LINES] tanesiyle (X @ErgencMehdi, CS-Q4QVHN: "en alttaki mesajı çevirmiyor"; özette yalnız ilk dört
+         * sözcük vardı). Mac/iPhone ve Windows aynı metin.
+         */
+        fun bottomRead(groups: List<ScreenTranslation.Group>, lines: List<TextLine>?): String {
+            var last: ScreenTranslation.Group? = null
+            for (group in groups) {
+                val phone = group.phone ?: continue
+                val previous = last?.phone
+                if (previous != null && phone.spot.bottom < previous.spot.bottom) continue
+                last = group
+            }
+            val placed = last?.phone ?: return ""
+            val spot = placed.spot
+            val text = StringBuilder(" || en alttaki: ").append(PhoneChat.rowKind(placed.role)).append(' ')
+                .append(PhoneCardLog.excerpt(last.paragraphs.joinToString(" "), BOTTOM_EXCERPT))
+                .append(" (alt ").append(String.format(java.util.Locale.ROOT, "%.2f", spot.bottom))
+            if (spot.bottom >= 1 - PhoneChat.EDGE_CUT) text.append(", telefon ekranının alt kenarında")
+            text.append(')')
+            val grouped = groups.flatMap { it.paragraphs }
+            val below = (lines ?: emptyList()).filter { line ->
+                val box = line.phoneBox ?: return@filter false
+                box.top >= spot.bottom - BELOW_SLACK && line.text.count { it.isLetter() } >= 2 &&
+                    grouped.none { it.contains(line.text.trim()) }
+            }
+            if (below.isNotEmpty()) {
+                text.append("; altında gruba girmeyen ${below.size} satır: ").append(below.take(BELOW_LINES).joinToString(" / ") { line ->
+                    PhoneCardLog.excerpt(line.text, BELOW_EXCERPT) + if ((line.phoneBox?.bottom ?: 0.0) > 1 + PhoneChat.EDGE_CUT) " ekranın dışında" else ""
+                })
+            }
+            return text.toString()
+        }
     }
 }
 
@@ -297,5 +344,138 @@ class PhoneSearchStatus {
 
         const val COLUMNS = 64
         const val ROWS = 36
+    }
+}
+
+/**
+ * TV'ye giden telefon düzeninin günlük özeti ve liste kartı bölünmeleri (#1654, CS-X8XTQS: TV'de liste kartlarında bozuk
+ * resim simgesi; günlükte kart düzeni, rolleri ve avatarın gidip gitmediği yoktu). Düzen satırı: görünüm, öğe sayısı, rol
+ * sayıları, liste kartı sayısı ve avatarın gönderilip ([ButtonIcons.isPngDataUri]) atlandığı; özet değişince, en çok
+ * [LAYOUT_INTERVAL_MS]'de bir. Bölünme satırı: kişi adı, araya giren satırın rolü ve ilk [EXCERPT] karakteri (oyun metni);
+ * aynı bölünme [SPLIT_REPEAT_MS]'de bir. Mac/iPhone (PhoneCardLog, PhoneTrace.swift) ve Windows (PhoneCardLog,
+ * PhoneTrace.cs) aynı metin.
+ */
+class PhoneCardLog {
+    private var last: String? = null
+    private var at: Long? = null
+    private val splitsSeen = HashMap<String, Long>()
+
+    private var partialSeen = false
+
+    /**
+     * Düzen satırı; özet aynıysa ya da son satırdan bu yana [LAYOUT_INTERVAL_MS] geçmediyse null. [pending]: okunan ama
+     * çevirisi henüz gelmediği için bu gönderide olmayan balon sayısı (kısmi gönderi). Kısmi gönderiden sonraki ilk tam gönderi
+     * aralığa ve yinelenme kuralına bakılmadan yazılır ("kısmi gönderiden sonra"): önceden son düzen 5 sn sınırına takılıyor,
+     * alttaki balonun sonunda çizilip çizilmediği günlükte görünmüyordu (X @ErgencMehdi, CS-Q4QVHN). Satır en alttaki öğenin
+     * rolünü ve özgün metnini de verir ([bottomShown]). Mac/iPhone ve Windows ile aynı.
+     */
+    @Synchronized
+    fun layout(shown: List<ScreenTranslation.Item>, panel: Boolean, now: Long, pending: Int = 0): String? {
+        val after = pending == 0 && partialSeen
+        if (pending > 0) partialSeen = true
+        val line = layoutText(shown, panel, pending, after)
+        if (!after) {
+            if (line == last) return null
+            val previous = at
+            if (previous != null && now >= previous && now - previous < LAYOUT_INTERVAL_MS) return null
+        }
+        partialSeen = pending > 0
+        last = line
+        at = now
+        return line
+    }
+
+    /** Yazılacak bölünme satırları (aynı bölünme [SPLIT_REPEAT_MS] içinde yinelenmez). */
+    @Synchronized
+    fun splits(splits: List<ScreenPhoneCard.Split>, now: Long): List<String> {
+        if (splits.isEmpty()) return emptyList()
+        val lines = mutableListOf<String>()
+        for (split in splits) {
+            val line = splitLine(split)
+            val seen = splitsSeen[line]
+            if (seen != null && now >= seen && now - seen < SPLIT_REPEAT_MS) continue
+            splitsSeen[line] = now
+            lines.add(line)
+        }
+        if (splitsSeen.size > MEMORY) splitsSeen.entries.removeAll { now - it.value >= SPLIT_REPEAT_MS }
+        if (splitsSeen.size > MEMORY) splitsSeen.clear()
+        return lines
+    }
+
+    companion object {
+        const val LAYOUT_INTERVAL_MS = 5_000L
+        const val SPLIT_REPEAT_MS = 60_000L
+        /** Araya giren satırın günlüğe yazılan en çok karakteri. */
+        const val EXCERPT = 20
+        private const val MEMORY = 64
+
+        /** Oyun metninin ilk [limit] karakteri, tırnaklı (satır sonları " / "). */
+        fun excerpt(text: String, limit: Int = EXCERPT): String {
+            val flat = text.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" / ")
+            return "\"" + (if (flat.length > limit) flat.take(limit).trimEnd() + "…" else flat) + "\""
+        }
+
+        fun splitLine(split: ScreenPhoneCard.Split): String {
+            val next = split.next
+            val between = if (next == null) "araya giren yok: liste sonu"
+                else "araya giren: ${next.wire} ${excerpt(split.nextText ?: "")}"
+            return "telefon liste kartı bölündü: ${excerpt(split.contact)} adının ardından önizleme gelmedi ($between), ayrı kart"
+        }
+
+        /** En alttaki öğenin günlüğe yazılan en çok karakteri. */
+        const val BOTTOM_EXCERPT = 160
+
+        /**
+         * Düzen satırının tamamı: [layoutLine], en alttaki öğe, kısmi gönderide bekleyen balon sayısı; görünümün yanında "kısmi"
+         * ya da "kısmi gönderiden sonra" (seyreltme [com.couchsubs.mobile.translation.DiagnosticThrottle] satırın başına baktığı
+         * için orada).
+         */
+        fun layoutText(shown: List<ScreenTranslation.Item>, panel: Boolean, pending: Int, afterPartial: Boolean): String {
+            var line = layoutLine(shown, panel)
+            val view = if (panel) "Yanda Panel" else "Balonların Üstünde"
+            val tag = if (pending > 0) "kısmi" else if (afterPartial) "kısmi gönderiden sonra" else null
+            if (tag != null) line = line.replace("($view)", "($view, $tag)")
+            line += bottomShown(shown)
+            if (pending > 0) line += "; çevirisi bekleyen $pending balon"
+            return line
+        }
+
+        /** Gönderilen düzende telefonda en altta duran sohbet öğesi (balon, seçenek, not): rolü ve özgün metni. */
+        fun bottomShown(shown: List<ScreenTranslation.Item>): String {
+            var last: ScreenTranslation.Item? = null
+            for (item in shown) {
+                if (ScreenPhoneCard.isBackdrop(item)) continue
+                val phone = item.phone ?: continue
+                if (!phone.role.isBubble && phone.role != ScreenPhoneCard.Role.NOTE) continue
+                val previous = last?.phone
+                if (previous != null && phone.spot.bottom < previous.spot.bottom) continue
+                last = item
+            }
+            val found = last ?: return ""
+            return "; en alttaki: ${found.phone!!.role.wire} ${excerpt(found.source, BOTTOM_EXCERPT)}"
+        }
+
+        /** Gönderilen düzenin özeti (kartın zemini sayılmaz). */
+        fun layoutLine(shown: List<ScreenTranslation.Item>, panel: Boolean): String {
+            val items = shown.filter { !ScreenPhoneCard.isBackdrop(it) }
+            val view = if (panel) "Yanda Panel" else "Balonların Üstünde"
+            if (items.isEmpty()) return "telefon düzeni ($view): boş, telefonun kutusu kaldırıldı"
+            val roles = LinkedHashMap<String, Int>()
+            for (item in items) {
+                val role = item.phone?.role?.wire ?: "diğer"
+                roles[role] = (roles[role] ?: 0) + 1
+            }
+            val rows = items.mapNotNull { it.listRow }
+            val text = StringBuilder("telefon düzeni ($view): ${items.size} öğe [")
+                .append(roles.entries.joinToString(", ") { "${it.key} ${it.value}" }).append("]; ")
+            if (rows.isEmpty()) {
+                text.append("liste kartı yok")
+            } else {
+                val sent = rows.count { ButtonIcons.isPngDataUri(it.avatar) }
+                val missing = rows.count { it.avatar == null }
+                text.append("liste kartı ${rows.size}: avatar $sent gönderildi, ${rows.size - sent - missing} atlandı (eksik PNG), $missing yok")
+            }
+            return text.toString()
+        }
     }
 }

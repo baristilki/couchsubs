@@ -260,7 +260,7 @@ class XboxSessionMachine(
 
         /** Ses gelip görüntü gelmeyen bağlantıdan sonra günlüğe yazılan açıklama (Windows, Mac ve iPhone'da aynı metin). */
         const val AUDIO_ONLY_LINE = "Xbox ses gönderiyor ama görüntü kodlamıyor (görüntü paketleri boş): Xbox'ın görüntü yayını takılı kalmış; " +
-            "kodek, çözünürlük ya da ağ değil. Xbox güç düğmesine 10 sn basılı tutularak tam kapatılıp açılmalı; yeniden denenmiyor"
+            "kodek, çözünürlük ya da ağ değil. Önce oyun tamamen kapatılıp (Xbox düğmesi › Menü › Çık) açılmalı, düzelmezse Xbox güç düğmesine 10 sn basılı tutularak tam kapatılıp açılmalı; yeniden denenmiyor"
 
         private val AGENT_CODE = Regex("""Agent\s*:\s*(-?\d+)""")
         private val HEX_CODE = Regex("""\b0[xX]([0-9A-Fa-f]{8})\b""")

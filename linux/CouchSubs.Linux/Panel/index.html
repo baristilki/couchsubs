@@ -166,6 +166,10 @@ function wizard(s) {
           return '<button data-pick-console="' + esc(c.host) + '"><span>' + esc(c.name) + '</span><span class="muted">' + esc(c.host) + (c.isAwake ? '' : ' · ' + t('dinlenme modunda', 'in rest mode')) + '</span></button>';
         }).join('') + (lists.consoles && !lists.consoles.length ? '<p class="warn">' + t('PS5 / PS4 bulunamadı. Açık olduğundan emin olun ya da adresini elle yazın.', 'No PS5 / PS4 found. Make sure it is on, or type its address.') + '</p>' : '') + '</div>' +
         input('consoleHost', t('PS5 / PS4 adresi', 'PS5 / PS4 address'), 'placeholder="192.168.1.20" inputmode="decimal" autocomplete="off"') +
+        // Elle yazılan adreste tür: Otomatik'te adres sorulur, yanıt yoksa PS5 ve PS4 ikisi de denenir (#1672).
+        '<label for="consoleKind">' + t('Konsol türü', 'Console type') + '</label><select id="consoleKind" data-form="1">' +
+        [['', t('Otomatik', 'Automatic')], ['PS5', 'PS5'], ['PS4', 'PS4']].map(function (o) { return '<option value="' + o[0] + '"' + ((form.consoleKind || '') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>' +
+        '<p class="muted">' + t('Otomatik\'te önce adres sorulur; yanıt gelmezse PS5 ve PS4 ikisi de denenir.', 'With Automatic the address is asked first; if it doesn\'t answer, both PS5 and PS4 are tried.') + '</p>' +
         input('pin', t('8 haneli kod', '8-digit code'), 'class="code" inputmode="numeric" maxlength="9" autocomplete="off"') +
         '<div class="row" style="margin-top:12px">' + btn('register', t('Eşle', 'Pair'), 'primary') + '</div>' + err('register') + '</div>';
       break;
@@ -380,7 +384,9 @@ document.addEventListener('input', function (e) {
 });
 document.addEventListener('change', function (e) {
   var el = e.target;
-  if (el.dataset.region) {
+  if (el.dataset.form) {
+    form[el.id] = el.value;
+  } else if (el.dataset.region) {
     var r = Object.assign({}, state.settings.region);
     r[el.dataset.region] = Number(el.value) / 100;
     el.blur();
@@ -413,7 +419,7 @@ document.addEventListener('click', function (e) {
     case 'psn': run('psn', 'POST', '/api/psn', { redirect: form.redirect || '' }, function () { form.redirect = ''; }); break;
     case 'psnManual': run('psnManual', 'POST', '/api/psn/manual', { accountId: form.manualAccountId || '' }, function () { form.manualAccountId = ''; }); break;
     case 'consoles': run('consoles', 'GET', '/api/consoles', null, function (list) { lists.consoles = list; if (list.length === 1) form.consoleHost = list[0].host; }); break;
-    case 'register': run('register', 'POST', '/api/register', { host: form.consoleHost || '', pin: form.pin || '' }, function () { form.pin = ''; }); break;
+    case 'register': run('register', 'POST', '/api/register', { host: form.consoleHost || '', pin: form.pin || '', kind: form.consoleKind || '' }, function () { form.pin = ''; }); break;
     case 'tvs': run('tvs', 'GET', '/api/tvs', null, function (list) { lists.tvs = list; }); break;
     // Elle yazılan adres: TV'ye LG mi Samsung mu olduğu sorulur, sonra bağlanılır (#617).
     case 'pairManual': run('pairManual', 'GET', '/api/tv-at?host=' + encodeURIComponent(form.tvHost || ''), null, function (tv) {

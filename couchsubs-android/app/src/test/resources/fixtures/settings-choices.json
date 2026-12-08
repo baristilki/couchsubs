@@ -12,7 +12,10 @@
       { "name": "özel: otomatik kapalı, hazır alan açık", "fields": { "autoScreenText": false, "gameAreaPresets": true }, "choice": "custom" },
       { "name": "özel: yalnız diğer açık", "fields": { "autoScreenText": true, "screenTextMission": false, "screenTextHelp": false, "screenTextMenus": false, "screenTextOther": true }, "choice": "custom" },
       { "name": "özel: menüler açık, diğer kapalı", "fields": { "autoScreenText": true, "screenTextMenus": true, "screenTextOther": false }, "choice": "custom" },
-      { "name": "özel: görev kapalı", "fields": { "autoScreenText": true, "screenTextMission": false }, "choice": "custom" }
+      { "name": "özel: görev kapalı", "fields": { "autoScreenText": true, "screenTextMission": false }, "choice": "custom" },
+      { "name": "#1662: eski 'yalnız görev' (yardım kapalı) artık görev ve ipuçları, tuş ipuçları kapalı", "fields": { "autoScreenText": true, "gameAreaPresets": true, "screenTextHelp": false }, "choice": "missionAndHelp" },
+      { "name": "#1662: yardım kapalı, hazır alan kapalı da görev ve ipuçları", "fields": { "autoScreenText": true, "gameAreaPresets": false, "screenTextHelp": false }, "choice": "missionAndHelp" },
+      { "name": "özel: yardım kapalı, menüler ve diğer açık", "fields": { "autoScreenText": true, "screenTextHelp": false, "screenTextMenus": true, "screenTextOther": true }, "choice": "custom" }
     ],
     "write": [
       { "name": "hepsinden kapalıya", "from": { "autoScreenText": true, "gameAreaPresets": true, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": true, "screenTextOther": true },
@@ -29,7 +32,35 @@
         "expect": { "autoScreenText": true, "gameAreaPresets": true, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": true, "screenTextOther": true, "screenTextPhone": false, "autoReadGamePhone": false } },
       { "name": "özel yazmak hiçbir şeyi değiştirmez", "from": { "autoScreenText": false, "gameAreaPresets": true, "screenTextOther": true },
         "choice": "custom",
-        "expect": { "autoScreenText": false, "gameAreaPresets": true, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": false, "screenTextOther": true } }
+        "expect": { "autoScreenText": false, "gameAreaPresets": true, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": false, "screenTextOther": true } },
+      { "name": "#1662: görev ve ipuçlarını yeniden seçmek tuş ipuçları anahtarını korur", "from": { "autoScreenText": true, "gameAreaPresets": true, "screenTextHelp": false },
+        "choice": "missionAndHelp",
+        "expect": { "autoScreenText": true, "gameAreaPresets": true, "screenTextMission": true, "screenTextHelp": false, "screenTextMenus": false, "screenTextOther": false } },
+      { "name": "#1662: kapalıdan görev ve ipuçlarına, kapalı tuş ipuçları korunur", "from": { "screenTextHelp": false },
+        "choice": "missionAndHelp",
+        "expect": { "autoScreenText": true, "gameAreaPresets": true, "screenTextMission": true, "screenTextHelp": false, "screenTextMenus": false, "screenTextOther": false } },
+      { "name": "#1662: tuş ipuçları kapalıyken tümü hepsini açar", "from": { "autoScreenText": true, "gameAreaPresets": true, "screenTextHelp": false },
+        "choice": "all",
+        "expect": { "autoScreenText": true, "gameAreaPresets": true, "screenTextMission": true, "screenTextHelp": true, "screenTextMenus": true, "screenTextOther": true } },
+      { "name": "#1662: tümünden görev ve ipuçlarına, tuş ipuçları açık", "from": { "autoScreenText": true, "gameAreaPresets": true, "screenTextMenus": true, "screenTextOther": true },
+        "choice": "missionAndHelp",
+        "expect": { "screenTextHelp": true, "screenTextMenus": false, "screenTextOther": false } }
+    ]
+  },
+  "buttonPrompts": {
+    "_": "#1662: Görev ve İpuçları'nın alt anahtarı 'Tuş ipuçlarını da çevir' (varsayılan açık) = screenTextHelp. 'on'/'off'. Yazmak yalnız screenTextHelp'i değiştirir.",
+    "read": [
+      { "name": "varsayılan: açık", "fields": {}, "choice": "on" },
+      { "name": "görev ve ipuçlarında açık", "fields": { "autoScreenText": true }, "choice": "on" },
+      { "name": "eski 'yalnız görev': kapalı", "fields": { "autoScreenText": true, "screenTextHelp": false }, "choice": "off" }
+    ],
+    "write": [
+      { "name": "kapat: görev kartı açık kalır, seçim görev ve ipuçları kalır", "from": { "autoScreenText": true, "gameAreaPresets": true },
+        "choice": "off",
+        "expect": { "screenTextHelp": false, "autoScreenText": true, "gameAreaPresets": true, "screenTextMission": true, "screenTextMenus": false, "screenTextOther": false, "screenTextPhone": true } },
+      { "name": "aç", "from": { "autoScreenText": true, "gameAreaPresets": true, "screenTextHelp": false },
+        "choice": "on",
+        "expect": { "screenTextHelp": true, "autoScreenText": true, "screenTextMission": true } }
     ]
   },
   "gamePhone": {

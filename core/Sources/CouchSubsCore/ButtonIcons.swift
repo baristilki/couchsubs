@@ -622,6 +622,51 @@ public enum ButtonIcons {
         return blocks
     }
 
+    /// PNG data: adresinin ön eki.
+    public static let pngDataPrefix = "data:image/png;base64,"
+    /// En küçük PNG (imza, IHDR, boş olmayan IDAT, IEND: 65 bayt) base64'te 88 harf; daha kısası kesik ya da boştur.
+    static let pngBase64Min = 88
+    /// TV'nin kabul ettiği en uzun data: adresi (tv-webos/app.js listImage).
+    static let pngDataMax = 200_000
+
+    /// TV'ye gidecek resim (liste kartının avatarı, rozeti) eksiksiz bir PNG data: adresi mi (#1654): ön ekten sonra boş
+    /// olmayan, 4'ün katı uzunlukta, yalnız base64 harfli gövde ve `isPNG` eksiksiz PNG. Boş, kesik ya da bozuk resim TV'de
+    /// tarayıcının bozuk resim simgesi olarak görünüyordu; böylesi gönderilmez (TV de aynı ölçütle çizmez). Windows
+    /// (ButtonIcons.IsPngDataUri) ve Android (ButtonIcons.isPngDataUri) aynı kural.
+    public static func isPngDataURI(_ uri: String?) -> Bool {
+        guard let uri, uri.hasPrefix(pngDataPrefix), uri.utf8.count < pngDataMax else { return false }
+        let body = uri.dropFirst(pngDataPrefix.count)
+        guard body.utf8.count >= pngBase64Min, body.utf8.count % 4 == 0,
+              body.utf8.allSatisfy({ ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || ($0 >= 48 && $0 <= 57) || $0 == 43 || $0 == 47 || $0 == 61 }),
+              let data = Data(base64Encoded: String(body)) else { return false }
+        return isPNG([UInt8](data))
+    }
+
+    /// `bytes` eksiksiz bir PNG mi: imza, ilk parça IHDR (genişlik ve yükseklik sıfırdan büyük), en az bir IDAT, son parça
+    /// IEND ve ardında bayt yok; her parçanın boyu dosyaya sığıyor ve CRC'si doğru.
+    static func isPNG(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count >= 8, bytes[0..<8].elementsEqual([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) else { return false }
+        func int(_ at: Int) -> UInt32 {
+            UInt32(bytes[at]) << 24 | UInt32(bytes[at + 1]) << 16 | UInt32(bytes[at + 2]) << 8 | UInt32(bytes[at + 3])
+        }
+        var at = 8, first = true, data = false
+        while at + 12 <= bytes.count {
+            let length = Int(int(at))
+            guard length <= bytes.count - at - 12 else { return false }
+            let type = String(decoding: bytes[(at + 4)..<(at + 8)], as: UTF8.self)
+            guard crc32(Array(bytes[(at + 4)..<(at + 8 + length)])) == int(at + 8 + length) else { return false }
+            if first {
+                guard type == "IHDR", length == 13, int(at + 8) > 0, int(at + 8) < 0x8000_0000,
+                      int(at + 12) > 0, int(at + 12) < 0x8000_0000 else { return false }
+                first = false
+            }
+            if type == "IDAT", length > 0 { data = true }
+            at += 12 + length
+            if type == "IEND" { return data && at == bytes.count }
+        }
+        return false
+    }
+
     private static func adler32(_ data: [UInt8]) -> UInt32 {
         var a: UInt32 = 1, b: UInt32 = 0
         for byte in data {

@@ -31,4 +31,7 @@ object ConsoleText {
 
     /** "Bağlantı koptu" bildiriminin başlığı. */
     fun connectionLost(xbox: Boolean) = if (xbox) R.string.connection_lost_title_xbox else R.string.connection_lost_title
+
+    /** Çeviri başlayınca durum satırı ("PS5'e bağlanılıyor…"; Xbox seçiliyken "Xbox'a bağlanılıyor…", #1648). */
+    fun connecting(xbox: Boolean) = if (xbox) R.string.phase_connecting_xbox else R.string.phase_connecting
 }

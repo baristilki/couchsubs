@@ -49,6 +49,24 @@ public class TurkishTextTests
             Assert.False(StrayWord.IsStray(text), text);
     }
 
+    /// <summary>
+    /// Konsolun Türkçe arayüzü (#1576): ortak deneme dosyası console-screen.json (Mac/iPhone TurkishTextTests.swift, Android
+    /// TurkishTextTest.kt). PS5'in Türkçe ana ekranı, oyun kartı ve ayarlarında Türkçe arayüz satırı en az iki; oyunun
+    /// ekranında (PS5'in oyun sırasındaki Türkçe bildirimleriyle de) ve İngilizce ana ekranda ikiden az.
+    /// </summary>
+    [Fact]
+    public void SharedConsoleScreenCases()
+    {
+        using var fixture = JsonDocument.Parse(File.ReadAllText(PackFixtures.Path("console-screen.json")));
+        var root = fixture.RootElement;
+        static int Lines(JsonElement screen) => screen.GetProperty("areas").EnumerateArray()
+            .Sum(area => TurkishText.ConsoleLines([.. area.EnumerateArray().Select(e => e.GetString()!)]));
+        foreach (var screen in root.GetProperty("console").EnumerateArray())
+            Assert.True(Lines(screen) >= TurkishText.ConsoleScreenLines, screen.GetProperty("name").GetString());
+        foreach (var screen in root.GetProperty("game").EnumerateArray())
+            Assert.True(Lines(screen) < TurkishText.ConsoleScreenLines, screen.GetProperty("name").GetString());
+    }
+
     private static async Task Run(SubtitlePipeline pipeline, int frames)
     {
         for (var i = 0; i < frames; i++)

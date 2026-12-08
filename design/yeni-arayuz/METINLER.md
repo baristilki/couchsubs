@@ -982,6 +982,8 @@ satır. Eski bölümlere giden bağlantılar `SettingsGroup.of(legacySection:)` 
 | Objectives and Tips | Görev ve İpuçları |
 | Only the subtitles are translated. | Yalnız altyazılar çevrilir. |
 | Objective and help boxes on the screen are translated too. | Ekrandaki görev ve yardım kutuları da çevrilir. |
+| Translate button prompts too | Tuş ipuçlarını da çevir |
+| When off, button bars like Add Marker and Set Destination, tab names and help boxes are not translated; objective cards still are. | Kapalıyken İşaret Ekle, Hedef Belirle gibi tuş çubukları, sekme adları ve yardım kutuları çevrilmez; görev kartları çevrilir. |
 | Menus and every other text on the screen are translated too. | Menüler ve ekrandaki öteki bütün yazılar da çevrilir. |
 | Your earlier choice of text types is kept. Pick one above to change it. | Eski yazı türü seçiminiz korunuyor. Değiştirmek için yukarıdan birini seçin. |
 | Doesn't work while the reading area is Full Screen; pick Bottom above to turn it on. | Okuma alanı Tam Ekran'ken çalışmaz; açmak için yukarıdan Alt'ı seçin. |

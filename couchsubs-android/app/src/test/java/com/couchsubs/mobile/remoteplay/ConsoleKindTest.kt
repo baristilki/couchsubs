@@ -108,4 +108,15 @@ class ConsoleKindTest {
         assertNull(ConsoleFinder(ps4, { listOf(other) }, {}).locate(sweep = false).info)
         assertEquals(mine, ConsoleFinder(ps4, { listOf(mine) }, {}).locate(sweep = false).info)
     }
+
+    /** Durum metinleri kayıtlı konsolun adıyla: PS4'te ad ve Türkçe ekleri uyarlanır, PS5'te metin değişmez (#1648). */
+    @Test
+    fun statusTextsNameTheRegisteredKind() {
+        val text = "PS5'e bağlanılıyor… PS5'in açık olduğundan emin ol, PS5'i yeniden başlat; PS5'teki ayar."
+        assertEquals(text, ConsoleKind.PS5.named(text))
+        assertEquals("PS4'e bağlanılıyor… PS4'ün açık olduğundan emin ol, PS4'ü yeniden başlat; PS4'teki ayar.",
+            ConsoleKind.PS4.named(text))
+        assertEquals("Can't reach the PS4. It will reconnect when the PS4 is back.",
+            ConsoleKind.PS4.named("Can't reach the PS5. It will reconnect when the PS5 is back."))
+    }
 }

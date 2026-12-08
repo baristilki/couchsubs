@@ -60,6 +60,7 @@ public enum SubtitleCorners
 /// <param name="NameOnly">Konuşan rengi yalnız adı boyar (yeni arayüz). TV'ye <c>nameOnly</c>.</param>
 /// <param name="HdmiInput">Kurulumda seçilen TV girişi (1–4); yoksa null. TV'ye <c>hdmiInput</c>.</param>
 /// <param name="Corners">Kutunun köşeleri. TV'ye <c>corners</c> ("round"/"square"); eski TV uygulamaları tanımaz, yuvarlak çizer.</param>
+/// <param name="OverlayZoom">Katmanda TV resmi büyütüyor mu (Ayarlar › TV görüntüyü büyütüyor mu). TV'ye <c>overlayZoom</c>.</param>
 public sealed record SubtitleStyle(
     int FontSize = 46,
     int BottomPercent = 7,
@@ -77,7 +78,8 @@ public sealed record SubtitleStyle(
     IReadOnlyDictionary<string, string>? CharacterColors = null,
     bool NameOnly = false,
     int? HdmiInput = null,
-    SubtitleCorners Corners = SubtitleCorners.Round)
+    SubtitleCorners Corners = SubtitleCorners.Round,
+    TvOverlayZoom OverlayZoom = TvOverlayZoom.Auto)
 {
     public const string DefaultBackgroundColor = "#101014";
 
@@ -93,6 +95,22 @@ public sealed record SubtitleStyle(
 
     /// <summary>Zeminin rengi ("#RRGGBB"); bozuk kayıtta varsayılan.</summary>
     public string BackgroundRgb => Hex(BackgroundColor) ?? DefaultBackgroundColor;
+}
+
+/// <summary>
+/// Android TV katmanında TV'nin HDMI resmini büyütüp büyütmediği (Mac/iPhone TVOverlayZoom, Android TvOverlayZoom ile
+/// aynı). Çoğu TV resmi %5'e kadar büyütür (#473), bazısı büyütmez. Bilinmezken örtü satırın iki olası yerini birlikte
+/// kapatır, en küçük puntoda İngilizce satırın ~2,5 katı boyda kalıyordu. Kullanıcı "TV'de test et" ile görüp seçer.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<TvOverlayZoom>))]
+public enum TvOverlayZoom
+{
+    /// <summary>Bilinmiyor: iki yer birlikte örtülür (eski TV uygulaması alanı tanımaz, böyle davranır).</summary>
+    [JsonStringEnumMemberName("auto")] Auto,
+    /// <summary>TV resmi büyütmüyor: örtü karedeki yerde.</summary>
+    [JsonStringEnumMemberName("none")] None,
+    /// <summary>TV resmi büyütüyor: örtü büyütülmüş yerde.</summary>
+    [JsonStringEnumMemberName("zoomed")] Zoomed,
 }
 
 /// <summary>Altyazı Görünümü › Karakter Adı (Mac NameColorMode ile aynı değerler).</summary>
@@ -260,6 +278,9 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
         public long? AckAt { get; set; }
     }
 
+    /// <summary>TV akışı açıldı: günlük satırı (Mac/iPhone ve Android ile aynı metin).</summary>
+    public static string TvOpenedLine(string host, int tvCount) => $"TV bağlandı: {(host.Length == 0 ? "?" : host)}, bağlı TV {tvCount}";
+
     /// <summary>
     /// TV akışı bizim dışımızda (TV kapattı, okuma/yazma hatası) kapandı: günlük satırı. Beta-106/107'de "bağlantı birkaç
     /// dakikada bir kopuyor" bildirimlerinde kopmanın hangi taraftan ve ne kadar açık kaldıktan sonra olduğu günlükte
@@ -401,6 +422,9 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
         get { lock (gate) return TvCount(); }
     }
 
+    /// <summary>TV uygulaması bağlı ya da eşleştirme onayını bekliyor (bir TV eşleştirme istedi, onay ya da süre dolması bekleniyor). Samsung bekçisi buna bakar: eşleşme sürerken uygulama kapatılıp açılmasın (#1709). Mac, iPhone ve Android ile aynı.</summary>
+    public bool TvConnectedOrPairing => ConnectedClients > 0 || Pairing.Pending is not null;
+
     private int TvCount() => clients.Count(c => !c.Viewer);
 
     private int? consolePort;
@@ -483,11 +507,56 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
         return memory.ToArray();
     }
 
-    /// <summary>Sunucuyu başlatır ve dinlenen portu döner (<c>port: 0</c> ise rastgele seçilen port).</summary>
+    /// <summary>TV uygulamasının ağda aradığı port.</summary>
+    public const int DefaultPort = 8787;
+
+    /// <summary>
+    /// 8787 başka bir uygulamadaysa sırayla denenen yedek portlar (#1709). TV uygulaması (0.9.140) adres verilmeden ararken
+    /// bunları da sorar; eskiden sunucu rastgele bir porta düşüyor, TV onu hiç bulamıyordu. Mac/iPhone
+    /// (AppIdentity.serverFallbackPorts), Android ve TV uygulamasındaki listeyle aynı.
+    /// </summary>
+    public static readonly IReadOnlyList<int> FallbackPorts = [8790, 8791];
+
+    /// <summary>İstenen port doluysa denenecek portlar; testler kendi listesini verir.</summary>
+    public IReadOnlyList<int>? FallbackPortsOverride { get; init; }
+
+    /// <summary>
+    /// İstenen port başka bir uygulamada olduğu için yedek porta geçildiyse istenen port; ana ekran uyarısı ve günlük için
+    /// (#1709).
+    /// </summary>
+    public int? BusyPort { get; private set; }
+
+    /// <summary>Her oturumda günlüğe yazılan port satırı (#1709; Mac/iPhone ve Android'deki satırla aynı).</summary>
+    public static string PortLogLine(int listening, int? busy) => busy is { } taken
+        ? $"Altyazı sunucusu {listening} portunda dinliyor; {taken} başka bir uygulamada (TV adres verilmeden bulamayabilir)"
+        : $"Altyazı sunucusu {listening} portunda dinliyor";
+
+    /// <summary>
+    /// Sunucuyu başlatır ve dinlenen portu döner (<c>port: 0</c> ise rastgele seçilen port). İstenen port başka bir
+    /// uygulamadaysa yedek portlar (8787 için <see cref="FallbackPorts"/>) sırayla denenir; hepsi doluysa
+    /// <see cref="SocketException"/> (çağıran rastgele porta geçer).
+    /// </summary>
     public Task<int> StartAsync()
     {
-        var listener = new TcpListener(IPAddress.Any, port);
-        listener.Start();
+        var fallbacks = FallbackPortsOverride ?? (port == DefaultPort ? FallbackPorts : []);
+        TcpListener? listener = null;
+        SocketException? busy = null;
+        foreach (var candidate in new[] { port }.Concat(fallbacks))
+        {
+            var attempt = new TcpListener(IPAddress.Any, candidate);
+            try
+            {
+                attempt.Start();
+                listener = attempt;
+                break;
+            }
+            catch (SocketException error) when (error.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+            {
+                busy = error;
+            }
+        }
+        BusyPort = listener is not null && busy is null ? null : port;
+        if (listener is null) throw busy!;
         this.listener = listener;
         _ = AcceptLoop(listener);
         var every = pingInterval ?? TimeSpan.FromSeconds(15);
@@ -579,6 +648,14 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
         if (box is { } b) json["box"] = BoxJson(b);
         Broadcast(Frame("objective", json), subtitle: true);
     }
+
+    /// <summary>
+    /// "TV'de test et" (Ayarlar › TV görüntüyü büyütüyor mu): TV örtüyü <paramref name="durationMs"/> boyunca saydam yapar,
+    /// İngilizce satırın iki olası yerini çerçeveler (kırmızı: büyütme yok, yeşil: %5 büyütülmüş). Eski TV yok sayar.
+    /// Mac/iPhone ve Android aynı.
+    /// </summary>
+    public void SendZoomTest(int durationMs = 60000) =>
+        Broadcast(Frame("zoom-test", new SortedDictionary<string, object> { ["duration"] = durationMs }));
 
     public void Clear()
     {
@@ -989,8 +1066,9 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
     internal static SortedDictionary<string, object> RowJson(ScreenPhoneCard.ListRow row)
     {
         var json = new SortedDictionary<string, object> { ["name"] = row.Name, ["preview"] = row.Preview };
-        if (row.Avatar is { } avatar) json["avatar"] = avatar;
-        if (row.Badge is { } badge) json["badge"] = badge;
+        // Yalnız eksiksiz PNG (#1654): boş, kesik ya da bozuk resim TV'de bozuk resim simgesi olarak görünüyordu.
+        if (row.Avatar is { } avatar && ButtonIcons.IsPngDataUri(avatar)) json["avatar"] = avatar;
+        if (row.Badge is { } badge && ButtonIcons.IsPngDataUri(badge)) json["badge"] = badge;
         if (row.Selected is { } selected && IsRgb(selected)) json["selected"] = selected;
         if (row.Widget) json["widget"] = true;
         return json;
@@ -1277,6 +1355,8 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
             count = TvCount();
         }
         await Write(client, head.ToString());
+        // TV akışı açıldı: kopma satırıyla birlikte bağlantının ne zaman kurulduğu görünsün (dört platform aynı).
+        if (!client.Viewer) SubtitleLog.Write(TvOpenedLine(client.Host, count));
         ClientsChanged?.Invoke(count);
         await WatchForClose(client);
     }
@@ -1442,6 +1522,12 @@ public sealed class SubtitleServer(int port = 8787, TimeSpan? pingInterval = nul
                 _ => "inApp",
             },
             ["fontSize"] = style.FontSize,
+            ["overlayZoom"] = style.OverlayZoom switch
+            {
+                TvOverlayZoom.None => "none",
+                TvOverlayZoom.Zoomed => "zoomed",
+                _ => "auto",
+            },
             ["placement"] = style.Placement.ToString().ToLowerInvariant(),
             ["setApart"] = setApart,
             ["stackPrevious"] = style.StackPrevious,

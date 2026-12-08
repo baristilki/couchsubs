@@ -86,8 +86,8 @@ class PhoneListCardTest {
         val card = laid.single { it.panel == ScreenPhoneCard.PanelPart.ROW }
         assertEquals("", card.listRow?.name)
         assertEquals("Biraz para var...", card.listRow?.preview)
-        val json = SubtitleServer.rowJson(card.listRow!!.copy(avatar = "data:image/png;base64,AA", selected = "#3060F0"))
-        assertEquals(mapOf("name" to "", "preview" to "Biraz para var...", "avatar" to "data:image/png;base64,AA", "selected" to "#3060F0"), json)
+        val json = SubtitleServer.rowJson(card.listRow!!.copy(avatar = PNG, selected = "#3060F0"))
+        assertEquals(mapOf("name" to "", "preview" to "Biraz para var...", "avatar" to PNG, "selected" to "#3060F0"), json)
         assertFalse(SubtitleServer.rowJson(card.listRow!!.copy(selected = "mavi")).containsKey("selected"))
         assertEquals(true, SubtitleServer.rowJson(card.listRow!!.copy(widget = true))["widget"])
     }
@@ -217,8 +217,58 @@ class PhoneListCardTest {
         assertFalse(PhoneListLook.hasBadge(TextBox(0.6, 0.4, 0.7, 0.6), frame.width, frame.height, frame::rgb))
         assertTrue(PhoneListLook.isBlue(0x2050F0))
         assertFalse(PhoneListLook.isBlue(0xF4F1EC))
-        // Avatar en çok 48 piksel.
+        // Avatar en çok 48 piksel; eksiksiz PNG: IDAT açılınca 48×24 renkli nokta (satır başı süzgeç baytıyla).
         val image = TextPainter.portraitImage(TextBox(0.0, 0.0, 1.0, 1.0), 200, 100, frame::rgb, PhoneListLook.AVATAR_MAX)
         assertNotNull(image)
+        assertTrue(ButtonIcons.isPngDataUri(image))
+        val png = java.util.Base64.getDecoder().decode(image!!.removePrefix(ButtonIcons.PNG_DATA_PREFIX))
+        fun int(at: Int) = java.nio.ByteBuffer.wrap(png, at, 4).int
+        assertEquals(48 to 24, int(16) to int(20))
+        val idat = 8 + 12 + 13
+        assertEquals("IDAT", String(png, idat + 4, 4, Charsets.US_ASCII))
+        val inflater = java.util.zip.Inflater()
+        inflater.setInput(png, idat + 8, int(idat))
+        val raw = ByteArray(24 * (48 * 3 + 1) + 1)
+        val size = inflater.inflate(raw)
+        assertTrue(inflater.finished())
+        inflater.end()
+        assertEquals(24 * (48 * 3 + 1), size)
+        val p = 4 * (48 * 3 + 1) + 1 + 2 * 3
+        assertEquals(0x804020, ((raw[p].toInt() and 0xFF) shl 16) or ((raw[p + 1].toInt() and 0xFF) shl 8) or (raw[p + 2].toInt() and 0xFF))
+    }
+
+    /**
+     * #1654: TV liste kartında kişi resmi yerine tarayıcının bozuk resim simgesini çiziyordu. Boş, kesik, base64 olmayan,
+     * CRC'si bozuk ya da sıfır boyutlu resim TV'ye gönderilmez (TV de aynı ölçütle çizmez); düzgün resim gider.
+     */
+    @Test
+    fun brokenListImagesAreNotSent() {
+        assertTrue(ButtonIcons.isPngDataUri(PNG))
+        val bytes = java.util.Base64.getDecoder().decode(PNG.removePrefix(ButtonIcons.PNG_DATA_PREFIX))
+        fun uri(b: ByteArray) = ButtonIcons.PNG_DATA_PREFIX + java.util.Base64.getEncoder().encodeToString(b)
+        val badCrc = bytes.copyOf().also { it[it.size - 20] = (it[it.size - 20].toInt() xor 1).toByte() }
+        val zeroWidth = ButtonIcons.pngRgb(ByteArray(0), 0, 4)
+        val bad = listOf(
+            null, "", "data:image/png;base64,", "data:image/png;base64,AA", PNG.dropLast(8), PNG.replace("data:image/png", "data:image/jpeg"),
+            PNG.replace("iVBOR", "iV\nBOR"), PNG + "AAAA", uri(bytes.copyOf(bytes.size - 12)), uri(badCrc), uri(zeroWidth),
+            ButtonIcons.PNG_DATA_PREFIX + "iVBORw0KGgo" + "A".repeat(89),
+        )
+        for (image in bad) {
+            assertFalse("geçersiz resim geçerli sayıldı: $image", ButtonIcons.isPngDataUri(image))
+            val json = SubtitleServer.rowJson(ScreenPhoneCard.ListRow("Lucia", "NE?!! Hâlâ...", avatar = image, badge = image))
+            assertFalse("geçersiz avatar gönderildi: $image", json.containsKey("avatar"))
+            assertFalse("geçersiz rozet gönderildi: $image", json.containsKey("badge"))
+        }
+        val good = SubtitleServer.rowJson(ScreenPhoneCard.ListRow("Lucia", "NE?!! Hâlâ...", avatar = PNG, badge = PNG))
+        assertEquals(PNG, good["avatar"])
+        assertEquals(PNG, good["badge"])
+        // Gerçek kesme: boş kutu resim vermez, küçük kutu eksiksiz PNG verir.
+        assertNull(TextPainter.portraitImage(TextBox(0.5, 0.5, 0.5, 0.5), 200, 100, { _, _ -> 0 }, PhoneListLook.AVATAR_MAX))
+        assertTrue(ButtonIcons.isPngDataUri(TextPainter.portraitImage(TextBox(0.5, 0.5, 0.52, 0.54), 200, 100, { _, _ -> 0x123456 }, PhoneListLook.AVATAR_MAX)))
+    }
+
+    private companion object {
+        /** 4×4 renkli PNG (TV testindeki avatar, scripts/tv-phone-bubbles.test.js). */
+        const val PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGM4YaMBRwzEcQDxwxLBXOwG1wAAAABJRU5ErkJggg=="
     }
 }

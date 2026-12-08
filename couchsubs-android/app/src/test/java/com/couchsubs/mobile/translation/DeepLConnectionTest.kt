@@ -26,6 +26,28 @@ class DeepLConnectionTest {
         override fun translate(text: String): String = "yerel: $text".also { calls += text }
     }
 
+    /**
+     * Konuşan etiketinden öğrenilen ad cümle içinde de etiketle korunur (#1576 Mortal Shell II: "Undermether" bir ad,
+     * çevrilmesin). Windows (DeepLTranslatorTests) ve Mac/iPhone (DeepLConnectionTests) aynı.
+     */
+    @Test
+    fun speakerNameIsKeptInsideSentences() {
+        val bodies = mutableListOf<String>()
+        val http = object : Http {
+            override fun send(method: String, url: String, headers: Map<String, String>, body: String?, timeoutMs: Int): Pair<Int, String> {
+                bodies += body.orEmpty()
+                val count = org.json.JSONObject(body.orEmpty()).getJSONArray("text").length()
+                val list = (0 until count).joinToString(",") { "{\"text\":\"x\"}" }
+                return 200 to "{\"translations\":[$list]}"
+            }
+        }
+        val translator = DeepLTranslator("abc:fx", RecordingLocal(), http)
+        translator.translate("Undermether: Find what remains of me.")
+        translator.translate("UNTIL THE UNDERMETHER ARRIVED.")
+        val texts = org.json.JSONObject(bodies.last()).getJSONArray("text")
+        assertTrue(bodies.last(), (0 until texts.length()).any { texts.getString(it) == "Until the <x>Undermether</x> arrived." })
+    }
+
     /** Açık tutulan bağlantıyı sunucu sessizce kapatmışsa satır yedek çeviriye düşmeden bir kez daha denenir. */
     @Test
     fun droppedKeepAliveConnectionIsRetriedOnce() {

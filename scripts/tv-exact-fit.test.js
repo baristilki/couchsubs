@@ -99,16 +99,17 @@ const items = [
     surface: { background: '#303040', foreground: '#FFFFFF', flat: true }, style: { align: 'right', bold: true, condensed: false, upper: true } },
 ];
 
-function render() {
+function render(extraCss = '', list = items) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'couchsubs-exact-'));
   try {
-    const html = `<!doctype html><meta charset="utf-8"><style>${fs.readFileSync(path.join(root, 'style.css'), 'utf8')}</style>
+    const html = `<!doctype html><meta charset="utf-8"><style>${fs.readFileSync(path.join(root, 'style.css'), 'utf8')}${extraCss}</style>
       <div id="regions" class="hidden"></div><div id="screen"></div><pre id="result"></pre><script>
       Object.defineProperty(window, 'innerWidth', { value: ${W} });
       Object.defineProperty(window, 'innerHeight', { value: ${H} });
       function $(id) { return document.getElementById(id); }
       function hideSubtitle() {}
       function resolveLayers() {}
+      function avoidRegions() {}
       var diag = { regions: 0, big: 0 };
       var setApart = true;
       var fontBase = 46;
@@ -117,7 +118,7 @@ function render() {
       ${slice('  function validBox(box)', '\n  //')}
       ${slice('  function fillText(el, text, icons)', '\n  //')}
       ${slice('  var screenTimer = null;', '\n  // --- Ek alanlar')}
-      showScreen(${JSON.stringify(items)}, 20000);
+      showScreen(${JSON.stringify(list)}, 20000);
       var out = Array.from($('screen').children).map(function (el) {
         var b = el.getBoundingClientRect(), cs = getComputedStyle(el);
         var lines = Array.from(el.querySelectorAll('.exact-line')).map(function (row) {
@@ -195,4 +196,20 @@ test('gerçek çizim: opak köşesiz kutu, degrade, tek boy grup, boş alana uza
   const select = exact[7];
   assert.ok(select.right <= 1602 + 1 && Math.abs(select.right - 1602) <= 1, 'kutu simgeye girmez: ' + select.right);
   assert.ok(select.lines[0].right >= 1602 - 4, 'yazı simgeye yaslı: ' + select.lines[0].right);
+});
+
+// #1606 (TV uygulaması 0.9.134): Samsung Tizen'de çizilen yazı ölçülenden genişti ("MENÜYÜ KAPAT" örtü kutusundan taşıp
+// sağındaki tuş simgesinin üstüne biniyordu). Çizimde harfler ölçümden geniş (yalnız çizilen satıra harf aralığı) olsa da
+// yazı kutusuna sığar, sağ kenarı (simge tarafı) aşmaz.
+test('gerçek çizim: ölçümden geniş çizilen yazı kutudan taşmaz, simgeye binmez', { skip: !browser && 'tarayıcı yok' }, () => {
+  const bar = [hint('2B GÖRÜNÜM', 1694, 832, 1792), hint('İŞARET EKLE', 1636, 884, 1792), hint('MENÜYÜ KAPAT', 1650, 988, 1792)]
+    .map(h => Object.assign(h, { grow: h.cover }));
+  const drawn = render('#screen .item.exact .exact-line { letter-spacing: 0.12em; }', bar);
+  assert.equal(drawn.length, 3);
+  for (const el of drawn) {
+    for (const line of el.lines) {
+      assert.ok(line.right <= el.right + 1, `${el.text}: yazı simgeye (kutunun sağına) taşmaz ${line.right} > ${el.right}`);
+      assert.ok(line.left >= el.left - 1, `${el.text}: yazı kutunun soluna taşmaz ${line.left} < ${el.left}`);
+    }
+  }
 });

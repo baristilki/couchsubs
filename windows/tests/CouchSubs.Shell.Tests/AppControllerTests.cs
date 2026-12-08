@@ -238,9 +238,11 @@ internal sealed class FakeServices : IAppServices
     public Task<byte[]> AccountIdFromRedirectAsync(Uri redirect) =>
         LoginError is not null ? Task.FromException<byte[]>(LoginError) : Task.FromResult(Enumerable.Repeat((byte)1, 8).ToArray());
     public uint? RegisteredPin { get; private set; }
-    public Task<RegisteredConsole> RegisterAsync(string host, byte[] accountId, uint pin)
+    public int? RegisteredTarget { get; private set; }
+    public Task<RegisteredConsole> RegisterAsync(string host, byte[] accountId, uint pin, int? target = null)
     {
         RegisteredPin = pin;
+        RegisteredTarget = target;
         if (RegisterError is not null) throw RegisterError;
         Registered = new RegisteredConsole(host, "PS5-789", Enumerable.Repeat((byte)0x31, 16).ToArray(), Enumerable.Repeat((byte)2, 16).ToArray());
         return Task.FromResult(Registered);
@@ -873,6 +875,33 @@ public class AppControllerTests
         Assert.Equal(id, store.Load<byte[]>(StoreKeys.AccountId));
     }
 
+    /// <summary>
+    /// Başka bir PSN hesabıyla yeniden girilince eski hesabın PS5 eşleşmesi (kayıt anahtarı o hesaba bağlı) ve giriş şifresi
+    /// silinir, PS5 yeni hesapla yeniden eşlenir; aynı hesapla yeniden girişte eşleşme kalır (Mac, iPhone, Android ile aynı).
+    /// </summary>
+    [Fact]
+    public async Task SigningInWithAnotherAccountDropsOldPs5Pairing()
+    {
+        var store = new MemoryStore();
+        var main = Enumerable.Repeat((byte)9, 8).ToArray();
+        store.Save(StoreKeys.AccountId, main);
+        store.Save(StoreKeys.Console, new RegisteredConsole("192.168.1.253", "PS5", Enumerable.Repeat((byte)0x31, 16).ToArray(), Enumerable.Repeat((byte)2, 16).ToArray()));
+        var controller = Make(store: store);
+        Assert.True(controller.SetLoginPasscode("4321"));
+
+        Assert.True(controller.UseManualAccountId(Convert.ToBase64String(main)));
+        Assert.NotNull(controller.Console);
+        Assert.True(controller.HasLoginPasscode);
+
+        await controller.CompletePsnLoginAsync(new Uri("https://example.com"));
+        Assert.Equal(Enumerable.Repeat((byte)1, 8).ToArray(), store.Load<byte[]>(StoreKeys.AccountId));
+        Assert.Null(controller.Console);
+        Assert.False(controller.HasLoginPasscode);
+        Assert.Null(store.Load<RegisteredConsole>(StoreKeys.Console));
+        Assert.True(controller.NeedsPs5Link);
+        controller.Dispose();
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("AQIDBAUGBw==")] // 7 bayt
@@ -1257,6 +1286,32 @@ public class AppControllerTests
         Assert.DoesNotContain("internet", OnlineKeyState.Busy.Describe(TranslationEngine.Gemini, Localizer.ForLanguage("tr")));
         Assert.DoesNotContain("bakiye", OnlineKeyState.Busy.Describe(TranslationEngine.Gemini, Localizer.ForLanguage("tr")));
         Assert.Equal(OnlineKeyState.Unreachable.DescribeLocal(null, en), OnlineKeyState.Busy.DescribeLocal(null, en));
+    }
+
+    /// <summary>
+    /// Gemini 429 kota hatası alan anahtar yine kaydedilir, ama anahtarın altında Google AI Studio'daki projeye bakılması
+    /// gerektiği söylenir (X @rithimfall); diğer hizmetlerde bakiye, model reddinde diğer model, sınırda meşgul notu.
+    /// </summary>
+    [Fact]
+    public async Task QuotaExceededKeyIsSavedWithANote()
+    {
+        var services = new FakeServices { AiTest = new AiTestResult(OnlineKeyState.QuotaExceeded) };
+        var store = new MemoryStore();
+        var controller = Make(services, store);
+        Assert.Equal(OnlineKeyState.QuotaExceeded, (await controller.SetAiKeyAsync(AiProvider.Gemini, "AIza-quota")).State);
+        Assert.Equal("AIza-quota", store.Load<string>(StoreKeys.GeminiKey));
+
+        var tr = Localizer.ForLanguage("tr");
+        Assert.Contains("Google AI Studio", OnlineKeyState.QuotaExceeded.KeySavedNote(TranslationEngine.Gemini, tr));
+        Assert.Contains("kota", OnlineKeyState.QuotaExceeded.KeySavedNote(TranslationEngine.Gemini, tr));
+        Assert.Equal("Hesapta bakiye yok ya da sınıra ulaşıldı.", OnlineKeyState.QuotaExceeded.KeySavedNote(TranslationEngine.DeepSeek, tr));
+        Assert.Equal("Seçili model bu anahtarla kullanılamıyor; diğer modeli deneyin.", OnlineKeyState.ModelRejected.KeySavedNote(TranslationEngine.OpenAi, tr));
+        Assert.Equal("Hizmet şu an meşgul, birazdan yeniden denenecek.", OnlineKeyState.Busy.KeySavedNote(TranslationEngine.Claude, tr));
+        Assert.Null(OnlineKeyState.Valid.KeySavedNote(TranslationEngine.Gemini, tr));
+        Assert.Null(OnlineKeyState.Invalid.KeySavedNote(TranslationEngine.Gemini, tr));
+        Assert.Null(OnlineKeyState.QuotaExceeded.KeySavedNote(TranslationEngine.Local, tr));
+        Assert.Null(OnlineKeyState.QuotaExceeded.KeySavedNote(TranslationEngine.DeepL, tr));
+        Assert.StartsWith("Google returned a quota error", OnlineKeyState.QuotaExceeded.KeySavedNote(TranslationEngine.Gemini, Localizer.ForLanguage("en")));
     }
 
     /// <summary>Ayarlardaki "Ücretsiz anahtar al" Gemini'yi seçer; anahtar gelene dek ücretsiz çeviri sürer.</summary>
@@ -1863,6 +1918,83 @@ public class AppControllerRunTests
         Assert.False(controller.ShowTvOpenHint);
         Assert.False(controller.HasTvOpenReason);
         controller.Dispose();
+    }
+
+    /// X (Samsung QN70F, beta.122; 3 kişi): bilgisayarın adresi modemde değişince TV sdb'yi reddediyor, Tizen 9.0 8002'deki
+    /// açmayı yok sayıyor; ana ekran genel neden yerine iki adresi ve sabit IP önerisini söyler.
+    [Fact]
+    public async Task SamsungOpenFailureNamesTheChangedAddressWhenHostPcIpIsAnotherDevice()
+    {
+        var (controller, services) = SamsungReady();
+        services.SamsungCheck = new SamsungPreflight(new SamsungDeveloperInfo(true, "192.168.1.50"), "192.168.1.34");
+        await controller.StartAsync();
+        services.OnOpenResult!(TvOpenProblem.NotOpened);
+        Assert.True(controller.HasTvOpenReason);
+        Assert.Contains("192.168.1.34", controller.TvOpenReasonText);
+        Assert.Contains("192.168.1.50", controller.TvOpenReasonText);
+        Assert.Contains("fixed IP", controller.TvOpenReasonText);
+        Assert.Contains("sabit IP", Localizer.ForLanguage("tr").Format(TvOpenText.HostPcChangedReason, "1", "2"));
+        Assert.Contains("sabit IP", Localizer.ForLanguage("tr")[TvOpenText.FixedAddressHint]);
+
+        // Host PC IP bu bilgisayarsa genel neden kalır.
+        controller.RetryTvOpen();
+        services.SamsungCheck = new SamsungPreflight(new SamsungDeveloperInfo(true, "192.168.1.34"), "192.168.1.34");
+        services.OnOpenResult!(TvOpenProblem.NotOpened);
+        Assert.Contains("didn't open CouchSubs", controller.TvOpenReasonText);
+        controller.Stop();
+        controller.Dispose();
+    }
+
+    /// #1725 (LG OLED55B7V-Z, beta.123): TV yanıt veriyor ama 9922 kapalı; Developer Mode süresi dolunca TV uygulaması
+    /// silinir. Ana ekran genel "TV yanıt vermedi" yerine süreyi uzatıp yeniden kurmayı söyler, günlüğe satır düşer.
+    [Fact]
+    public async Task LgOpenFailureSaysDeveloperModeExpiredWhenTvAnswersButDevPortIsClosed()
+    {
+        var (controller, services, _) = Ready();
+        services.DevMode = false;
+        await controller.StartAsync();
+        services.OnOpenResult!(TvOpenProblem.Unreachable);
+        Assert.True(controller.HasTvOpenReason);
+        Assert.Contains("Developer Mode may have expired", controller.TvOpenReasonText);
+        Assert.Contains("Extend", Localizer.ForLanguage("tr")[TvOpenText.LgDevModeExpiredReason]);
+        Assert.Contains("süresi dolmuş", Localizer.ForLanguage("tr")[TvOpenText.LgDevModeExpiredReason]);
+
+        // Geliştirici modu açıksa genel neden kalır.
+        controller.RetryTvOpen();
+        services.DevMode = true;
+        services.OnOpenResult!(TvOpenProblem.Unreachable);
+        Assert.Contains("didn't answer", controller.TvOpenReasonText);
+
+        // TV hiç yanıt vermiyorsa (kapalı ya da başka ağda) da genel neden kalır.
+        controller.RetryTvOpen();
+        services.DevMode = false;
+        services.SilentHosts.Add("127.0.0.1");
+        services.OnOpenResult!(TvOpenProblem.Unreachable);
+        Assert.Contains("didn't answer", controller.TvOpenReasonText);
+        controller.Stop();
+        controller.Dispose();
+    }
+
+    [Fact]
+    public void LgDevModeExpiryNeedsAnAnsweringTvWithDevModeOff()
+    {
+        Assert.True(LgDevModeExpiry.Detect(tvResponds: true, devModeOn: false));
+        Assert.False(LgDevModeExpiry.Detect(tvResponds: true, devModeOn: true));
+        Assert.False(LgDevModeExpiry.Detect(tvResponds: false, devModeOn: false));
+        Assert.Contains("192.168.0.4", LgDevModeExpiry.LogLine("192.168.0.4"));
+    }
+
+    [Fact]
+    public void SamsungHostPcDriftNeedsTwoDifferentAddresses()
+    {
+        Assert.Equal(new SamsungHostPcDrift("192.168.1.34", "192.168.1.50"),
+            SamsungHostPcDrift.Detect(new SamsungDeveloperInfo(true, " 192.168.1.50 "), "192.168.1.34"));
+        Assert.NotNull(SamsungHostPcDrift.Detect(new SamsungDeveloperInfo(null, "192.168.1.50"), "192.168.1.34"));
+        Assert.Null(SamsungHostPcDrift.Detect(new SamsungDeveloperInfo(true, "192.168.1.34"), "192.168.1.34"));
+        Assert.Null(SamsungHostPcDrift.Detect(new SamsungDeveloperInfo(false, "192.168.1.50"), "192.168.1.34"));
+        Assert.Null(SamsungHostPcDrift.Detect(new SamsungDeveloperInfo(true, null), "192.168.1.34"));
+        Assert.Null(SamsungHostPcDrift.Detect(new SamsungDeveloperInfo(true, "192.168.1.50"), null));
+        Assert.Null(SamsungHostPcDrift.Detect(null, "192.168.1.34"));
     }
 
     [Fact]
@@ -3193,6 +3325,17 @@ public class TvAppInstallTests
         Assert.Equal(text["The TV did not respond. Make sure it is on and on the same network."], offline);
         // LG'de eski davranış: sebep parantez içinde.
         Assert.EndsWith("(timeout)", TvAppMessages.PairingProblem(new SsapException("timeout"), TvBrand.Lg, Localizer.ForLanguage("en")));
+    }
+
+    /// <summary>#1725 (LG webOS 3.5): kumanda kapıları bağlanmayınca LG Connect Apps ayarı söylenir (tr+en).</summary>
+    [Fact]
+    public void LgPairingThatCannotConnectPointsToLgConnectApps()
+    {
+        var tr = TvAppMessages.PairingProblem(new SsapException("cannot connect"), TvBrand.Lg, Localizer.ForLanguage("tr"));
+        Assert.StartsWith("TV bağlantıyı kabul etmedi.", tr);
+        Assert.Contains("LG Connect Apps", tr);
+        Assert.Contains("LG Connect Apps", TvAppMessages.PairingProblem(new SsapException("cannot connect"), TvBrand.Lg, Localizer.ForLanguage("en")));
+        Assert.DoesNotContain("LG Connect Apps", TvAppMessages.PairingProblem(new System.Net.WebSockets.WebSocketException(), TvBrand.Lg, Localizer.ForLanguage("tr")));
     }
 
     /// LG ve Android TV hatasında da gönderilecek günlük dosyası yazar (önceden yalnız Samsung'da); Samsung'a özgü

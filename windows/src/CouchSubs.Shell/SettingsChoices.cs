@@ -14,8 +14,8 @@ namespace CouchSubs.Shell;
 
 /// <summary>
 /// "Ekran yazıları": Kapalı · Görev ve ipuçları · Hepsi (+ Özel). Yedi eski anahtarın yerini alır: AutoScreenText, dört tür
-/// (ScreenTextMission, ScreenTextHelp, ScreenTextMenus, ScreenTextOther) ve GameAreaPresets. Telefon türü
-/// (ScreenTextPhone) GTA 6 telefonu seçimine aittir.
+/// (ScreenTextMission, ScreenTextHelp, ScreenTextMenus, ScreenTextOther) ve GameAreaPresets. Görev ve ipuçlarında yardım
+/// türü "Tuş ipuçlarını da çevir" alt anahtarıdır (#1662). Telefon türü (ScreenTextPhone) GTA 6 telefonu seçimine aittir.
 /// </summary>
 public enum ScreenTextChoice { Off, MissionAndHelp, All, Custom }
 
@@ -75,7 +75,8 @@ public static class SettingsChoices
         index >= 0 && index < LegacySections.Count ? LegacySections[index].Group : null;
 
     /// <summary>
-    /// Ekran yazıları seçimi. !auto && !hazır alan → Kapalı; auto && görev && yardım && !menü && !diğer → Görev ve ipuçları;
+    /// Ekran yazıları seçimi. !auto && !hazır alan → Kapalı; auto && görev && !menü && !diğer → Görev ve ipuçları (yardım
+    /// türü "Tuş ipuçlarını da çevir" alt anahtarıdır, açık ya da kapalı; #1662: eski "yalnız görev" ayarı da buraya düşer);
     /// auto && dört tür açık → Hepsi; değilse Özel.
     /// </summary>
     public static ScreenTextChoice ScreenTextChoiceOf(this UserSettings s)
@@ -83,18 +84,22 @@ public static class SettingsChoices
         if (!s.AutoScreenText && !s.GameAreaPresets) return Shell.ScreenTextChoice.Off;
         if (!s.AutoScreenText) return Shell.ScreenTextChoice.Custom;
         if (s.ScreenTextMission && s.ScreenTextHelp && s.ScreenTextMenus && s.ScreenTextOther) return Shell.ScreenTextChoice.All;
-        if (s.ScreenTextMission && s.ScreenTextHelp && !s.ScreenTextMenus && !s.ScreenTextOther) return Shell.ScreenTextChoice.MissionAndHelp;
+        if (s.ScreenTextMission && !s.ScreenTextMenus && !s.ScreenTextOther) return Shell.ScreenTextChoice.MissionAndHelp;
         return Shell.ScreenTextChoice.Custom;
     }
 
-    /// <summary>Ekran yazıları seçimini yazar; Özel hiçbir şeyi değiştirmez, ScreenTextPhone'a hiçbir zaman dokunulmaz.</summary>
+    /// <summary>
+    /// Ekran yazıları seçimini yazar; Özel hiçbir şeyi değiştirmez, ScreenTextPhone'a hiçbir zaman dokunulmaz. Görev ve
+    /// ipuçlarına geçerken "Tuş ipuçlarını da çevir" (ScreenTextHelp) korunur; yalnız Özel'den geçerken açılır.
+    /// </summary>
     public static UserSettings WithScreenTextChoice(this UserSettings s, ScreenTextChoice choice) => choice switch
     {
         Shell.ScreenTextChoice.Off => s with { AutoScreenText = false, GameAreaPresets = false },
         Shell.ScreenTextChoice.MissionAndHelp => s with
         {
-            AutoScreenText = true, ScreenTextMission = true, ScreenTextHelp = true, ScreenTextMenus = false, ScreenTextOther = false,
-            GameAreaPresets = true,
+            AutoScreenText = true, ScreenTextMission = true,
+            ScreenTextHelp = s.ScreenTextHelp || s.ScreenTextChoiceOf() == Shell.ScreenTextChoice.Custom,
+            ScreenTextMenus = false, ScreenTextOther = false, GameAreaPresets = true,
         },
         Shell.ScreenTextChoice.All => s with
         {
@@ -103,6 +108,16 @@ public static class SettingsChoices
         },
         _ => s,
     };
+
+    /// <summary>
+    /// Görev ve ipuçlarının alt anahtarı "Tuş ipuçlarını da çevir" (#1662; varsayılan açık): yardım türü (ScreenTextHelp).
+    /// Kapalıyken haritanın tuş çubuğu, sekme adları ve yardım kutuları çevrilmez; görev kartı ve açıklaması çevrilir.
+    /// Ekranda yalnız Görev ve ipuçları seçiliyken görünür.
+    /// </summary>
+    public static bool TranslatesButtonPrompts(this UserSettings s) => s.ScreenTextHelp;
+
+    /// <summary>"Tuş ipuçlarını da çevir"i yazar: yalnız ScreenTextHelp değişir.</summary>
+    public static UserSettings WithButtonPrompts(this UserSettings s, bool on) => s with { ScreenTextHelp = on };
 
     /// <summary>GTA 6 telefonu seçimi: !TranslatesGamePhone → Kapalı; PhoneMessagesPanel → Yanda panel; değilse Balonlar.</summary>
     public static GamePhoneChoice GamePhoneChoiceOf(this UserSettings s) =>

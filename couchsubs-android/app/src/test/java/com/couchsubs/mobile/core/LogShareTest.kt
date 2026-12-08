@@ -53,6 +53,27 @@ class LogShareTest {
         ).joinToString("\n"), LogShare.withoutLibraryNoise(logcat))
     }
 
+    @Test fun dropsDecoderAndSystemDebugLines() {
+        // CS-EE2VKK biçiminde (Xiaomi, beta.121): kod çözücünün D satırları arabelleği 13 sn'de dolduruyordu.
+        val logcat = listOf(
+            "12-02 12:52:03.667 26923 28647 D Codec2BufferUtils: usePlaneSize=0 planeSize=3133440 bufferSize=3110400",
+            "12-02 12:52:03.707 26923 28647 D Codec2Buffer: ConstGraphicBlockBuffer::canCopy: wrapped ; buffer ref doesn't exist",
+            "12-02 12:52:03.710 26923 26923 D VRI[MainActivity]: onFocusEvent true",
+            "12-02 12:52:03.711 26923 26923 I MIUIInput: [MotionEvent] ViewRootImpl windowName",
+            "12-02 12:52:03.712 26923 28650 I CouchSubsChiaki: Session has quit",
+            "12-02 12:52:03.713 26923 28651 I CouchSubsSession: PS5 oturumu: kopma nedeni NETWORK",
+            "12-02 12:52:03.714 26923 28647 W Codec2Buffer: arabellek kopyalanamadı",
+            "12-02 12:52:03.715 26923 28647 E MediaCodec: Codec reported err 0x80000000",
+        ).joinToString("\n")
+        assertEquals(listOf(
+            "12-02 12:52:03.711 26923 26923 I MIUIInput: [MotionEvent] ViewRootImpl windowName",
+            "12-02 12:52:03.712 26923 28650 I CouchSubsChiaki: Session has quit",
+            "12-02 12:52:03.713 26923 28651 I CouchSubsSession: PS5 oturumu: kopma nedeni NETWORK",
+            "12-02 12:52:03.714 26923 28647 W Codec2Buffer: arabellek kopyalanamadı",
+            "12-02 12:52:03.715 26923 28647 E MediaCodec: Codec reported err 0x80000000",
+        ).joinToString("\n"), LogShare.withoutLibraryNoise(logcat))
+    }
+
     @Test fun tailKeepsWholeLines() {
         val file = File.createTempFile("log-share", ".log")
         try {

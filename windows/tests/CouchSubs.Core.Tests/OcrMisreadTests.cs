@@ -24,6 +24,40 @@ public class OcrMisreadTests
             Assert.Equal(vector.GetProperty("out").GetString(), LatinLookalikes.Fold(vector.GetProperty("in").GetString()!));
     }
 
+    /// <summary>Yazı tanımanın harf hataları (#1576 beta.121): sondaki ünlemin kesme okunuşu, "VV", "-r HE", bölünmüş "Y o".</summary>
+    [Fact]
+    public void LetterMisreadsAreRepaired()
+    {
+        foreach (var vector in Vectors("letters").EnumerateArray())
+            Assert.Equal(vector.GetProperty("out").GetString(), OcrLetters.Repair(vector.GetProperty("in").GetString()!));
+    }
+
+    /// <summary>Ekran yazısında yalnız harf karışmaları düzelir (#1576 Mortal Shell II "NFW WEAPON ACQUIRED"); ünlem kuralı altyazıya özgü.</summary>
+    [Fact]
+    public void ScreenTextGetsOnlyLetterRepairs()
+    {
+        Assert.Equal("NEW WEAPON ACQUIRED", OcrLetters.RepairCaps("NFW WEAPON ACQUIRED"));
+        Assert.Equal("YOU'RE NOT READY", OcrLetters.RepairCaps("YOU RE NOT READY"));
+        Assert.Equal("Smash 'n' Grabs", OcrLetters.RepairCaps("Smash 'n' Grabs"));
+        Assert.Equal("Watch your hands'", OcrLetters.RepairCaps("Watch your hands'"));
+    }
+
+    /// <summary>
+    /// Eşya alma bildirimi altyazının başına yapışınca atılır (#1713 Dark Souls Remastered); tek başına bildirim, üç noktasız
+    /// ya da küçük harfli sayı satırı dokunulmaz.
+    /// </summary>
+    [Fact]
+    public void PickupNoticeIsCutFromSpeech()
+    {
+        Assert.Equal("...I would hate to harm you after death...So, go now...",
+            OcrNoise.WithoutLeadingMark("5 Estus Flask...I would hate to harm you after death...So, go now..."));
+        Assert.Equal("...Oh, and take this, too.", OcrNoise.WithoutLeadingMark("1 Undead Asylum F2 East Key ...Oh, and take this, too."));
+        Assert.Equal("5 Estus Flask", OcrNoise.WithoutLeadingMark("5 Estus Flask"));
+        Assert.Equal("3 men came...They took it all.", OcrNoise.WithoutLeadingMark("3 men came...They took it all."));
+        Assert.Equal("2 Days Later. We found him.", OcrNoise.WithoutLeadingMark("2 Days Later. We found him."));
+        Assert.Equal("5 Estus Flask...OK", OcrNoise.WithoutLeadingMark("5 Estus Flask...OK"));
+    }
+
     [Fact]
     public void RepeatedSpeakerNameIsCollapsed()
     {

@@ -96,8 +96,10 @@ public final class ReadCancellation: @unchecked Sendable {
 /// - **Hızlı düzey süreli** (#1210): takılma yinelenince (`degradeAfterStalls`) okumalar `fastLevelHoldMs` boyunca hızlı
 ///   düzeyde verilir, sonra isabetli düzey yeniden denenir. Eskiden oturum boyunca kalıcıydı; çeviriler bozuk geliyor,
 ///   ancak uygulamayı yeniden açmak düzeltiyordu.
-/// - **Yedek de takılırsa** bağlamı bırakılıp yenisi kurulur; art arda `maxRescueFailures` kez olursa yedek, asıl
-///   okuyucu düzelene kadar kullanılmaz.
+/// - **Yedek de takılırsa** takılan isteği iptal edilir, bağlamı bırakılıp yenisi kurulur; art arda `maxRescueFailures`
+///   kez olursa yedek `rescueRetryMs` boyunca kullanılmaz, sonra tek okumayla yeniden denenir (#1667). Eskiden yedek asıl
+///   okuyucu düzelene dek bir daha denenmiyordu; iPhone'da asıl okuyucu düzelmeyince okuma uygulama kapatılana dek
+///   (20 dk) duruyordu.
 /// - **Hiç dönmeyen okuma bırakılır** (#1247, #1210): takılma `abandonStallAfterMs`'i aşarsa takılan okuma bırakılır,
 ///   asıl okuyucuya yeni kuyruk kurulur (`abandonStall`). Yedek varsa okumalar yedekte sürer; yeni okuyucu yanında
 ///   sınanır (aynı okuma ona da verilir, önce biten teslim edilir). Yeni okuyucu art arda `recoverAfterReads` okumayı
@@ -134,6 +136,8 @@ public final class ReadQueue: @unchecked Sendable {
     /// uzun kalan çeviri. Altyazı okuması normalde 0,1–0,5 sn sürer (derin okuma 1 sn'yi bulmaz).
     public static let defaultSubtitleTimeoutMs = 3_000
     public static let defaultMaxRescueFailures = 3
+    /// Art arda takılıp bırakılan yedeğin yeniden denenmesinden önce beklenen süre (#1667).
+    public static let defaultRescueRetryMs = 30_000
     /// Takılma yinelenince okumaların hızlı düzeyde verildiği süre; sonra isabetli düzeye dönülür (#1210).
     public static let defaultFastLevelHoldMs = 120_000
     /// Asıl okuyucudaki okuma bundan uzun süredir dönmüyorsa bırakılır, okuyucu yeniden kurulur (`abandonStall`).
@@ -174,6 +178,10 @@ public final class ReadQueue: @unchecked Sendable {
         /// Yeniden kurulan okuyucu tek okuma bitiremeden takıldı: Vision kilidi bırakılan okumada (`stillStuck` bitmemiş
         /// bırakılmış okuma). Yeniden kurma durur; `rescued`: okumalar yedekte sürer. Kilit serbest kalınca dönülür (#1307).
         case parked(stillStuck: Int, rescued: Bool)
+        /// Asıl okuyucu kilitli ve okumalar satır yeri vermeyen yedekte: asıl okuyucu yeni kuyrukta yeniden sınanıyor
+        /// (`attempt`: kaçıncı deneme, `nextInMs`: tutmazsa sonraki deneme). Kilit bırakılan istek dönmeden de çözülmüş
+        /// olabilir (#1731, #1737).
+        case probing(attempt: Int, nextInMs: Int)
     }
 
     /// Dönmeyen okumanın ayrıntısı.
@@ -248,6 +256,9 @@ public final class ReadQueue: @unchecked Sendable {
     private let label: String
     private var rescueGeneration = 0
     private var rescueFailures = 0
+    /// Yedeğin son takıldığı an; sınır dolunca `rescueRetryMs` sonra yeniden denenir.
+    private var lastRescueFailure: Int?
+    private let rescueRetryMs: Int
     private let timeoutMs: Int
     /// Altyazı okumasının ve önünde beklediği okumanın takılı sayılma süresi (`defaultSubtitleTimeoutMs`); uyarlanan
     /// sınırın alt ucu.
@@ -278,6 +289,11 @@ public final class ReadQueue: @unchecked Sendable {
     /// Bırakılan okuma iptal edilsin mi (o an sorulur). Varsayılan: bu süreçte isabetli düzeyde okuma bitti mi
     /// (`VisionReader.hasReadAccurately`); model daha derlenirken iptal edilmez.
     private let cancelsAbandonedRead: @Sendable () -> Bool
+    /// Kilitliyken asıl okuyucunun yeniden sınanma aralığı (her başarısız denemede iki katı, en çok `maxParkedProbeMs`);
+    /// nil: sınanmaz.
+    private let parkedProbeMs: Int?
+    /// Kilitliyken yapılan, tutmayan sınama sayısı (aralığı uzatır); asıl okuyucuya dönülünce sıfırlanır.
+    private var probeAttempts = 0
 
     public init(label: String = "com.couchsubs.ocr", timeoutMs: Int = ReadQueue.defaultTimeoutMs,
                 maxRescueFailures: Int = ReadQueue.defaultMaxRescueFailures, degradeAfterStalls: Int? = nil,
@@ -285,9 +301,13 @@ public final class ReadQueue: @unchecked Sendable {
                 fastLevelHoldMs: Int = ReadQueue.defaultFastLevelHoldMs, abandonStallAfterMs: Int? = nil,
                 recoverAfterReads: Int = ReadQueue.defaultRecoverAfterReads,
                 abandonRetryMs: Int = ReadQueue.defaultAbandonRetryMs,
+                rescueRetryMs: Int = ReadQueue.defaultRescueRetryMs,
+                parkedProbeMs: Int? = ReadQueue.defaultParkedProbeMs,
                 cancelsAbandonedRead: @escaping @Sendable () -> Bool = { VisionReader.hasReadAccurately }) {
         self.cancelsAbandonedRead = cancelsAbandonedRead
+        self.parkedProbeMs = parkedProbeMs
         self.abandonRetryMs = abandonRetryMs
+        self.rescueRetryMs = rescueRetryMs
         self.abandonStallAfterMs = abandonStallAfterMs
         self.recoverAfterReads = max(1, recoverAfterReads)
         self.degradeAfterStalls = degradeAfterStalls
@@ -391,6 +411,17 @@ public final class ReadQueue: @unchecked Sendable {
     /// kilit serbest kalınca dönülür (#1307).
     public var isPrimaryParked: Bool { lock.withLock { parked } }
 
+    /// Asıl okuyucu kilitli ve okumalar satır yeri vermeyen yedekte (iPhone'da Canlı Metin) sürüyor (#1704): satırların
+    /// yeri bilinmez, telefonun ve HUD'un satırları altyazıdan yerine bakılarak ayıklanamaz, telefon çevrilemez.
+    public var readsWithoutPlaces: Bool {
+        lock.lock()
+        let usable = parked && rescueUsable
+        let rescuer = _rescuer
+        lock.unlock()
+        guard usable, let rescuer else { return false }
+        return !rescuer.isFullQuality
+    }
+
     /// Kullanıcıya "yazı okuması yanıt vermiyor, yedekten sürüyor" uyarısı gösterilmeli mi. Asıl okuyucu kilitli ve yedek
     /// isabetli düzeyde okuyorsa (Mac: ayrı süreç) yedek kalıcı okuyucudur; altyazı tam kalitede gelir, uyarı gösterilmez.
     /// Uygulamayı yeniden açmak gerekmez: yedek takılırsa öldürülüp yenisi açılır (#1307).
@@ -436,7 +467,13 @@ public final class ReadQueue: @unchecked Sendable {
     private final class RescuerBox { let rescuer: ReadRescuer; init(_ rescuer: ReadRescuer) { self.rescuer = rescuer } }
 
     private var rescueUsable: Bool {
-        _rescuer != nil && rescueFailures < maxRescueFailures && (!_rescuesOnlyWhenParked || parked)
+        _rescuer != nil && (rescueFailures < maxRescueFailures || rescueRetryDue) && (!_rescuesOnlyWhenParked || parked)
+    }
+
+    /// Kilit altında okunur: sınırı dolan yedeğin yeniden deneme zamanı geldi.
+    private var rescueRetryDue: Bool {
+        guard let lastRescueFailure else { return true }
+        return Self.uptimeMs() - lastRescueFailure >= rescueRetryMs
     }
 
     /// `work`'ü okuma sırasında çalıştırır. Çağıranın thread'i (Swift havuzu) beklerken bloklanmaz.
@@ -654,6 +691,7 @@ public final class ReadQueue: @unchecked Sendable {
                     // Bırakılan okumaların hepsi bitti: kilit serbest, art arda bırakma sınırı sıfırlanır.
                     abandonStreak = 0
                     parked = false
+                    probeAttempts = 0
                 }
                 // Sınır ya da kilit yüzünden durdurulan bırakma, takılma sürüyorsa yeniden kurulur (aralıklı boşuna
                 // deneme yok; yalnız bırakılan okuma bitince).
@@ -666,6 +704,7 @@ public final class ReadQueue: @unchecked Sendable {
                     lane.stallStarted = nil
                     probation = nil
                     parked = false
+                    probeAttempts = 0
                     rescueFailures = 0
                     rescueBorrowed = false
                     standDown = _rescuer
@@ -685,8 +724,11 @@ public final class ReadQueue: @unchecked Sendable {
                     probation = passed + 1
                     if passed + 1 >= recoverAfterReads {
                         probation = nil
-                        // Yeniden kurulan okuyucu sağlıklı: art arda bırakma sınırı sıfırlanır.
+                        // Yeniden kurulan okuyucu sağlıklı: art arda bırakma sınırı sıfırlanır. Kilitliyken yapılan
+                        // sınamadan dönüldüyse kilit de kalkar (bırakılan istekler hiç dönmese de Vision serbest).
                         abandonStreak = 0
+                        parked = false
+                        probeAttempts = 0
                         rescueFailures = 0
                         rescueBorrowed = false
                         standDown = _rescuer
@@ -715,6 +757,8 @@ public final class ReadQueue: @unchecked Sendable {
         var abandonIn: Int?
         var parkedEvent: Event?
         var promote: ReadRescuer?
+        var cancelRescue = false
+        var probeIn: Int?
         let stuck: Bool = lock.withLock {
             guard lane.running === item, !item.expired else { return false }
             item.expired = true
@@ -732,7 +776,12 @@ public final class ReadQueue: @unchecked Sendable {
                     // Yeni okuyucu kurmak boşuna; takılı okuma kilit serbest kalınca kendiliğinden biter (#1307).
                     parked = true
                     parkedEvent = .parked(stillStuck: abandonedStalls, rescued: rescueUsable)
+                    probeIn = nextProbeDelay
                     promote = rescueUsable ? _rescuer : nil
+                } else if parked {
+                    // Kilitliyken sınanan okuyucu birkaç okumadan sonra takıldı: bırakma (yalnız kilitsizken) yerine
+                    // sonraki sınama.
+                    probeIn = nextProbeDelay
                 } else if let abandonStallAfterMs {
                     abandonIn = abandonStallAfterMs - stall.ms
                 }
@@ -744,6 +793,8 @@ public final class ReadQueue: @unchecked Sendable {
             } else {
                 // Yedek bağlam da takıldı: bırakılır, sonraki okuma yeni bağlamda (yeni kuyruk, yeni süreç) yapılır.
                 rescueFailures += 1
+                lastRescueFailure = Self.uptimeMs()
+                cancelRescue = true
                 abandon = _rescuer
                 stranded = lane.pending
                 rescueGeneration += 1
@@ -753,17 +804,73 @@ public final class ReadQueue: @unchecked Sendable {
             return true
         }
         guard stuck else { return }
+        // Yedekteki takılan istek de iptal edilir (#1667): dönerse iş parçacığı serbest kalır, takılı istekler birikmez.
+        if cancelRescue { item.cancellation.cancel() }
         abandon?.abandon()
         // Asıl okuyucu kilitli: yedek kalıcı okuyucudur, isabetli düzeye hemen geçer (#1333).
         promote?.preferFullQuality()
         if let event { onEvent?(event) }
         if let parkedEvent { onEvent?(parkedEvent) }
         if let abandonIn { scheduleAbandon(lane, inMs: abandonIn) }
+        if let probeIn { scheduleParkedProbe(inMs: probeIn) }
         // `resume` bir kez teslim eder: iş sonradan bitse de çağıran süre aşımını almış olur.
         item.fail(ReadQueueError.timedOut(ms: item.limitMs ?? timeoutMs))
         stranded.forEach { $0.fail(ReadQueueError.stuck) }
         let next = lock.withLock { rescue }
         pump(next)
+    }
+
+    /// Kilitliyken asıl okuyucunun yeniden sınanma aralığı (#1731).
+    public static let defaultParkedProbeMs = 60_000
+    /// Sınama aralığının üst sınırı.
+    public static let maxParkedProbeMs = 480_000
+    /// Kilitliyken en çok bu kadar bitmemiş bırakılmış okuma varken sınanır (her tutmayan sınama bir iş parçacığı tutar).
+    public static let maxParkedProbeThreads = 5
+
+    /// Kilit altında okunur: sıradaki sınamaya kadar beklenecek süre; sınanmayacaksa nil.
+    private var nextProbeDelay: Int? {
+        guard let parkedProbeMs else { return nil }
+        let doubled = parkedProbeMs << min(probeAttempts, 4)
+        return min(doubled, max(parkedProbeMs, Self.maxParkedProbeMs))
+    }
+
+    private func scheduleParkedProbe(inMs: Int) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(max(1, inMs))) { [weak self] in
+            self?.probeParked()
+        }
+    }
+
+    /// Asıl okuyucu kilitli ve okumalar satır yeri vermeyen yedekte (iPhone'da Canlı Metin; satırların yeri yok, telefon
+    /// ve ekran yazısı çevrilemez): asıl okuyucu yeni kuyrukta yeniden sınanır. Okumalar yedekte sürer, aynı okuma yeni
+    /// kuyruğa da verilir; art arda `recoverAfterReads` okuma süresinde biterse asıl okuyucuya dönülür, kilit kalkar.
+    /// Tutmazsa aralık iki katına çıkar (en çok `maxParkedProbeMs`); bitmemiş bırakılmış okuma `maxParkedProbeThreads`'e
+    /// varınca sınama durur.
+    ///
+    /// #1731 (CS-6KD36K, iPhone 1.0.21) ve #1737 (iPhone 1.0.22, 3 kez): kilitten çıkmanın tek yolu bırakılan takılı
+    /// okumanın bitmesiydi (`finished` → `parked = false`); iptal edilen Vision isteği hiçbir günlükte dönmedi ("bırakılan
+    /// takılı okuma sonunda bitti" satırı yok), asıl okuyucu bir daha hiç denenmedi, okumalar uygulama kapatılana dek
+    /// Canlı Metin'de kaldı. Yedeğin 30 sn'de bir yeniden denenmesi (#1671) yedeğin kendisi içindi, asıl okuyucu için değil.
+    /// Yedek isabetliyse (Mac: ayrı süreç) sınanmaz: altyazı zaten tam kalitede.
+    @discardableResult
+    func probeParked() -> Bool {
+        var stuck: Item?
+        let started: (attempt: Int, next: Int)? = lock.withLock {
+            guard parked, primary.stalledSince != nil, probation == nil, let _rescuer, !_rescuer.isFullQuality,
+                  abandonedStalls < Self.maxParkedProbeThreads else { return nil }
+            probeAttempts += 1
+            abandonedStalls += 1
+            stuck = primary.running
+            primary.abandoned = true
+            primaryGeneration += 1
+            primary = Lane(label: "\(label).\(primaryGeneration)")
+            probation = 0
+            useFastLevelForAWhile(now: Self.uptimeMs())
+            return (probeAttempts, nextProbeDelay ?? 0)
+        }
+        guard let started else { return false }
+        if stuck != nil, cancelsAbandonedRead() { stuck?.cancellation.cancel() }
+        onEvent?(.probing(attempt: started.attempt, nextInMs: started.next))
+        return true
     }
 
     /// Takılan asıl okuyucu `abandonStallAfterMs` dolunca hâlâ takılıysa bırakılır. Bırakılamadıysa (sınır dolu ya da

@@ -18,6 +18,12 @@ public enum RegistSearch
     Broadcast,
 }
 
+/// <summary>Kayıt planının bir adımı: aramanın hangi hedefle (<see cref="ConsoleTarget"/>) ve hangi yoldan gideceği.</summary>
+public readonly record struct SearchStep(int Target, RegistSearch Mode)
+{
+    public ConsoleKind Kind => ConsoleTarget.KindOf(Target);
+}
+
 public static class Registration
 {
     /// <summary>libchiaki'nin CHIAKI_RP_APPLICATION_REASON_INVALID_PSN_ID değeri.</summary>
@@ -36,12 +42,13 @@ public static class Registration
     /// <summary>PS5'in "Cihazı Bağla" ekranındaki 8 haneli kodla kayıt olur. Başarısızlıkta
     /// <see cref="RegistrationException"/>; iptal beklemeyi bırakır (OperationCanceledException), PS5'le
     /// konuşma kendi zaman aşımında (en çok ~30 sn) biter. <paramref name="target"/>: konsolun hedefi (<see cref="ConsoleTarget"/>,
-    /// aramada bulunan <see cref="ConsoleInfo.Target"/>); verilmezse adres PS5 ve PS4 aramasıyla bir kez sorulur, yanıt yoksa
-    /// PS5 sayılır.</summary>
+    /// aramada bulunan <see cref="ConsoleInfo.Target"/> ya da elle eklemede seçilen tür); verilmezse adres PS5 ve PS4 aramasıyla
+    /// bir kez sorulur, yanıt yoksa tür bilinmiyor sayılır ve kayıt araması iki türle denenir (#1672; eskiden PS5 sayılıyor,
+    /// elle adresi yazılan PS4'e PS5 araması gidiyordu).</summary>
     public static Task<RegisteredConsole> RegisterAsync(string host, byte[] accountId, uint pin, CancellationToken ct = default, int? target = null)
     {
         if (accountId.Length != 8) throw new ArgumentException("PSN account id must be 8 bytes", nameof(accountId));
-        return Task.Factory.StartNew(() => Register(host, accountId, pin, target ?? ProbeTarget(host)), CancellationToken.None,
+        return Task.Factory.StartNew(() => Register(host, accountId, pin, target ?? ProbeTarget(host), target is not null), CancellationToken.None,
                                      TaskCreationOptions.LongRunning, TaskScheduler.Default).WaitAsync(ct);
     }
 
@@ -138,21 +145,96 @@ public static class Registration
         return errors.Count > 0 ? errors[0] : null;
     }
 
-    /// <summary>Adresteki konsolun hedefi: adres PS5 ve PS4 aramasıyla bir kez sorulur; yanıt yoksa PS5.</summary>
-    internal static int ProbeTarget(string host) =>
-        ConsoleDiscovery.Discover(host, TimeSpan.FromMilliseconds(1500), ConsoleTarget.All).FirstOrDefault()?.Target ?? ConsoleTarget.Ps5V1;
+    /// <summary>Adresteki konsolun hedefi: adres PS5 ve PS4 aramasıyla bir kez sorulur; yanıt yoksa null (tür bilinmiyor).</summary>
+    internal static int? ProbeTarget(string host) =>
+        ConsoleDiscovery.Discover(host, TimeSpan.FromMilliseconds(1500), ConsoleTarget.All).FirstOrDefault()?.Target;
 
-    private static unsafe RegisteredConsole Register(string host, byte[] accountId, uint pin, int target)
+    /// <summary>Kayıt aramasının adımları. Hedef biliniyorsa o türün yolları (<see cref="SearchMode"/>: PS5 hep doğrudan; PS4
+    /// doğrudan, bağlanmamış soket, yayın). Bilinmiyorsa (elle yazılan adres yoklamaya yanıt vermedi, kullanıcı "Otomatik"
+    /// bıraktı) iki tür sırayla: PS5 doğrudan, PS4 doğrudan, PS5 doğrudan, PS4 bağlanmamış soket, PS5 doğrudan, PS4 yayın (#1672).</summary>
+    internal static IReadOnlyList<SearchStep> SearchSteps(int? target, string host)
+    {
+        if (target is { } known)
+            return [.. Enumerable.Range(1, SearchAttempts).Select(attempt => new SearchStep(known, SearchMode(ConsoleTarget.KindOf(known), attempt, host)))];
+        return [.. SearchSteps(ConsoleTarget.Ps5V1, host).Zip(SearchSteps(ConsoleTarget.Ps4V10, host)).SelectMany(pair => new[] { pair.First, pair.Second })];
+    }
+
+    /// <summary>Bu adımdan sonra plan sürsün mü: arama yanıtsız kaldıysa ya da yedek yol (bağlanmamış soket, yayın) konsola
+    /// ulaşmadan düştüyse sıradaki adım denenir. Konsol yanıt verdiyse (kod, hesap, bağlantı) durulur.</summary>
+    internal static bool Continues(RegistrationFailure failure, RegistSearch mode, bool last) =>
+        !last && (failure == RegistrationFailure.NoAnswer || (mode != RegistSearch.Direct && !ConsoleAnswered(failure)));
+
+    /// <summary>Hatanın konsol türü: hedef biliniyorsa onun türü; bilinmiyorsa yalnız konsol bu türün aramasına gerçekten
+    /// yanıt verdiyse o adımın türü. "Connection refused" (<see cref="RegistrationFailure.PairingClosed"/>) türü göstermez: null.</summary>
+    internal static ConsoleKind? FailureKind(int? target, SearchStep step, RegistrationFailure failure) =>
+        target is { } known ? ConsoleTarget.KindOf(known)
+        : ConsoleAnswered(failure) && failure != RegistrationFailure.PairingClosed ? step.Kind
+        : null;
+
+    /// <summary>Planın günlük satırı: tür bilinmiyorken her adım, biliniyorken yalnız yedek yollar yazılır.</summary>
+    internal static string? StepNote(int? target, SearchStep step, int attempt) =>
+        target is null || step.Mode != RegistSearch.Direct ? SearchNote(step.Kind, step.Mode, attempt) : null;
+
+    private static string ModeName(RegistSearch mode) => mode switch
+    {
+        RegistSearch.Open => "bağlanmamış soket",
+        RegistSearch.Broadcast => "yayın",
+        _ => "doğrudan",
+    };
+
+    /// <summary>Planı yürütür: <paramref name="once"/> tek bir aramayı ve kaydı dener (yerel kütüphane; testte sahte konsol),
+    /// başarısızsa <see cref="RegistrationException"/> atar. Dönen kayıt yanıt veren türün hedefini taşır.</summary>
+    internal static RegisteredConsole RunSteps(string host, int? target, Func<SearchStep, RegisteredConsole> once,
+                                               Action<string>? log = null, Action? pause = null)
+    {
+        log ??= _ => { };
+        var steps = SearchSteps(target, host);
+        if (target is null) log($"Konsol türü bilinmiyor ({host} yoklamaya yanıt vermedi): kayıt araması PS5 ve PS4 yollarıyla denenecek");
+        RegistrationException? previous = null;
+        for (var index = 0; index < steps.Count; index++)
+        {
+            var step = steps[index];
+            if (StepNote(target, step, index + 1) is { } note) log(note);
+            RegistrationException error;
+            try
+            {
+                return once(step);
+            }
+            catch (RegistrationException caught)
+            {
+                error = caught;
+            }
+            var kind = FailureKind(target, step, error.Failure);
+            var failure = new RegistrationException(error.Failure, error.Reason, error.Detail, kind);
+            log($"{kind?.Name() ?? "Konsol"} kaydı başarısız ({host}, {step.Kind.Name()} {ModeName(step.Mode)}, deneme {index + 1}): {error.Failure} {error.Detail}".TrimEnd());
+            if (!Continues(error.Failure, step.Mode, index == steps.Count - 1))
+            {
+                if (previous is not null && KeepPrevious(previous.Failure, error.Failure, step.Mode)) throw previous;
+                throw failure;
+            }
+            if (error.Failure == RegistrationFailure.NoAnswer) previous = failure;
+            pause?.Invoke();
+        }
+        throw previous ?? new RegistrationException(RegistrationFailure.Failed, console: target is { } t ? ConsoleTarget.KindOf(t) : null);
+    }
+
+    private static RegisteredConsole Register(string host, byte[] accountId, uint pin, int? target, bool chosen)
     {
         NativeMethods.EnsureInitialized();
-        var kind = ConsoleTarget.KindOf(target).Name();
+        var kind = target is { } known ? ConsoleTarget.KindOf(known).Name() : "Konsol";
         RemotePlayLog.Note($"{kind} kaydı başlıyor: {host}, hesap kimliği {Convert.ToBase64String(accountId)}"
-                           + (kind == "PS5" ? "" : $" (hedef {target})"));
-        RegistrationException? previous = null;
-        for (var attempt = 1; ; attempt++)
+                           + (target is null ? " (tür bilinmiyor)" : kind == "PS5" ? "" : $" (hedef {target})")
+                           + (target is not null && !chosen ? " (tür yoklamayla bulundu)" : ""));
+        return RunSteps(host, target, step => RegisterOnce(host, accountId, pin, step), RemotePlayLog.Note, () => Thread.Sleep(500));
+    }
+
+    /// <summary>Tek arama ve kayıt denemesi (libchiaki). Başarısızsa <see cref="RegistrationException"/>.</summary>
+    private static unsafe RegisteredConsole RegisterOnce(string host, byte[] accountId, uint pin, SearchStep step)
+    {
+        var target = step.Target;
+        var mode = step.Mode;
+        var kind = step.Kind.Name();
         {
-            var mode = SearchMode(ConsoleTarget.KindOf(target), attempt, host);
-            if (mode != RegistSearch.Direct) RemotePlayLog.Note(SearchNote(ConsoleTarget.KindOf(target), mode, attempt));
             var errors = new List<string>();
             var handle = GCHandle.Alloc(errors);
             NativeMethods.RegisteredConsoleNative output;
@@ -197,14 +279,7 @@ public static class Registration
                 2 => "no answer within 30 s",
                 _ => $"native error {result}",
             };
-            RemotePlayLog.Write(0, $"{kind} kaydı başarısız ({host}, deneme {attempt}): {failure} {detail}");
-            if (!ShouldRetry(failure, attempt))
-            {
-                if (previous is not null && KeepPrevious(previous.Failure, failure, mode)) throw previous;
-                throw new RegistrationException(failure, reported, detail);
-            }
-            previous = new RegistrationException(failure, reported, detail);
-            Thread.Sleep(500);
+            throw new RegistrationException(failure, reported, detail, step.Kind);
         }
     }
 

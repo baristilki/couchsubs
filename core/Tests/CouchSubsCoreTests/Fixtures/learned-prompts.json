@@ -40,6 +40,82 @@
         { "text": "Equip Your Weapon Now", "drops": false },
         { "text": "Display", "drops": false }
       ]
+    },
+    {
+      "name": "Mortal Shell II: tek karakter simge, iki nokta ve büyük harfli eylem ipucudur (#1576 beta.121)",
+      "steps": [
+        { "text": "O :SPEAK WITH DAISY", "drops": true },
+        { "text": "e: SPEAK WITH BASIL", "drops": true },
+        { "text": "e :SPEAK WITH HOLLY", "drops": true },
+        { "text": "O: SPEAK WITH HOLLY", "drops": true },
+        { "text": "e: LISTEN", "drops": true },
+        { "text": "SPEAK WITH DAISY", "drops": true },
+        { "text": "Daisy: Go on ahead.", "drops": false },
+        { "text": "Lily: I'm going to meet Her and you can't stop me.", "drops": false },
+        { "text": "RUK: DO NOT MOURN.", "drops": false },
+        { "text": "O: Listen to me", "drops": false },
+        { "text": "NOTE: SAVE OFTEN", "drops": false }
+      ]
+    },
+    {
+      "name": "Elden Ring: simge harfi iki noktaya ya da eyleme yapışık, tuş çubuğunda birden çok 'simge :Eylem' (#1677)",
+      "steps": [
+        { "text": "A:Rest at site of grace", "drops": true },
+        { "text": "A:Rest at site ot grace", "drops": true },
+        { "text": "Rest at site of grace", "drops": true },
+        { "text": "ATouch grace", "drops": true },
+        { "text": "Touch grace", "drops": true },
+        { "text": "A:Open", "drops": true },
+        { "text": "O:Open", "drops": true },
+        { "text": "O :Remove", "drops": true },
+        { "text": "A:Read message", "drops": true },
+        { "text": "Read message", "drops": true },
+        { "text": "A:Pillage remains", "drops": true },
+        { "text": ":Switch action", "drops": true },
+        { "text": "):Marker :Sites of grace L :Map Menu :Zoom", "drops": true },
+        { "text": "ck O:Remove A:Switch view (right) (Ra) :Simple view :Heln", "drops": true },
+        { "text": "Ove :Back O :Switch displav (mid) A :Switch view (richt) ):Sort (Aa) :Compare details ]:Heln", "drops": true },
+        { "text": "Whom grace would again bless.", "drops": false },
+        { "text": "Rest at the site of grace, Tarnished.", "drops": false },
+        { "text": "Don't worry Torrent, fortune is on his side.", "drops": false },
+        { "text": "Hoarah Louy, chieftain of the badlands.", "drops": false },
+        { "text": "A Tarnished of no renown.", "drops": false },
+        { "text": "Melina:Go now", "drops": false },
+        { "text": "O: Listen to me", "drops": false },
+        { "text": "Gideon: The Lands Between", "drops": false },
+        { "text": "10:30 PM", "drops": false }
+      ]
+    },
+    {
+      "name": "Elden Ring ikinci günlük: kısa eylemler, yapışık simge, kesik sözcükle başlayan tuş çubuğu (#1677)",
+      "steps": [
+        { "text": "A:Talk", "drops": true },
+        { "text": "A:Examine", "drops": true },
+        { "text": "A:Use smithing table", "drops": true },
+        { "text": "D:Switch action", "drops": true },
+        { "text": "A:Pick up item", "drops": true },
+        { "text": "APick up item", "drops": true },
+        { "text": "Pick up item", "drops": true },
+        { "text": "ARest at site of grace", "drops": true },
+        { "text": "Rest at site of grace", "drops": true },
+        { "text": "itch display (mid) :Switch view (right) 9 Simple view J:Help", "drops": true },
+        { "text": "itch display (mid) :Switch view (right) :Sort :Help", "drops": true },
+        { "text": "t 9 :Detailed view DHelp", "drops": true },
+        { "text": "t view :Help", "drops": true },
+        { "text": "Iam Kalé. Purveyor of fine goods.", "drops": false },
+        { "text": "Good-bye for now.", "drops": false },
+        { "text": "Then why not purchase a little something?", "drops": false },
+        { "text": "That you're not after my throat.", "drops": false },
+        { "text": "It's time you set off,I should think.", "drops": false },
+        { "text": "Me. Varré. Take care to listen.", "drops": false }
+      ]
     }
+  ],
+  "readings": [
+    { "name": "tuş çubuğunun üstündeki kesik sözcük de atılır", "lines": ["vith", "itch display (mid) :Switch view (right) 9 Simple view J:Help"], "kept": [] },
+    { "name": "kesik 'Strengthen' ve çubuk kalıntısı", "lines": ["engthen", "t view :Help"], "kept": [] },
+    { "name": "simge kırıntısı 'ip' ve çubuk", "lines": ["ip", "ck O:Remove A:Switch view (right) (Ra) :Simple view :Heln"], "kept": [] },
+    { "name": "ipucu yokken küçük harfli tek sözcük kalır", "lines": ["vith", "Good-bye for now."], "kept": ["vith", "Good-bye for now."] },
+    { "name": "ipucunun yanındaki altyazı kalır", "lines": ["A:Talk", "Good-bye for now."], "kept": ["Good-bye for now."] }
   ]
 }

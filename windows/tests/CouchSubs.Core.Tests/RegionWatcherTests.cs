@@ -125,6 +125,57 @@ public partial class RegionWatcherTests
         clock = RegionWatcher.MapTextHoldMs + 1;
         Assert.False(watcher.MapText(["Take a Vehicle to Moses"]));
     }
+    /// <summary>
+    /// #1664 (beta.121 Windows): harita yalnız kart ve tuş çubuğuyla açıkken (yan liste paneli yok) dedektör düzeni bulmuyordu;
+    /// tuş çubuğunu okuyan alan yazısı yerinde kaldıkça (yeniden okunmasa da) harita sürer, öbür alanın kartı ikiz kutuya
+    /// çizilmez. Alan başka yazı okuyunca ya da artık okunmayınca süre dolduktan sonra harita biter. Mac/iPhone ve Android aynı.
+    /// </summary>
+    [Fact]
+    public void MapKeyBarHoldsTheMapWhileItsAreaStillShowsIt()
+    {
+        long clock = 0;
+        var watcher = new RegionWatcher(new Reader(), new Translator(), new Server(), clock: () => clock);
+        Assert.True(watcher.MapText(["RECENTER L3", "2D VIEW R3", "ADD MARKER"], "auto-1"));
+        clock = 60_000;
+        Assert.True(watcher.MapText(["DOWN TOWN PAWN", "Pawn shop that buys collectibles."], "auto-2"));
+        watcher.KeepMapAreas(new HashSet<string> { "auto-1", "auto-2" });
+        Assert.True(watcher.MapText(["DOWN TOWN PAWN"], "auto-2"));
+        Assert.False(watcher.MapText(["Take a Vehicle to Moses"], "auto-1"));
+        Assert.True(watcher.MapText(["2D VIEW"], "auto-1"));
+        watcher.KeepMapAreas(new HashSet<string> { "auto-2" });
+        clock += RegionWatcher.MapTextHoldMs + 1;
+        Assert.False(watcher.MapText(["DOWN TOWN PAWN"], "auto-2"));
+    }
+
+    /// <summary>
+    /// #1735 (Windows beta.123, 7 Ara günlüğü): harita yan liste paneli olmadan açıkken dedektör menü saymıyordu; altyazı
+    /// alanına düşen yer adları ("Tequesta Retreat", "Gambit Bay") altyazı sanılıp çevriliyordu. Hazır alan haritanın tuş
+    /// çubuğunu ("Starfish Island RECENTER") okuyunca altyazı hattı satırları bekletir (MapRecentlyRead). Hazır alan sonra boş
+    /// okunup harita alanlarında kalsa da süre dolunca harita biter; araç sürerken konuşma uzun süre bekletilmez.
+    /// Mac/iPhone ve Android aynı.
+    /// </summary>
+    [Fact]
+    public void MapToolbarHoldsSubtitlesOnlyWhileItIsRead()
+    {
+        long clock = 1000;
+        var watcher = new RegionWatcher(new Reader(), new Translator(), new Server(), clock: () => clock);
+        Assert.False(watcher.MapRecentlyRead);
+        Assert.False(watcher.MapText(["Turn Right"], "Screen text"));
+        Assert.False(watcher.MapRecentlyRead);
+        Assert.True(watcher.MapText(["Starfish Island", "RECENTER"], "Messages"));
+        Assert.True(watcher.MapRecentlyRead);
+        clock += 2100;
+        Assert.True(watcher.MapRecentlyRead);
+        Assert.True(watcher.MapText(["Catalan Bay", "RECENTER"], "Messages"));
+        clock += RegionWatcher.MapTextHoldMs;
+        Assert.True(watcher.MapRecentlyRead);
+        clock += 1;
+        Assert.False(watcher.MapRecentlyRead);
+        // Haritanın yazısını okumuş alan hâlâ harita alanı (ikiz kutu yok) ama altyazı artık bekletilmez.
+        Assert.False(watcher.MapText(["Catalan Bay"], "Messages"));
+        Assert.False(watcher.MapRecentlyRead);
+    }
+
     private static readonly WatchedArea Phone = new("p", "Phone", ExtraAreaPreset.Phone.Region());
 
     private static TextLine Line(string text, double top = 0.2, double height = 0.1) => new(text, new TextBox(0.1, top, 0.9, top + height));
@@ -533,7 +584,7 @@ public partial class RegionWatcherTests
         Assert.Equal(0.05, server.Sent[1].Box!.Value.Left - server.Sent[0].Box!.Value.Left, 5);
     }
 
-    private sealed class WaitingPhoneTranslator(bool honorsCancellation = true, bool together = false, string? waitFor = null) : ITextTranslator
+    private sealed class WaitingPhoneTranslator(bool honorsCancellation = true, bool together = false, string? waitFor = null, Func<string, string>? map = null) : ITextTranslator
     {
         public bool TranslatesTogether => together;
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -547,7 +598,7 @@ public partial class RegionWatcherTests
                 Started.TrySetResult();
                 await Release.Task.WaitAsync(honorsCancellation ? cancellationToken : CancellationToken.None);
             }
-            return "TR: " + text;
+            return map?.Invoke(text) ?? "TR: " + text;
         }
     }
 
@@ -591,6 +642,75 @@ public partial class RegionWatcherTests
         for (int i = 0; i < 12; i++) await watcher.PassAsync(changed, [panel]);
         Assert.Equal(2, reader.ScreenReads);
         Assert.Single(translator.Calls, text => text == "Antagonize");
+    }
+
+    [Fact]
+    public async Task RetainedPhoneBubbleSurvivesMinorOcrSlipWhileNewMessageTranslates()
+    {
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var panel = Phone with { PanelLifetime = lifetime.Token, Region = new CropRegion(0, 1, 0, 1) };
+        var reader = new Reader { Lines = [Line("Wait outside until I call.", .1, .05), Line("Greet", .65, .05)] };
+        var translator = new WaitingPhoneTranslator(together: true, waitFor: "Antagonize");
+        var server = new Server();
+        var watcher = new RegionWatcher(reader, translator, server);
+        await watcher.PassAsync(Shade(10), [panel]);
+        Assert.Contains("TR: Greet", Assert.Single(server.Sent).Text);
+
+        reader.Lines = [Line("Wait outside untii I call.", .1, .05), Line("Antagonize", .65, .05)];
+        var changed = ChangedPhoneLabel();
+        var pass = watcher.PassAsync(changed, [panel]);
+        try
+        {
+            Assert.Equal(2, reader.ScreenReads);
+            await translator.Started.Task.WaitAsync(lifetime.Token);
+            Assert.Equal("TR: Wait outside until I call.", server.Sent[^1].Text);
+            Assert.Equal(.1, Assert.Single(server.Blocks[^1]!).Box.Top, 5);
+        }
+        finally { translator.Release.TrySetResult(); }
+        await pass;
+        Assert.Contains("TR: Wait outside until I call.", server.Sent[^1].Text);
+        Assert.Contains("TR: Antagonize", server.Sent[^1].Text);
+        Assert.DoesNotContain("Wait outside untii I call.", translator.Calls);
+    }
+
+    [Fact]
+    public async Task RetainedPhoneBubbleWithSameSpotTruncationSurvivesWhileNewMessageTranslates()
+    {
+        static TextLine Bubble(string text, double top)
+        {
+            var box = new TextBox(.30, top, .92, top + .05);
+            return new TextLine(text, box) { PhoneBox = box };
+        }
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var panel = Phone with { PanelLifetime = lifetime.Token, Region = new CropRegion(0, 1, 0, 1) };
+        var reader = new Reader { Lines = [Bubble("Wait outside until I call you back.", .10), Bubble("Greet", .65)] };
+        var translator = new WaitingPhoneTranslator(together: true, waitFor: "Antagonize", map: text => text switch
+        {
+            "Wait outside until I call you back." => "Ben seni geri arayana kadar dışarıda bekle.",
+            "Greet" => "Selamla",
+            "Antagonize" => "Kışkırt",
+            _ => "TR: " + text,
+        });
+        var server = new Server();
+        var watcher = new RegionWatcher(reader, translator, server);
+        await watcher.PassAsync(Shade(10), [panel]);
+        Assert.Contains("Selamla", Assert.Single(server.Sent).Text);
+
+        reader.Lines = [Bubble("Wait outside until I call you", .10), Bubble("Antagonize", .65)];
+        var changed = ChangedPhoneLabel();
+        var pass = watcher.PassAsync(changed, [panel]);
+        try
+        {
+            Assert.Equal(2, reader.ScreenReads);
+            await translator.Started.Task.WaitAsync(lifetime.Token);
+            Assert.Equal("Ben seni geri arayana kadar dışarıda bekle.", server.Sent[^1].Text);
+            Assert.Equal(.10, Assert.Single(server.Blocks[^1]!).Box.Top, 5);
+        }
+        finally { translator.Release.TrySetResult(); }
+        await pass;
+        Assert.Contains("Ben seni geri arayana kadar dışarıda bekle.", server.Sent[^1].Text);
+        Assert.Contains("Kışkırt", server.Sent[^1].Text);
+        Assert.DoesNotContain("Wait outside until I call you", translator.Calls);
     }
 
     [Fact]
@@ -1189,6 +1309,77 @@ public partial class RegionWatcherTests
         for (var i = 0; i < 3; i++) await watcher.PassAsync(Shade(10), [Quest]);
         Assert.Empty(translator.Calls);
         Assert.All(server.Sent, sent => Assert.Equal("", sent.Text));
+    }
+
+    /// <summary>
+    /// Alanın satırları kırpılan görüntünün genişliğine göre (her alan başka genişlikte; küçük karede kırpıntı iki kat
+    /// büyütülüp okunur).
+    /// </summary>
+    private sealed class AreaReader : ITextReader
+    {
+        public Dictionary<int, List<TextLine>> Lines { get; } = [];
+        public string Read(Frame image) => "";
+        public Reading ReadLines(Frame image, bool deep) =>
+            new(Lines.GetValueOrDefault(image.Width / 2) ?? []);
+    }
+
+    /// <summary>
+    /// Konsolun Türkçe arayüzü (#1576, Windows beta.120 günlüğü 09:18:28): PS5'in Türkçe ana ekranında oyun kartlarının
+    /// İngilizce logoları ("share factory", "PLAYROOM") ayrı alandan okunup çevriliyor, ikiz kutuları ana ekranın öğelerini
+    /// örtüyordu. Ekranda Türkçe arayüz satırları ("Oyunlar", "Tek Oyunculu", "Kaldığınız yerden devam edin") görülünce
+    /// önceden çizilen kutu kalkar, logolar çevrilmez; oyuna dönünce ekran yazısı yeniden çevrilir. Mac/iPhone ve Android aynı.
+    /// </summary>
+    [Fact]
+    public async Task TurkishConsoleScreenIsNotTranslatedAndClearsDrawnBoxes()
+    {
+        var reader = new AreaReader();
+        var translator = new Translator();
+        var server = new Server();
+        var watcher = new RegionWatcher(reader, translator, server);
+        var tiles = new WatchedArea("auto-1", "Screen text", new CropRegion(0.4, 0.6, 0.0, 0.5));
+        var tabs = new WatchedArea("auto-2", "Screen text", new CropRegion(0.0, 0.1, 0.0, 0.25));
+        var card = new WatchedArea("auto-3", "Screen text", new CropRegion(0.7, 0.9, 0.0, 0.75));
+        var hint = new WatchedArea("auto-4", "Screen text", new CropRegion(0.1, 0.3, 0.0, 0.9));
+        reader.Lines[160] = [At("share factory", 0.05, 0.3, 0.45, 0.5), At("PLAYROOM", 0.55, 0.3, 0.95, 0.5)];
+        reader.Lines[80] = [Line("Oyunlar")];
+        reader.Lines[240] = [At("Tek Oyunculu", 0.05, 0.1, 0.5, 0.3), At("Kaldiölrmz yerden devam edin", 0.05, 0.6, 0.9, 0.8)];
+        reader.Lines[288] = [Line("Use the notebook to set your next destination.")];
+        // Logo alanı Türkçe satırlardan önce okundu: çevrilip çizildi (bugünkü davranış).
+        for (var i = 0; i < 2; i++) await watcher.PassAsync(Shade(10), [tiles]);
+        Assert.NotEmpty(translator.Calls);
+        Assert.Contains(server.Sent, sent => sent.Id == "auto-1" && sent.Text.Length > 0);
+        var before = translator.Calls.Count;
+        // Türkçe ana ekranın satırları da okununca ekran konsolun arayüzüdür: logo kutusu kalkar, hiçbir yazı çevrilmez.
+        for (var i = 0; i < 3; i++) await watcher.PassAsync(Shade(20), [tiles, tabs, card]);
+        Assert.True(watcher.ConsoleScreen);
+        Assert.Equal(before, translator.Calls.Count);
+        Assert.Equal("", server.Sent.Last(sent => sent.Id == "auto-1").Text);
+        Assert.DoesNotContain(server.Sent, sent => sent.Id != "auto-1" && sent.Text.Length > 0);
+        // Oyuna dönüldü: Türkçe arayüz satırları gitti, oyunun ipucu yeniden çevrilir (çizimi ekran kilidine kalır).
+        for (var i = 0; i < 2; i++) await watcher.PassAsync(Shade(30), [hint]);
+        Assert.False(watcher.ConsoleScreen);
+        Assert.Equal("Use the notebook to set your next destination.", translator.Calls.Last());
+    }
+
+    /// <summary>
+    /// PS5'in oyun sırasındaki Türkçe bildirimi ("…, Uzaktan Oynama'yı kullanarak bağlandı.") oyunun ekran yazısını
+    /// durdurmaz (#1576).
+    /// </summary>
+    [Fact]
+    public async Task ConsoleNoticeInGameDoesNotStopScreenText()
+    {
+        var reader = new AreaReader();
+        var translator = new Translator();
+        var server = new Server();
+        var watcher = new RegionWatcher(reader, translator, server);
+        var notice = new WatchedArea("auto-1", "Screen text", new CropRegion(0.0, 0.2, 0.5, 1.0));
+        var menu = new WatchedArea("auto-2", "Screen text", new CropRegion(0.4, 0.8, 0.0, 0.25));
+        reader.Lines[160] = [At("Arda Çelikkaya gtasever,", 0.05, 0.1, 0.9, 0.4),
+                             At("Uzaktan Oynama'yı kullanarak bağlandı.", 0.05, 0.5, 0.9, 0.8)];
+        reader.Lines[80] = [Line("Restart Mission")];
+        for (var i = 0; i < 2; i++) await watcher.PassAsync(Shade(10), [notice, menu]);
+        Assert.False(watcher.ConsoleScreen);
+        Assert.Contains("Restart Mission", translator.Calls);
     }
 
     /// <summary>Motor düzleşmiş Türkçeyi Türkçe harflerle döndürse de ("Bos alan" → "Boş alan") çeviri aslıyla aynıdır (#1443).</summary>

@@ -10,6 +10,46 @@ public enum ConsoleKind
 }
 
 /// <summary>
+/// Konsolun adını taşıyan durum metni (bağlanıyor, ulaşılamıyor, kopma nedenleri; TV notu) bu konsolun adıyla (#1648).
+/// Metinler PS5 için yazılı; PS4'te ad ve Türkçe ekleri uyarlanır ("PS5'in" → "PS4'ün", "PS5'i" → "PS4'ü"; "'e", "'te",
+/// "'ten" aynı kalır). Mac/iPhone <c>ConsoleKind.named</c>, Android <c>ConsoleKind.named</c> ile aynı kural.
+/// </summary>
+public static class ConsoleNames
+{
+    private static readonly System.Text.RegularExpressions.Regex Genitive = new(@"PS5'in(?!\p{L})");
+    private static readonly System.Text.RegularExpressions.Regex Accusative = new(@"PS5'i(?!\p{L})");
+
+    /// <summary>Kullanıcıya yazılan ad ("PS5", "PS4").</summary>
+    public static string Title(ConsoleKind kind) => kind == ConsoleKind.PS4 ? "PS4" : "PS5";
+
+    public static string Named(ConsoleKind kind, string text) => kind != ConsoleKind.PS4 ? text
+        : Accusative.Replace(Genitive.Replace(text, "PS4'ün"), "PS4'ü").Replace("PS5", "PS4", StringComparison.Ordinal);
+
+    private static readonly (System.Text.RegularExpressions.Regex Pattern, string Word)[] NeutralSuffixes =
+        [.. new[] { ("PS5'teki", "konsoldaki"), ("PS5'ten", "konsoldan"), ("PS5'te", "konsolda"), ("PS5'in", "konsolun"),
+                    ("PS5'le", "konsolla"), ("PS5'i", "konsolu"), ("PS5'e", "konsola") }
+            .Select(pair => (new System.Text.RegularExpressions.Regex(System.Text.RegularExpressions.Regex.Escape(pair.Item1) + @"(?!\p{L})"), pair.Item2))];
+    private static readonly System.Text.RegularExpressions.Regex SentenceStart = new(@"(^|[.!?:]\s+)(konsol|console)");
+
+    /// <summary>Türü bilinmeyen konsol için PS5 metni (elle yazılan adres yanıt vermedi, tür "Otomatik"; #1672): "PS5'i eşle" →
+    /// "Konsolu eşle", "PS5 yanıt vermedi" → "Konsol yanıt vermedi", "the PS5" → "the console". "PS5 / PS4" olduğu gibi kalır.
+    /// Mac/iPhone <c>ConsoleKind.neutral</c>, Android <c>ConsoleKind.neutral</c> ile aynı kural.</summary>
+    public static string Neutral(string text)
+    {
+        const string keep = "\u0001";
+        var output = text.Replace("PS5 / PS4", keep, StringComparison.Ordinal);
+        var turkish = output.Any(c => "çğıöşüÇĞİÖŞÜ".Contains(c));
+        foreach (var (pattern, word) in NeutralSuffixes) output = pattern.Replace(output, word);
+        output = output.Replace("PS5's", "console's", StringComparison.Ordinal).Replace("PS5", turkish ? "konsol" : "console", StringComparison.Ordinal);
+        output = SentenceStart.Replace(output, match => match.Groups[1].Value + char.ToUpperInvariant(match.Groups[2].Value[0]) + match.Groups[2].Value[1..]);
+        return output.Replace(keep, "PS5 / PS4", StringComparison.Ordinal);
+    }
+
+    /// <summary><paramref name="kind"/> biliniyorsa onun adıyla (<see cref="Named"/>), bilinmiyorsa (null) nötr (<see cref="Neutral"/>).</summary>
+    public static string Label(ConsoleKind? kind, string text) => kind is { } known ? Named(known, text) : Neutral(text);
+}
+
+/// <summary>
 /// libchiaki'nin konsol hedefi (<c>ChiakiTarget</c>): kayıtta ve oturumda hangi protokol sürümünün kullanılacağı. Değerler
 /// chiaki'nin sayılarıyla aynıdır (common.h). Keşif yanıtındaki <c>system-version</c>'dan
 /// <c>chiaki_discovery_host_system_version_target</c> ile aynı eşlemeyle seçilir. PS4 7.0 öncesi kayıt PSN çevrimiçi kimliği

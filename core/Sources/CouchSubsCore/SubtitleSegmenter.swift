@@ -48,7 +48,6 @@ public enum SubtitleSegmenter {
             separator = "\n"
         }
 
-        var labelled = false
         for raw in text.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             guard !line.isEmpty else { continue }
@@ -56,10 +55,7 @@ public enum SubtitleSegmenter {
             // konuşan adı saydığı satır (`SpeakerPrefix`: "JASON : …", "Lucia：…", "DJ Pooh: …") da yeni konuşmadır; aynı
             // anda konuşan iki kişinin satırı tek satıra birleşiyordu (beta.103 bildirimi).
             let named = speakerLabel(in: line) != nil || SpeakerPrefix.split(line) != nil
-            if named || match(dash, in: line) != nil || startsReply(line, after: block, labelled: labelled) {
-                flush()
-                labelled = named
-            }
+            if named || match(dash, in: line) != nil || startsReply(line, after: block) { flush() }
             if !block.isEmpty { block += " " }
             block += line
         }
@@ -67,20 +63,39 @@ public enum SubtitleSegmenter {
         return pieces
     }
 
-    /// Konuşan adıyla başlayan blok cümle sonuyla bitmişken büyük harfle başlayan satır, altındaki başka konuşanın cevabıdır
+    /// Cümle sonuyla (. ! ? …) biten satırın altında büyük harfle başlayan satır, altındaki başka konuşanın cevabıdır
     /// ("Raul: Keep that in, okay?" / "Okay."): oyun aynı anda konuşan iki kişiyi alt alta gösterir, alttakinin renkli adı
-    /// çoğu karede okunmaz. Sarma sayılıp birleşince iki kişinin sözü tek satırda, ilk konuşanın adıyla görünüyordu
-    /// (GitHub #1443, GTA 6). Satır kendi satırında kalır; çevrilen cümleler aynıdır, yalnız satır sonu oyundaki gibidir.
-    /// Adsız blokta ve küçük harfle süren satırda ("…, / we gotta jet") sarma kuralı değişmez. Windows ve Android aynı.
-    static func startsReply(_ line: String, after block: String, labelled: Bool) -> Bool {
-        guard labelled, !block.isEmpty else { return false }
+    /// çoğu karede okunmaz. Sarma sayılıp birleşince iki kişinin sözü tek satırda görünüyordu (GitHub #1443, GTA 6). Üstteki
+    /// satırın adı da ilk karede okunmayabilir: cümle adsız çevrilir, ad sonradan okununca ekrandaki çeviriye eklenir
+    /// (SubtitlePipeline nameRead) ve iki kişinin sözü yine tek satırda kalıyordu ("Roxy: Hayatta olmaz. Jordan'ın kuzenini
+    /// arayacağım. O kim?"; #1576 beta.121). Bu yüzden adsız blokta da satır kendi satırında kalır. Cümleler bu sınırda zaten
+    /// ayrı çevrildiği için çeviri değişmez; yalnız aradaki ayraç boşluk yerine satır sonu olur (oyundaki gibi). Küçük harfle
+    /// süren sarma ("…, / we gotta jet") ve kısaltma ("Mr.") eskisi gibi birleşir. Windows ve Android aynı.
+    static func startsReply(_ line: String, after block: String) -> Bool {
+        guard !block.isEmpty else { return false }
         let closers: Set<Character> = ["\"", "'", "”", "’", ")", "]"]
         var end = block.trimmingCharacters(in: .whitespaces)
         while let last = end.last, closers.contains(last) { end.removeLast() }
-        guard let last = end.last, [".", "!", "?", "…"].contains(last), !endsWithAbbreviation(end) else { return false }
+        // Sözü kesilen konuşma ("Mia: Yeah, maybe we can-" / "Don't fucking move!", "…house?-" / "Because,"; #1576 beta.121):
+        // tireyle biten satırın altında büyük harfle başlayan satır da cevaptır. Küçük harfle süren bölünmüş sözcük
+        // ("rein-fucking-" / "carcerated.") birleşir.
+        let interrupted = end.count >= 2 && ["-", "–", "—"].contains(end.last!) && end.dropLast().last?.isWhitespace == false
+        guard let last = end.last, interrupted || [".", "!", "?", "…"].contains(last), !endsWithAbbreviation(end) else { return false }
         let openers: Set<Character> = ["\"", "'", "“", "‘", "¿", "¡"]
         guard let first = line.first(where: { !openers.contains($0) }) else { return false }
-        return first.isUppercase
+        if first.isUppercase { return true }
+        // Tam cümleyle biten satırın altında küçük harfle başlayan satır, aynı anda konuşan öteki kişinin sözünün sürmesidir
+        // ("Andy: Please tell me you have a Manifestick." / "power, to live their best lives."; #1576 beta.121 GTA 6): sarma
+        // tam cümleden sonra küçük harfle başlamaz. Üç nokta ("Wait..." / "what?"), kısaltma ve noktalı kısaltma ("p.m.",
+        // "U.S.") sarma sayılır. Windows ve Android aynı.
+        return first.isLowercase && !interrupted && endsWithWord(end)
+    }
+
+    /// Satır tek bir ". ! ?" ile biten düz bir sözcükle bitiyor ("Manifestick.", "okay?"; "...", "p.m." değil).
+    private static func endsWithWord(_ end: String) -> Bool {
+        guard end.count >= 3, let last = end.last, ".!?".contains(last) else { return false }
+        let word = end.dropLast().split(separator: " ", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+        return word.count >= 2 && word.allSatisfy { $0.isLetter || $0 == "'" || $0 == "’" } && !abbreviations.contains(word.lowercased())
     }
 
     /// Satır başındaki konuşmacı etiketi, boşluğuyla birlikte ("ATREUS: ").
@@ -219,6 +234,12 @@ public final class SpeakerNames: @unchecked Sendable {
         "squad", "leader", "hq", "command", "control", "player", "you", "the", "a", "an", "of", "and", "friendly",
         "hostile", "female", "male", "tv", "news", "reporter", "crowd", "villager", "worker", "scientist", "nurse",
         "cop", "police",
+        // Bozuk okunan renkli ad ("It: Oh, fuck."; #1677 beta.122) zamir ya da sık sözcük olur: ad değildir, korunsaydı
+        // cümle içindeki her "It" DeepL'e çevrilmeden gidiyordu ("It's fine." → "It iyi.").
+        "it", "it's", "its", "he", "she", "we", "they", "him", "her", "his", "us", "them", "me", "my", "our", "your",
+        "this", "that", "these", "those", "there", "here", "what", "who", "why", "how", "when", "where", "yes", "yeah",
+        "no", "not", "oh", "hey", "ok", "okay", "so", "go", "do", "is", "are", "was", "be", "in", "on", "at", "to",
+        "up", "or", "if", "but", "now", "then", "well", "just", "with", "for", "from", "get", "got", "let's",
     ]
 
     /// Etiketteki addan korunacak sözcükler: en az iki harf, yalnız harf/kesme/tire, görev sözcüğü değil. Tümü büyük
@@ -273,5 +294,38 @@ public final class SpeakerNames: @unchecked Sendable {
             for word in name.split(separator: " ") where word.count >= 2 { names.insert(String(word)) }
             kept.formUnion(protectable)
         }
+    }
+
+    /// beta.122'de bozuk okunan etiketten ("It:") öğrenilip çeviride korunan zamirler; önbellekte o çeviriler kaldı.
+    /// "Her" yok: Türkçede "her" sözcüktür.
+    private static let leakable = ["It", "Its", "He", "She", "We", "They", "Him", "His", "Us", "Them", "Me", "My", "Our",
+                                   "Your", "This", "That", "What", "Who"]
+
+    /// Önbellekteki çeviri, beta.122'nin ad sanıp çevirmeden bıraktığı zamiri taşıyor mu: kaynakta ve çeviride aynı
+    /// yazılışla tam sözcük olarak geçiyor ("It's fine, flesh wound." → "It iyi, sıyrık."; #1677). Önbellek bu kaydı
+    /// yok sayar, satır yeniden çevrilir. Satır başındaki konuşan etiketi ("It: …") sayılmaz; kaynağın öteki sözcüklerinin
+    /// yarısı ya da fazlası da çeviride duruyorsa satır çevrilmemiştir (aslıyla kalan ya da yarım çeviri), zamir sızıntısı
+    /// değildir. Önbellek anahtarı sözlük izini taşıyabilir; cümle son ayraçtan sonrasıdır. Windows
+    /// (SpeakerNameGuard.LeaksKeptWord) ve Android (SpeakerNameGuard.leaksKeptWord) aynı kuralı uygular.
+    public static func leaksKeptWord(key: String, translation: String) -> Bool {
+        let source = key.split(separator: "\u{1F}", omittingEmptySubsequences: false).last.map(String.init) ?? key
+        func unlabeled(_ text: String) -> String {
+            guard let range = text.range(of: #"^\s*\p{L}+[:：]"#, options: .regularExpression) else { return text }
+            return text.replacingCharacters(in: range, with: "")
+        }
+        let body = unlabeled(source)
+        let output = unlabeled(translation)
+        let leaks = leakable.contains { word in
+            !occurring([word], in: body, exact: true).isEmpty && !occurring([word], in: output, exact: true).isEmpty
+        }
+        guard leaks else { return false }
+        let lowerLeakable = Set(leakable.map { $0.lowercased() })
+        var seen = Set<String>()
+        let others = body.split(whereSeparator: { !$0.isLetter }).map(String.init).filter { word in
+            word.count >= 3 && !lowerLeakable.contains(word.lowercased()) && seen.insert(word.lowercased()).inserted
+        }
+        let kept = others.filter { !occurring([$0], in: output, exact: false).isEmpty }.count
+        let same = body.trimmingCharacters(in: .whitespacesAndNewlines) == output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return kept * 2 < others.count || (others.isEmpty && !same)
     }
 }

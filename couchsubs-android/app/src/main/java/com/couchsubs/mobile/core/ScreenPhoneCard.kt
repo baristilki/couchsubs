@@ -282,6 +282,28 @@ object ScreenPhoneCard {
     /** Öğe kartın zemini mi (düz metin bunu atlar). */
     fun isBackdrop(item: ScreenTranslation.Item): Boolean = item.translation.isBlank()
 
+    /** Kişi adının ([Role.CONTACT]) hemen ardından önizleme gelmedi: ad ve araya giren satır ayrı kart olur ([contactSplits]). */
+    data class Split(val contact: String, val next: Role?, val nextText: String?)
+
+    /**
+     * [layout]'un liste kartı eşlemesindeki bölünmeler (#1654 tanısı, CS-X8XTQS): kişi adının hemen ardından önizleme
+     * gelmiyorsa ad ve araya giren satır ayrı kart olur; günlükte hangi satırın araya girdiği görünmüyordu. [arrange] ile
+     * aynı sıra ve süzgeç ([PhoneCardLog] yazar). Mac/iPhone (ScreenPhoneCard.contactSplits) ve Windows (ContactSplits) aynı.
+     */
+    fun contactSplits(items: List<ScreenTranslation.Item>): List<Split> {
+        val onPhone = items.filter { it.phone?.role?.inCard == true }.sortedBy { it.phone!!.spot.top }
+        if (onPhone.none { !it.unchanged }) return emptyList()
+        val body = onPhone.filter { it.phone?.role != Role.HEADER && !(isCard(it.phone!!.role) && it.unchanged) }
+        val splits = mutableListOf<Split>()
+        for (index in body.indices) {
+            if (body[index].phone?.role != Role.CONTACT) continue
+            val next = body.getOrNull(index + 1)
+            if (next?.phone?.role == Role.PREVIEW) continue
+            splits.add(Split(body[index].source, next?.phone?.role, next?.source))
+        }
+        return splits
+    }
+
     /**
      * Okunan karede telefon varsa yeri ve eğikliği; akla yatkın olmayan aday yok sayılır. [near]: açık telefonun son yeri
      * (bulunmuşsa); sıkı arama ıskalarsa orada gevşek doğrulama yapılır ([GamePhoneGeometry.locate]).
@@ -296,15 +318,21 @@ object ScreenPhoneCard {
      * ([GamePhoneGeometry.Probe.weak]), yoksa null. Aday telefon sayılmaz; altyazı hattı ekranındaki satırları kısa süre
      * bekletir (Mac/iPhone: ScreenPhoneCard.search, Windows: ScreenPhoneCard.Phone(frame, near, out candidate)).
      */
-    fun search(image: PhoneImage, near: Handset? = null): Search {
-        val aspect = image.width.toDouble() / maxOf(1, image.height)
-        val found = GamePhoneGeometry.search(image, near?.pose)
+    fun search(image: PhoneImage, near: Handset? = null): Search =
+        search(GamePhoneGeometry.search(image, near?.pose), image.width, image.height)
+
+    /**
+     * [search]'ün yapılmış bir aramadan sonucu ([width]×[height] kare): Android'de telefon açık değilken altyazı hattı
+     * izleyicinin aynı karelerdeki near'sız aramasını kullanır ([GamePhoneTracker.unaided]), ikinci kez aramaz.
+     */
+    fun search(found: GamePhoneGeometry.Search, width: Int, height: Int): Search {
+        val aspect = width.toDouble() / maxOf(1, height)
         found.pose?.let { pose ->
-            if (!GamePhoneTracker.plausible(pose.bounds, image.width, image.height)) return Search(null, null)
+            if (!GamePhoneTracker.plausible(pose.bounds, width, height)) return Search(null, null)
             return Search(Handset(pose, aspect), null)
         }
         val weak = found.probe.weak ?: return Search(null, null)
-        if (!GamePhoneTracker.plausible(weak.bounds, image.width, image.height)) return Search(null, null)
+        if (!GamePhoneTracker.plausible(weak.bounds, width, height)) return Search(null, null)
         return Search(null, Handset(weak, aspect))
     }
 

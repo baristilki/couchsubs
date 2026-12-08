@@ -117,4 +117,16 @@ final class ConsoleKindTests: XCTestCase {
         XCTAssertNil(ConsoleFinder(console: ps4) { _ in [other] }.locate(sweep: false).info)
         XCTAssertEqual(ConsoleFinder(console: ps4) { _ in [mine] }.locate(sweep: false).info, mine)
     }
+
+    /// Durum metinleri kayıtlı konsolun adıyla: PS4'te ad ve Türkçe ekleri uyarlanır, PS5'te metin değişmez (#1648).
+    func testStatusTextsNameTheRegisteredKind() {
+        let text = "PS5'e bağlanılıyor… PS5'in açık olduğundan emin ol, PS5'i yeniden başlat; PS5'teki ayar."
+        XCTAssertEqual(ConsoleKind.ps5.named(text), text)
+        XCTAssertEqual(ConsoleKind.ps4.named(text),
+                       "PS4'e bağlanılıyor… PS4'ün açık olduğundan emin ol, PS4'ü yeniden başlat; PS4'teki ayar.")
+        XCTAssertEqual(ConsoleKind.ps4.named("Can't reach the PS5. It will reconnect when the PS5 is back."),
+                       "Can't reach the PS4. It will reconnect when the PS4 is back.")
+        XCTAssertEqual(ConsoleKind.ps4.named("PS5'e ulaşılamıyor. PS5 ağa dönünce kendiliğinden bağlanacak."),
+                       "PS4'e ulaşılamıyor. PS4 ağa dönünce kendiliğinden bağlanacak.")
+    }
 }

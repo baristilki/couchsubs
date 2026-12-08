@@ -133,7 +133,7 @@ public enum XboxStop {
 
     /// Ses gelip görüntü gelmeyen bağlantıdan sonra günlüğe yazılan açıklama (Windows ve Android'de aynı metin).
     public static let audioOnlyLine = "Xbox ses gönderiyor ama görüntü kodlamıyor (görüntü paketleri boş): Xbox'ın görüntü yayını takılı kalmış; "
-        + "kodek, çözünürlük ya da ağ değil. Xbox güç düğmesine 10 sn basılı tutularak tam kapatılıp açılmalı; yeniden denenmiyor"
+        + "kodek, çözünürlük ya da ağ değil. Önce oyun tamamen kapatılıp (Xbox düğmesi › Menü › Çık) açılmalı, düzelmezse Xbox güç düğmesine 10 sn basılı tutularak tam kapatılıp açılmalı; yeniden denenmiyor"
 
     /// Xbox hizmetinin hata nesnesindeki (errorDetails ya da HTTP gövdesi) kod. `Agent : -2147019873 : …` ve 0x… biçimi
     /// HRESULT olarak (0x8007139F), yoksa `"code"` alanı olduğu gibi; bulunamazsa nil.

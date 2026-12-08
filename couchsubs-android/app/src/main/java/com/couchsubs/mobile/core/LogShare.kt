@@ -56,19 +56,38 @@ object LogShare {
     }
 
     /**
-     * Yazı tanıma ve cihaz üstü çeviri kitaplıklarının her karede yazdığı satırların etiketleri (ML Kit "PipelineManager",
-     * TensorFlow Lite "tflite", çevirmenin "native" dökümü, kod çözücünün "BufferPoolAccessor2.0").
+     * Yazı tanıma, cihaz üstü çeviri ve kod çözücü kitaplıklarının her karede yazdığı satırların etiketleri (ML Kit
+     * "PipelineManager", TensorFlow Lite "tflite", çevirmenin "native" dökümü, kod çözücünün "BufferPoolAccessor2.0",
+     * Codec2/MediaCodec satırları). Bunların yalnız V/D/I satırları atılır; uyarı ve hata kalır.
      */
-    private val noiseTags = setOf("PipelineManager", "tflite", "native", "BufferPoolAccessor2.0")
-    private val threadtimeLine = Regex("""^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+\d+\s+\d+\s+([VDI])\s+(.+?)\s*:""")
+    private val noiseTags = setOf(
+        "PipelineManager", "tflite", "native", "BufferPoolAccessor2.0",
+        "Codec2BufferUtils", "Codec2Buffer", "Codec2-OutputBufferQueue", "Codec2Client", "CCodec", "CCodecBuffers",
+        "CCodecBufferChannel", "CCodecConfig", "C2BqBuffer", "C2AllocatorGralloc", "C2NodeImpl", "BufferQueueProducer",
+        "MediaCodec", "ReflectedParamUpdater", "SurfaceUtils", "BLASTBufferQueue", "BpBinder", "GraphicBufferSource",
+    )
+    private val threadtimeLine = Regex("""^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+\d+\s+\d+\s+([VDIWEF])\s+(.+?)\s*:""")
+
+    /** Uygulamanın kendi etiketleri ("CouchSubsSession", "CouchSubsChiaki" …); bunların her seviyesi kalır. */
+    private fun isAppTag(tag: String) = tag.startsWith("CouchSubs")
 
     /**
-     * logcat'ten kitaplık gürültüsü ([noiseTags]; yalnız V/D/I, uyarı ve hata kalır) atılır. CS-QF3P3E (Android beta.113,
-     * 64 dk oturum): [MAX_BYTES_PER_LOG]'un %95'i bu satırlardı, gönderilen günlük oturumun yalnız son 7 dakikasını
-     * kapsıyordu; şikâyet edilen an günlükte yoktu.
+     * logcat'ten kitaplık gürültüsü atılır: [noiseTags]'in V/D/I satırları ve uygulamanın kendi etiketleri dışındaki tüm V/D
+     * satırları (sistemin ve kitaplıkların hata ayıklama dökümü); uyarı ve hata her zaman kalır. CS-QF3P3E (Android beta.113,
+     * 64 dk oturum): [MAX_BYTES_PER_LOG]'un %95'i ML Kit/TFLite satırlarıydı, günlük yalnız son 7 dakikayı kapsıyordu.
+     * CS-EE2VKK (beta.121, Xiaomi): 1737 satırın 1522'si kod çözücünün Codec2Buffer/Codec2BufferUtils D satırıydı (13 sn).
+     * Telefonun günlük arabelleği yine de bu satırlarla dolar; bağlantı ve sağlık satırları bu yüzden ceviri.log'a da yazılır.
      */
     fun withoutLibraryNoise(logcat: String): String = logcat.lineSequence().filterNot { line ->
-        threadtimeLine.find(line)?.let { it.groupValues[2] in noiseTags } == true
+        val match = threadtimeLine.find(line) ?: return@filterNot false
+        val level = match.groupValues[1]
+        val tag = match.groupValues[2]
+        when {
+            level == "W" || level == "E" || level == "F" -> false
+            isAppTag(tag) -> false
+            tag in noiseTags -> true
+            else -> level == "V" || level == "D"
+        }
     }.joinToString("\n")
 
     /** Metindeki kişisel verileri maskeler; IP adresleri, saatler ve hata kodları kalır. */

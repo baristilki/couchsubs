@@ -69,7 +69,13 @@ class TranslationCache(private val file: File? = null, limit: Int = DEFAULT_LIMI
     fun get(key: String): String? = synchronized(this) {
         loadIfNeeded()
         val entry = entries[key] ?: return null
+        // beta.122'nin zamiri ad sanıp çevirmeden bıraktığı kayıt yeniden çevrilir (#1677).
+        if (SpeakerNameGuard.leaksKeptWord(key, entry.first)) {
+            entries.remove(key)
+            return null
+        }
         entries[key] = entry.first to ++tick
+        com.couchsubs.mobile.core.TranslationProbe.current?.noteHit()
         entry.first
     }
 
@@ -88,14 +94,27 @@ class TranslationCache(private val file: File? = null, limit: Int = DEFAULT_LIMI
     /** Dosyayı ilk kullanımda okur (çeviri iş parçacığında; arayüzü bekletmez). */
     private fun loadIfNeeded() {
         if (loaded) return
-        loaded = true
-        val file = file ?: return
+        val file = file ?: run { loaded = true; return }
         val lines = try {
-            if (!file.exists()) return
+            if (!file.exists()) {
+                loaded = true
+                if (entries.isNotEmpty()) rewrite()
+                return
+            }
             file.readLines(Charsets.UTF_8)
         } catch (error: IOException) {
+            // Okunamadı (dosya kilitli, izin yok): sonraki kullanımda yeniden denenir. Eskiden burada da yüklenmiş
+            // sayılıyordu; diskteki çeviriler oturum boyunca görünmüyor, dosya sonunda bellektekiyle eziliyordu.
             return
         }
+        loaded = true
+        val pending = if (entries.isNotEmpty()) {
+            entries.entries.sortedBy { it.value.second }.map { it.key to it.value.first }
+        } else {
+            null
+        }
+        entries.clear()
+        fileLines = 0
         for (line in lines) {
             if (line.isEmpty()) continue
             fileLines++
@@ -110,6 +129,22 @@ class TranslationCache(private val file: File? = null, limit: Int = DEFAULT_LIMI
                 // Yarım yazılmış satır atlanır.
             }
         }
+        if (pending != null) {
+            val toAppend = mutableListOf<Pair<String, String>>()
+            for ((key, value) in pending) {
+                if (entries[key]?.first != value) toAppend.add(key to value)
+                entries[key] = value to ++tick
+            }
+            evictIfNeeded()
+            if (fileLines + toAppend.size > entries.size + limit / 2) {
+                rewrite()
+            } else {
+                for ((key, value) in toAppend) {
+                    if (entries.containsKey(key)) append(key, value)
+                }
+            }
+            return
+        }
         evictIfNeeded()
         if (fileLines > entries.size + limit / 2) rewrite()
     }
@@ -123,6 +158,7 @@ class TranslationCache(private val file: File? = null, limit: Int = DEFAULT_LIMI
 
     private fun append(key: String, value: String) {
         val file = file ?: return
+        if (!loaded) return
         if (fileLines >= limit * 2) return rewrite()
         try {
             file.parentFile?.mkdirs()
@@ -656,6 +692,11 @@ class FreeLineTranslator(
     clock: () -> Long = System::currentTimeMillis,
     private val engine: (String) -> String,
 ) : TextTranslator {
+    companion object {
+        /** Günlükteki motor adı ([com.couchsubs.mobile.core.TranslationSources]; Mac/iPhone ve Windows'ta da "ücretsiz"). */
+        const val FREE_ENGINE = "ücretsiz"
+    }
+
     private val recent = RecentLines(clock)
     private val names = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** Cümle içinde çeviriden korunan konuşan adları (#287). */
@@ -688,10 +729,18 @@ class FreeLineTranslator(
     private fun translateSentence(sentence: String, context: String?): String {
         // Konuşan etiketlerinden öğrenilen adlar cümle içinde de korunur ("Price, get down!"; #287).
         val terms = glossary.keepingNames(speakers.protected, if (context == null) sentence else context + "\n" + sentence)
+        // Sözlükte tam satır karşılığı olan cümle önbelleğe bakılmadan sözlükten gelir (sonuç aynı; günlükte "sözlük" sayılır).
+        terms.line(sentence)?.let {
+            com.couchsubs.mobile.core.TranslationProbe.current?.noteGlossary()
+            return TurkishPostEdit.apply(sentence, it)
+        }
         val key = FreeTranslation.cacheKey(sentence, context, terms)
         cache.get(key)?.let { return it }
         val known = names.toSet() + terms.capitalWords
-        val result = FreeTranslation.translate(sentence, context, terms, { SubtitleSegmenter.normalizeCase(it, known) }, engine)
+        val result = FreeTranslation.translate(sentence, context, terms, { SubtitleSegmenter.normalizeCase(it, known) }) { input ->
+            com.couchsubs.mobile.core.TranslationProbe.current?.noteFresh(FREE_ENGINE)
+            engine(input)
+        }
         cache.store(key, result)
         return result
     }

@@ -102,26 +102,41 @@ data class ChoiceFields(
 
 object SettingsChoices {
     /**
-     * Ekran yazıları seçimi: !auto && !hazır alan → Kapalı; auto && görev && yardım && !menü && !diğer → Görev ve ipuçları;
+     * Ekran yazıları seçimi: !auto && !hazır alan → Kapalı; auto && görev && !menü && !diğer → Görev ve ipuçları (yardım
+     * türü "Tuş ipuçlarını da çevir" alt anahtarıdır, açık ya da kapalı; #1662: eski "yalnız görev" ayarı da buraya düşer);
      * auto && dört tür açık → Tümü; değilse Özel.
      */
     fun screenText(f: ChoiceFields): ScreenTextChoice = when {
         !f.autoScreenText && !f.gameAreaPresets -> ScreenTextChoice.OFF
         !f.autoScreenText -> ScreenTextChoice.CUSTOM
         f.screenTextMission && f.screenTextHelp && f.screenTextMenus && f.screenTextOther -> ScreenTextChoice.ALL
-        f.screenTextMission && f.screenTextHelp && !f.screenTextMenus && !f.screenTextOther -> ScreenTextChoice.MISSION_AND_HELP
+        f.screenTextMission && !f.screenTextMenus && !f.screenTextOther -> ScreenTextChoice.MISSION_AND_HELP
         else -> ScreenTextChoice.CUSTOM
     }
 
-    /** Ekran yazıları seçimini yazar; Özel hiçbir şeyi değiştirmez, screenTextPhone'a hiçbir zaman dokunulmaz. */
+    /**
+     * Ekran yazıları seçimini yazar; Özel hiçbir şeyi değiştirmez, screenTextPhone'a hiçbir zaman dokunulmaz. Görev ve
+     * ipuçlarına geçerken "Tuş ipuçlarını da çevir" (screenTextHelp) korunur; yalnız Özel'den geçerken açılır.
+     */
     fun withScreenText(f: ChoiceFields, choice: ScreenTextChoice): ChoiceFields = when (choice) {
         ScreenTextChoice.OFF -> f.copy(autoScreenText = false, gameAreaPresets = false)
-        ScreenTextChoice.MISSION_AND_HELP -> f.copy(autoScreenText = true, screenTextMission = true, screenTextHelp = true,
+        ScreenTextChoice.MISSION_AND_HELP -> f.copy(autoScreenText = true, screenTextMission = true,
+            screenTextHelp = f.screenTextHelp || screenText(f) == ScreenTextChoice.CUSTOM,
             screenTextMenus = false, screenTextOther = false, gameAreaPresets = true)
         ScreenTextChoice.ALL -> f.copy(autoScreenText = true, screenTextMission = true, screenTextHelp = true,
             screenTextMenus = true, screenTextOther = true, gameAreaPresets = true)
         ScreenTextChoice.CUSTOM -> f
     }
+
+    /**
+     * Görev ve ipuçlarının alt anahtarı "Tuş ipuçlarını da çevir" (#1662; varsayılan açık): yardım türü (screenTextHelp).
+     * Kapalıyken haritanın tuş çubuğu, sekme adları ve yardım kutuları çevrilmez; görev kartı ve açıklaması çevrilir.
+     * Ekranda yalnız Görev ve ipuçları seçiliyken görünür.
+     */
+    fun buttonPrompts(f: ChoiceFields): Boolean = f.screenTextHelp
+
+    /** "Tuş ipuçlarını da çevir"i yazar: yalnız screenTextHelp değişir. */
+    fun withButtonPrompts(f: ChoiceFields, on: Boolean): ChoiceFields = f.copy(screenTextHelp = on)
 
     /** GTA 6 telefonu seçimi: telefon okunmuyorsa Kapalı; phoneMessagesPanel → Yanda panel; değilse Balonların üstünde. */
     fun gamePhone(f: ChoiceFields): GamePhoneChoice = when {

@@ -15,7 +15,7 @@ import org.junit.Test
  */
 class SettingsChoicesTest {
     private val fixture = JSONObject(Fixtures.text("settings-choices.json"))
-    private val groups = listOf("screenText", "gamePhone", "gamePacks", "pace", "nameColor")
+    private val groups = listOf("screenText", "buttonPrompts", "gamePhone", "gamePacks", "pace", "nameColor")
 
     private fun mode(name: String) = NameColorMode.valueOf(name.uppercase())
 
@@ -61,6 +61,7 @@ class SettingsChoicesTest {
 
     private fun read(group: String, f: ChoiceFields): String = when (group) {
         "screenText" -> camel(SettingsChoices.screenText(f).name)
+        "buttonPrompts" -> if (SettingsChoices.buttonPrompts(f)) "on" else "off"
         "gamePhone" -> camel(SettingsChoices.gamePhone(f).name)
         "gamePacks" -> camel(SettingsChoices.gamePacks(f).name)
         "pace" -> SettingsChoices.pace(f)?.name?.lowercase() ?: "custom"
@@ -68,6 +69,7 @@ class SettingsChoicesTest {
     }
 
     private fun write(group: String, choice: String, f: ChoiceFields): ChoiceFields = when (group) {
+        "buttonPrompts" -> SettingsChoices.withButtonPrompts(f, choice == "on")
         "screenText" -> SettingsChoices.withScreenText(f, ScreenTextChoice.entries.first { camel(it.name) == choice })
         "gamePhone" -> SettingsChoices.withGamePhone(f, GamePhoneChoice.entries.first { camel(it.name) == choice })
         "gamePacks" -> SettingsChoices.withGamePacks(f, GamePacksChoice.entries.first { camel(it.name) == choice })

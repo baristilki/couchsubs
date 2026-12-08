@@ -519,6 +519,10 @@ class AppSettings(context: Context) : AreaStore {
     val screenTextChoice: ScreenTextChoice get() = SettingsChoices.screenText(choiceFields)
     fun setScreenTextChoice(choice: ScreenTextChoice) = applyChoiceFields(SettingsChoices.withScreenText(choiceFields, choice))
 
+    /** Görev ve ipuçlarının alt anahtarı "Tuş ipuçlarını da çevir" (#1662; screenTextHelp). */
+    val translatesButtonPrompts: Boolean get() = SettingsChoices.buttonPrompts(choiceFields)
+    fun setTranslatesButtonPrompts(on: Boolean) = applyChoiceFields(SettingsChoices.withButtonPrompts(choiceFields, on))
+
     /** GTA 6 telefonu: Kapalı · Yanda panel · Balonların üstünde. */
     val gamePhoneChoice: GamePhoneChoice get() = SettingsChoices.gamePhone(choiceFields)
     fun setGamePhoneChoice(choice: GamePhoneChoice) = applyChoiceFields(SettingsChoices.withGamePhone(choiceFields, choice))
@@ -542,6 +546,9 @@ class AppSettings(context: Context) : AreaStore {
     fun lastGame(console: String): String? = prefs.getString("lastGame.$console", null)
 
     fun rememberGame(console: String, name: String) = prefs.edit().putString("lastGame.$console", name).apply()
+
+    /** Bu konsolda hatırlanan oyun silinir ("Seçimi kaldır", #1731). */
+    fun forgetGame(console: String) = prefs.edit().remove("lastGame.$console").apply()
 
     var keepScreenOn: Boolean
         get() = prefs.getBoolean("keepScreenOn", true)
@@ -587,6 +594,11 @@ class AppSettings(context: Context) : AreaStore {
         get() = enumOr(prefs.getString("tvDisplayMode", null), com.couchsubs.mobile.core.TvDisplayMode.AUTO)
         set(value) = prefs.edit().putString("tvDisplayMode", value.name).apply()
 
+    /** Katmanda TV resmi büyütüyor mu (Mac, Windows ve iPhone'daki "TV görüntüyü büyütüyor mu" seçimi). */
+    var tvOverlayZoom: com.couchsubs.mobile.core.TvOverlayZoom
+        get() = enumOr(prefs.getString("tvOverlayZoom", null), com.couchsubs.mobile.core.TvOverlayZoom.AUTO)
+        set(value) = prefs.edit().putString("tvOverlayZoom", value.name).apply()
+
     /**
      * TV'de çevirinin yeri: İngilizce altyazının üstünü örtsün (varsayılan), üstünde, altında ya da sabit yükseklikte.
      * Üstünde/altında seçilince oyundaki İngilizce altyazı da görünür (Mac ve Windows'taki Yeri seçimi, iPhone ile aynı).
@@ -613,7 +625,8 @@ class AppSettings(context: Context) : AreaStore {
         get() = SubtitleStyle(fontSize = fontSize, placement = tvPlacement,
             bottomPercent = tvBottomPercent, background = tvBackground, backgroundShape = tvBackgroundShape, corners = corners, bold = bold, textColor = textColor,
             stackPrevious = stackPrevious, displayMode = tvDisplayMode, backgroundColor = backgroundColor, textHex = textHex,
-            nameColorMode = nameColorMode, nameHex = nameHex, characterColors = characterColors, nameOnly = nameOnly, hdmiInput = hdmiInput)
+            nameColorMode = nameColorMode, nameHex = nameHex, characterColors = characterColors, nameOnly = nameOnly, hdmiInput = hdmiInput,
+            overlayZoom = tvOverlayZoom)
 
     /**
      * TV'deki yazı boyu (Mac/iPhone style.fontSize; Ayarlar › Altyazı Görünümü › Yazı Boyutu 16–50 px kaydırıcısı bunu
@@ -823,7 +836,7 @@ class AppSettings(context: Context) : AreaStore {
         /** Görünüm ayarlarının kayıt adları: biri değişince TV'ye yeni görünüm gider. */
         val STYLE_KEYS = setOf("subtitleScale", "fontSize", "textColor", "textHex", "tvFontSize", "tvBackground", "backgroundColor",
             "tvBackgroundShape", "corners", "bold", "stackPrevious", "tvDisplayMode", "tvPlacement", "tvBottomPercent", "nameColorMode", "nameHex",
-            "characterColors", "nameOnly", "hdmiInput", "speakerColors")
+            "characterColors", "nameOnly", "hdmiInput", "speakerColors", "tvOverlayZoom")
 
         /** Oyunun dili seçenekleri (Mac/iPhone LanguageCard ile aynı sıra). */
         val GAME_LANGUAGES = listOf("en", "ja", "de", "fr", "es")
@@ -841,6 +854,21 @@ class AppSettings(context: Context) : AreaStore {
     var console: RegisteredConsole?
         get() = secrets.get("console")?.let(RegisteredConsole::fromJson)
         set(value) = secrets.put("console", value?.toJson())
+
+    /**
+     * Girişten gelen hesap kimliği kaydedilir. Başka bir hesapla girildiyse eski hesabın PS5 eşleşmesi ve giriş şifresi
+     * silinir ([PsnAccountSwitch]); dönen true: eşleşme silindi, çağıran çeviriyi durdurur ve PS5 yeniden eşlenir
+     * (iPhone/Mac adoptAccountId, Windows AdoptAccountId ile aynı).
+     */
+    fun adoptAccountId(id: ByteArray): Boolean {
+        val drops = PsnAccountSwitch.dropsPairing(accountId, id, console != null, loginPasscode != null)
+        if (drops) {
+            console = null
+            loginPasscode = null
+        }
+        accountId = id
+        return drops
+    }
 
     /** Konsol türü; seçilmediyse null (kurulumda sorulur). Eski kurulumlar PlayStation sayılır. */
     var platformChoice: ConsolePlatform?

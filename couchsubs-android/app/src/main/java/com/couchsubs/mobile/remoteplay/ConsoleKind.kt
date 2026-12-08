@@ -12,6 +12,43 @@ enum class ConsoleKind(val displayName: String, val genitive: String, internal v
 
         /** Yerel aramanın tür bitleri (couchsubs-jni.c: 1 PS5, 2 PS4). */
         fun nativeMask(kinds: Collection<ConsoleKind>): Int = kinds.fold(0) { mask, kind -> mask or kind.nativeBit }
+
+        private val ps5Genitive = Regex("PS5'in(?!\\p{L})")
+        private const val TURKISH_LETTERS = "çğıöşüÇĞİÖŞÜ"
+        /** Türü bilinmeyen konsolun Türkçe ekli adları (uzun ek önce). */
+        private val neutralSuffixes = listOf("PS5'teki" to "konsoldaki", "PS5'ten" to "konsoldan", "PS5'te" to "konsolda",
+            "PS5'in" to "konsolun", "PS5'le" to "konsolla", "PS5'i" to "konsolu", "PS5'e" to "konsola")
+            .map { (from, to) -> Regex(Regex.escape(from) + "(?!\\p{L})") to to }
+        private val sentenceStart = Regex("(^|[.!?:]\\s+)(konsol|console)")
+
+        /**
+         * Türü bilinmeyen konsol için PS5 metni (elle yazılan adres yanıt vermedi, tür "Otomatik"; #1672): "PS5'i eşle" →
+         * "Konsolu eşle", "PS5 yanıt vermedi" → "Konsol yanıt vermedi", "the PS5" → "the console". "PS5 / PS4" olduğu gibi
+         * kalır. Mac/iPhone `ConsoleKind.neutral`, Windows `ConsoleNames.Neutral` ile aynı kural.
+         */
+        fun neutral(text: String): String {
+            val keep = "\u0000"
+            var out = text.replace("PS5 / PS4", keep)
+            val turkish = out.any { it in TURKISH_LETTERS }
+            for ((pattern, word) in neutralSuffixes) out = out.replace(pattern, word)
+            out = out.replace("PS5's", "console's").replace("PS5", if (turkish) "konsol" else "console")
+            out = out.replace(sentenceStart) { it.groupValues[1] + it.groupValues[2].replaceFirstChar { c -> c.uppercaseChar() } }
+            return out.replace(keep, "PS5 / PS4")
+        }
+
+        /** [kind] biliniyorsa onun adıyla ([named]), bilinmiyorsa (null) nötr ([neutral]). */
+        fun label(kind: ConsoleKind?, text: String): String = kind?.named(text) ?: neutral(text)
+        private val ps5Accusative = Regex("PS5'i(?!\\p{L})")
+    }
+
+    /**
+     * Konsolun adını taşıyan durum metni (bağlanıyor, ulaşılamıyor, kopma nedenleri; TV notu) bu konsolun adıyla (#1648).
+     * Metinler PS5 için yazılı; PS4'te ad ve Türkçe ekleri uyarlanır ("PS5'in" → "PS4'ün", "PS5'i" → "PS4'ü"; "'e", "'te",
+     * "'ten" aynı kalır). Mac/iPhone `ConsoleKind.named`, Windows `ConsoleNames.Named` ile aynı kural.
+     */
+    fun named(text: String): String = when (this) {
+        PS5 -> text
+        PS4 -> text.replace(ps5Genitive, "PS4'ün").replace(ps5Accusative, "PS4'ü").replace("PS5", "PS4")
     }
 }
 

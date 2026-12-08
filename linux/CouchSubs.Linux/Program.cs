@@ -71,7 +71,8 @@ internal static class Panel
 {
     private sealed record PsnRequest(string Redirect);
     private sealed record ManualAccountRequest(string AccountId);
-    private sealed record RegisterRequest(string Host, string Pin);
+    /// <summary><c>Kind</c>: elle eklemede konsol türü ("PS5", "PS4"; boş ya da yoksa Otomatik, #1672).</summary>
+    private sealed record RegisterRequest(string Host, string Pin, string? Kind = null);
     private sealed record PairRequest(string Name, string Host, TvBrand Brand);
     private sealed record PassphraseRequest(string Passphrase);
     private sealed record HostRequest(string Host);
@@ -95,7 +96,12 @@ internal static class Panel
         app.MapPost("/api/psn", (PsnRequest body) => Act(ui, () => controller.CompletePsnLoginAsync(ParseRedirect(body.Redirect))));
         app.MapPost("/api/psn/manual", (ManualAccountRequest body) => Act(ui, () => SaveManualAccountId(controller, body.AccountId)));
         app.MapGet("/api/consoles", () => Query(ui, async () => (object)await controller.DiscoverConsolesAsync()));
-        app.MapPost("/api/register", (RegisterRequest body) => Act(ui, () => controller.RegisterAsync(body.Host.Trim(), body.Pin)));
+        app.MapPost("/api/register", (RegisterRequest body) => Act(ui, () => controller.RegisterAsync(body.Host.Trim(), body.Pin, body.Kind switch
+        {
+            "PS5" => ConsoleTarget.Ps5V1,
+            "PS4" => ConsoleTarget.From(ConsoleKind.PS4, null),
+            _ => null,
+        })));
         app.MapGet("/api/tvs", () => Query(ui, async () => (object)await controller.DiscoverTvsAsync()));
         // Aramada çıkmayan TV'nin adresi: LG mi Samsung mu olduğu TV'ye sorulur (Windows'taki elle ekleme gibi, #617).
         app.MapGet("/api/tv-at", (string host) => Query(ui, async () => (object)await LgDiscovery.TvAtAsync(

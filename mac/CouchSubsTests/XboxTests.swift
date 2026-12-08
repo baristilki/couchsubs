@@ -286,6 +286,17 @@ final class XboxModelTests: XCTestCase {
         XCTAssertTrue(unknown.contains("0x80070005"))
         XCTAssertFalse(unknown.contains("{"))
     }
+
+    /// #1679, #1646: görüntü gelmeyince önce oyunu kapatıp açma (Xbox düğmesi › Menü › Çık), sonra Xbox'ı 10 sn basılı
+    /// tutarak kapatma önerilir (dil ne olursa olsun yol "›" ile, süre "10" ile yazılır).
+    func testNoPictureAdviceClosesTheGameBeforeTheXboxRestart() throws {
+        for kind in [XboxStopKind.stuckPicture, .noPicture] {
+            let text = XboxText.stopped(kind, "")
+            let path = try XCTUnwrap(text.range(of: "›"), text)
+            let seconds = try XCTUnwrap(text.range(of: "10"), text)
+            XCTAssertLessThan(path.lowerBound, seconds.lowerBound, text)
+        }
+    }
 }
 
 /// Ortak oturumun (iPhone ve Mac) hizmet yanıtlarına tepkisi: WebRTC el sıkışmasına gelmeden biten durumlar.

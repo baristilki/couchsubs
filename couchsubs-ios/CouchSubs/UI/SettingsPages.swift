@@ -404,6 +404,13 @@ private struct ReadingPage: View {
                 if choice == .custom {
                     CustomChoiceNote(hint: "Your earlier choice of text types is kept. Pick one above to change it.")
                 }
+                // Görev ve İpuçları'nın alt anahtarı (#1662; `screenTextHelp`): kapalıyken tuş çubukları, sekme adları ve
+                // yardım kutuları çevrilmez, görev kartı çevrilir. Mac, Windows ve Android'de aynı yerde.
+                if choice == .missionAndHelp {
+                    SettingSwitch(title: "Translate button prompts too",
+                                  subtitle: "When off, button bars like Add Marker and Set Destination, tab names and help boxes are not translated; objective cards still are.",
+                                  isOn: $model.settings.translatesButtonPrompts)
+                }
                 // Okuma alanı Tam ekranken otomatik ekran yazısı çalışmaz (`extraAreasPausedByFullScreen`; #1385).
                 if choice != .off, model.settings.extraAreasPausedByFullScreen {
                     Text("Doesn't work while the reading area is Full Screen; pick Bottom above to turn it on.")
@@ -669,6 +676,18 @@ private struct AdvancedPage: View {
                             hint: "Automatic uses Overlay whenever the TV app allows it: the TV shows the PS5 on its own HDMI input and the subtitles appear on top. On some TVs the picture stays black inside the CouchSubs TV app. To show the PS5 inside the CouchSubs TV app instead, choose Inside the app; the TV app then never switches to Overlay by itself: if no picture arrives, it reopens the HDMI input and lists the inputs, and you can choose Overlay there. With Overlay the TV also keeps its picture mode, Game mode and HDR. The TV app from Google Play has no Overlay mode: there Automatic stays inside the app, and the TV says so on screen if Overlay is chosen.") {
                     SegmentedTabs(options: [TVDisplayMode.auto: "Automatic", .inApp: "Inside the app", .overlay: "Overlay"],
                                   selection: $model.settings.style.displayMode)
+                }
+                // Katmanda TV resmi büyütüyor mu (Mac Ayarlar ve Android ile aynı): bilinince örtü İngilizce satır boyunda kalır.
+                if model.settings.style.displayMode != .inApp {
+                    SettingUnit(title: "Does the TV zoom the picture?",
+                                hint: "Overlay only. Some TVs slightly enlarge the PS5 picture on their own HDMI input, which moves the English subtitle. Test on TV makes the cover see-through for a minute and frames the subtitle: if the English fits the red frame, choose No; if it fits the green one, choose Yes. With Not sure the cover hides both places and is taller.") {
+                        VStack(alignment: .leading, spacing: Mobile.Space.gap) {
+                            SegmentedTabs(options: [TVOverlayZoom.auto: "Not sure", .none: "No, it doesn't zoom", .zoomed: "Yes, it zooms"],
+                                          selection: $model.settings.style.overlayZoom)
+                            Button("Test on TV") { model.sendZoomTest() }
+                                .buttonStyle(DSButtonStyle(kind: .secondary))
+                        }
+                    }
                 }
             }
         }

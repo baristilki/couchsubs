@@ -33,6 +33,15 @@ public sealed class SceneTextMemory
     public const int Capacity = 40;
     /// <summary>Telefonun ekranında okunup atılan satırın nedeni.</summary>
     public const string PhoneReason = "telefon yazısı";
+
+    /// <summary>
+    /// Telefonun ekranında atılan kısa düğme/etiket satırı ("Call", "Open"; <see cref="MinLetters"/> harften kısa) en az bu
+    /// kadar harfliyse hatırlanır ve yalnız harfleri birebir aynı, konuşma izi (<see cref="SceneText.LooksSpoken"/>)
+    /// taşımayan okunuşu çıkarılır. Kullanıcı bildirimi (#1411, Mac beta.122, GTA 6): telefon kapanırken ekranındaki "Call"
+    /// düğmesi bir sonraki karede tek başına okunup paketten "Ara." diye altyazıya veriliyordu. "Yeah." gibi noktalamalı
+    /// kısa konuşma dokunulmaz. Mac/iPhone (phoneLetters) ve Android (PHONE_LETTERS) aynı.
+    /// </summary>
+    public const int PhoneLetters = 3;
     /// <summary>Günlükte atılma nedeni (ardından ilk atılışın nedeni yazılır).</summary>
     public const string Reason = "az önce sahne yazısı sayılan satırın yeniden okunuşu";
     /// <summary>
@@ -78,7 +87,7 @@ public sealed class SceneTextMemory
         foreach (var line in lines)
         {
             var key = TextMatch.Normalize(line);
-            if (!IsLongEnough(key)) continue;
+            if (!IsLongEnough(key) && !(reason == PhoneReason && Letters(key).Length >= PhoneLetters)) continue;
             entries.RemoveAll(entry => entry.Text == key);
             entries.Add(new Entry(key, reason, time));
         }
@@ -145,8 +154,15 @@ public sealed class SceneTextMemory
     {
         if (SpeakerPrefix.Parse(text) is not null) return null;
         var key = TextMatch.Normalize(text);
-        if (!IsLongEnough(key)) return null;
         var letters = Letters(key);
+        if (!IsLongEnough(key))
+        {
+            // Telefonun kısa düğme/etiket satırı (PhoneLetters).
+            if (letters.Length < PhoneLetters || SceneText.LooksSpoken(text)) return null;
+            for (var i = entries.Count - 1; i >= 0; i--)
+                if (entries[i].Reason == PhoneReason && Letters(entries[i].Text) == letters) return entries[i];
+            return null;
+        }
         for (var i = entries.Count - 1; i >= 0; i--)
         {
             var entry = entries[i];

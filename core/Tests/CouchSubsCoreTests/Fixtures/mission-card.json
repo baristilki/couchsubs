@@ -644,6 +644,258 @@
      "helpCorner": false
     }
    ]
+  },
+  {
+   "name": "#1717 Xbox portreli kart: üstte kategori başlığı, başlık portrenin sağında, 'ⓘ Safe code' bilgi satırı alt başlık, kartın solunda uzaklık",
+   "lines": [
+    {
+     "text": "YASMANI'S JEWELRY JOBS",
+     "box": [
+      0.545,
+      0.388,
+      0.67,
+      0.411
+     ]
+    },
+    {
+     "text": "HIT CASA DE EMPEÑO",
+     "box": [
+      0.546,
+      0.43,
+      0.713,
+      0.474
+     ]
+    },
+    {
+     "text": "529 m",
+     "box": [
+      0.496,
+      0.492,
+      0.528,
+      0.518
+     ]
+    },
+    {
+     "text": "Safe code: 1680",
+     "box": [
+      0.561,
+      0.496,
+      0.673,
+      0.519
+     ]
+    },
+    {
+     "text": "Yasmani is after a buffalo skull chain",
+     "box": [
+      0.546,
+      0.536,
+      0.781,
+      0.565
+     ]
+    },
+    {
+     "text": "that's stored in a safe here.",
+     "box": [
+      0.546,
+      0.572,
+      0.726,
+      0.602
+     ]
+    },
+    {
+     "text": "INVITE JASON 22",
+     "box": [
+      0.565,
+      0.633,
+      0.656,
+      0.662
+     ]
+    }
+   ],
+   "cards": [
+    {
+     "title": "HIT CASA DE EMPEÑO",
+     "subtitles": [
+      "Safe code: 1680"
+     ],
+     "body": [
+      "Yasmani is after a buffalo skull chain that's stored in a safe here."
+     ],
+     "details": [],
+     "helpCorner": false
+    }
+   ]
+  },
+  {
+   "name": "#1717 kartın sağında, açıklamanın hizasında haritanın yer adı (Vice Beach): kartı bölmez",
+   "lines": [
+    {
+     "text": "WATCH THE REAL DIMEZ",
+     "box": [
+      0.576,
+      0.426,
+      0.727,
+      0.457
+     ]
+    },
+    {
+     "text": "Vice Beacl",
+     "box": [
+      0.881,
+      0.468,
+      0.999,
+      0.504
+     ]
+    },
+    {
+     "text": "Join Dre'Quan and watch the Real",
+     "box": [
+      0.545,
+      0.473,
+      0.765,
+      0.499
+     ]
+    },
+    {
+     "text": "2.58 km",
+     "box": [
+      0.488,
+      0.494,
+      0.529,
+      0.519
+     ]
+    },
+    {
+     "text": "Dimez perform their new track at the",
+     "box": [
+      0.545,
+      0.507,
+      0.789,
+      0.538
+     ]
+    },
+    {
+     "text": "Jack of Hearts.",
+     "box": [
+      0.545,
+      0.545,
+      0.645,
+      0.571
+     ]
+    },
+    {
+     "text": "* INVITE JASON 22",
+     "box": [
+      0.544,
+      0.599,
+      0.656,
+      0.631
+     ]
+    }
+   ],
+   "cards": [
+    {
+     "title": "WATCH THE REAL DIMEZ",
+     "subtitles": [],
+     "body": [
+      "Join Dre'Quan and watch the Real Dimez perform their new track at the Jack of Hearts."
+     ],
+     "details": [
+      "* INVITE JASON 22"
+     ],
+     "helpCorner": false
+    }
+   ]
+  },
+  {
+   "name": "#1717 noktalı kısaltmayla biten başlık (HIT DONOVAN BANKS & CO.), simgesi 'i' okunan bilgi satırı, açıklamanın ilk satırının kutusu alttakine biniyor",
+   "lines": [
+    {
+     "text": "Catalan Bay",
+     "box": [
+      0.78,
+      0.31,
+      0.855,
+      0.338
+     ]
+    },
+    {
+     "text": "YASMANI'S JEWELRY JOBS",
+     "box": [
+      0.547,
+      0.388,
+      0.67,
+      0.411
+     ]
+    },
+    {
+     "text": "HIT DONOVAN BANKS & CO.",
+     "box": [
+      0.576,
+      0.439,
+      0.75,
+      0.475
+     ]
+    },
+    {
+     "text": "i Safe code: 0104",
+     "box": [
+      0.548,
+      0.494,
+      0.676,
+      0.522
+     ]
+    },
+    {
+     "text": "Yasmani is after an amethyst necklace",
+     "box": [
+      0.546,
+      0.525,
+      0.796,
+      0.579
+     ]
+    },
+    {
+     "text": "4.48 km",
+     "box": [
+      0.484,
+      0.537,
+      0.523,
+      0.562
+     ]
+    },
+    {
+     "text": "that's stored in a safe here.",
+     "box": [
+      0.547,
+      0.576,
+      0.725,
+      0.599
+     ]
+    },
+    {
+     "text": "INVITE JASON",
+     "box": [
+      0.565,
+      0.636,
+      0.656,
+      0.661
+     ]
+    }
+   ],
+   "cards": [
+    {
+     "title": "HIT DONOVAN BANKS & CO.",
+     "subtitles": [
+      "i Safe code: 0104"
+     ],
+     "body": [
+      "Yasmani is after an amethyst necklace that's stored in a safe here."
+     ],
+     "details": [],
+     "helpCorner": false
+    }
+   ]
   }
  ]
 }

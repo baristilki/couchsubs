@@ -58,7 +58,6 @@ object SubtitleSegmenter {
             block.clear()
             pendingSeparator = "\n"
         }
-        var labelled = false
         for (raw in text.replace("\r\n", "\n").split('\n')) {
             val line = raw.trim()
             if (line.isEmpty()) continue
@@ -66,10 +65,7 @@ object SubtitleSegmenter {
             // konuşan adı saydığı satır (SpeakerPrefix: "JASON : …", "Lucia：…") da yeni konuşmadır; aynı anda konuşan iki
             // kişinin satırı tek satıra birleşiyordu (beta.103 bildirimi; Windows, Mac ve iPhone aynı).
             val named = speakerLabel(line) != null || SpeakerPrefix.split(line) != null
-            if (named || dialogueDash.containsMatchIn(line) || startsReply(line, block.toString(), labelled)) {
-                flushBlock()
-                labelled = named
-            }
+            if (named || dialogueDash.containsMatchIn(line) || startsReply(line, block.toString())) flushBlock()
             if (block.isNotEmpty()) block.append(' ')
             block.append(line)
         }
@@ -78,18 +74,38 @@ object SubtitleSegmenter {
     }
 
     /**
-     * Konuşan adıyla başlayan blok cümle sonuyla bitmişken büyük harfle başlayan satır, altındaki başka konuşanın cevabıdır
+     * Cümle sonuyla (. ! ? …) biten satırın altında büyük harfle başlayan satır, altındaki başka konuşanın cevabıdır
      * ("Raul: Keep that in, okay?" / "Okay."): oyun aynı anda konuşan iki kişiyi alt alta gösterir, alttakinin renkli adı
-     * çoğu karede okunmaz. Sarma sayılıp birleşince iki kişinin sözü tek satırda, ilk konuşanın adıyla görünüyordu
-     * (GitHub #1443, GTA 6). Satır kendi satırında kalır; çevrilen cümleler aynıdır, yalnız satır sonu oyundaki gibidir.
-     * Adsız blokta ve küçük harfle süren satırda sarma kuralı değişmez. Windows, Mac ve iPhone aynı.
+     * çoğu karede okunmaz. Sarma sayılıp birleşince iki kişinin sözü tek satırda görünüyordu (GitHub #1443, GTA 6). Üstteki
+     * satırın adı da ilk karede okunmayabilir: cümle adsız çevrilir, ad sonradan okununca ekrandaki çeviriye eklenir
+     * (SubtitlePipeline nameRead) ve iki kişinin sözü yine tek satırda kalıyordu ("Roxy: Hayatta olmaz. Jordan'ın kuzenini
+     * arayacağım. O kim?"; #1576 beta.121). Bu yüzden adsız blokta da satır kendi satırında kalır. Cümleler bu sınırda zaten
+     * ayrı çevrildiği için çeviri değişmez; yalnız aradaki ayraç boşluk yerine satır sonu olur (oyundaki gibi). Küçük harfle
+     * süren sarma ve kısaltma ("Mr.") eskisi gibi birleşir. Windows, Mac ve iPhone aynı.
      */
-    internal fun startsReply(line: String, block: String, labelled: Boolean): Boolean {
-        if (!labelled || block.isEmpty()) return false
+    internal fun startsReply(line: String, block: String): Boolean {
+        if (block.isEmpty()) return false
         val end = block.trim().trimEnd('"', '\'', '”', '’', ')', ']')
-        if (end.isEmpty() || end.last() !in ".!?…" || endsWithAbbreviation(end)) return false
+        // Sözü kesilen konuşma ("Mia: Yeah, maybe we can-" / "Don't fucking move!", "…house?-" / "Because,"; #1576 beta.121):
+        // tireyle biten satırın altında büyük harfle başlayan satır da cevaptır. Küçük harfle süren bölünmüş sözcük
+        // ("rein-fucking-" / "carcerated.") birleşir.
+        val interrupted = end.length >= 2 && end.last() in "-–—" && !end[end.length - 2].isWhitespace()
+        if (end.isEmpty() || (!interrupted && end.last() !in ".!?…") || endsWithAbbreviation(end)) return false
         val start = line.trimStart('"', '\'', '“', '‘', '¿', '¡')
-        return start.isNotEmpty() && start[0].isUpperCase()
+        if (start.isEmpty()) return false
+        if (start[0].isUpperCase()) return true
+        // Tam cümleyle biten satırın altında küçük harfle başlayan satır, aynı anda konuşan öteki kişinin sözünün sürmesidir
+        // ("Andy: Please tell me you have a Manifestick." / "power, to live their best lives."; #1576 beta.121 GTA 6): sarma
+        // tam cümleden sonra küçük harfle başlamaz. Üç nokta ("Wait..." / "what?"), kısaltma ve noktalı kısaltma ("p.m.",
+        // "U.S.") sarma sayılır. Mac, iPhone ve Windows aynı.
+        return start[0].isLowerCase() && !interrupted && endsWithWord(end)
+    }
+
+    /** Satır tek bir ". ! ?" ile biten düz bir sözcükle bitiyor ("Manifestick.", "okay?"; "...", "p.m." değil). */
+    private fun endsWithWord(end: String): Boolean {
+        if (end.length < 3 || end.last() !in ".!?") return false
+        val word = end.substring(end.lastIndexOf(' ') + 1, end.length - 1)
+        return word.length >= 2 && word.all { it.isLetter() || it == '\'' || it == '’' } && word.lowercase(Locale.ROOT) !in abbreviations
     }
 
     private fun addBlock(pieces: MutableList<Piece>, original: String) {
@@ -178,6 +194,9 @@ object SubtitleSegmenter {
  * dayanıklı) aranır.
  */
 object PackLookup {
+    /** Satır sonu kod noktaları ([looseLabel]: iki noktasız etiket gövdeyle aynı satırdadır). */
+    private val NEWLINES = setOf(0x0A, 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029)
+
     /**
      * Kütüphanedeki (açık) paketlerde arar (bulanık arama oynanan oyunun paketinde); sonuçta satırın son bulunan parçasının
      * paketi yazılır. Türkçe satır ([TurkishText.looksTurkish]) aranmaz: anahtarlar İngilizcedir. PS5'in Türkçe menü satırı
@@ -221,12 +240,21 @@ object PackLookup {
             var all = true
             var skipped = false
             var subtitle = false
-            for (line in lines) {
+            val spoken = lines.any { hasLowercase(it) }
+            val left = mutableListOf<Int>()
+            for ((index, line) in lines.withIndex()) {
+                // Küçük harfli konuşmanın bloğuna düşen büyük harfli tabela satırı pakette olsa da atlanır ([isSignOverlay]).
+                if (spoken && isSignOverlay(line)) {
+                    skipped = true
+                    left.add(index)
+                    continue
+                }
                 val found = single(line, find)
                 if (found == null) {
                     // Altyazıyla aynı bloğa düşen köşe yazısı ("San Andreas", "First Person • zoom") atlanır.
                     if (isOverlay(line)) {
                         skipped = true
+                        left.add(index)
                         continue
                     }
                     all = false
@@ -243,7 +271,7 @@ object PackLookup {
             // Köşe yazısı yalnız bulunan satırlardan biri altyazıysa (küçük harf var) atlanır. Bütün satırları büyük harfli
             // tabelada ("WARNING / WE OPERATE / CAMERAS IN / THIS AREA.") bulunmayan satırlar köşe yazısı değil tabelanın
             // kendisidir: atlanınca yalnız "Uyarı / BU BÖLGE!" gösteriliyordu; tabela motorla çevrilir (Mac, Windows aynı).
-            if (all && pieces.isNotEmpty() && (!skipped || subtitle)) return result(pieces, translations)
+            if (all && pieces.isNotEmpty() && (!skipped || subtitle)) return result(pieces, translations).copy(skipped = left)
         }
 
         // Cümle cümle (etiket, tire ve ayraçlar olduğu gibi kalır).
@@ -292,6 +320,16 @@ object PackLookup {
         return words.all { word -> Character.isUpperCase(word[0]) && word.all { PackFuzzy.isLetter(it) || PackFuzzy.isDigit(it) } }
     }
 
+    /**
+     * Küçük harfsiz köşe yazısı satırı ([isOverlay]): tabela, plaka, araç adı ("STOP", "NO PARKING", "BUS", "HB65"). Küçük
+     * harfli konuşmayla aynı bloktaysa pakette bulunsa da atlanır. Kullanıcı bildirimi (#1411, Mac beta.122, GTA 6,
+     * "Yalnızca oyun paketi"): kameradaki tabela konuşmanın üstüne aynı bloğa düşüyor ("GOLIATH / Okay, dude, …"); GTA 6
+     * paketinde "Stop", "Bus", "No parking" gibi kısa satırlar da bulunduğundan tabelanın Türkçesi ("Dur!", "Otobüs")
+     * altyazının önüne ekleniyordu. Bütün satırları büyük harfli altyazı ("LUCIA: GET / DOWN!") ve noktalamalı bağırma
+     * ("RUN!") dokunulmaz. Mac ve Windows aynı.
+     */
+    fun isSignOverlay(line: String): Boolean = isOverlay(line) && !hasLowercase(line) && line.any { it.isLetter() }
+
     /** Satırda küçük harf var mı (altyazı satırı; tabela ve köşe yazısı çoğunlukla büyük harflidir). */
     fun hasLowercase(line: String): Boolean {
         var index = 0
@@ -336,7 +374,12 @@ object PackLookup {
             var end = position
             while (end < points.size && !PackFuzzy.isSpace(points[end])) end++
             if (end >= points.size || !Character.isUpperCase(points[position]) || !nameLike(points.copyOfRange(position, end), 2)) return null
-            while (end < points.size && PackFuzzy.isSpace(points[end])) end++
+            // İki noktasız etiket gövdeyle aynı satırdadır: üst satırdaki tabela ("GLOBAT / What's your problem, asshole?")
+            // etiket sayılınca altyazının önüne olduğu gibi ekleniyordu (#1411). Mac ve Windows aynı.
+            while (end < points.size && PackFuzzy.isSpace(points[end])) {
+                if (points[end] in NEWLINES) return null
+                end++
+            }
             position = end
             if (position + 1 < points.size && Character.isUpperCase(points[position]) && Character.isLowerCase(points[position + 1])) {
                 return text(0, position).trim() + " " to text(position, points.size).trim()

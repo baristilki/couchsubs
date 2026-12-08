@@ -20,7 +20,7 @@ public class SettingsChoicesTests
         System.IO.Path.Combine(System.IO.Path.GetDirectoryName(source)!, "..", "..", "..", "core", "Tests", "CouchSubsCoreTests", "Fixtures",
             "settings-choices.json"))).RootElement;
 
-    private static readonly string[] Groups = ["screenText", "gamePhone", "gamePacks", "pace", "nameColor"];
+    private static readonly string[] Groups = ["screenText", "buttonPrompts", "gamePhone", "gamePacks", "pace", "nameColor"];
 
     private static NameColorMode Mode(string name) => name switch
     {
@@ -101,6 +101,7 @@ public class SettingsChoicesTests
         {
             ScreenTextChoice.Off => "off", ScreenTextChoice.MissionAndHelp => "missionAndHelp", ScreenTextChoice.All => "all", _ => "custom",
         },
+        "buttonPrompts" => s.TranslatesButtonPrompts() ? "on" : "off",
         "gamePhone" => s.GamePhoneChoiceOf() switch { GamePhoneChoice.Off => "off", GamePhoneChoice.Panel => "panel", _ => "bubbles" },
         "gamePacks" => s.GamePacksChoiceOf() switch { GamePacksChoice.Off => "off", GamePacksChoice.PackOnly => "packOnly", _ => "on" },
         "pace" => s.TranslationPaceOf() switch
@@ -116,6 +117,7 @@ public class SettingsChoicesTests
         {
             "off" => ScreenTextChoice.Off, "missionAndHelp" => ScreenTextChoice.MissionAndHelp, "all" => ScreenTextChoice.All, _ => ScreenTextChoice.Custom,
         }),
+        "buttonPrompts" => s.WithButtonPrompts(choice == "on"),
         "gamePhone" => s.WithGamePhoneChoice(choice switch { "off" => GamePhoneChoice.Off, "panel" => GamePhoneChoice.Panel, _ => GamePhoneChoice.Bubbles }),
         "gamePacks" => s.WithGamePacksChoice(choice switch { "off" => GamePacksChoice.Off, "packOnly" => GamePacksChoice.PackOnly, _ => GamePacksChoice.On }),
         "pace" => s.WithTranslationPace(choice switch

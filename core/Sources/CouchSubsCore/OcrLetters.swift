@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import Foundation
+
+/// Yazı tanımanın harf düzeyindeki okuma hataları; çevirmen bunları olduğu gibi taşıyor, çeviride anlamsız karakter
+/// olarak görünüyordu (#1576, beta.121 Windows günlükleri: GTA 6 ve Mortal Shell II):
+/// - Cümle sonundaki ünlem kesme okunur ("Fuck you'", "Watch your hands'", "Stop honking' You giving me…"): sözcüğe
+///   yapışık son kesme, satır sonunda ya da ardından büyük harfle yeni cümle gelirken "!" olur; "!'", "?'", ".'" kesmesi
+///   atılır. Söyleyiş kesmesi ("somethin'", "gon'", "ol'") ve satırda açılmış alıntı tırnağı varsa dokunulmaz; satırın
+///   ilk sözcüğüne yapışıp ardından cümle süren kesme konuşan adının iki noktasıdır ("Jason' We're…" → "Jason: We're…").
+/// - Büyük harfli yazıda sözcük başındaki "W" "VV" okunur ("OVA VVERE GONE"): "W" olur (İngilizcede "vv" ile başlayan
+///   sözcük yok).
+/// - Büyük harfli yazıda "T" "-r " okunur ("UNTIL -r HE UNDERMETHER ARRIVED", "YET -r HAT WAS"): ardındaki büyük harfli
+///   sözcüğe "T" olarak yapışır.
+/// - Renkli konuşan adının yanındaki "Yo", "Yup", "Y'know" bölünür ("Y o! Put that…", "Y up, he says…", "Y 'know"): satır
+///   başında birleşir.
+/// - Büyük harfli yazıda "IT'S" "I-r's" okunur ("I-r's TIME CHILD."), "NEW" "NFW" okunur ("NFW WEAPON ACQUIRED"; çeviri
+///   "Silah elde edilmedi" çıkıyordu) ve kısaltmanın kesmesi boşluk okunur ("YOU RE NOT.", "DON T", "LET S", "I M"):
+///   büyük harfli bilinen kısaltma kalıpları birleşir. Bu kurallar (repairCaps) ekran yazısında da uygulanır.
+/// Windows (OcrLetters.cs) ve Android (OcrLetters.kt) aynı kuralları uygular; ortak deneme ocr-misreads.json "letters".
+public enum OcrLetters {
+    private static let doubleV = try! NSRegularExpression(pattern: #"(?<![\p{L}'’])([Vv])[Vv](?=\p{L})"#)
+    private static let dashedT = try! NSRegularExpression(pattern: #"(?<![\p{L}\p{N}])[-–]r (?=\p{Lu}{2,}(?![\p{Ll}]))"#)
+    private static let dashedIt = try! NSRegularExpression(pattern: #"(?<![\p{L}'’])I-r(?=['’][sS](?![\p{L}]))"#)
+    private static let nfwNew = try! NSRegularExpression(pattern: #"(?<![\p{L}'’])NFW(?= \p{Lu}{2,})"#)
+    /// Küçük harfli iki sözcük arasında "of" "ot" okunur ("Rest at site ot grace", #1677; İngilizcede "ot" sözcüğü yok).
+    private static let otOf = try! NSRegularExpression(pattern: #"(?<=\p{Ll} )ot(?= \p{Ll})"#)
+    /// Kesmesi boşluk okunmuş büyük harfli kısaltma ("YOU RE", "DON T", "LET S", "I M").
+    private static let spacedContraction = try! NSRegularExpression(pattern: #"(?<![\p{L}'’])(?:(YOU|WE|THEY|WHO) (RE|VE|LL)|(DON|CAN|WON|ISN|AREN|DIDN|DOESN|WASN|WEREN|HAVEN|HASN|HADN|SHOULDN|WOULDN|COULDN|AIN) (T)|(IT|THAT|THERE|WHAT|LET|HE|SHE|WHO) (S)|(I) (M|LL|VE))(?![\p{L}'’])"#)
+    /// "Y o", "Y up": satır başında ya da konuşan adının hemen ardında ("Freddie: Y o... listen up.", #1735).
+    private static let splitYo = try! NSRegularExpression(pattern: #"^((?:\p{Lu}\p{Ll}+: )?)Y (?=(?:o|up|ep|eah|['’]know|['’]all)(?![\p{L}]))"#)
+    /// Kesmeli sözcük sonu ve ardından satır sonu ya da büyük harfle başlayan sözcük ("hands'", "honking' You").
+    private static let closingMark = try! NSRegularExpression(pattern: #"(?<=[\p{L}.!?])['’](?=$|\s+["“]?\p{Lu})"#)
+    /// Kesmeyle açılan alıntı ("'Real good.", "'my truck is big"); söyleyiş kesmeleri ("'em", "'cause") sayılmaz.
+    private static let openingQuote = try! NSRegularExpression(pattern: #"(?:^|\s)['‘’](\p{L}+)"#)
+    /// Söyleyişte sözcüğün sonundaki harfin yerine konan kesme ("gon'", "ol'", "wit'", "an'").
+    private static let droppedEndings: Set<String> = ["gon", "ol", "wit", "an", "o", "n", "fo", "lil", "tha", "th", "ya", "y", "mo"]
+    private static let elisions: Set<String> = [
+        "em", "cause", "cuz", "bout", "til", "till", "sup", "round", "kay", "n", "nother", "tis", "twas", "fore", "ere", "ey", "ay",
+    ]
+
+    /// Satırın harf hataları düzeltilmiş hali.
+    public static func repair(_ line: String) -> String {
+        var text = repairCaps(line)
+        if text.hasPrefix("Y ") || text.contains(": Y ") { text = replace(splitYo, in: text) { name in name + "Y" } }
+        if text.contains("'") || text.contains("’") { text = exclamations(text) }
+        if text.contains(";") {
+            text = replace(semicolonName, in: text) { name in notSpeakers.contains(name.lowercased()) ? name + "; " : name + ": " }
+        }
+        if text.contains(",..") || text.contains(".-.") { text = replace(mixedDots, in: text) { _ in "..." } }
+        if text.contains("..") { text = replace(twoDots, in: text) { _ in "..." } }
+        return text
+    }
+
+    /// Konuşan adının iki noktası noktalı virgül okunur ("Jason; Here go.", "Tyrone; Y'all…", GitHub #1735 GTA 6): satırın başındaki tek büyük harfli sözcükten sonraki "; " iki nokta olur (sık sözcükler "Okay;", "Well;" dokunulmaz). Üç noktanın arasına virgül ya da tire karışır ("Hey,.. you", "Shit.-. who"): üç nokta olur. Windows ve Android aynı.
+    private static let semicolonName = try! NSRegularExpression(pattern: #"^(\p{Lu}\p{Ll}+); (?=\p{L})"#)
+    private static let mixedDots = try! NSRegularExpression(pattern: #"(?<=\p{L}),\.\.(?!\.)|(?<=\p{L})\.-\.(?!\.)"#)
+    /// Noktalı virgülle biten ama konuşan adı olmayan sık sözcükler.
+    private static let notSpeakers: Set<String> = ["okay", "ok", "well", "yes", "no", "now", "then", "and", "but", "so", "fine", "sure", "right", "look", "listen", "wait", "oh", "hey", "yeah", "however", "anyway", "first", "also", "note"]
+
+    /// İki nokta: yazı tanıma üç noktanın birini kaçırıyor ("..Now I must bid farewell..", "So, go now.."). Aynı replik bir
+    /// okunuşta "..." bir okunuşta ".." olunca çeviri belleği tutmuyor, tekrar eden replik yeniden ve başka türlü
+    /// çevriliyordu (GitHub #1713, Dark Souls Remastered). Üç nokta olur; dört ve daha çok nokta dokunulmaz.
+    private static let twoDots = try! NSRegularExpression(pattern: #"(?<!\.)\.\.(?!\.)"#)
+
+    /// Yalnız harf karışmaları ("VV", "-r HE", "I-r's", "NFW", "YOU RE", "site ot grace"): ekran yazısında da güvenli (ünlem ve "Y o"
+    /// kuralları altyazıya özgü). Windows ve Android aynı.
+    public static func repairCaps(_ line: String) -> String {
+        var text = line
+        if text.contains("V") || text.contains("v") { text = replace(doubleV, in: text) { $0 == "V" ? "W" : "w" } }
+        if text.contains("-r ") || text.contains("–r ") { text = replace(dashedT, in: text) { _ in "T" } }
+        if text.contains("I-r") { text = replace(dashedIt, in: text) { _ in "IT" } }
+        if text.contains("NFW") { text = replace(nfwNew, in: text) { _ in "NEW" } }
+        if text.contains(" ot ") { text = replace(otOf, in: text) { _ in "of" } }
+        if text.contains(" ") {
+            var result = text
+            for match in spacedContraction.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+                guard let range = Range(match.range, in: result) else { continue }
+                for group in stride(from: 1, to: match.numberOfRanges, by: 2) {
+                    guard let head = Range(match.range(at: group), in: text), let tail = Range(match.range(at: group + 1), in: text) else { continue }
+                    result.replaceSubrange(range, with: "\(text[head])'\(text[tail])")
+                    break
+                }
+            }
+            text = result
+        }
+        return text
+    }
+
+    private static func exclamations(_ line: String) -> String {
+        let all = NSRange(line.startIndex..., in: line)
+        // Satırda alıntı tırnağı açılmışsa sondaki kesme onu kapatıyor olabilir.
+        for match in openingQuote.matches(in: line, range: all) {
+            guard let range = Range(match.range(at: 1), in: line) else { continue }
+            if !elisions.contains(line[range].lowercased()) { return line }
+        }
+        var result = line
+        for match in closingMark.matches(in: line, range: all).reversed() {
+            guard let range = Range(match.range, in: line) else { continue }
+            let before = line[..<range.lowerBound]
+            guard let last = before.last else { continue }
+            if ".!?".contains(last) {
+                result.replaceSubrange(range, with: "")
+                continue
+            }
+            let letters = before.reversed().prefix(while: { $0.isLetter })
+            let word = String(letters.reversed()).lowercased()
+            let wordStart = before.index(before.endIndex, offsetBy: -letters.count)
+            // Kısaltmadan sonra yapışan kesme ("can't'") atılır; satırın ilk sözcüğünden sonraki kesme konuşan adının iki
+            // noktasıdır ("Jason' We're selling…" → "Jason: We're…").
+            if wordStart > line.startIndex, "'’".contains(line[line.index(before: wordStart)]) {
+                result.replaceSubrange(range, with: "")
+                continue
+            }
+            if word.hasSuffix("in") || droppedEndings.contains(word) { continue }
+            let speaker = wordStart == line.startIndex && letters.last?.isUppercase == true && range.upperBound < line.endIndex
+            result.replaceSubrange(range, with: speaker ? ":" : "!")
+        }
+        return result
+    }
+
+    private static func replace(_ regex: NSRegularExpression, in text: String, with make: (String) -> String) -> String {
+        var result = text
+        for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let range = Range(match.range, in: result) else { continue }
+            let group = match.numberOfRanges > 1 ? Range(match.range(at: 1), in: text).map { String(text[$0]) } ?? "" : ""
+            result.replaceSubrange(range, with: make(group))
+        }
+        return result
+    }
+}

@@ -92,13 +92,17 @@ object ScreenDim {
         WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
         dimmed = false
         Log.i(TAG, wake.logLine)
+        // Kalıcı günlüğe de (iPhone altyazi.log ile aynı satır).
+        com.couchsubs.mobile.translation.TranslationLog.note(wake.logLine)
     }
 
     private fun apply(activity: Activity, automatic: Boolean) {
         dimWindow(activity)
         hint = dimmer.hintSpot
         dimmed = true
-        Log.i(TAG, ScreenDimmer.dimmedLine(automatic))
+        val line = ScreenDimmer.dimmedLine(automatic)
+        Log.i(TAG, line)
+        com.couchsubs.mobile.translation.TranslationLog.note(line)
     }
 
     /** Döndürmeden sonra yeni pencere: karartma sürüyorsa yeniden uygulanır. */

@@ -74,6 +74,7 @@ import com.couchsubs.mobile.core.SubtitlePlacement
 import com.couchsubs.mobile.core.SubtitleTextColor
 import com.couchsubs.mobile.core.TranslationPace
 import com.couchsubs.mobile.core.TvDisplayMode
+import com.couchsubs.mobile.core.TvOverlayZoom
 import com.couchsubs.mobile.remoteplay.ConsoleIpEntry
 import com.couchsubs.mobile.remoteplay.LoginPasscode
 import com.couchsubs.mobile.service.LiveState
@@ -483,6 +484,7 @@ private fun ReadingPage(onOpen: (SettingsPageId) -> Unit) {
         resets++
     }
     var screenText by remember { mutableStateOf(settings.screenTextChoice) }
+    var buttonPrompts by remember { mutableStateOf(settings.translatesButtonPrompts) }
     var phone by remember { mutableStateOf(settings.gamePhoneChoice) }
     val fullScreen = remember(resets) { settings.areaPreset == com.couchsubs.mobile.core.AreaPreset.FULL }
     Tile(Modifier.fillMaxWidth(), spacing = Tokens.Space.unit) {
@@ -493,12 +495,21 @@ private fun ReadingPage(onOpen: (SettingsPageId) -> Unit) {
                 choices.indexOf(screenText)) { index ->
                 settings.setScreenTextChoice(choices[index])
                 screenText = settings.screenTextChoice
+                buttonPrompts = settings.translatesButtonPrompts
             }
             when (screenText) {
                 ScreenTextChoice.OFF -> Caption(stringResource(R.string.ss_st_off_note))
                 ScreenTextChoice.MISSION_AND_HELP -> Caption(stringResource(R.string.ss_st_mission_note))
                 ScreenTextChoice.ALL -> Caption(stringResource(R.string.ss_st_all_note))
                 ScreenTextChoice.CUSTOM -> CustomChoiceNote(stringResource(R.string.ss_st_custom_note))
+            }
+            // Görev ve İpuçları'nın alt anahtarı (#1662; screenTextHelp): kapalıyken tuş çubukları, sekme adları ve yardım
+            // kutuları çevrilmez, görev kartı çevrilir. Mac, Windows ve iPhone'da aynı yerde.
+            if (screenText == ScreenTextChoice.MISSION_AND_HELP) {
+                SwitchRow(stringResource(R.string.ss_st_button_prompts), stringResource(R.string.ss_st_button_prompts_note), buttonPrompts) {
+                    settings.setTranslatesButtonPrompts(it)
+                    buttonPrompts = settings.translatesButtonPrompts
+                }
             }
             // Okuma alanı Tam ekranken otomatik ekran yazısı çalışmaz (TranslationService.offerScreenText; #1385).
             if (screenText != ScreenTextChoice.OFF && fullScreen) Caption(stringResource(R.string.ss_st_full_note), Tokens.Color.accentText)
@@ -665,6 +676,8 @@ private fun EngineTile(settings: AppSettings, onEngine: (EngineChoice) -> Unit =
     var deepLRejection by remember(engine) { mutableStateOf<KeyCheck.DeepLUsage?>(null) }
     // Reddedilen yapay zekâ anahtarının nedeni (anahtar geçersiz ya da hizmete ulaşılamadı); Mac, Windows ve iPhone ile aynı metinler.
     var aiRejection by remember(engine) { mutableStateOf<OnlineKeyState?>(null) }
+    // Kaydedilen anahtarın denemesi kota, model reddi ya da dakikalık sınırla bittiyse anahtarın altındaki not (X @rithimfall).
+    var keyNote by remember(engine) { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
     val segment = when (engine) {
         EngineChoice.FREE -> 0
@@ -718,7 +731,9 @@ private fun EngineTile(settings: AppSettings, onEngine: (EngineChoice) -> Unit =
                 GhostButton(stringResource(R.string.settings_key_remove)) {
                     settings.setApiKey(engine, null)
                     saved = false
+                    keyNote = null
                 }
+                AnimatedNote(keyNote?.let { stringResource(it) })
                 // Mac ve Windows'taki kullanım satırı (#625): kayıtlı DeepL anahtarının bu ayki karakter kullanımı.
                 if (engine == EngineChoice.DEEPL) DeepLUsageNote(settings)
             } else {
@@ -733,6 +748,7 @@ private fun EngineTile(settings: AppSettings, onEngine: (EngineChoice) -> Unit =
                     keyNotStored = false
                     deepLRejection = null
                     aiRejection = null
+                    keyNote = null
                     scope.launch {
                         val logName = choice.aiProvider?.id ?: "deepl"
                         Backend.breadcrumb("API anahtarı testi başladı: $logName")
@@ -758,6 +774,7 @@ private fun EngineTile(settings: AppSettings, onEngine: (EngineChoice) -> Unit =
                             if (engine == choice) {
                                 saved = true
                                 key = ""
+                                keyNote = keySavedNote(state, choice)
                             }
                         } else if (engine == choice) {
                             if (KeyCheck.accepted(state)) keyNotStored = true else keyRejected = true
@@ -774,6 +791,24 @@ private fun EngineTile(settings: AppSettings, onEngine: (EngineChoice) -> Unit =
             }
         }
         Text(stringResource(R.string.settings_engine_note), style = Tokens.Type.caption, color = Tokens.Color.secondary)
+    }
+}
+
+
+/**
+ * Kaydedilen yapay zekâ anahtarının denemesi hatayla bittiyse anahtarın altındaki notun metni: anahtar yine kaydedilir
+ * (kota geçici olabilir) ama kullanıcı sorunu çeviri başlamadan görür (X @rithimfall: yeni Gemini anahtarı 429 aldı,
+ * uyarısız kaydedildi; Gemini hiç çalışmadı). Kota: Gemini'de proje/ücretsiz kullanım, diğerlerinde bakiye; model reddi:
+ * diğer model; dakikalık sınır: meşgul. Diğer durumlarda null. Mac/iPhone OnlineIssueText.keySavedNote, Windows
+ * Contracts.KeySavedNote ile aynı.
+ */
+internal fun keySavedNote(state: OnlineKeyState, engine: EngineChoice): Int? {
+    if (engine.aiProvider == null || engine == EngineChoice.LOCAL) return null
+    return when (state) {
+        OnlineKeyState.QUOTA_EXCEEDED -> if (engine == EngineChoice.GEMINI) R.string.settings_key_note_quota_gemini else R.string.settings_key_note_quota
+        OnlineKeyState.MODEL_REJECTED -> R.string.settings_key_note_model
+        OnlineKeyState.BUSY -> R.string.settings_key_note_busy
+        else -> null
     }
 }
 
@@ -1163,6 +1198,8 @@ private fun AdvancedPage() {
     var shape by remember { mutableStateOf(settings.tvBackgroundShape) }
     var stackPrevious by remember { mutableStateOf(settings.stackPrevious) }
     var displayMode by remember { mutableStateOf(settings.tvDisplayMode) }
+    var overlayZoom by remember { mutableStateOf(settings.tvOverlayZoom) }
+    val context = LocalContext.current
     Tile(Modifier.fillMaxWidth(), spacing = Tokens.Space.unit) {
         SectionTitle(stringResource(R.string.ss_subtitles))
         if (settings.target.usesPlacement) SettingUnit(stringResource(R.string.settings_background_area), stringResource(R.string.settings_background_note)) {
@@ -1183,6 +1220,18 @@ private fun AdvancedPage() {
                 stringResource(R.string.settings_display_mode_overlay)), displayMode.ordinal) {
                 displayMode = TvDisplayMode.entries[it]
                 settings.tvDisplayMode = displayMode
+            }
+        }
+        // Katmanda TV resmi büyütüyor mu (Mac, Windows ve iPhone ile aynı): bilinince örtü İngilizce satır boyunda kalır.
+        if (settings.installedTv?.brand == TvBrand.ANDROID_TV && displayMode != TvDisplayMode.IN_APP_ONLY) SettingUnit(
+            stringResource(R.string.settings_overlay_zoom), stringResource(R.string.settings_overlay_zoom_note)) {
+            Segmented(listOf(stringResource(R.string.settings_overlay_zoom_auto), stringResource(R.string.settings_overlay_zoom_none),
+                stringResource(R.string.settings_overlay_zoom_zoomed)), overlayZoom.ordinal) {
+                overlayZoom = TvOverlayZoom.entries[it]
+                settings.tvOverlayZoom = overlayZoom
+            }
+            SecondaryButton(stringResource(R.string.settings_overlay_zoom_test)) {
+                TranslationService.zoomTest(context, context.getString(R.string.test_subtitle_text))
             }
         }
     }

@@ -44,6 +44,27 @@ public static partial class TurkishText
         "bos", "cok", "satanlar", "konsol", "depolama", "alani", "aylik", "oyunlari", "kesfedin", "oynananlar", "seviyesi",
         "duzenini", "ozellestirme", "pencere", "ogesi", "katalogu", "istek", "liste", "listesi", "etkinlik", "etkinligi",
         "arkadas", "tarihli", "yok", "arka", "cevrimici", "icerikleri", "baglandi", "tanisma", "toplam", "saat", "pil",
+        // PS5'in Türkçe ana ekranı, oyun kartı ve Uzaktan Oynama ayarları (#1576, Windows beta.117-120): "Tek Oyunculu",
+        // "Kaldığınız yerden devam edin", "Mevcut etkinlik", "Etkinlik Ayrıntılarını Görüntüle", "Oyun Oyna", "Giriş
+        // yapmadınız", "Cihazı Eşleştir", "Bağlantı Geçmişi", "Bağlantı Durumunu Gizle", "Kontrolün sizde olması için O
+        // düğmesine basılı tutun", "DUALSHOCK 4 kablosuz kontrol cihazı bağlı", "Bu kontrol cihazını kim kullanıyor?",
+        // "Grand Theft Auto serisinin en büyük, en sürükleyici açılımı geliyor", "Oyun Kütüphanesi", "Ebeveyn kontrolleri",
+        // "Uygulama içi satın almalar içerir". "kontrol" yok: katlanınca İngilizce "control" ile bir harf farklı.
+        "tek", "oyunculu", "kaldiginiz", "yerden", "mevcut", "ayrintilarini", "goruntule", "oyna", "yapmadiniz", "cihazi",
+        "eslestir", "gecmisi", "durumunu", "gizle", "kontrolun", "dugmesine", "basili", "tutun", "kablosuz", "bagli",
+        "kullaniyor", "kullanarak", "serisinin", "buyuk", "surukleyici", "geliyor", "kutuphanesi", "ebeveyn", "boyut",
+        "uygulama", "almalar", "icerir", "yalnizca",
+    }.Select(word => string.Concat(PoolFilter.Fold(word))).ToArray();
+
+    /// <summary>
+    /// PS5'in oyun sırasında da köşede çıkan Türkçe bildirimlerinin sözcükleri ("…, Uzaktan Oynama'yı kullanarak bağlandı.",
+    /// "Kupa kazanıldı!", "Kulaklık bağlantısı kesildi.", "Kontrol cihazı pil seviyesi düşük.", "Oturum Açtı", "dinlenme
+    /// moduna girecek", "Yakın başarı", "… bölümüne eklendi."). Bu satırlar oyunun ekranında da göründüğü için konsol
+    /// arayüzünün işareti sayılmaz (<see cref="ConsoleLines"/>).
+    /// </summary>
+    internal static readonly string[] NoticeWords = new[]
+    {
+        "baglandi", "kazanildi", "kesildi", "eklendi", "girecek", "dusuk", "acti", "kapatti", "basari",
     }.Select(word => string.Concat(PoolFilter.Fold(word))).ToArray();
 
     /// <summary>
@@ -131,4 +152,23 @@ public static partial class TurkishText
 
     /// <summary>Satır Türkçe mi (<see cref="IsSure"/> ya da <see cref="IsFolded"/>).</summary>
     public static bool LooksTurkish(string text) => IsSure(text) || IsFolded(text);
+
+    /// <summary>
+    /// Satır PS5'in oyun sırasında da çıkan bildirimi mi (<see cref="NoticeWords"/>): "Uzaktan Oynama'yı kullanarak
+    /// bağlandı.", "Kupa kazanıldı!".
+    /// </summary>
+    public static bool IsConsoleNotice(string text) =>
+        PoolFilter.Fold(text).Any(word => NoticeWords.Any(notice => PoolFilter.IsClose(word, notice)));
+
+    /// <summary>Ekranda en az bu kadar konsol arayüzü satırı (<see cref="ConsoleLines"/>) varsa ekran konsolun Türkçe arayüzüdür.</summary>
+    public const int ConsoleScreenLines = 2;
+
+    /// <summary>
+    /// Okumanın konsolun Türkçe arayüzünden satırları: Türkçe (<see cref="LooksTurkish"/>) ve oyun sırasında da çıkan
+    /// bildirim olmayan paragraflar (#1576). PS5'in Türkçe ana ekranında ("Oyunlar", "Medya içerikleri", "Tek Oyunculu",
+    /// "Kaldığınız yerden devam edin") oyun kartlarının İngilizce logoları ("BLACK", "WUKONG", "share factory", "PLAYROOM")
+    /// Türkçe satırların arasında okunup çevriliyor, ikiz kutuları ana ekranın öğelerini örtüyordu.
+    /// </summary>
+    public static int ConsoleLines(IEnumerable<string> paragraphs) =>
+        paragraphs.Count(paragraph => LooksTurkish(paragraph) && !IsConsoleNotice(paragraph));
 }

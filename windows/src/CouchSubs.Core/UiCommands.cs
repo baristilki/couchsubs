@@ -304,6 +304,38 @@ public static class UiCommands
         return string.Join(' ', string.Join($" {ButtonIcons.Marker} ", translated).Split(' ', StringSplitOptions.RemoveEmptyEntries));
     }
 
+    /// <summary>
+    /// Kullanıcının kendi ek alanında tuş çubuğu (<see cref="Translate"/>), harf büyüklüğünden bağımsız (#1606, Android
+    /// beta.121): yazı tanıma GTA 6'nın küçük büyük harfli yazısını "Scrub", "Move Hands L" diye okuyunca sözlükte
+    /// bulunmuyor, paketteki diyalog satırı ("Scrub" → "Ezik...") ya da motor ("Elleri Hareket Ettir") çeviriyordu. Her parça
+    /// sözlükteki bir komut olmalı; parçanın başında ya da sonunda simgeden okunmuş tek karakter yok sayılır. Cümle sonu
+    /// imiyle biten parça ("Get out!", "Leave.") diyalog olabilir, sözlüğe bakılmaz. Mac/iPhone ve Android aynı.
+    /// </summary>
+    public static string? TranslateCommand(string paragraph)
+    {
+        if (Translate(paragraph) is { } exact) return exact;
+        var parts = paragraph.Split(ButtonIcons.Marker);
+        var translated = new List<string>(parts.Length);
+        var any = false;
+        foreach (var part in parts)
+        {
+            var raw = part.Trim();
+            if (raw.Length == 0) { translated.Add(""); continue; }
+            if (".!?…".Contains(raw[^1])) return null;
+            // Simgenin okunuşu ("©", "(O)", "@") harf ve rakam dışında kalır: sözcük ayırıcı sayılır.
+            var words = new string([.. raw.Select(c => char.IsLetterOrDigit(c) ? c : ' ')])
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+            if (words.Count >= 2 && words[^1].Length == 1) words.RemoveAt(words.Count - 1);
+            if (words.Count >= 2 && words[0].Length == 1) words.RemoveAt(0);
+            var key = LatinLookalikes.Latin(string.Join(' ', words)).ToUpperInvariant();
+            if (!key.Any(char.IsLetter) || !Commands.TryGetValue(key, out var turkish)) return null;
+            translated.Add(turkish);
+            any = true;
+        }
+        if (!any) return null;
+        return string.Join(' ', string.Join($" {ButtonIcons.Marker} ", translated).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+    }
+
     /// <summary>Haritanın tuş çubuğu komutları: biri okunduysa ekran GTA 6 haritasıdır (<see cref="IsMapScreen"/>).</summary>
     private static readonly HashSet<string> MapHints = new(StringComparer.Ordinal)
     {

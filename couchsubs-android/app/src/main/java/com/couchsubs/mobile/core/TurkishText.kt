@@ -48,6 +48,26 @@ object TurkishText {
         "bos", "cok", "satanlar", "konsol", "depolama", "alani", "aylik", "oyunlari", "kesfedin", "oynananlar", "seviyesi",
         "duzenini", "ozellestirme", "pencere", "ogesi", "katalogu", "istek", "liste", "listesi", "etkinlik", "etkinligi",
         "arkadas", "tarihli", "yok", "arka", "cevrimici", "icerikleri", "baglandi", "tanisma", "toplam", "saat", "pil",
+        // PS5'in Türkçe ana ekranı, oyun kartı ve Uzaktan Oynama ayarları (#1576, Windows beta.117-120): "Tek Oyunculu",
+        // "Kaldığınız yerden devam edin", "Mevcut etkinlik", "Etkinlik Ayrıntılarını Görüntüle", "Oyun Oyna", "Giriş
+        // yapmadınız", "Cihazı Eşleştir", "Bağlantı Geçmişi", "Bağlantı Durumunu Gizle", "Kontrolün sizde olması için O
+        // düğmesine basılı tutun", "DUALSHOCK 4 kablosuz kontrol cihazı bağlı", "Bu kontrol cihazını kim kullanıyor?",
+        // "Grand Theft Auto serisinin en büyük, en sürükleyici açılımı geliyor", "Oyun Kütüphanesi", "Ebeveyn kontrolleri",
+        // "Uygulama içi satın almalar içerir". "kontrol" yok: katlanınca İngilizce "control" ile bir harf farklı.
+        "tek", "oyunculu", "kaldiginiz", "yerden", "mevcut", "ayrintilarini", "goruntule", "oyna", "yapmadiniz", "cihazi",
+        "eslestir", "gecmisi", "durumunu", "gizle", "kontrolun", "dugmesine", "basili", "tutun", "kablosuz", "bagli",
+        "kullaniyor", "kullanarak", "serisinin", "buyuk", "surukleyici", "geliyor", "kutuphanesi", "ebeveyn", "boyut",
+        "uygulama", "almalar", "icerir", "yalnizca",
+    ).map { PoolFilter.fold(it).joinToString("") }
+
+    /**
+     * PS5'in oyun sırasında da köşede çıkan Türkçe bildirimlerinin sözcükleri ("…, Uzaktan Oynama'yı kullanarak bağlandı.",
+     * "Kupa kazanıldı!", "Kulaklık bağlantısı kesildi.", "Kontrol cihazı pil seviyesi düşük.", "Oturum Açtı", "dinlenme
+     * moduna girecek", "Yakın başarı", "… bölümüne eklendi."). Bu satırlar oyunun ekranında da göründüğü için konsol
+     * arayüzünün işareti sayılmaz ([consoleLines]).
+     */
+    internal val noticeWords = listOf(
+        "baglandi", "kazanildi", "kesildi", "eklendi", "girecek", "dusuk", "acti", "kapatti", "basari",
     ).map { PoolFilter.fold(it).joinToString("") }
 
     /**
@@ -125,4 +145,22 @@ object TurkishText {
 
     /** Satır Türkçe mi ([isSure] ya da [isFolded]). */
     fun looksTurkish(text: String): Boolean = isSure(text) || isFolded(text)
+
+    /**
+     * Satır PS5'in oyun sırasında da çıkan bildirimi mi ([noticeWords]): "Uzaktan Oynama'yı kullanarak bağlandı.", "Kupa
+     * kazanıldı!".
+     */
+    fun isConsoleNotice(text: String): Boolean =
+        PoolFilter.fold(text).any { word -> noticeWords.any { PoolFilter.isClose(word, it) } }
+
+    /** Ekranda en az bu kadar konsol arayüzü satırı ([consoleLines]) varsa ekran konsolun Türkçe arayüzüdür. */
+    const val CONSOLE_SCREEN_LINES = 2
+
+    /**
+     * Okumanın konsolun Türkçe arayüzünden satırları: Türkçe ([looksTurkish]) ve oyun sırasında da çıkan bildirim olmayan
+     * paragraflar (#1576). PS5'in Türkçe ana ekranında ("Oyunlar", "Medya içerikleri", "Tek Oyunculu", "Kaldığınız yerden
+     * devam edin") oyun kartlarının İngilizce logoları ("BLACK", "WUKONG", "share factory", "PLAYROOM") Türkçe satırların
+     * arasında okunup çevriliyor, ikiz kutuları ana ekranın öğelerini örtüyordu.
+     */
+    fun consoleLines(paragraphs: List<String>): Int = paragraphs.count { looksTurkish(it) && !isConsoleNotice(it) }
 }

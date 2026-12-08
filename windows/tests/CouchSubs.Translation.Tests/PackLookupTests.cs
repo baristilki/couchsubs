@@ -57,9 +57,39 @@ public class PackLookupTests
         Assert.Equal("Yere yat!\nO da kim?", Match("Get down!\nMirror Park\nWho is that?")?.Text);
         Assert.Null(Match("San Andreas\nMirror Park"));
         Assert.Null(Match("Get down!\nwho are you"));
+        // Atlanan satırlar bildirilir: TV'ye giden kutu onlarsız hesaplanır (Mac ve Android ile aynı).
+        Assert.Equal([1], Match("Get down!\nMirror Park\nWho is that?")!.Skipped);
+        Assert.True(Match("Get down!\nWho is that?")!.Skipped is null or { Count: 0 });
         Assert.True(PackLookup.IsOverlay("LOSNN"));
         Assert.False(PackLookup.IsOverlay("Listen to me,"));
         Assert.False(PackLookup.IsOverlay("Hey, Franklin!"));
+    }
+
+    /// <summary>
+    /// Küçük harfli konuşmanın bloğuna düşen büyük harfli tabela pakette olsa da atlanır (#1411, Mac beta.122, GTA 6:
+    /// "GOLIATH / Okay, dude, …"; paketteki "Stop" → "Dur!" altyazının önüne ekleniyordu).
+    /// </summary>
+    [Fact]
+    public void SignLineFoundInThePackIsSkippedNextToTheSubtitle()
+    {
+        var custom = new Dictionary<string, string>
+        {
+            [PackKey.Key("Stop")!] = "Dur!", [PackKey.Key("Bus")!] = "Otobüs", [PackKey.Key("Who is that?")!] = "O da kim?",
+            [PackKey.Key("Get Down!")!] = "Yere yat!", [PackKey.Key("Mirror Park")!] = "Ayna Parkı",
+        };
+        PackMatch? Find(string text) => PackLookup.Match(text, line => PackKey.Key(line) is { } key ? custom.GetValueOrDefault(key) : null);
+        Assert.Equal("O da kim?", Find("STOP\nWho is that?")?.Text);
+        Assert.Equal("O da kim?", Find("Who is that?\nBUS")?.Text);
+        // Pakette olmayan tabela üst satırda iki noktasız etiket sayılıp altyazının önüne eklenmez.
+        Assert.Equal("O da kim?", Find("GLOBAT\nWho is that?")?.Text);
+        Assert.Equal("O da kim?", Find("SPLATH BAL\nWho is that?")?.Text);
+        // Bütün satırları büyük harfli altyazı bölünmez, tabela tek başına yine bulunur, büyük-küçük harfli köşe yazısı değişmez.
+        Assert.Equal("Dur!\nYere yat!", Find("STOP\nGET DOWN!")?.Text);
+        Assert.Equal("Dur!", Find("STOP")?.Text);
+        Assert.Equal("Ayna Parkı\nO da kim?", Find("Mirror Park\nWho is that?")?.Text);
+        Assert.True(PackLookup.IsSignOverlay("HB65"));
+        Assert.False(PackLookup.IsSignOverlay("Mirror Park"));
+        Assert.False(PackLookup.IsSignOverlay("RUN!"));
     }
 
     /// <summary>Uzun satırdaki "•" OCR lekesidir: satır köşe yazısı sayılıp atlanmaz, yalnız ikinci satırın Türkçesi gelmez (#245).</summary>

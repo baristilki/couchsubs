@@ -73,9 +73,11 @@ enum PhoneError: LocalizedError, Equatable {
 struct PhoneFailure: LocalizedError, Equatable {
     let error: PhoneError
     let detail: String?
+    /// İletideki konsolun türü: PS5 metni PS4'te PS4'ün adıyla, tür bilinmiyorken (nil) "konsol" diye yazılır (#1672).
+    var console: ConsoleKind? = .ps5
 
     var errorDescription: String? {
-        let text = error.errorDescription ?? ""
+        let text = ConsoleKind.label(console, error.errorDescription ?? "")
         guard let detail, !detail.isEmpty else { return text }
         return "\(text) (\(detail))"
     }

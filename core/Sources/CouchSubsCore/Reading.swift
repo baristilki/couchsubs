@@ -113,6 +113,11 @@ public struct Reading: Equatable, Sendable {
 
     public var text: String { lines.map(\.text).joined(separator: "\n") }
 
+    /// Yazı okundu ama hiçbir satırın yeri bilinmiyor: okuma satır yeri vermeyen yedekten geldi (iPhone'da Vision
+    /// kilitlenince sistemin Canlı Metin hizmeti, `LiveTextRescuer`). "Ekranı çevir" ve ekran yazısı satırları kendi
+    /// yerlerine çizer; yersiz okumada çizecek yer yoktur (#1731).
+    public var lacksPlaces: Bool { !lines.isEmpty && lines.allSatisfy { $0.box == nil } }
+
     /// Bütün satırları içine alan kutu; hiçbir satırın yeri bilinmiyorsa nil.
     public var box: TextBox? {
         lines.compactMap(\.box).reduce(nil) { total, box in total?.union(box) ?? box }
@@ -153,12 +158,13 @@ public struct Reading: Equatable, Sendable {
         })
     }
 
-    /// Latin satırda Latin harfin yerine okunan Kiril/Yunan harfler düzeltilmiş hali (`LatinLookalikes.fold`). Altyazı hattı
-    /// okumanın başında uygular (Windows: Reading.WithLatinLetters, Android: Reading.withLatinLetters).
+    /// Latin satırda Latin harfin yerine okunan Kiril/Yunan harfler (`LatinLookalikes.fold`) ve yazı tanımanın harf hataları
+    /// ("Fuck you'", "VVERE", "-r HE", "Y o!"; `OcrLetters.repair`, #1576) düzeltilmiş hali. Altyazı hattı okumanın başında
+    /// uygular (Windows: Reading.WithLatinLetters, Android: Reading.withLatinLetters).
     public func withLatinLetters() -> Reading {
         Reading(lines: lines.map { line in
             var cleaned = line
-            cleaned.text = LatinLookalikes.fold(line.text)
+            cleaned.text = OcrLetters.repair(LatinLookalikes.fold(line.text))
             return cleaned
         })
     }
@@ -329,6 +335,11 @@ public struct Reading: Equatable, Sendable {
         // sola yaslı görev açıklaması altyazı sanılıp çevriliyordu). Windows ve Android aynı.
         return candidates.filter { block in
             guard block.text.split(whereSeparator: \.isWhitespace).count >= 3 else { return false }
+            // Alanın yan kenarında kesilen açıklama paragrafı yükseklikten bağımsız atılır (`isCutDescription`, #1411).
+            if Self.isCutDescription(block, in: area) {
+                dropped?(block, Self.cutReason)
+                return false
+            }
             guard !band.isEmpty, let box = block.box?.placed(in: area), !band.contains(box),
                   Self.isDescription(block, in: area) else { return true }
             dropped?(block, Self.offBandReason)
@@ -370,6 +381,33 @@ public struct Reading: Equatable, Sendable {
 
     /// Menü açıklaması sayılmak için en az sözcük (`isDescription`).
     static let descriptionWords = 8
+
+    /// Ortalanmamış blok, okunan alanın sağ kenarında kesilmiş açıklama paragrafı mı: en az iki satır, sol kenarları hizalı
+    /// (yarım satır boyu), en az `descriptionWords` sözcük, konuşan adı yok ve bir satırı alanın sağ kenarına (`cutEdge`)
+    /// dayanıp cümleyi bitirmeden kesiliyor. Paragraf alanın dışına taşıyor: oyunun altyazısı değil, yanındaki panelin
+    /// açıklamasıdır. Altyazının okunduğu yüksekliğe (`SubtitleBand`) bakılmaz; uzun yan konuşmalar o yüksekliği yukarı
+    /// taşıyınca panel açıklaması (`isDescription`) yükseklikte sayılıyordu. Kullanıcı bildirimi (#1411, Mac beta.122,
+    /// GTA 6, "Yalnızca oyun paketi"; alan x 0,14-0,86): Ayarlar › Görüntü'deki açıklama alanın sağ kenarında kesik
+    /// ("Applies boosted colors on trails to ass / and colorblindness.", "The intensity of screen edge hit effec / …")
+    /// okunuyor, pakette de bulunduğu için altyazı kutusunda çevriliyordu. Windows (Reading.IsCutDescription) ve Android
+    /// (isCutDescription) aynı.
+    static func isCutDescription(_ block: Reading, in area: TextBox) -> Bool {
+        guard block.lines.count >= 2, !isSpoken(block), wordCount(block.text) >= descriptionWords,
+              block.lines.allSatisfy({ $0.box != nil }) else { return false }
+        let cut = block.lines.contains { line in
+            line.box!.right >= 1 - cutEdge && !SceneText.looksSpoken(line.text)
+        }
+        guard cut else { return false }
+        let boxes = block.lines.map { $0.box!.placed(in: area) }
+        let lefts = boxes.map(\.left)
+        return lefts.max()! - lefts.min()! <= (boxes[0].bottom - boxes[0].top) / 2
+    }
+
+    /// `isCutDescription`: satır kutusunun sağ kenarı okunan alanın sağ kenarına bu kadar yakınsa (alan genişliğine oranla)
+    /// satır alanın kenarında kesilmiş sayılır.
+    static let cutEdge = 0.02
+
+    static let cutReason = "ortalanmamış, alanın kenarında kesik açıklama paragrafı (menü açıklaması)"
 
     private static func isSpoken(_ block: Reading) -> Bool {
         SpeakerPrefix.split(block.lines[0].text) != nil
@@ -420,7 +458,28 @@ public struct Reading: Equatable, Sendable {
         // üstteki bloktur; görev uzun diye konuşmayı yutmaz.
         if let upper = above.lines.last?.box?.placed(in: area),
            isSmallerObjective(lowest.text, height: height, below: upper.bottom - upper.top, under: above.lines.last!.text) { return above }
+        // Konuşma cümleyi bitiremeyen sözcükle bitiyorsa (`endsMidSentence`) alttaki satır görev değil cümlenin devamıdır.
+        if endsMidSentence(above.lines.last!.text), SpeakerPrefix.split(lowest.text) == nil {
+            return Reading(lines: above.lines + lowest.lines)
+        }
         return Double(letters(lowest.text)) <= StickyRows.joinedShare * Double(letters(above.text)) ? above : nil
+    }
+
+    /// Cümleyi bitiremeyen satır sonu sözcükleri (tanımlık, iyelik, bağlaç, ilgeç; `endsMidSentence`).
+    static let danglingWords: Set<String> = [
+        "the", "a", "an", "of", "my", "your", "our", "their", "its", "thy", "thine", "and", "or", "with", "from", "into",
+    ]
+
+    /// Satır cümleyi bitiremeyen küçük harfli sözcükle (`danglingWords`: "…the fate of the") bitiyor: altındaki satır, büyük
+    /// harfle başlasa ve yazı boyu biraz farklı olsa da cümlenin devamıdır, görev satırı değil (`objectiveBelow`). Kullanıcı
+    /// bildirimi (GitHub #1713, Dark Souls Remastered, mobil): iki satırlı altyazının yalnız üst satırı (".When thou ringeth
+    /// the Bell of Awakening, the fate of the") çevrildi, cümle yarım kaldı; büyük harfle başlayan, üç sözcükten uzun ikinci
+    /// satır devam sayılmayınca (`continues`) yazı boyu farkıyla ayrı blok olup üstteki konuşmadan kısa diye görev satırı
+    /// gibi atılabiliyordu. Blok bölmesi (`blocks`) değişmez: telefon sohbeti gibi sahne yazısı bloklarına dokunulmaz.
+    /// Windows (Reading.EndsMidSentence) ve Android (Reading.endsMidSentence) aynı.
+    static func endsMidSentence(_ line: String) -> Bool {
+        guard let last = line.split(whereSeparator: \.isWhitespace).last else { return false }
+        return danglingWords.contains(String(last))
     }
 
     /// Konuşma satırı, altındaki görev/hedef satırının yazısından en az bu kat büyükse görev ayrı bloktur
@@ -717,7 +776,64 @@ public enum ButtonPrompts {
            isButton(tokens[1]) || lookalikes.contains(tokens[1]) {
             return true
         }
-        return isIconPrompt(tokens, line: line) || isGlyphPrompt(line) || isGlyphBar(line)
+        return isIconPrompt(tokens, line: line) || isGlyphPrompt(line) || isGlyphBar(line) || isColonGlyphPrompt(line)
+            || isColonActionPrompt(line)
+    }
+
+    /// Simgenin iki noktaya yapışık okunuşu: satır başında ya da boşluktan sonra en çok iki karakter (satır başında üç),
+    /// ardından boşluksuz iki nokta ve büyük harf ("A:Rest", "):Marker", "L :Map", ":Zoom", "Ove :Back").
+    private static let colonMark = try! NSRegularExpression(pattern:
+        #"^[^\s:]{3}\s?:(?=\p{Lu})|(?:^|(?<=\s))(?:[^\s:]{1,2}\s?)?:(?=\p{Lu})"#)
+    /// Eylemin ilk harfine yapışık okunan simge ("ATouch grace": Xbox Ⓐ).
+    private static let gluedGlyph = try! NSRegularExpression(pattern: #"^[AXYB](?=\p{Lu}\p{Ll}{2,}(?:\s|$))"#)
+
+    /// Elden Ring (#1677): "Ⓐ:Rest at site of grace" ipucunda tuş simgesi tek harf okunup iki noktaya ve eyleme yapışıyor
+    /// ("A:Rest at site of grace", "O :Remove", "A:Open"), simge kimi zaman eylemin ilk harfine yapışıyor ("ATouch grace"),
+    /// sağ alttaki tuş çubuğu da tek satırda birden çok "simge :Eylem" çifti okunuyordu ("):Marker :Sites of grace L :Map Menu
+    /// :Zoom"); satırlar altyazı gibi çevrilip "A: Lütfun bulunduğu yerde dinlen", "Bir dokunuşun zarafeti" çıkıyordu. İpucu:
+    /// iki noktadan hemen sonra (boşluksuz) büyük harf gelen simge izi satır başındaysa en çok altı sözcüklük eylem, satırda
+    /// en az iki iz varsa tuş çubuğu ("itch display (mid) :Switch view (right) 9 Simple view J:Help"), tek iz satır ortasındaysa
+    /// önünde küçük harfle başlayan kesik sözcük ("t view :Help"); ya da satır başında A/X/Y/B eylemin büyük harfine yapışık
+    /// ("ARest at site of grace", "APick up item"), en çok altı sözcük. Cümle
+    /// sonu noktalaması, soru/ünlem, tırnak taşıyan satır ve iki noktadan sonra boşluk bırakan konuşan adı ("O: Listen to
+    /// me", "Daisy: Go on ahead.") ipucu değildir (Windows: ButtonPrompts.IsColonActionPrompt, Android: isColonActionPrompt).
+    static func isColonActionPrompt(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.contains(where: { "!?\"“”".contains($0) }) || SubtitleStabilizer.endsSentence(trimmed) { return false }
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        let marks = colonMark.matches(in: trimmed, range: range)
+        let words = withoutColonGlyphs(trimmed).split(whereSeparator: \.isWhitespace).filter { $0.contains(where: \.isLetter) }
+        // Tuş çubuğunun başında simgenin harf kırıntısı kalabilir ("ck O:Remove A:Switch view").
+        if marks.count >= 2 { return !words.isEmpty && words.count <= 16 }
+        guard let first = words.first, words.count <= 6 else { return false }
+        let upper = first.first?.isUppercase == true
+        // Tek iz satır başında değilse önündeki kesik sözcük küçük harfle başlar ("t view :Help", "t 9 :Detailed view").
+        if let mark = marks.first { return mark.range.location == 0 ? upper : !upper }
+        return upper && gluedGlyph.firstMatch(in: trimmed, range: range) != nil
+            && !trimmed.contains(where: { ",;:".contains($0) })
+    }
+
+    /// Satırdan iki noktaya yapışık simge izleri ve eyleme yapışık simge harfi atılmış hali ("A:Rest at site of grace" →
+    /// "Rest at site of grace", "ATouch grace" → "Touch grace", "):Marker :Zoom" → "Marker Zoom"); öğrenilen ipucunun
+    /// simgesiz okunuşu bununla tanınır (`LearnedPrompts`). İz yoksa satır aynen döner (Windows: WithoutColonGlyphs).
+    static func withoutColonGlyphs(_ line: String) -> String {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        var text = colonMark.stringByReplacingMatches(in: trimmed, range: range, withTemplate: " ")
+        if text == trimmed { text = gluedGlyph.stringByReplacingMatches(in: trimmed, range: range, withTemplate: "") }
+        return text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static let colonGlyph = try! NSRegularExpression(pattern:
+        #"^[^\s:]\s*:\s*\p{Lu}[\p{Lu}'’\-]+(?:\s+\p{Lu}[\p{Lu}'’\-]*){0,5}$"#)
+
+    /// Mortal Shell II (#1576, beta.121): "◯ : SPEAK WITH DAISY" ipucunda tuş simgesi tek karakter okunuyor ("O :SPEAK WITH
+    /// DAISY", "e: SPEAK WITH BASIL", "e: LISTEN") ve satır altyazı gibi çevriliyordu. Tek karakterlik simge, iki nokta ve
+    /// en çok altı BÜYÜK HARFLİ sözcük (cümle sonu noktalaması yok) tuş ipucudur. Konuşan adı en az iki harflidir, dokunulmaz
+    /// (Windows: ButtonPrompts.IsColonGlyphPrompt, Android: isColonGlyphPrompt).
+    static func isColonGlyphPrompt(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        return colonGlyph.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil
     }
 
     /// Lies of P (#1576, beta.117): tuş çubuğunda simgeler satırın ortasında da durur; yazı tanıma onları ayraçlı harf/rakam

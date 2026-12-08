@@ -65,8 +65,9 @@ final class SubtitleSegmenterTests: XCTestCase {
         XCTAssertEqual(pieces("We should keep\nmoving, boy."), ["+We should keep moving, boy."])
     }
 
-    /// Adlı satırın altında cümle sonundan sonra büyük harfle başlayan satır başka konuşanın cevabıdır, kendi satırında kalır
-    /// (GitHub #1443, GTA 6). Adsız blok ve küçük harfle süren sarma birleşir. Windows ve Android aynı.
+    /// Cümle sonundan sonra büyük harfle başlayan satır başka konuşanın cevabıdır, kendi satırında kalır (GitHub #1443, GTA 6).
+    /// Üstteki adın ilk karede okunmadığı adsız blokta da (#1576 beta.121: "Oh, hell naw. I'm finna call Jordan's cousin." /
+    /// "Who's that?"); küçük harfle süren sarma ve kısaltma birleşir. Windows ve Android aynı.
     func testReplyUnderNamedLineKeepsItsOwnRow() {
         XCTAssertEqual(pieces("Raul: Keep that in, okay?\nOkay."), ["=Raul: ", "+Keep that in, okay?", "=\n", "+Okay."])
         XCTAssertEqual(pieces("Karim: Yeah, he just got there.\n\"Okay.\""),
@@ -74,7 +75,25 @@ final class SubtitleSegmenterTests: XCTestCase {
         XCTAssertEqual(pieces("Jason: Get us to the freeway,\nwe gotta go!"), ["=Jason: ", "+Get us to the freeway, we gotta go!"])
         XCTAssertEqual(pieces("Jason: Ask Mr.\nSmith."), ["=Jason: ", "+Ask Mr. Smith."])
         XCTAssertEqual(pieces("It's getting crowded here.\nI'm gonna punch through."),
-                       ["+It's getting crowded here.", "= ", "+I'm gonna punch through."])
+                       ["+It's getting crowded here.", "=\n", "+I'm gonna punch through."])
+        XCTAssertEqual(pieces("Oh, hell naw. I'm finna call Jordan's cousin.\nWho's that?"),
+                       ["+Oh, hell naw.", "= ", "+I'm finna call Jordan's cousin.", "=\n", "+Who's that?"])
+        XCTAssertEqual(pieces("Man, y'all hoes trippin, bruh. Like,\nwhat the fuck y'all doin?"),
+                       ["+Man, y'all hoes trippin, bruh.", "= ", "+Like, what the fuck y'all doin?"])
+        XCTAssertEqual(pieces("Ask Mr.\nSmith."), ["+Ask Mr. Smith."])
+        // Sözü kesilen konuşmanın altındaki cevap kendi satırında; tireyle bölünmüş sözcük birleşir (#1576 beta.121).
+        XCTAssertEqual(pieces("Mia: Yeah, maybe we can-\nDon't fucking move!"),
+                       ["=Mia: ", "+Yeah, maybe we can-", "=\n", "+Don't fucking move!"])
+        XCTAssertEqual(pieces("Lucia: Why'd you go back to the fuckin' house?-\nBecause,"),
+                       ["=Lucia: ", "+Why'd you go back to the fuckin' house?-", "=\n", "+Because,"])
+        XCTAssertEqual(pieces("Shayna: Ugh, let's talk in the car before I get rein-fucking-\ncarcerated."),
+                       ["=Shayna: ", "+Ugh, let's talk in the car before I get rein-fucking- carcerated."])
+        // Tam cümlenin altında küçük harfle süren satır aynı anda konuşan öteki kişinindir (#1576 beta.121); üç nokta ve
+        // noktalı kısaltmadan sonra sarma birleşir.
+        XCTAssertEqual(pieces("Andy: Please tell me you have a Manifestick.\npower, to live their best lives."),
+                       ["=Andy: ", "+Please tell me you have a Manifestick.", "=\n", "+power, to live their best lives."])
+        XCTAssertEqual(pieces("Lucia: Wait...\nwhat?"), ["=Lucia: ", "+Wait... what?"])
+        XCTAssertEqual(pieces("Meet me at 5 p.m.\ntonight."), ["+Meet me at 5 p.m. tonight."])
     }
 
     func testSpeakerLabelsAreNotTranslated() {
@@ -132,5 +151,31 @@ final class SubtitleSegmenterTests: XCTestCase {
         XCTAssertEqual(names.protected, ["Freya", "Price", "Ghost"])
         XCTAssertEqual(SpeakerNames.occurring(names.protected, in: "Ghost, ghostly ghost. Price!", exact: true), ["Ghost", "Price"])
         XCTAssertEqual(SpeakerNames.occurring(["Ghost"], in: "a ghostly ghost", exact: true), [])
+    }
+
+    /// #1677 (beta.122, GTA 6): renkli ad "It:" okununca "It" ad sanılıp her cümlede DeepL'e çevrilmeden gidiyordu
+    /// ("It's fine." → "It iyi."). Zamir ve sık sözcük ad olmaz; önbellekte kalan o çeviriler yeniden çevrilir.
+    /// Windows: GlossaryTests, Android: SpeakerNameGuardTest.
+    func testPronounLabelIsNotKeptAndItsCachedTranslationIsRetranslated() {
+        let names = SpeakerNames()
+        names.learn(name: "It")
+        names.learn(name: "This")
+        names.learn(name: "Raul")
+        XCTAssertEqual(names.protected, ["Raul"])
+
+        XCTAssertTrue(SpeakerNames.leaksKeptWord(key: "It's fine, flesh wound.", translation: "It iyi, sadece sıyrık."))
+        XCTAssertTrue(SpeakerNames.leaksKeptWord(key: "abc\u{1F}It takes a little getting used to, I know.",
+                                                 translation: "It biraz alışmak gerektiriyor, biliyorum."))
+        XCTAssertFalse(SpeakerNames.leaksKeptWord(key: "It's fine, flesh wound.", translation: "İyiyim, sadece sıyrık."))
+        // Etiket ve aslıyla aynı kalan çeviri sayılmaz; "Her" Türkçede sözcüktür.
+        XCTAssertFalse(SpeakerNames.leaksKeptWord(key: "It: Oh, fuck.", translation: "It: Siktir."))
+        XCTAssertFalse(SpeakerNames.leaksKeptWord(key: "It", translation: "It"))
+        XCTAssertFalse(SpeakerNames.leaksKeptWord(key: "Her car is here.", translation: "Her şey yolunda."))
+
+        let cache = TranslationCache()
+        cache.store("It iyi, sadece sıyrık.", for: "It's fine, flesh wound.")
+        cache.store("Raul: Git!", for: "Raul: Go!")
+        XCTAssertNil(cache.value(for: "It's fine, flesh wound."))
+        XCTAssertEqual(cache.value(for: "Raul: Go!"), "Raul: Git!")
     }
 }

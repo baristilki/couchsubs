@@ -290,6 +290,31 @@ public static class ScreenPhoneCard
     /// <summary>Öğe kartın zemini mi (masaüstü listesi ve düz metin bunu atlar).</summary>
     public static bool IsBackdrop(ScreenTranslation.Item item) => string.IsNullOrWhiteSpace(item.Translation);
 
+    /// <summary>Kişi adının (<see cref="Role.Contact"/>) hemen ardından önizleme gelmedi: ad ve araya giren satır ayrı kart olur.</summary>
+    internal sealed record Split(string Contact, Role? Next, string? NextText);
+
+    /// <summary>
+    /// <see cref="Layout"/>'un liste kartı eşlemesindeki bölünmeler (#1654 tanısı, CS-X8XTQS): kişi adının hemen ardından
+    /// önizleme gelmiyorsa ad ve araya giren satır ayrı kart olur; günlükte hangi satırın araya girdiği görünmüyordu.
+    /// <see cref="Arrange"/> ile aynı sıra ve süzgeç (<see cref="PhoneCardLog"/> yazar). Mac/iPhone (contactSplits) ve Android
+    /// (contactSplits) aynı.
+    /// </summary>
+    internal static IReadOnlyList<Split> ContactSplits(IReadOnlyList<ScreenTranslation.Item> items)
+    {
+        var onPhone = items.Where(item => item.Phone?.Role.InCard() == true).OrderBy(item => item.Phone!.Spot.Top).ToList();
+        if (!onPhone.Any(item => !item.Unchanged)) return [];
+        var body = onPhone.Where(item => item.Phone!.Role != Role.Header && !(IsCard(item.Phone.Role) && item.Unchanged)).ToList();
+        var splits = new List<Split>();
+        for (var index = 0; index < body.Count; index++)
+        {
+            if (body[index].Phone!.Role != Role.Contact) continue;
+            var next = index + 1 < body.Count ? body[index + 1] : null;
+            if (next?.Phone?.Role == Role.Preview) continue;
+            splits.Add(new Split(body[index].Source, next?.Phone?.Role, next?.Source));
+        }
+        return splits;
+    }
+
     /// <summary>
     /// Okunan karede telefon varsa yeri ve eğikliği; akla yatkın olmayan aday yok sayılır. <paramref name="near"/>: açık
     /// telefonun son yeri (bulunmuşsa); sıkı arama ıskalarsa orada gevşek doğrulama yapılır.

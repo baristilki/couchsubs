@@ -1,0 +1,1 @@
+0.9.133: The phone list no longer shows a broken image icon when a contact picture cannot be drawn.

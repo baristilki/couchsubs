@@ -38,6 +38,12 @@ public struct SceneTextMemory {
     public static let capacity = 40
     /// Telefonun ekranında okunup atılan satırın nedeni.
     public static let phoneReason = "telefon yazısı"
+    /// Telefonun ekranında atılan kısa düğme/etiket satırı ("Call", "Open"; `minLetters` harften kısa) en az bu kadar
+    /// harfliyse hatırlanır ve yalnız harfleri birebir aynı, konuşma izi (`SceneText.looksSpoken`) taşımayan okunuşu
+    /// çıkarılır. Kullanıcı bildirimi (#1411, Mac beta.122, GTA 6): telefon kapanırken ekranındaki "Call" düğmesi bir
+    /// sonraki karede tek başına okunup paketten "Ara." diye altyazıya veriliyordu. "Yeah." gibi noktalamalı kısa konuşma
+    /// dokunulmaz. Windows (PhoneLetters) ve Android (PHONE_LETTERS) aynı.
+    public static let phoneLetters = 3
     /// Günlükte atılma nedeni (ardından ilk atılışın nedeni yazılır).
     public static let reason = "az önce sahne yazısı sayılan satırın yeniden okunuşu"
     /// Bloğun kalan satırının günlükteki atılma nedeni (ardından bloğun ilk atılış nedeni yazılır, bkz. `leftovers`).
@@ -77,7 +83,8 @@ public struct SceneTextMemory {
         guard Self.remembers(reason) else { return }
         for line in lines {
             let key = TextMatch.normalize(line)
-            guard Self.isLongEnough(key) else { continue }
+            guard Self.isLongEnough(key) || (reason == Self.phoneReason && Self.letters(key).count >= Self.phoneLetters)
+            else { continue }
             entries.removeAll { $0.text == key }
             entries.append(Entry(text: key, reason: reason, seenAt: time))
         }
@@ -133,8 +140,12 @@ public struct SceneTextMemory {
     func match(_ text: String) -> Entry? {
         guard SpeakerPrefix.split(text) == nil else { return nil }
         let key = TextMatch.normalize(text)
-        guard Self.isLongEnough(key) else { return nil }
         let letters = Self.letters(key)
+        guard Self.isLongEnough(key) else {
+            // Telefonun kısa düğme/etiket satırı (`phoneLetters`).
+            guard letters.count >= Self.phoneLetters, !SceneText.looksSpoken(text) else { return nil }
+            return entries.last { $0.reason == Self.phoneReason && Self.letters($0.text) == letters }
+        }
         return entries.last { entry in
             let other = Self.letters(entry.text)
             if letters.count < Self.exactLetters || other.count < Self.exactLetters { return letters == other }

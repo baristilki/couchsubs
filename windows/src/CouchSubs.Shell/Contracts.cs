@@ -306,6 +306,26 @@ public static class TranslationEngines
         };
     }
 
+    /// <summary>
+    /// Kaydedilen yapay zekâ anahtarının denemesi hatayla bittiyse anahtarın altındaki not: anahtar yine kaydedilir (kota
+    /// geçici olabilir) ama kullanıcı sorunu çeviri başlamadan görür (X @rithimfall: yeni Gemini anahtarı 429 aldı). Kota:
+    /// Gemini'de proje/ücretsiz kullanım, diğerlerinde bakiye; model reddi: diğer model; dakikalık sınır: meşgul. Diğer
+    /// durumlarda null. Mac/iPhone: OnlineIssueText.keySavedNote, Android: keySavedNote ile aynı.
+    /// </summary>
+    public static string? KeySavedNote(this OnlineKeyState state, TranslationEngine engine, Localizer text)
+    {
+        if (engine is TranslationEngine.Local or TranslationEngine.DeepL or TranslationEngine.Free) return null;
+        return state switch
+        {
+            OnlineKeyState.QuotaExceeded when engine == TranslationEngine.Gemini =>
+                text["Google returned a quota error for this key. The daily free limit may be used up, or free use may not be enabled for this project; check the key's project in Google AI Studio."],
+            OnlineKeyState.QuotaExceeded => text["The account has no credit left or has reached its limit."],
+            OnlineKeyState.ModelRejected => text["The selected model can't be used with this key; try the other model."],
+            OnlineKeyState.Busy => text["The service is busy right now; it will be tried again shortly."],
+            _ => null,
+        };
+    }
+
     /// <summary>Yerel model sunucusunun (Ollama, LM Studio) hatası; sunucunun türüne göre ne yapılacağı söylenir (Mac ile aynı).</summary>
     public static string DescribeLocal(this OnlineKeyState state, LocalAiServer? server, Localizer text)
     {
@@ -1045,7 +1065,9 @@ public interface IAppServices
     IXboxService? Xbox => null;
     Task<IReadOnlyList<ConsoleInfo>> DiscoverConsolesAsync();
     Task<byte[]> AccountIdFromRedirectAsync(Uri redirect);
-    Task<RegisteredConsole> RegisterAsync(string host, byte[] accountId, uint pin);
+    /// <summary><paramref name="target"/>: aramada bulunan ya da elle seçilen konsolun hedefi; null: adres sorulur, yanıt yoksa
+    /// iki tür denenir (#1672).</summary>
+    Task<RegisteredConsole> RegisterAsync(string host, byte[] accountId, uint pin, int? target = null);
     Task<IReadOnlyList<LgTv>> DiscoverTvsAsync();
     /// <summary>TV ile eşleşir ve TV uygulamasını sunucu adresiyle başlatmayı dener.</summary>
     Task<TvPairing> PairTvAsync(LgTv tv, string? key, string server, string accessKey);
@@ -1290,9 +1312,11 @@ public enum AppError
 }
 
 /// <summary>Kullanıcıya gösterilecek, ne yapması gerektiğini söyleyen hata.</summary>
-public sealed class AppException(AppError error, string message) : Exception(message)
+public sealed class AppException(AppError error, string message, ConsoleKind? console = ConsoleKind.PS5) : Exception(message)
 {
     public AppError Error { get; } = error;
+    /// <summary>Kayıt hatasında konsolun türü (başlıktaki ad); tür bilinmiyorken null ("Konsola bağlanılamadı", #1672).</summary>
+    public ConsoleKind? Console { get; } = console;
 
     public static string Describe(AppError error, Localizer text) => text[error switch
     {

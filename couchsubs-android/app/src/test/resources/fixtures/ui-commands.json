@@ -1,5 +1,5 @@
 {
-  "about": "Arayüz sözlüğü (UiCommands). Mac UiCommandsTests.swift, Windows UiCommandsTests.cs ve Android UiCommandsTest.kt aynı dosyayı okur. 'translate': tuş çubuğu; yalnız BÜYÜK HARFLİ komutlar, sözlükteki biçimiyle ('Hedef belirle'), simgeler ('￼') yerinde. 'translateLabel': menü etiketi; komutlar ve etiketler, biçim Türkçe kurallarıyla korunur (i → İ, ı → I). 'translateLabelLoosely': etiket, yazı tanımanın kattığı en çok iki harflik kırıntıyla. null: sözlükte yok. 'withoutCommandGlyph': kendi ek alanda sondaki tuş simgesi harfi yalnız kalanı tuş çubuğu komutuysa atılır (#1606). 'isMapScreen': okunan paragraflar (satır başına bir paragraf) GTA 6 haritasının yazısı mı (#1385): haritanın tuş çubuğu komutu ya da iki bölüm başlığı.",
+  "about": "Arayüz sözlüğü (UiCommands). Mac UiCommandsTests.swift, Windows UiCommandsTests.cs ve Android UiCommandsTest.kt aynı dosyayı okur. 'translate': tuş çubuğu; yalnız BÜYÜK HARFLİ komutlar, sözlükteki biçimiyle ('Hedef belirle'), simgeler ('￼') yerinde. 'translateLabel': menü etiketi; komutlar ve etiketler, biçim Türkçe kurallarıyla korunur (i → İ, ı → I). 'translateLabelLoosely': etiket, yazı tanımanın kattığı en çok iki harflik kırıntıyla. null: sözlükte yok. 'withoutCommandGlyph': kendi ek alanda sondaki tuş simgesi harfi yalnız kalanı tuş çubuğu komutuysa atılır (#1606). 'translateCommand': kendi ek alanda tuş çubuğu, harf büyüklüğünden bağımsız; başta/sonda simgeden okunmuş tek karakter atılır, cümle sonu imiyle biten parça sözlüğe bakılmaz (#1606). 'isMapScreen': okunan paragraflar (satır başına bir paragraf) GTA 6 haritasının yazısı mı (#1385): haritanın tuş çubuğu komutu ya da iki bölüm başlığı.",
   "translate": [
     { "text": "SET DESTINATION ￼ EXIT ￼", "expected": "Hedef belirle ￼ Çık ￼" },
     { "text": "OPEN ￼", "expected": "Aç ￼" },
@@ -91,6 +91,21 @@
     { "text": "GO TO THE BARN B", "expected": "GO TO THE BARN B" },
     { "text": "Move hands L", "expected": "Move hands L" },
     { "text": "SCRUB", "expected": "SCRUB" }
+  ],
+  "translateCommand": [
+    { "text": "Scrub", "expected": "Ovala" },
+    { "text": "Scrub ￼", "expected": "Ovala ￼" },
+    { "text": "Move Hands L", "expected": "Ellerini oynat" },
+    { "text": "Leave and Dress", "expected": "Çık ve giyin" },
+    { "text": "Leave", "expected": "Çık" },
+    { "text": "SCRUB ￼", "expected": "Ovala ￼" },
+    { "text": "O Scrub", "expected": "Ovala" },
+    { "text": "SCRUB ©", "expected": "Ovala" },
+    { "text": "Move Hands (L)", "expected": "Ellerini oynat" },
+    { "text": "Leave.", "expected": null },
+    { "text": "Get out!", "expected": null },
+    { "text": "Scrub the floor", "expected": null },
+    { "text": "Move", "expected": null }
   ],
   "isMapScreen": [
     { "paragraphs": ["STORY", "Take Care Of Jason", "Behind on Payments", "OPTIONAL", "Search for Tree Effigies"], "expected": true },

@@ -88,6 +88,7 @@ final class SettingsChoicesTests: XCTestCase {
     private func read(_ group: String, _ settings: UserSettings, inPlace: Bool) -> String {
         switch group {
         case "screenText": settings.screenTextChoice.rawValue
+        case "buttonPrompts": settings.translatesButtonPrompts ? "on" : "off"
         case "gamePhone": settings.gamePhoneChoice(inPlaceAvailable: inPlace).rawValue
         case "gamePacks": settings.gamePacksChoice.rawValue
         case "pace": settings.translationPace?.rawValue ?? "custom"
@@ -98,6 +99,7 @@ final class SettingsChoicesTests: XCTestCase {
     private func write(_ group: String, _ choice: String, _ settings: inout UserSettings, inPlace: Bool) {
         switch group {
         case "screenText": settings.screenTextChoice = ScreenTextChoice(rawValue: choice)!
+        case "buttonPrompts": settings.translatesButtonPrompts = choice == "on"
         case "gamePhone": settings.setGamePhoneChoice(GamePhoneChoice(rawValue: choice)!, inPlaceAvailable: inPlace)
         case "gamePacks": settings.gamePacksChoice = GamePacksChoice(rawValue: choice)!
         case "pace": settings.translationPace = TranslationPace(rawValue: choice)
@@ -105,7 +107,7 @@ final class SettingsChoicesTests: XCTestCase {
         }
     }
 
-    private let groups = ["screenText", "gamePhone", "gamePacks", "pace", "nameColor"]
+    private let groups = ["screenText", "buttonPrompts", "gamePhone", "gamePacks", "pace", "nameColor"]
 
     /// Sözlük alanlarının sırası her kodlamada değişebilir; karşılaştırma sıralı anahtarlarla yapılır (CI'de aynı boyda
     /// ama farklı sırada iki kodlama testReadTable'ı düşürüyordu).

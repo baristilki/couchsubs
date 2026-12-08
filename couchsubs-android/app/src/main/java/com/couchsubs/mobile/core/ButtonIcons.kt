@@ -585,6 +585,59 @@ object ButtonIcons {
         return encode(raw, width, height, colorType = 2)
     }
 
+    /** PNG data: adresinin ön eki. */
+    const val PNG_DATA_PREFIX = "data:image/png;base64,"
+    /** En küçük PNG (imza, IHDR, boş olmayan IDAT, IEND: 65 bayt) base64'te 88 harf; daha kısası kesik ya da boştur. */
+    const val PNG_BASE64_MIN = 88
+    /** TV'nin kabul ettiği en uzun data: adresi (tv-webos/app.js listImage). */
+    const val PNG_DATA_MAX = 200_000
+
+    /**
+     * TV'ye gidecek resim (liste kartının avatarı, rozeti) eksiksiz bir PNG data: adresi mi (#1654): ön ekten sonra boş
+     * olmayan, 4'ün katı uzunlukta, yalnız base64 harfli gövde ve [isPng] eksiksiz PNG. Boş, kesik ya da bozuk resim TV'de
+     * tarayıcının bozuk resim simgesi olarak görünüyordu; böylesi gönderilmez (TV de aynı ölçütle çizmez). Windows
+     * (ButtonIcons.IsPngDataUri) ve Mac/iPhone (ButtonIcons.isPngDataURI) aynı kural.
+     */
+    fun isPngDataUri(uri: String?): Boolean {
+        if (uri == null || !uri.startsWith(PNG_DATA_PREFIX) || uri.length >= PNG_DATA_MAX) return false
+        val body = uri.substring(PNG_DATA_PREFIX.length)
+        if (body.length < PNG_BASE64_MIN || body.length % 4 != 0) return false
+        val bytes = try {
+            java.util.Base64.getDecoder().decode(body)
+        } catch (e: IllegalArgumentException) {
+            return false
+        }
+        return isPng(bytes)
+    }
+
+    /**
+     * [bytes] eksiksiz bir PNG mi: imza, ilk parça IHDR (genişlik ve yükseklik sıfırdan büyük), en az bir IDAT, son parça
+     * IEND ve ardında bayt yok; her parçanın boyu dosyaya sığıyor ve CRC'si doğru.
+     */
+    fun isPng(bytes: ByteArray): Boolean {
+        val signature = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        if (bytes.size < 8 || !bytes.copyOfRange(0, 8).contentEquals(signature)) return false
+        fun int(at: Int) = ((bytes[at].toInt() and 0xFF) shl 24) or ((bytes[at + 1].toInt() and 0xFF) shl 16) or
+            ((bytes[at + 2].toInt() and 0xFF) shl 8) or (bytes[at + 3].toInt() and 0xFF)
+        var at = 8
+        var first = true
+        var data = false
+        while (at + 12 <= bytes.size) {
+            val length = int(at)
+            if (length < 0 || length > bytes.size - at - 12) return false
+            val type = String(bytes, at + 4, 4, Charsets.US_ASCII)
+            val crc = CRC32()
+            crc.update(bytes, at + 4, 4 + length)
+            if (crc.value.toInt() != int(at + 8 + length)) return false
+            if (first && (type != "IHDR" || length != 13 || int(at + 8) <= 0 || int(at + 12) <= 0)) return false
+            first = false
+            if (type == "IDAT" && length > 0) data = true
+            at += 12 + length
+            if (type == "IEND") return data && at == bytes.size
+        }
+        return false
+    }
+
     private fun encode(raw: ByteArray, width: Int, height: Int, colorType: Int): ByteArray {
         val deflater = Deflater(Deflater.BEST_COMPRESSION)
         val compressed = try {

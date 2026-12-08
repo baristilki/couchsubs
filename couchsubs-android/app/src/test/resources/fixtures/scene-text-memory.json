@@ -195,6 +195,28 @@
             {"text": "I told you already.", "box": [0.38, 0.88, 0.62, 0.9]}
           ], "kept": [], "leftovers": ["I told you already."] }
       ]
+    },
+    {
+      "name": "telefonun kısa düğmesi telefon kapanınca tek başına altyazı olmaz (#1411, Mac beta.122, GTA 6)",
+      "steps": [
+        { "at": 0, "dropped": ["Call", "Open WhatUp"], "reason": "telefon yazısı" },
+        { "at": 150, "read": ["Call", "Open WhatUp"], "kept": [] }
+      ]
+    },
+    {
+      "name": "telefonda geçen kısa sözcüğün noktalamalı konuşması çevrilir",
+      "steps": [
+        { "at": 0, "dropped": ["Yeah"], "reason": "telefon yazısı" },
+        { "at": 300, "read": ["Yeah.", "Yeah", "Yea"], "kept": ["Yeah.", "Yea"] }
+      ]
+    },
+    {
+      "name": "kısa satır yalnız telefon yazısıysa hatırlanır",
+      "steps": [
+        { "at": 0, "dropped": ["CALL", "Ok"], "reason": "plaka/tabela (kısa büyük harfli satırlar)" },
+        { "at": 0, "dropped": ["Ok"], "reason": "telefon yazısı" },
+        { "at": 300, "read": ["Call", "Ok"], "kept": ["Call", "Ok"] }
+      ]
     }
   ]
 }

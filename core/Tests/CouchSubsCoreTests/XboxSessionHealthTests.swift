@@ -35,6 +35,14 @@ final class XboxSessionHealthTests: XCTestCase {
         XCTAssertEqual(XboxStop.classify("Xbox'tan 20 sn içinde görüntü gelmedi", kind: .consoleUnavailable), .other)
     }
 
+    /// #1679, #1646: oyunu kapatıp açmak (Xbox düğmesi › Menü › Çık) Xbox'ı 10 sn basılı tutarak kapatmadan önce gelir.
+    func testAudioOnlyLineClosesTheGameFirst() throws {
+        let line = XboxStop.audioOnlyLine
+        let quit = try XCTUnwrap(line.range(of: "Çık"))
+        let seconds = try XCTUnwrap(line.range(of: "10 sn"))
+        XCTAssertLessThan(quit.lowerBound, seconds.lowerBound)
+    }
+
     func testReasonIsShortened() {
         let short = XboxStop.shorten("Xbox service HTTP 500: " + String(repeating: "x", count: 600))
         XCTAssertEqual(short.count, XboxStop.reasonLimit)

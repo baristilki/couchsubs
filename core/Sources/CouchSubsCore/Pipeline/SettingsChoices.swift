@@ -98,15 +98,16 @@ public enum SettingsGroup: String, CaseIterable, Sendable {
 }
 
 extension UserSettings {
-    /// Ekran yazıları seçimi. Okuma: !auto && !hazır alan → Kapalı; auto && görev && yardım && !menü && !diğer → Görev ve
-    /// ipuçları; auto && dört tür açık → Tümü; değilse Özel. Yazma Özel'de hiçbir şeyi değiştirmez; `screenTextPhone`'a
-    /// hiçbir zaman dokunmaz.
+    /// Ekran yazıları seçimi. Okuma: !auto && !hazır alan → Kapalı; auto && görev && !menü && !diğer → Görev ve ipuçları
+    /// (yardım türü "Tuş ipuçlarını da çevir" alt anahtarıdır, açık ya da kapalı; #1662: eski "yalnız görev" ayarı da buraya
+    /// düşer); auto && dört tür açık → Tümü; değilse Özel. Yazma Özel'de hiçbir şeyi değiştirmez; `screenTextPhone`'a
+    /// hiçbir zaman dokunmaz. Görev ve ipuçlarına geçerken `screenTextHelp` korunur; yalnız Özel'den geçerken açılır.
     public var screenTextChoice: ScreenTextChoice {
         get {
             if !autoScreenText && !gameAreaPresets { return .off }
             guard autoScreenText else { return .custom }
             if screenTextMission && screenTextHelp && screenTextMenus && screenTextOther { return .all }
-            if screenTextMission && screenTextHelp && !screenTextMenus && !screenTextOther { return .missionAndHelp }
+            if screenTextMission && !screenTextMenus && !screenTextOther { return .missionAndHelp }
             return .custom
         }
         set {
@@ -115,9 +116,10 @@ extension UserSettings {
                 autoScreenText = false
                 gameAreaPresets = false
             case .missionAndHelp:
+                let fromCustom = screenTextChoice == .custom
                 autoScreenText = true
                 screenTextMission = true
-                screenTextHelp = true
+                screenTextHelp = screenTextHelp || fromCustom
                 screenTextMenus = false
                 screenTextOther = false
                 gameAreaPresets = true
@@ -132,6 +134,14 @@ extension UserSettings {
                 break
             }
         }
+    }
+
+    /// Görev ve ipuçlarının alt anahtarı "Tuş ipuçlarını da çevir" (#1662; varsayılan açık): yardım türü
+    /// (`screenTextHelp`). Kapalıyken haritanın tuş çubuğu, sekme adları ve yardım kutuları çevrilmez; görev kartı ve
+    /// açıklaması çevrilir. Ekranda yalnız Görev ve ipuçları seçiliyken görünür. Yazma yalnız `screenTextHelp`'i değiştirir.
+    public var translatesButtonPrompts: Bool {
+        get { screenTextHelp }
+        set { screenTextHelp = newValue }
     }
 
     /// GTA 6 telefonu seçimi. Okuma: !translatesGamePhone → Kapalı; (Mac) drawScreenInPlace → Yerinde çiz;

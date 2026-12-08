@@ -24,6 +24,35 @@ class OcrMisreadTest {
         }
     }
 
+    /** Yazı tanımanın harf hataları (#1576 beta.121): sondaki ünlemin kesme okunuşu, "VV", "-r HE", bölünmüş "Y o". */
+    @Test fun letterMisreadsAreRepaired() {
+        for (vector in objects("letters")) {
+            assertEquals(vector.getString("in"), vector.getString("out"), OcrLetters.repair(vector.getString("in")))
+        }
+    }
+
+    /** Ekran yazısında yalnız harf karışmaları düzelir (#1576 Mortal Shell II "NFW WEAPON ACQUIRED"); ünlem kuralı altyazıya özgü. */
+    @Test fun screenTextGetsOnlyLetterRepairs() {
+        assertEquals("NEW WEAPON ACQUIRED", OcrLetters.repairCaps("NFW WEAPON ACQUIRED"))
+        assertEquals("YOU'RE NOT READY", OcrLetters.repairCaps("YOU RE NOT READY"))
+        assertEquals("Smash 'n' Grabs", OcrLetters.repairCaps("Smash 'n' Grabs"))
+        assertEquals("Watch your hands'", OcrLetters.repairCaps("Watch your hands'"))
+    }
+
+    /**
+     * Eşya alma bildirimi altyazının başına yapışınca atılır (#1713 Dark Souls Remastered); tek başına bildirim, üç noktasız
+     * ya da küçük harfli sayı satırı dokunulmaz.
+     */
+    @Test fun pickupNoticeIsCutFromSpeech() {
+        assertEquals("...I would hate to harm you after death...So, go now...",
+            OcrNoise.withoutLeadingMark("5 Estus Flask...I would hate to harm you after death...So, go now..."))
+        assertEquals("...Oh, and take this, too.", OcrNoise.withoutLeadingMark("1 Undead Asylum F2 East Key ...Oh, and take this, too."))
+        assertEquals("5 Estus Flask", OcrNoise.withoutLeadingMark("5 Estus Flask"))
+        assertEquals("3 men came...They took it all.", OcrNoise.withoutLeadingMark("3 men came...They took it all."))
+        assertEquals("2 Days Later. We found him.", OcrNoise.withoutLeadingMark("2 Days Later. We found him."))
+        assertEquals("5 Estus Flask...OK", OcrNoise.withoutLeadingMark("5 Estus Flask...OK"))
+    }
+
     @Test fun repeatedSpeakerNameIsCollapsed() {
         for (vector in objects("repeatedName")) {
             assertEquals(vector.getString("in"), vector.getString("out"), SpeakerPrefix.collapsingRepeatedName(vector.getString("in")))

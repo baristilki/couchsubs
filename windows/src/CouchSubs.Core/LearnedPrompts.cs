@@ -36,13 +36,17 @@ public sealed class LearnedPrompts
     {
         var removed = new List<string>();
         var kept = new List<TextLine>();
+        var prompts = 0;
         foreach (var line in reading.Lines)
         {
             if (line.Icons is { Count: > 0 }) kept.Add(line);
-            else if (ButtonPrompts.IsPrompt(line.Text)) Learn(line.Text);
-            else if (Knows(line.Text)) removed.Add(line.Text);
+            else if (ButtonPrompts.IsPrompt(line.Text)) { Learn(line.Text); prompts++; }
+            else if (Knows(line.Text)) { removed.Add(line.Text); prompts++; }
             else kept.Add(line);
         }
+        // Tuş çubuğunun üstünde kalan kesik sözcük ve simge kırıntısı ("vith", "engthen", "uip"; Elden Ring #1677) aynı
+        // okumada ipucu atıldıysa altyazı değildir.
+        if (prompts > 0) kept.RemoveAll(line => line.Icons is not { Count: > 0 } && IsCrumb(line.Text));
         Removed = removed;
         return kept.Count == reading.Lines.Count ? reading : new Reading(kept);
     }
@@ -115,12 +119,19 @@ public sealed class LearnedPrompts
         return edits + (b.Length - j) + (a.Length - i) <= 1;
     }
 
+    /// <summary>Tek başına okunmuş kırıntı: tek sözcük, yalnız küçük harf, en çok sekiz harf ("vith", "engthen", "ip").</summary>
+    internal static bool IsCrumb(string text)
+    {
+        var core = text.Trim();
+        return core.Length is >= 1 and <= 8 && core.All(c => char.IsLetter(c) && char.IsLower(c));
+    }
+
     /// <summary>İpucunun sözcükleri: tuş simgesi kalıntısı ("(8)", "X'"), düğme adı ("R3"), tek harf ve harfsiz parça
     /// dışındaki sözcüklerin harfleri ("Characte", "Investigate").</summary>
     internal static List<string> Words(string line)
     {
         var result = new List<string>();
-        foreach (var token in line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var token in ButtonPrompts.WithoutColonGlyphs(line).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
         {
             if (ButtonPrompts.IsButtonName(token) || ButtonPrompts.IsGlyphRemnant(token)) continue;
             var letters = new string(token.Where(char.IsLetter).ToArray());

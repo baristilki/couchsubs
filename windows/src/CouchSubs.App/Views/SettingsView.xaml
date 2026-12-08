@@ -380,6 +380,12 @@
                                     </UniformGrid>
                                 </Border>
                                 <TextBlock x:Name="ScreenTextHint" Style="{StaticResource HintText}" Margin="{t:Sp '0,unitHint,0,0'}" />
+                                <!-- Görev ve İpuçları'nın alt anahtarı (#1662; ScreenTextHelp): kapalıyken tuş çubukları, sekme adları ve
+                                     yardım kutuları çevrilmez, görev kartı çevrilir. Mac, iPhone ve Android'de aynı yerde. -->
+                                <c:SwitchRow x:Name="ButtonPromptsSwitch" Margin="{t:Sp '0,s,0,0'}" Visibility="Collapsed" Divider="False"
+                                             Content="{t:T 'Translate button prompts too'}"
+                                             Description="{t:T 'When off, button bars like Add Marker and Set Destination, tab names and help boxes are not translated; objective cards still are.'}"
+                                             Checked="OnButtonPrompts" Unchecked="OnButtonPrompts" />
                                 <!-- Okuma alanı Tam Ekran'ken otomatik ekran yazısı çalışmaz (#1385; Mac, iPhone, Android aynı). -->
                                 <TextBlock x:Name="AutoScreenFullHint" Style="{StaticResource HintText}" Margin="{t:Sp '0,titleBody,0,0'}" Visibility="Collapsed"
                                            Text="{t:T 'Doesn\'t work while the reading area is Full Screen; pick Bottom above to turn it on.'}" />
@@ -477,21 +483,27 @@
                                 </c:SpacedStack>
                             </c:SpacedStack>
                         </c:Card>
-                        <!-- Görüntü kaynağı: PS5'te PS5 / Remote Play penceresi / OBS veya oyun penceresi; Xbox'ta Xbox (bu uygulama
-                             bağlanır) / OBS veya oyun penceresi (#853). -->
+                        <!-- Görüntü kaynağı (#1649): açılır liste yerine her kaynak ayrı seçenek kartı, altında bir satır açıklama (Mac
+                             PictureSourceOptions ile aynı). PS5'te PS5 / Remote Play penceresi / Pencere ya da OBS; Xbox'ta Xbox (bu uygulama
+                             bağlanır) / Pencere ya da OBS (#853). Ayar değerleri aynı (Tag = FrameSource / XboxFrameSource). -->
                         <c:Card x:Name="PictureSourceCard" Title="{t:T 'Picture Source'}">
                             <c:SpacedStack>
-                                <StackPanel>
-                                    <ComboBox x:Name="FrameSourceChoice" SelectionChanged="OnFrameSource">
-                                        <ComboBoxItem x:Name="XboxSourceItem" Content="{t:T 'Xbox (this app connects)'}" Tag="Xbox" />
-                                        <ComboBoxItem x:Name="Ps5SourceItem" Content="{t:T 'The PS5 (second account)'}" Tag="Ps5" />
-                                        <ComboBoxItem x:Name="RemotePlaySourceItem" Content="{t:T 'Remote Play window on this PC'}" Tag="RemotePlayWindow" />
-                                        <ComboBoxItem Content="{t:T 'OBS projector or game window'}" Tag="CaptureWindow" />
-                                    </ComboBox>
-                                    <TextBlock Style="{StaticResource HintText}" Margin="{t:Sp '0,unitHint,0,0'}" Text="{t:T 'Where this computer reads the game picture from.'}" />
+                                <TextBlock Style="{StaticResource HintText}" Text="{t:T 'Where this computer reads the game picture from.'}" />
+                                <StackPanel x:Name="FrameSourceChoice">
+                                    <TextBlock Text="{t:T 'Read the picture from'}" Style="{StaticResource UnitTitleText}" Margin="{t:Sp '0,0,0,xs'}" />
+                                    <c:OptionCard x:Name="XboxSourceItem" GroupName="frameSource" Tag="Xbox" MinHeight="64" Margin="{t:Sp '0,0,0,xs'}"
+                                                  Content="{t:T 'Xbox (this app connects)'}" Checked="OnFrameSource"
+                                                  Description="{t:T 'CouchSubs connects to the Xbox itself. The Xbox app can\'t be used at the same time (the Xbox allows only one connection).'}" />
+                                    <c:OptionCard x:Name="Ps5SourceItem" GroupName="frameSource" Tag="Ps5" MinHeight="64" Margin="{t:Sp '0,0,0,xs'}"
+                                                  Content="{t:T 'The PS5 (second account)'}" Checked="OnFrameSource"
+                                                  Description="{t:T 'CouchSubs connects to the PS5 with the second account. Sony\'s PS Remote Play can\'t be used at the same time.'}" />
+                                    <c:OptionCard x:Name="RemotePlaySourceItem" GroupName="frameSource" Tag="RemotePlayWindow" MinHeight="64" Margin="{t:Sp '0,0,0,xs'}"
+                                                  Content="{t:T 'Remote Play window on this PC'}" Checked="OnFrameSource"
+                                                  Description="{t:T 'You play in PS Remote Play or chiaki-ng on this PC; only that window is read.'}" />
+                                    <!-- Açıklaması konsola göre (Xbox'ta Xbox uygulaması/play.xbox.com), ShowFrameSource yazar. -->
+                                    <c:OptionCard x:Name="CaptureSourceItem" GroupName="frameSource" Tag="CaptureWindow" MinHeight="64"
+                                                  Content="{t:T 'Window or OBS'}" Checked="OnFrameSource" />
                                 </StackPanel>
-                                <TextBlock x:Name="XboxWindowHint" Style="{StaticResource HintText}"
-                                           Text="{t:T 'If you play in the Xbox app, on play.xbox.com or with a capture card in OBS, choose this window; CouchSubs doesn\'t connect to the Xbox separately (the Xbox allows only one connection at a time).'}" />
                                 <c:Unit x:Name="RemotePlayAppPanel" Title="{t:T 'Remote Play app'}">
                                     <ComboBox x:Name="RemotePlayAppChoice" SelectionChanged="OnRemotePlayApp">
                                         <ComboBoxItem Content="{t:T 'Whichever is open'}" Tag="Automatic" />
@@ -528,8 +540,6 @@
                                     <TextBlock x:Name="ChiakiInstalledText" Style="{StaticResource HintText}" Text="{t:T 'Installed'}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                     <Button x:Name="ChiakiDownloadButton" Content="{t:T 'Download chiaki-ng'}" Style="{StaticResource CompactButton}" HorizontalAlignment="Right" Click="OnDownloadChiaki" />
                                 </Grid>
-                                <TextBlock x:Name="Ps5SourceHint" Style="{StaticResource HintText}"
-                                           Text="{t:T 'CouchSubs connects to the PS5 with the second account. Sony\'s PS Remote Play can\'t be used at the same time.'}" />
                                 <!-- PS5 seçili ama ikinci hesap ya da PS5 eşleşmesi yok: sihirbazı ikinci hesap adımından açar. -->
                                 <c:Callout x:Name="Ps5LinkPanel" Text="{t:T 'The PS5 is not linked yet. Sign in with the second account and pair the PS5.'}">
                                     <Button Content="{t:T 'Link account'}" Style="{StaticResource CompactButton}" HorizontalAlignment="Left" Margin="{t:Sp '0,s,0,0'}" Click="OnLinkPs5" />
@@ -892,6 +902,19 @@
                                         <ComboBoxItem Content="{t:T 'Inside the app'}" Tag="InAppOnly" />
                                         <ComboBoxItem Content="{t:T 'Overlay (for a black screen)'}" Tag="Overlay" />
                                     </ComboBox>
+                                </c:Unit>
+                                <!-- Katmanda TV resmi büyütüyor mu (Mac OverlayZoomPicker): bilinince örtü İngilizce satır boyunda. -->
+                                <c:Unit x:Name="OverlayZoomPanel" Title="{t:T 'Does the TV zoom the picture?'}" Visibility="Collapsed"
+                                        Hint="{t:T 'Overlay only. Some TVs slightly enlarge the PS5 picture on their own HDMI input, which moves the English subtitle. Test on TV makes the cover see-through for a minute and frames the subtitle: if the English fits the red frame, choose No; if it fits the green one, choose Yes. With Not sure the cover hides both places and is taller.'}">
+                                    <StackPanel>
+                                        <ComboBox x:Name="OverlayZoom" SelectionChanged="OnOverlayZoom">
+                                            <ComboBoxItem Content="{t:T 'Not sure'}" Tag="Auto" />
+                                            <ComboBoxItem Content="{t:T 'No, it doesn\'t zoom'}" Tag="None" />
+                                            <ComboBoxItem Content="{t:T 'Yes, it zooms'}" Tag="Zoomed" />
+                                        </ComboBox>
+                                        <Button Content="{t:T 'Test on TV'}" Style="{StaticResource CompactButton}" HorizontalAlignment="Left"
+                                                Margin="{t:Sp '0,s,0,0'}" Click="OnZoomTest" />
+                                    </StackPanel>
                                 </c:Unit>
                                 <c:SwitchRow x:Name="TransitionAnimations" Content="{t:T 'Transition Animations'}" Description="{t:T 'When off, only a short fade is used.'}"
                                              Checked="OnTransitionAnimations" Unchecked="OnTransitionAnimations" />

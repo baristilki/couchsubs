@@ -163,6 +163,11 @@ class SubtitleAccessTest {
         assertEquals("TV bağlantısı koptu (yazma hatası): ?, 0 sn açıktı, son alındı yok; TV yeniden bağlanacak",
             SubtitleServer.tvClosedLine("yazma hatası", "", -1, null))
     }
+    /** TV akışı açılınca adresi ve bağlı TV sayısı günlükte (Mac/iPhone ve Windows aynı). */
+    @Test fun tvOpenedLineNamesHostAndCount() {
+        assertEquals("TV bağlandı: 192.168.1.40, bağlı TV 1", SubtitleServer.tvOpenedLine("192.168.1.40", 1))
+        assertEquals("TV bağlandı: ?, bağlı TV 2", SubtitleServer.tvOpenedLine("", 2))
+    }
     /** İkinci ekran eski TV'lere tanınan anahtarsız geçişten yararlanmaz (Mac ve Windows'ta aynı durumlar). */
     @Test fun secondScreenAlwaysNeedsTheKey() {
         val cases = listOf("/view" to 401, "/view?k=yanlis" to 401, "/view?k=anahtar" to 200, "/events?viewer=second" to 401,

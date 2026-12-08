@@ -33,6 +33,19 @@
                     <TextBlock x:Name="NotFound" Style="{StaticResource HintText}" Margin="{t:Sp '0,0,0,xs'}"
                                Text="{t:T 'No PS5 found. Make sure it is on and on the same network, or enter its IP address.'}" />
                     <TextBox x:Name="ManualHost" MaxWidth="320" HorizontalAlignment="Left" Width="320" FontFamily="{StaticResource MonoFont}" PreviewKeyDown="OnFieldKeyDown" />
+                    <!-- Elle yazılan adreste konsol türü: Otomatik'te adres sorulur, yanıt yoksa PS5 ve PS4 ikisi de denenir (#1672). -->
+                    <StackPanel x:Name="ManualKindPanel" Visibility="Collapsed" Margin="{t:Sp '0,s,0,0'}">
+                        <TextBlock Text="{t:T 'Console Type'}" Style="{StaticResource HintText}" Margin="{t:Sp '0,0,0,titleBody'}" />
+                        <Border Style="{StaticResource SegmentGroup}" HorizontalAlignment="Left">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="KindAuto" Style="{StaticResource SegmentButton}" GroupName="manualConsoleType" Content="{t:T 'Automatic'}" IsChecked="True" />
+                                <RadioButton x:Name="KindPs5" Style="{StaticResource SegmentButton}" GroupName="manualConsoleType" Content="PS5" />
+                                <RadioButton x:Name="KindPs4" Style="{StaticResource SegmentButton}" GroupName="manualConsoleType" Content="PS4" />
+                            </StackPanel>
+                        </Border>
+                        <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="{t:Sp '0,xs,0,0'}"
+                                   Text="{t:T 'With Automatic the address is asked first; if it doesn\'t answer, both PS5 and PS4 are tried.'}" />
+                    </StackPanel>
                     <c:SpacedStack x:Name="Consoles" Gap="xs" />
                 </StackPanel>
             </c:Card>

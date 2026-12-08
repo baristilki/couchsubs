@@ -84,6 +84,14 @@ class Reading(lines: List<TextLine>) {
         /** Menü açıklaması sayılmak için en az sözcük ([isDescription]). */
         internal const val DESCRIPTION_WORDS = 8
 
+        /**
+         * [isCutDescription]: satır kutusunun sağ kenarı okunan alanın sağ kenarına bu kadar yakınsa (alan genişliğine
+         * oranla) satır alanın kenarında kesilmiş sayılır.
+         */
+        internal const val CUT_EDGE = 0.02
+
+        internal const val CUT_REASON = "ortalanmamış, alanın kenarında kesik açıklama paragrafı (menü açıklaması)"
+
         /** [isMenu]: menü satırlarının sol ya da sağ kenarı bu kadar içinde hizalı (okunan alana oranla). */
         const val MENU_EDGE = 0.012
 
@@ -165,6 +173,24 @@ class Reading(lines: List<TextLine>) {
             return (first != null && first.isLowerCase()) || top.endsWith(",") || top.endsWith("-") || top.endsWith("—") ||
                 wordCount(below) <= 3
         }
+
+        /** Cümleyi bitiremeyen satır sonu sözcükleri (tanımlık, iyelik, bağlaç, ilgeç; [endsMidSentence]). */
+        val DANGLING_WORDS = setOf(
+            "the", "a", "an", "of", "my", "your", "our", "their", "its", "thy", "thine", "and", "or", "with", "from", "into",
+        )
+
+        /**
+         * Satır cümleyi bitiremeyen küçük harfli sözcükle ([DANGLING_WORDS]: "…the fate of the") bitiyor: altındaki satır,
+         * büyük harfle başlasa ve yazı boyu biraz farklı olsa da cümlenin devamıdır, görev satırı değil (objectiveBelow).
+         * Kullanıcı bildirimi (GitHub #1713, Dark Souls Remastered, mobil): iki satırlı altyazının yalnız üst satırı (".When
+         * thou ringeth the Bell of Awakening, the fate of the") çevrildi, cümle yarım kaldı. Blok bölmesi (blocks) değişmez:
+         * telefon sohbeti gibi sahne yazısı bloklarına dokunulmaz. Mac/iPhone (Reading.endsMidSentence) ve Windows
+         * (Reading.EndsMidSentence) aynı.
+         */
+        fun endsMidSentence(line: String): Boolean {
+            val last = line.split(Regex("\\s+")).lastOrNull { it.isNotEmpty() } ?: return false
+            return last in DANGLING_WORDS
+        }
     }
 
     val text: String get() = lines.joinToString("\n") { it.text }
@@ -196,10 +222,11 @@ class Reading(lines: List<TextLine>) {
     fun withoutLeadingMarks() = Reading(lines.map { it.copy(text = OcrNoise.withoutLeadingMark(it.text)) })
 
     /**
-     * Latin satırda Latin harfin yerine okunan Kiril/Yunan harfler düzeltilmiş hali ([LatinLookalikes.fold]). Altyazı hattı
-     * okumanın başında uygular (Mac: withLatinLetters, Windows: WithLatinLetters).
+     * Latin satırda Latin harfin yerine okunan Kiril/Yunan harfler ([LatinLookalikes.fold]) ve yazı tanımanın harf hataları
+     * ("Fuck you'", "VVERE", "-r HE", "Y o!"; [OcrLetters.repair], #1576) düzeltilmiş hali. Altyazı hattı okumanın başında
+     * uygular (Mac: withLatinLetters, Windows: WithLatinLetters).
      */
-    fun withLatinLetters() = Reading(lines.map { it.copy(text = LatinLookalikes.fold(it.text)) })
+    fun withLatinLetters() = Reading(lines.map { it.copy(text = OcrLetters.repair(LatinLookalikes.fold(it.text))) })
 
     /**
      * İki kez okunan konuşan adı teke inmiş hali ([SpeakerPrefix.collapsingRepeatedName]). Renkli ad ayrı parça okunup
@@ -372,6 +399,11 @@ class Reading(lines: List<TextLine>) {
         // sola yaslı görev açıklaması altyazı sanılıp çevriliyordu). Mac ve Windows aynı.
         return candidates.filter { block ->
             if (wordCount(block.text) < 3) return@filter false
+            // Alanın yan kenarında kesilen açıklama paragrafı yükseklikten bağımsız atılır ([isCutDescription], #1411).
+            if (isCutDescription(block, area)) {
+                dropped?.invoke(block, CUT_REASON)
+                return@filter false
+            }
             if (band == null || band.isEmpty || band.contains(block.box!!.placedIn(area)) || !isDescription(block, area)) return@filter true
             dropped?.invoke(block, OFF_BAND_REASON)
             false
@@ -397,6 +429,25 @@ class Reading(lines: List<TextLine>) {
         if (block.lines.size < 2 || isSpoken(block) || wordCount(block.text) < DESCRIPTION_WORDS ||
             SubtitleStabilizer.endsSentence(block.lines.last().text)) return false
         val boxes = block.lines.map { it.box?.placedIn(area) ?: return false }
+        val lefts = boxes.map { it.left }
+        return lefts.max() - lefts.min() <= (boxes[0].bottom - boxes[0].top) / 2
+    }
+
+    /**
+     * Ortalanmamış blok, okunan alanın sağ kenarında kesilmiş açıklama paragrafı mı: en az iki satır, sol kenarları hizalı
+     * (yarım satır boyu), en az [DESCRIPTION_WORDS] sözcük, konuşan adı yok ve bir satırı alanın sağ kenarına ([CUT_EDGE])
+     * dayanıp cümleyi bitirmeden kesiliyor. Paragraf alanın dışına taşıyor: oyunun altyazısı değil, yanındaki panelin
+     * açıklamasıdır. Altyazının okunduğu yüksekliğe ([SubtitleBand]) bakılmaz; uzun yan konuşmalar o yüksekliği yukarı
+     * taşıyınca panel açıklaması ([isDescription]) yükseklikte sayılıyordu. Kullanıcı bildirimi (#1411, Mac beta.122, GTA 6,
+     * "Yalnızca oyun paketi"; alan x 0,14-0,86): Ayarlar › Görüntü'deki açıklama alanın sağ kenarında kesik ("Applies boosted
+     * colors on trails to ass / and colorblindness.") okunuyor, pakette de bulunduğu için altyazı kutusunda çevriliyordu.
+     * Mac/iPhone ve Windows aynı.
+     */
+    internal fun isCutDescription(block: Reading, area: TextBox): Boolean {
+        if (block.lines.size < 2 || isSpoken(block) || wordCount(block.text) < DESCRIPTION_WORDS) return false
+        val own = block.lines.map { it.box ?: return false }
+        if (block.lines.indices.none { own[it].right >= 1 - CUT_EDGE && !SceneText.looksSpoken(block.lines[it].text) }) return false
+        val boxes = own.map { it.placedIn(area) }
         val lefts = boxes.map { it.left }
         return lefts.max() - lefts.min() <= (boxes[0].bottom - boxes[0].top) / 2
     }
@@ -452,6 +503,10 @@ class Reading(lines: List<TextLine>) {
         // üstteki bloktur; görev uzun diye konuşmayı yutmaz.
         val upper = above.lines.last().box?.placedIn(area)
         if (upper != null && isSmallerObjective(lowest.text, height, upper.bottom - upper.top, above.lines.last().text)) return above
+        // Konuşma cümleyi bitiremeyen sözcükle bitiyorsa (endsMidSentence) alttaki satır görev değil cümlenin devamıdır.
+        if (endsMidSentence(above.lines.last().text) && SpeakerPrefix.split(lowest.text) == null) {
+            return Reading(above.lines + lowest.lines)
+        }
         return if (letters(lowest.text) <= StickyRows.JOINED_SHARE * letters(above.text)) above else null
     }
 
@@ -675,8 +730,65 @@ object ButtonPrompts {
         if (first == "A" && tokens.size in 2..4 && !SubtitleStabilizer.endsSentence(line) &&
             tokens.drop(1).all { it[0].isUpperCase() } && line.any { it.isLowerCase() }) return true
         if (first.lowercase() in verbs && tokens.size in 2..10 && (isButton(tokens[1]) || tokens[1] in lookalikes)) return true
-        return isIconPrompt(tokens, line) || isGlyphPrompt(line) || isGlyphBar(line)
+        return isIconPrompt(tokens, line) || isGlyphPrompt(line) || isGlyphBar(line) || isColonGlyphPrompt(line) ||
+            isColonActionPrompt(line)
     }
+
+    /**
+     * Simgenin iki noktaya yapışık okunuşu: satır başında ya da boşluktan sonra en çok iki karakter (satır başında üç),
+     * ardından boşluksuz iki nokta ve büyük harf ("A:Rest", "):Marker", "L :Map", ":Zoom", "Ove :Back").
+     */
+    private val colonMark = Regex("""^[^\s:]{3}\s?:(?=\p{Lu})|(?:^|(?<=\s))(?:[^\s:]{1,2}\s?)?:(?=\p{Lu})""")
+
+    /** Eylemin ilk harfine yapışık okunan simge ("ATouch grace": Xbox Ⓐ). */
+    private val gluedGlyph = Regex("""^[AXYB](?=\p{Lu}\p{Ll}{2,}(?:\s|$))""")
+
+    /**
+     * Elden Ring (#1677): "Ⓐ:Rest at site of grace" ipucunda tuş simgesi tek harf okunup iki noktaya ve eyleme yapışıyor
+     * ("A:Rest at site of grace", "O :Remove", "A:Open"), simge kimi zaman eylemin ilk harfine yapışıyor ("ATouch grace"),
+     * sağ alttaki tuş çubuğu da tek satırda birden çok "simge :Eylem" çifti okunuyordu ("):Marker :Sites of grace L :Map Menu
+     * :Zoom"); satırlar altyazı gibi çevriliyordu. İpucu: iki noktadan hemen sonra (boşluksuz) büyük harf gelen simge izi
+     * satır başındaysa en çok altı sözcüklük eylem, satırda en az iki iz varsa tuş çubuğu ("itch display (mid) :Switch view
+     * (right) 9 Simple view J:Help"), tek iz satır ortasındaysa önünde küçük harfle başlayan kesik sözcük ("t view :Help");
+     * ya da satır başında A/X/Y/B eylemin büyük harfine yapışık ("ARest at site of grace"), en çok altı sözcük. Cümle sonu noktalaması, soru/ünlem, tırnak taşıyan satır ve iki
+     * noktadan sonra boşluk bırakan konuşan adı ("O: Listen to me") ipucu değildir (Mac: ButtonPrompts.isColonActionPrompt,
+     * Windows: IsColonActionPrompt).
+     */
+    internal fun isColonActionPrompt(line: String): Boolean {
+        val trimmed = line.trim()
+        if (trimmed.any { it in "!?\"“”" } || SubtitleStabilizer.endsSentence(trimmed)) return false
+        val marks = colonMark.findAll(trimmed).toList()
+        val words = withoutColonGlyphs(trimmed).split(Regex("\\s+")).filter { word -> word.any { it.isLetter() } }
+        // Tuş çubuğunun başında simgenin harf kırıntısı kalabilir ("ck O:Remove A:Switch view").
+        if (marks.size >= 2) return words.size in 1..16
+        if (words.isEmpty() || words.size > 6) return false
+        val upper = words[0][0].isUpperCase()
+        // Tek iz satır başında değilse önündeki kesik sözcük küçük harfle başlar ("t view :Help", "t 9 :Detailed view").
+        if (marks.size == 1) return if (marks[0].range.first == 0) upper else !upper
+        return upper && gluedGlyph.containsMatchIn(trimmed) && trimmed.none { it in ",;:" }
+    }
+
+    /**
+     * Satırdan iki noktaya yapışık simge izleri ve eyleme yapışık simge harfi atılmış hali ("A:Rest at site of grace" →
+     * "Rest at site of grace", "ATouch grace" → "Touch grace"); öğrenilen ipucunun simgesiz okunuşu bununla tanınır
+     * ([LearnedPrompts]). İz yoksa satır aynen döner (Mac: withoutColonGlyphs, Windows: WithoutColonGlyphs).
+     */
+    internal fun withoutColonGlyphs(line: String): String {
+        val trimmed = line.trim()
+        var text = colonMark.replace(trimmed, " ")
+        if (text == trimmed) text = gluedGlyph.replace(trimmed, "")
+        return text.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+    }
+
+    private val colonGlyph = Regex("""^[^\s:]\s*:\s*\p{Lu}[\p{Lu}'’\-]+(?:\s+\p{Lu}[\p{Lu}'’\-]*){0,5}$""")
+
+    /**
+     * Mortal Shell II (#1576, beta.121): "◯ : SPEAK WITH DAISY" ipucunda tuş simgesi tek karakter okunuyor ("O :SPEAK WITH
+     * DAISY", "e: SPEAK WITH BASIL", "e: LISTEN") ve satır altyazı gibi çevriliyordu. Tek karakterlik simge, iki nokta ve
+     * en çok altı BÜYÜK HARFLİ sözcük (cümle sonu noktalaması yok) tuş ipucudur. Konuşan adı en az iki harflidir, dokunulmaz
+     * (Mac: ButtonPrompts.isColonGlyphPrompt, Windows: IsColonGlyphPrompt).
+     */
+    internal fun isColonGlyphPrompt(line: String): Boolean = colonGlyph.matches(line.trim())
 
     /**
      * Lies of P (#1576, beta.117): tuş çubuğunda simgeler satırın ortasında da durur; yazı tanıma onları ayraçlı harf/rakam

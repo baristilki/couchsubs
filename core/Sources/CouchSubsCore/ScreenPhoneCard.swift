@@ -263,6 +263,29 @@ public enum ScreenPhoneCard {
         item.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// Kişi adının (`.contact`) hemen ardından önizleme gelmedi: ad ve araya giren satır ayrı kart olur (`contactSplits`).
+    struct Split: Equatable {
+        var contact: String
+        var next: Role?
+        var nextText: String?
+    }
+
+    /// `layout`'un liste kartı eşlemesindeki bölünmeler (#1654 tanısı, CS-X8XTQS): kişi adının hemen ardından önizleme
+    /// gelmiyorsa ad ve araya giren satır ayrı kart olur; günlükte hangi satırın araya girdiği görünmüyordu. `arrange` ile
+    /// aynı sıra ve süzgeç (`PhoneCardLog` yazar). Windows (ContactSplits) ve Android (contactSplits) aynı.
+    static func contactSplits(_ items: [ScreenTranslation.Item]) -> [Split] {
+        let onPhone = items.filter { $0.phone?.role.inCard == true }.sorted { $0.phone!.spot.top < $1.phone!.spot.top }
+        guard onPhone.contains(where: { !$0.unchanged }) else { return [] }
+        let body = onPhone.filter { $0.phone?.role != .header && !(isCard($0.phone!.role) && $0.unchanged) }
+        var splits: [Split] = []
+        for index in body.indices where body[index].phone?.role == .contact {
+            let next = index + 1 < body.count ? body[index + 1] : nil
+            if next?.phone?.role == .preview { continue }
+            splits.append(Split(contact: body[index].source, next: next?.phone?.role, nextText: next?.source))
+        }
+        return splits
+    }
+
     /// Okunan karede telefon varsa yeri ve eğikliği; akla yatkın olmayan aday (bkz. `GamePhoneTracker.plausible`) yok sayılır.
     /// `near`: açık telefonun son yeri (bulunmuşsa); sıkı arama ıskalarsa orada gevşek doğrulama yapılır.
     public static func phone(in frame: CGImage, near: Handset? = nil) -> Handset? { search(in: frame, near: near).phone }

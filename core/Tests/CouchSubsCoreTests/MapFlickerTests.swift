@@ -208,4 +208,16 @@ final class MapFlickerTests: XCTestCase {
         XCTAssertEqual(read("Go Find The Boat"), ["Go Find The Boat"])
         XCTAssertEqual(read("ocdich for the onurn Ape", confidence: 0.5), [])
     }
+
+    /// #1606: kullanıcının kendi ek alanında da görev simgesi ("Kk") yazı değildir; önceden "Kk Ağaç Heykelleri Arama"
+    /// çevriliyor, örtü simgenin üstüne biniyordu.
+    func testOwnAreaDropsMissionBadge() {
+        func read(_ text: String) -> [String] {
+            let line = TextLine(text, box: TextBox(left: 0.1, top: 0.3, right: 0.5, bottom: 0.34))
+            return RegionWatcher.candidate(Reading(lines: [line]), in: CropRegion(top: 0.2, bottom: 0.5, left: 0.05, right: 0.6),
+                                           styled: true).paragraphs
+        }
+        XCTAssertEqual(read("Kk Find The Effigies"), ["Find The Effigies"])
+        XCTAssertEqual(read("Go Find The Boat"), ["Go Find The Boat"])
+    }
 }

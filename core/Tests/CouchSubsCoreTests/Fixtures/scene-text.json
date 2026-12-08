@@ -2482,6 +2482,126 @@
     }
    ],
    "subtitle": "had whispered to him; the kingdom was his destiny,\n• 55"
+  },
+  {
+   "name": "GTA 6 ayarlarının alanın sağ kenarında kesik açıklaması çevrilmez (#1411, Mac beta.122)",
+   "lines": [
+    {
+     "text": "Applies boosted colors on trails to ass",
+     "box": [
+      0.618,
+      0.03,
+      1.0,
+      0.11
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "and colorblindness.",
+     "box": [
+      0.618,
+      0.15,
+      0.79,
+      0.23
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": ""
+  },
+  {
+   "name": "uzun yan konuşma yüksekliği yukarı taşısa da kesik ayar açıklaması çevrilmez (#1411)",
+   "before": [
+    {
+     "text": "You know the kinda people you're dealing with right now?",
+     "box": [
+      0.2,
+      0.06,
+      0.8,
+      0.14
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "Ha! Who let them out of the homeless shelter?",
+     "box": [
+      0.24,
+      0.2,
+      0.76,
+      0.28
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "Yeah that's my fuck up... And now you won't even talk to me?",
+     "box": [
+      0.18,
+      0.34,
+      0.82,
+      0.42
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "A thousand people a day talk to me, you know that?",
+     "box": [
+      0.22,
+      0.48,
+      0.78,
+      0.56
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "lines": [
+    {
+     "text": "The intensity of screen edge hit effec",
+     "box": [
+      0.618,
+      0.03,
+      0.995,
+      0.11
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "spatters, bullet whizz by, and armor",
+     "box": [
+      0.62,
+      0.15,
+      0.97,
+      0.23
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": ""
+  },
+  {
+   "name": "alanın kenarına dayanmayan sola yaslı iki satırlık altyazı çevrilir (#1411 karşıt örnek)",
+   "lines": [
+    {
+     "text": "Applies boosted colors on trails to assist",
+     "box": [
+      0.618,
+      0.03,
+      0.95,
+      0.11
+     ],
+     "confidence": 1.0
+    },
+    {
+     "text": "with visibility and colorblindness.",
+     "box": [
+      0.618,
+      0.15,
+      0.9,
+      0.23
+     ],
+     "confidence": 1.0
+    }
+   ],
+   "subtitle": "Applies boosted colors on trails to assist\nwith visibility and colorblindness."
   }
  ]
 }

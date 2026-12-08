@@ -310,6 +310,7 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
     /** Tanı satırları (harita düzeni bulundu/bitti); uygulama altyazı günlüğüne yazar. Kilidin dışında çağrılır. */
     @Volatile var onLog: ((String) -> Unit)? = null
     private val notes = mutableListOf<String>()
+    private val areaLog = AutoAreaLog()
     private var mapPanelSeen: String? = null
     /** Bu örnekte bulunan harita düzeni ([isMenu]); menü onunla sürer ([MENU_LIFE_MS] dolmaz). */
     private var mapPanelNow: MapPanel? = null
@@ -354,11 +355,23 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
 
     fun finished(): Unit = synchronized(lock) { busy = false }
 
+    /** Soluk görüntünün açılması ([DimTone], #1385); yalnız [sample]'da ([sampleLock] altında) kullanılır. */
+    private val tone = DimTone.limited()
+    private val sampleLock = Any()
+    /** Örnek noktaları (her karede yeniden kullanılır): önce histogram çıkarılır, sonra karolar ölçülür. */
+    private val points = ByteArray(COLUMNS * POINTS * ROWS * POINTS)
+    private val histogram = IntArray(256)
+
+    /** Görüntü soluk, ekran yazısı aranırken parlaklık açılıyor ([DimTone]; durum satırı için). */
+    @Volatile var dim = false
+        private set
+
     /**
      * Karenin karo izleri. [luma] (x, y) noktasının parlaklığını (0–255) verir; kare iş parçacığında çağrılır ve yalnız
-     * 32×18×144 nokta okur (çözücünün arabelleği bundan sonra saklanmaz).
+     * 32×18×576 nokta okur (çözücünün arabelleği bundan sonra saklanmaz). Görüntü soluksa ([DimTone]) noktalar açılarak
+     * ölçülür.
      */
-    fun sample(width: Int, height: Int, luma: (Int, Int) -> Int): Sample {
+    fun sample(width: Int, height: Int, luma: (Int, Int) -> Int): Sample = synchronized(sampleLock) {
         val masks = LongArray(TILES * WORDS)
         val bright = IntArray(TILES)
         val dark = IntArray(TILES)
@@ -371,15 +384,30 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
         if (width <= 0 || height <= 0) return Sample(masks, bright, dark, deviation, darkSum, darkSquares, brightSum, brightSquares, means)
         val xs = IntArray(COLUMNS * POINTS) { ((it + 0.5) * width / (COLUMNS * POINTS)).toInt().coerceIn(0, width - 1) }
         val ys = IntArray(ROWS * POINTS) { ((it + 0.5) * height / (ROWS * POINTS)).toInt().coerceIn(0, height - 1) }
+        val across = COLUMNS * POINTS
+        histogram.fill(0)
+        for (py in 0 until ROWS * POINTS) {
+            val y = ys[py]
+            val at = py * across
+            for (px in 0 until across) {
+                val value = luma(xs[px], y).coerceIn(0, 255)
+                points[at + px] = value.toByte()
+                histogram[value]++
+            }
+        }
+        tone.observe(histogram, points.size)?.let { line -> synchronized(lock) { notes.add(line) } }
+        val table = tone.table
+        dim = table != null
         for (row in 0 until ROWS) for (column in 0 until COLUMNS) {
             val tile = row * COLUMNS + column
             var bit = 0
             var sum = 0L
             var squares = 0L
             for (py in 0 until POINTS) {
-                val y = ys[row * POINTS + py]
+                val at = (row * POINTS + py) * across + column * POINTS
                 for (px in 0 until POINTS) {
-                    val value = luma(xs[column * POINTS + px], y)
+                    val raw = points[at + px].toInt() and 0xff
+                    val value = if (table != null) table[raw] else raw
                     sum += value
                     squares += value.toLong() * value
                     if (value >= BRIGHT) {
@@ -408,7 +436,12 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
      * karolar aday olmaz).
      */
     fun update(sample: Sample, excluded: List<CropRegion>, now: Long = clock(), subtitle: CropRegion? = null): List<ExtraArea> {
-        val result = synchronized(lock) { updateLocked(sample, excluded, now, subtitle) }
+        val result = synchronized(lock) {
+            updateLocked(sample, excluded, now, subtitle).also { areas ->
+                // Önerilen alan sayısı ([AutoAreaLog], #1654 tanısı): değişince, en çok 5 sn'de bir.
+                areaLog.line(areas.size, menu, mapPanelSeen != null, now)?.let { notes.add(it) }
+            }
+        }
         // Tanı satırları kilidin dışında yazılır.
         val pending = synchronized(lock) { notes.toList().also { notes.clear() } }
         for (line in pending) onLog?.invoke(line)
@@ -640,7 +673,16 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
     fun noteList(now: Long = clock()): Unit = synchronized(lock) { listAt = now }
 
     /** Çeviri durdu ya da oturum yenilendi: alanlar ve karo durumu sıfırlanır. */
-    fun reset(): Unit = synchronized(lock) {
+    fun reset() {
+        // Kilit sırası [sample] ile aynı: önce örnek kilidi (iç içe değil).
+        synchronized(sampleLock) {
+            tone.reset()
+            dim = false
+        }
+        resetLocked()
+    }
+
+    private fun resetLocked(): Unit = synchronized(lock) {
         listAt = null
         for (index in 0 until TILES) tiles[index] = Tile()
         autos.clear()
@@ -654,6 +696,7 @@ class ScreenTextDetector(private val clock: () -> Long = monotonicClock) {
         mapPanelNow = null
         mapHold = MapHold()
         notes.clear()
+        areaLog.reset()
     }
 
     /**
@@ -986,16 +1029,13 @@ object AutoText {
     private fun isLatin(c: Char) = c in 'A'..'Z' || c in 'a'..'z' || c in "ÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖÙÚÛÜÝàáâãäåçèéêëìíîïñòóôõöùúûüýÿĞğİıŞş"
 
     private fun line(line: TextLine, menu: Boolean): TextLine? {
-        // Eğik ya da perspektifli satır (sözcüklerin dikey ortaları kayıyor) oyun dünyasındadır (poster, tabela). Menüde
-        // aranmaz (Mac ve Windows gibi): menü arayüzdür, yazı tanıma uzun satırın sözcük kutularını biraz oynatır (GTA 6
-        // haritasındaki görev açıklamasının orta satırı eğik sayılıp atılıyordu).
-        val words = line.words
-        if (!menu && words != null && words.size >= 2) {
-            val first = words.minBy { it.box.left }.box
-            val last = words.maxBy { it.box.right }.box
-            val height = words.map { it.box.bottom - it.box.top }.sorted()[words.size / 2]
-            if (height > 0 && kotlin.math.abs((first.top + first.bottom) / 2 - (last.top + last.bottom) / 2) > 0.15 * height) return null
-        }
+        // Eğik ya da perspektifli satır (sözcüklerin dikey ortaları tek yöne kayıyor) oyun dünyasındadır (poster, tabela).
+        // Menüde aranmaz: menü arayüzdür, yazı tanıma uzun satırın sözcük kutularını biraz oynatır (GTA 6 haritasındaki görev
+        // açıklamasının orta satırı eğik sayılıp atılıyordu). Ölçüt Mac/iPhone'daki ambalaj yazısının eğiklik ölçütü
+        // ([PackageText.isTilted], kayma sözcük boyunun 0,35'i): önceki 0,15 sınırı düz kartın satırlarını da atıyordu
+        // (#1717, GTA 6 portreli harita kartı: başlık ve açıklamanın ikinci satırı sözcük kutuları %17-21 kaydığı için
+        // çevrilmiyordu; Mac'te çevriliyordu).
+        if (!menu && PackageText.isTilted(line.words)) return null
         var text = LatinLookalikes.latin(line.text)
         val letters = text.filter { it.isLetter() }
         if (letters.isNotEmpty() && letters.count { !isLatin(it) } > 0.3 * letters.length) return null
@@ -1024,11 +1064,20 @@ object AutoText {
         // Güveni düşük okuma çevrilmez; arayüz sözlüğünde birebir olan kısa etiket ("1 Мар" → "Map") yine de kalır.
         if ((line.confidence ?: 1f) < 0.5f && UiCommands.translateLabelLoosely(cleaned) == null) return null
         if (before == 0 && after == 0) return line.copy(text = text)
-        // Kutunun atılan kısmı karakter oranıyla daraltılır (stil örneklemesi simgeyi yazı saymasın).
+        // Kutunun atılan kısmı daraltılır (stil örneklemesi simgeyi yazı saymasın): sözcük kutuları biliniyorsa kalan ilk ve
+        // son sözcüğün kenarına, yoksa karakter oranıyla. Karakter oranı geniş simgede kutuyu simgenin içinde bırakıyordu
+        // (#1717: portreli kartın başlığı "* HIT CASA DE EMPEÑO" okununca örtü kişi resmine biniyordu).
+        val words = line.words?.sortedBy { it.box.left }
+        val count = text.split(' ').count { it.isNotEmpty() }
         val box = line.box?.let { b ->
-            val total = text.length.coerceAtLeast(1)
-            val w = b.right - b.left
-            TextBox(b.left + w * before / total, b.top, b.right - w * after / total, b.bottom)
+            if (words != null && words.size == count && count >= 2) {
+                TextBox(if (before > 0) words[1].box.left else b.left, b.top,
+                    if (after > 0) words[words.size - 2].box.right else b.right, b.bottom)
+            } else {
+                val total = text.length.coerceAtLeast(1)
+                val w = b.right - b.left
+                TextBox(b.left + w * before / total, b.top, b.right - w * after / total, b.bottom)
+            }
         }
         text = cleaned
         return line.copy(text = text, box = box, words = null, icons = null)
@@ -1042,5 +1091,43 @@ object AutoText {
         val letters = plain.count { it.isLetter() }
         val words = plain.split(Regex("\\s+")).count { token -> token.count { it.isLetter() } >= 2 }
         return letters >= 8 && words >= 2 && (words >= 3 || body)
+    }
+}
+
+/**
+ * Otomatik ekran yazısının önerdiği alan sayısı, günlüğe (#1654 tanısı: olay geçtikten sonra gönderilen günlükte ekran
+ * yazısının o an kaç alan bulduğu görünmüyordu). Sayı ya da menü/harita durumu değişince, en çok [INTERVAL_MS]'de bir;
+ * açılıştaki "0 alan" yazılmaz. Mac/iPhone (AutoAreaLog, ScreenTextDetector.swift) ve Windows (AutoAreaLog,
+ * ScreenTextDetector.cs) aynı metin.
+ */
+class AutoAreaLog {
+    private var last: String? = null
+    private var at: Long? = null
+
+    fun line(count: Int, menu: Boolean, map: Boolean, now: Long): String? {
+        val line = text(count, menu, map)
+        if (line == last) return null
+        if (last == null && count == 0) {
+            last = line
+            return null
+        }
+        val previous = at
+        if (previous != null && now >= previous && now - previous < INTERVAL_MS) return null
+        last = line
+        at = now
+        return line
+    }
+
+    /** Oturum sıfırlandı: sonraki açılıştaki "0 alan" yine yazılmaz. */
+    fun reset() {
+        last = null
+        at = null
+    }
+
+    companion object {
+        const val INTERVAL_MS = 5_000L
+
+        fun text(count: Int, menu: Boolean, map: Boolean): String =
+            "otomatik ekran yazısı: $count alan" + (if (menu) ", menü" else "") + (if (map) ", harita düzeni" else "")
     }
 }
